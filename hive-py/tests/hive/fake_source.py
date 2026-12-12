@@ -1,4 +1,5 @@
-"""An outside source of the watchdog for the hive tests (its journal or escalation command): `fake_source.py DIR ARGS...`.
+"""An outside command for the hive tests (the watchdog's journal or escalation command, the dispatcher's
+`systemd-run`): `fake_source.py DIR ARGS...`.
 
 Every call is appended to DIR/calls.jsonl as its argv. It prints DIR/stdout when present and exits with the number in
 DIR/exit when present, else 0."""

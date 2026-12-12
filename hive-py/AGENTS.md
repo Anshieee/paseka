@@ -41,7 +41,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 | `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), gate, judge and its C4G client, schedules, steward, watch, the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
 | `bin/paseka-hive` | The hive's command in a release (ADR-0158): `sh`, resolves its own link to its release directory and runs `scripts/hive.py` (or, as `steward` and `rotation`, `hive_steward.py` and `hive_worktree_rotation.py`) with that release's `venv/bin/python`; `--version` prints `paseka-hive` and `VERSION`. `ci/release.sh` ships it with `hive/`, `scripts/`, `texts/`, `config.example.toml`, `requirements.lock`, `VERSION` and the lock's wheels; `deploy/install.sh` installs them. |
 | `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks that it holds the schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
-| `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
+| `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside command (the watchdog's journal or escalation command, the dispatcher's `systemd-run`), recording each argv and printing a scripted answer and exit status; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
 | `config.example.toml` | Every config key with a synthetic value. |
 | `texts/` | Neutral samples (`<name>.sample`, each with a SAMPLE note on its first line) of the texts the config names under `[texts]`; a running hive reads its own files, not these. |
 
@@ -57,7 +57,8 @@ library and reads `inbox` and `inbox_library`; `paseka` is the C1 client of the 
 Only the selected adapter's keys are required. `[reminders]` is required: `tg_binary` and `tg_config` have no default,
 its timings do (Reminders, below). `[watchdog]` is optional and checked at load: every key has a default but its three
 outside sources, without which their condition is off (Watchdog, below). `[head_wait_nudge]` (`interval_s`, `text`) has defaults (1200 s, an English text) and is checked at load:
-a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}` and `{command}` (`hive/LIVE_STEER.md`, Wait nudge). `HIVE_DB` overrides `db`. The live config and texts
+a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}` and `{command}` (`hive/LIVE_STEER.md`, Wait nudge). `[head_isolation]` (`enabled`, default true) is
+optional and checked at load (Head isolation, below). `HIVE_DB` overrides `db`. The live config and texts
 are the deployment's and are never in the tree; `config.example.toml` lists every key.
 
 ## Via: a card's own access path of its heads (ADR-0157)
@@ -80,6 +81,19 @@ newest urgent-lane run and its card is requeued first. A `turn` card's run (`reg
 owner turn) is the one external run in that count; the dispatcher reaches it only through the `engine` client.
 `Dispatcher.spawn` puts a systemd head into `hive-heads.slice`, an urgent one into `hive-urgent.slice` with
 `CPUWeight=1000` and the best-effort IO class; no `IOWeight`. A config naming a key of `store.REMOVED_KEYS` is refused.
+
+## Head isolation
+
+A head unit of the systemd launcher runs in its own mount namespace (`Dispatcher.head_isolation`): the workspaces
+root (config `workspaces`) is an empty tmpfs (`TemporaryFileSystem=`) with only its card's directory
+`<workspaces>/<card id>`, which holds its panel members' `members/` and every run's `.hive/` run dir, bound back
+read-write (`BindPaths=`), plus the card's `workdir` when that lies elsewhere under the root. A head sees no other
+card's workspace; every path outside the root (the store, the config, the vendor homes, `env_files`, the per-run
+tmpfs scratch) is unchanged. With `[head_isolation] enabled` true (the default) the `daemon` and `tick` commands first
+run one transient unit with these properties over a probe directory under the root and, when the user manager refuses
+it, exit 1 with one error naming `TemporaryFileSystem=`, `BindPaths=` and the key, before any claim; a head never
+starts without them. The operator then upgrades systemd or sets `enabled = false`. The popen launcher (tests and
+development) applies no isolation.
 
 ## Snapshots (ADR-0086)
 

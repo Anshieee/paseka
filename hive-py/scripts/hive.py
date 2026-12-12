@@ -858,6 +858,13 @@ def main(argv=None):
             print(f'hive: watchdog: skipped: {skipped}', file=sys.stderr)
         return 1 if summary['errors'] else 0
 
+    if a.cmd in ('tick', 'daemon'):
+        try:
+            dispatcher.Dispatcher(cfg, conn).check_head_isolation()
+        except dispatcher.HeadIsolationError as e:
+            print(f'hive: {e}', file=sys.stderr)
+            return 1
+
     if a.cmd == 'tick':
         print(json.dumps(dispatcher.Dispatcher(cfg, conn).tick(), ensure_ascii=False))
         return 0

@@ -115,7 +115,10 @@ part 7. With the hive of the release, `HIVE_CLI` is `<home>/.local/bin/paseka-hi
 `paseka-hive.service` is the hive's dispatcher, `paseka-hive daemon --interval 10` of the release
 `deploy/install.sh` made current (ADR-0158). It runs in `paseka.slice` with `Nice=5`, the idle IO
 class and `KillMode=process`: each head runs in a transient unit of its own in `hive-heads.slice` or
-`hive-urgent.slice`, so a restart stops no head. `paseka-hive-steward.service` (`paseka-hive steward
+`hive-urgent.slice`, so a restart stops no head. A head's unit sees only its own card's directory under
+the hive config's `workspaces`; when the user manager cannot set that up the dispatcher exits at start
+naming the cause, and the owner upgrades systemd or sets `[head_isolation] enabled = false`.
+`paseka-hive-steward.service` (`paseka-hive steward
 --apply`, its timer every morning at 07:30 host time) and `paseka-hive-rotation.service`
 (`paseka-hive rotation --apply`, its timer every 4 hours from 07:10) are oneshots in
 `background.slice`. All three read `HIVE_CONFIG=$XDG_CONFIG_HOME/paseka/hive.toml`, start only

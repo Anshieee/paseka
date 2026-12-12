@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -73,6 +74,10 @@ OWNER_QUESTION_NOTE = ("A head asks the owner the question in `owner_question` a
 
 def _now():
     return time.time()
+
+
+class HeadIsolationError(RuntimeError):
+    """The systemd user manager cannot start a head unit with the [head_isolation] properties."""
 
 
 class Lane:
@@ -2660,11 +2665,48 @@ class Dispatcher:
                 props += ['-p', f"{prop}={res['head_io_device']} {res[key]}"]
         return props
 
+    def head_isolation(self, card_id, workdir):
+        """systemd-run properties that mask the workspaces root with an empty tmpfs and bind back read-write the
+        card's own directory, plus its `workdir` when that lies under the root elsewhere; none with
+        [head_isolation] enabled = false."""
+        if not self.cfg['head_isolation']['enabled']:
+            return []
+        root = Path(self.cfg['workspaces'])
+        own = root / card_id
+        props = ['-p', f'TemporaryFileSystem={root}', '-p', f'BindPaths={own}']
+        if workdir is not None and Path(workdir).is_relative_to(root) and not Path(workdir).is_relative_to(own):
+            # '-': a workdir column left by an earlier config may name a directory that no longer exists.
+            props += ['-p', f'BindPaths=-{workdir}']
+        return props
+
+    def check_head_isolation(self):
+        """Raise HeadIsolationError unless a transient unit with head_isolation's properties, over a probe directory
+        under the workspaces root, runs to exit 0; a no-op for the popen launcher or with isolation disabled."""
+        if self.launcher != 'systemd' or not self.cfg['head_isolation']['enabled']:
+            return
+        root = Path(self.cfg['workspaces'])
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        probe = Path(tempfile.mkdtemp(prefix='.isolation-probe-', dir=root))
+        try:
+            r = subprocess.run(['systemd-run', '--user', '--quiet', '--collect', '--wait',
+                                *self.head_isolation(probe.name, None), '--', 'test', '-d', str(probe)],
+                               capture_output=True, text=True, timeout=60)
+        finally:
+            probe.rmdir()
+        if r.returncode != 0:
+            detail = ' '.join((r.stderr or r.stdout).split()) or f'exit {r.returncode}'
+            raise HeadIsolationError(f'head isolation: the systemd user manager refused a unit with TemporaryFileSystem= '
+                                     f'and BindPaths= ({detail}); upgrade systemd or set [head_isolation] enabled = '
+                                     f'false in the config')
+
     def spawn(self, run_id, workdir):
         """Start the runner of the claimed run_id. Under systemd its unit runs in HEADS_SLICE at idle IO class and
         nice 10, or for a run claimed on the urgent lane in URGENT_SLICE with CPUWeight=1000 and the best-effort IO
-        class at its highest level; the popen launcher detaches it, at idle IO class and nice 10 unless urgent."""
-        urgent = self.conn.execute(f'SELECT {api.URGENT_RUN} FROM runs r WHERE r.id=?', (run_id,)).fetchone()[0]
+        class at its highest level, and sees only its card's workspace (head_isolation); the popen launcher detaches
+        it, at idle IO class and nice 10 unless urgent, with no isolation."""
+        urgent, card_id, card_workdir = self.conn.execute(
+            f'SELECT {api.URGENT_RUN}, c.id, c.workdir FROM runs r JOIN cards c ON c.id=r.card_id WHERE r.id=?',
+            (run_id,)).fetchone()
         runner = [sys.executable, '-m', 'hive.runner', '--db', self.cfg['db'], '--run-id', str(run_id),
                   '--config', self.cfg['_path']]
         if self.launcher == 'systemd':
@@ -2676,7 +2718,7 @@ class Dispatcher:
                             f'--working-directory={workdir}', f'--setenv=PYTHONPATH={REPO}',
                             '-p', 'KillMode=control-group',
                             '-p', 'MemoryHigh=768M', '-p', 'MemoryMax=1280M',
-                            *self.head_io_limits(),
+                            *self.head_io_limits(), *self.head_isolation(card_id, card_workdir),
                             '--'] + runner, check=True, capture_output=True, timeout=30)
             return unit
         subprocess.Popen(runner if urgent else resources.background(runner), cwd=str(workdir),

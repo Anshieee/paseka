@@ -231,6 +231,11 @@ interval_s = 1200
 # {minutes}: how long the command has run; {command}: its command line, redacted and cut. Default: an English text.
 text = "You have been waiting for a command for {minutes} minutes: {command}\nAre you sure it has not hung? Check its state and result; stop it if needed and go on."
 
+[head_isolation]
+# A systemd head unit sees `workspaces` as an empty tmpfs with only its card's directory bound back. The dispatcher
+# refuses to start when the user manager cannot set this up; false turns it off. The popen launcher never isolates.
+enabled = true
+
 [resources]
 enabled = true
 max_local_runs = 5         # all heads + scripts + detached acceptance checks together, urgent runs aside

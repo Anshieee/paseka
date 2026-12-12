@@ -199,6 +199,7 @@ def load_config(path=None):
     from . import wait_nudge, watchdog
     cfg['head_wait_nudge'] = wait_nudge.config(cfg)
     cfg['watchdog'] = watchdog.config(cfg)
+    cfg['head_isolation'] = check_head_isolation(cfg)
     check_deployment(cfg)
     cfg['texts'] = {name: (path.parent / cfg['texts'][name]).read_text(encoding='utf-8') for name in TEXTS}
     cfg['_path'] = str(path)
@@ -309,6 +310,30 @@ def check_via(cfg):
         for key, path in vc['env_files'].items():
             if not path.startswith('/'):
                 raise ValueError(f'config: via.{name}.env_files.{key} must be an absolute path, got {path!r}')
+
+
+def check_head_isolation(cfg):
+    """The [head_isolation] section with `enabled` true by default; refuses an unknown key, a non-boolean `enabled`,
+    and with isolation on a `workspaces` that is not an absolute path free of whitespace, ':' and quotes."""
+    section = cfg.get('head_isolation', {})
+    if not isinstance(section, dict):
+        raise ValueError(f'config: head_isolation must be a table, got {section!r}')
+    unknown = set(section) - {'enabled'}
+    if unknown:
+        raise ValueError(f"config: head_isolation: unknown keys {', '.join(sorted(unknown))}")
+    enabled = section.get('enabled', True)
+    if not isinstance(enabled, bool):
+        raise ValueError(f'config: head_isolation.enabled must be true or false, got {enabled!r}')
+    if enabled:
+        root = cfg.get('workspaces')
+        if root is None:
+            raise missing('workspaces')
+        # systemd-run splits TemporaryFileSystem= and BindPaths= values on whitespace and ':'.
+        if (not isinstance(root, str) or not root.startswith('/')
+                or any(ch.isspace() or ch in ':"\'\\' for ch in root)):
+            raise ValueError(f'config: workspaces must be an absolute path without whitespace, \':\' or quotes '
+                             f'while head_isolation.enabled is true, got {root!r}')
+    return {'enabled': enabled}
 
 
 def check_numbers(table, name, keys):
