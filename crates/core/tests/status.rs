@@ -194,6 +194,7 @@ fn report(state: TurnState, outcome: Option<TurnOutcome>, ended: Option<f64>) ->
         line: None,
         resets_at: None,
         tools_ran: None,
+        signals: None,
         delivery: None,
     }
 }

@@ -28,6 +28,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`Sensitivity::Secret`) and stays out of the index and of search.
 - Facts are never deleted or edited in place: a change closes the old row on the transaction
   axis and writes a new one, so every past answer can be reproduced (`as_of`).
+- Keep the daemon small (ADR-0027 section 2): sort through `crate::sort`, not the slice sorts or a
+  collected `BTreeSet`, except where `sort.rs` says otherwise, and parse JSON text with
+  `serde_json::from_slice(text.as_bytes())`, not `from_str`. Each slice sort and each type read
+  both ways links its own copy of the code.
 - `store` owns the SQLite schema (ADR-0044): `SCHEMA`, the one v0.1.0-alpha.9 writes at version
   17 (`tests/fixtures/store-v0.1.0-alpha.9.schema` pins it), then `SCHEMA_18` (the index on
   `facts(superseded_by)`, which `edge::PROOFS` joins by, and the merge journal and verdicts),

@@ -12,11 +12,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use paseka_contracts::config::Language;
-use paseka_contracts::generated::c6::{TurnEventsRequest, TurnOutcome, TurnState};
+use paseka_contracts::generated::c6::{ProviderSignals, TurnEventsRequest, TurnOutcome, TurnState};
 
 use super::link::Back;
 use super::outbound::{Closed, Outbox};
 use super::provider::{self, FailureReply};
+use super::signals::{refusal_line, switch_line};
 use crate::c6::{self, Event, session_key};
 use crate::ingress::Turn;
 use crate::render::is_intentional_silence;
@@ -156,6 +157,16 @@ struct Follow {
     chat_id: i64,
 }
 
+/// What the owner was shown of the turn being read.
+#[derive(Default)]
+struct Shown {
+    /// The typing indicator runs.
+    typing: bool,
+    /// The reply to an empty final, held until the turn's end tells whether a refusal replaces
+    /// it.
+    empty: Option<String>,
+}
+
 /// How reading one turn ended.
 pub(super) enum Read {
     /// `end`, `dropped`, `detached`, or no more events.
@@ -171,13 +182,15 @@ pub(super) enum Read {
 impl Follow {
     fn run(&mut self, inbox: &Receiver<Followed>) {
         for followed in inbox {
-            let mut typing = false;
-            let read = self.read(&followed, &mut typing);
-            let ended = if typing {
+            let mut shown = Shown::default();
+            let read = self.read(&followed, &mut shown);
+            let ended = if shown.typing {
                 self.outbox.turn_ended(self.chat_id)
             } else {
                 Ok(())
             };
+            // A turn read without its `end` still answers its empty final.
+            let emptied = self.show_empty(followed.reply_to(), &mut shown);
             let stopped = matches!(read, Read::Stopped);
             let noticed = match read {
                 Read::Lost => self.reply(
@@ -187,21 +200,20 @@ impl Follow {
                 Read::HandedBack => self.hand_back(followed),
                 Read::Done | Read::Stopped => Ok(()),
             };
-            if stopped || ended.and(noticed).is_err() {
+            if stopped || ended.and(emptied).and(noticed).is_err() {
                 return;
             }
         }
     }
 
-    /// Reads the events of `followed` to the turn's end; `typing` holds while its indicator
-    /// runs.
-    fn read(&self, followed: &Followed, typing: &mut bool) -> Read {
+    /// Reads the events of `followed` to the turn's end, noting in `shown` what the owner saw.
+    fn read(&self, followed: &Followed, shown: &mut Shown) -> Read {
         read_turn(
             &self.client,
             &self.cancel,
             self.chat_id,
             &followed.id,
-            |event| self.render(event, followed.reply_to(), typing),
+            |event| self.render(event, followed.reply_to(), shown),
         )
     }
 
@@ -226,12 +238,12 @@ impl Follow {
         &self,
         event: &Event,
         reply_to: Option<i64>,
-        typing: &mut bool,
+        shown: &mut Shown,
     ) -> Result<bool, Closed> {
         match event {
             Event::Start => {
                 self.outbox.turn_started(self.chat_id)?;
-                *typing = true;
+                shown.typing = true;
                 Ok(false)
             }
             // The owner gets only the turn's final text; typing shows the work before it.
@@ -242,7 +254,7 @@ impl Follow {
                 Ok(false)
             }
             Event::Final(text) => {
-                self.stop_typing(typing)?;
+                self.stop_typing(shown)?;
                 if is_intentional_silence(text) {
                     return Ok(false);
                 }
@@ -253,30 +265,70 @@ impl Follow {
                 } else {
                     text
                 };
-                self.reply(reply_to, answer)?;
+                if text == EMPTY_SENTINEL || text.trim().is_empty() {
+                    shown.empty = Some(answer.to_owned());
+                } else {
+                    self.reply(reply_to, answer)?;
+                }
                 Ok(false)
             }
-            Event::End { outcome, line } => {
-                self.stop_typing(typing)?;
-                if let Some(text) = outcome_text(*outcome, line.as_deref(), self.language) {
-                    self.reply(reply_to, text)?;
-                }
+            Event::End {
+                outcome,
+                line,
+                signals,
+            } => {
+                self.stop_typing(shown)?;
+                self.end(*outcome, line.as_deref(), signals.as_ref(), reply_to, shown)?;
                 Ok(true)
             }
             Event::Dropped => {
-                self.stop_typing(typing)?;
+                self.stop_typing(shown)?;
                 Ok(true)
             }
             Event::Detached { text, .. } => {
-                self.stop_typing(typing)?;
+                self.stop_typing(shown)?;
+                self.show_empty(reply_to, shown)?;
                 self.reply(reply_to, text.as_str())?;
                 Ok(true)
             }
         }
     }
 
-    fn stop_typing(&self, typing: &mut bool) -> Result<(), Closed> {
-        if std::mem::take(typing) {
+    /// Shows the turn's end: a refusal's line in place of the reply to an empty final, else
+    /// that reply; then the outcome's text, and last the line of a model switch.
+    fn end(
+        &self,
+        outcome: TurnOutcome,
+        line: Option<&str>,
+        signals: Option<&ProviderSignals>,
+        reply_to: Option<i64>,
+        shown: &mut Shown,
+    ) -> Result<(), Closed> {
+        if let Some(refusal) = signals.and_then(|s| s.refusal.as_ref()) {
+            shown.empty = None;
+            self.reply(reply_to, refusal_line(refusal, self.language))?;
+        } else {
+            self.show_empty(reply_to, shown)?;
+        }
+        if let Some(text) = outcome_text(outcome, line, self.language) {
+            self.reply(reply_to, text)?;
+        }
+        if let Some(switch) = signals.and_then(|s| s.model_switch.as_ref()) {
+            self.reply(reply_to, switch_line(switch, self.language))?;
+        }
+        Ok(())
+    }
+
+    /// Sends the held reply to the turn's empty final, if any.
+    fn show_empty(&self, reply_to: Option<i64>, shown: &mut Shown) -> Result<(), Closed> {
+        if let Some(text) = shown.empty.take() {
+            self.reply(reply_to, text)?;
+        }
+        Ok(())
+    }
+
+    fn stop_typing(&self, shown: &mut Shown) -> Result<(), Closed> {
+        if std::mem::take(&mut shown.typing) {
             self.outbox.turn_ended(self.chat_id)?;
         }
         Ok(())

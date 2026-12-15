@@ -1,0 +1,12 @@
+{
+  "turn": "owner:11",
+  "state": "ended",
+  "outcome": "completed",
+  "ended": 1893456200.5,
+  "signals": {
+    "refusal": {
+      "category": "cyber"
+    }
+  },
+  "tools_ran": false
+}

@@ -200,7 +200,7 @@ fn of_kind(
             },
         });
     }
-    ranked.sort_by(|left, right| {
+    crate::sort::sort_by(&mut ranked, |left, right| {
         right
             .named
             .cmp(&left.named)
@@ -241,7 +241,7 @@ impl Token {
             .flatten()
             .copied()
             .collect();
-        given.sort_unstable();
+        crate::sort::sort(&mut given);
         given.dedup();
         Self {
             word,
@@ -329,7 +329,7 @@ fn name_signals(a: &[Name], b: &[Name]) -> Vec<Signal> {
             }
         }
     }
-    out.sort_by_key(|s| s.rank());
+    crate::sort::sort_by(&mut out, |a, b| a.rank().cmp(&b.rank()));
     out.dedup();
     out
 }

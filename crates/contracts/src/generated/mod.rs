@@ -65,7 +65,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C4G",
-        version: "1.4.0",
+        version: "1.5.0",
         file: "c4g-qb-gateway.openapi.json",
         title: "qb model gateway",
         status: "vendored",
@@ -79,7 +79,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C6",
-        version: "0.23.0",
+        version: "0.24.0",
         file: "c6-runtime-adapter.schema.json",
         title: "Runtime adapter",
         status: "draft",

@@ -76,7 +76,7 @@
         },
         "detach_after": {
           "type": ["integer", "string"],
-          "description": "Seconds after its start at which a top-level owner turn of `paseka-engine serve` that still runs goes on in the background without being stopped, and its session takes its next turn (ADR-0140); 30 by default, 0 or less keeps every turn attached. The owner call budget bounds an attached turn only."
+          "description": "Seconds after its start at which a top-level owner turn of `paseka-engine serve` that still runs goes on in the background without being stopped, and its session takes its next turn (ADR-0140); 90 by default, 0 or less keeps every turn attached. The owner call budget bounds an attached turn only."
         },
         "max_steps": {
           "type": ["integer", "string"],

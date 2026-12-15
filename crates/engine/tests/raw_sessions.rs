@@ -48,6 +48,8 @@ impl Dialogue {
         let turn = self.journal.next_turn(session).unwrap();
         outcome.steps.push(Step {
             request_id: turn.request_ids().unwrap().step(0),
+            model: None,
+            refusal_category: None,
             route: None,
             usage: None,
         });

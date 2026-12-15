@@ -62,6 +62,8 @@ fn block(value: serde_json::Value) -> Block {
 fn step(request_id: &str) -> Step {
     Step {
         request_id: request_id.into(),
+        model: None,
+        refusal_category: None,
         route: Some(route_info()),
         usage: None,
     }

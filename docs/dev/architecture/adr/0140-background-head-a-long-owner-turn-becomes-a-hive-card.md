@@ -37,7 +37,8 @@ The owner's design (2026-11-27 and 2026-11-30):
      a new head grows in its place, with the full context and a message that the task went to the
      hive; the new head says that the task is running and that it will report when it is done.
 - N, the time after which a turn goes to the background, is a setting; the owner's value is
-  25 to 30 seconds, enough for a lookup or a small config change.
+  90 seconds: a turn that finishes within a minute answers inline, and only genuinely long work
+  is detached.
 - N counts from the turn's start (the assistant answers nothing at the start, so the start of the
   turn and the start of the wait are the same moment).
 - The card is created with a proper description of what it does, and the hive's standard handles
@@ -97,7 +98,7 @@ on the owner's delegation as listed in Context. This section fixes the mechanism
 ### 1. Which turns go to the background, and when
 
 - A turn goes to the background (is *detached*) when it is still running N seconds after its start.
-  N is the C9 key `engine.detach_after`, seconds, default 30; 0 turns the detach off and keeps
+  N is the C9 key `engine.detach_after`, seconds, default 90; 0 turns the detach off and keeps
   today's behaviour.
 - Only top-level owner turns detach: origin `TopLevelOwner` in `paseka-engine serve`. Turns of inbox
   events (a card result being retold among them), of other channels and of `paseka-engine run` keep

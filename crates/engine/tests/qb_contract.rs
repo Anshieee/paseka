@@ -785,6 +785,10 @@ fn qb_streams_a_text_turn_with_its_route_usage_and_stop() {
     assert_eq!(texts, ["Hello", ", world"]);
     assert_eq!(usages(&got), [usage(1), usage(12)]);
     assert_eq!(got[5].reason, Some(StopReason::End));
+    assert_eq!(
+        (got[5].refusal_category.as_deref(), got[5].model.as_deref()),
+        (None, Some("model-a"))
+    );
 
     let sent = vendor.received();
     assert_eq!(sent.len(), 1);
@@ -794,6 +798,41 @@ fn qb_streams_a_text_turn_with_its_route_usage_and_stop() {
     assert_eq!(
         sent[0].body["messages"][0]["content"][0]["text"],
         "Say hello."
+    );
+}
+
+#[test]
+#[ignore = "needs the qb binary of the pin; the CI job qb-contract runs it"]
+fn qb_reports_a_refusal_with_the_vendors_category_and_model_on_stop() {
+    let _port = vendor_port();
+    let answer = [
+        message_start(),
+        block_start(0, &json!({"type": "text", "text": ""})),
+        text_delta(0, "No."),
+        block_stop(0),
+        json!({"type": "message_delta", "usage": {"output_tokens": 7},
+               "delta": {"stop_reason": "refusal", "stop_sequence": null,
+                         "stop_details": {"type": "refusal", "category": "category-a",
+                                          "explanation": null}}}),
+        json!({"type": "message_stop"}),
+    ];
+    let _vendor = Vendor::start(vec![streamed(&answer)]);
+    let qb = Qb::start(4);
+
+    let got = events(qb.turn(&request("turn-refusal", "chat")));
+    let stop = got.last().expect("stop");
+    assert_eq!(
+        (
+            stop.reason,
+            stop.refusal_category.as_deref(),
+            stop.model.as_deref()
+        ),
+        (
+            Some(StopReason::Refusal),
+            Some("category-a"),
+            Some("model-a")
+        ),
+        "{got:?}"
     );
 }
 

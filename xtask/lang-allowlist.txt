@@ -21,6 +21,7 @@ locale crates/channels/src/tg/dashboard.ru.txt
 locale crates/channels/src/tg/gateway_busy.ru.txt
 locale crates/channels/src/tg/r2.ru.txt
 locale crates/channels/src/tg/restarting.ru.txt
+locale crates/channels/src/tg/signals.ru.txt
 locale crates/engine/src/background.ru.txt
 locale crates/engine/src/night/remember.ru.txt
 locale crates/engine/src/lost.ru.txt

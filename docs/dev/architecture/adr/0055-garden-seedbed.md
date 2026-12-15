@@ -456,7 +456,7 @@ URL, a path, a phone, a sum, opening hours), so once the record was processed it
 answered no request. A processed record now stays in the lexical query as a passage when it is
 not forgotten, not secret (a private one only with `private`, as section 3) and its candidate's
 `source_ref` names a curated document: one that starts with none of `archive:`, `c8:`, `seed:`,
-`msg:`, `chat:`, `import:`, `http:` and `https:` (`store::document_record`, the one place of the
+`msg:`, `chat:`, `import:`, `http:` and `https:` (`store::seedbed::document_record`, the one place of the
 rule). A conversation, the agent's session, the history archive, an import and an internet
 page are no curated document: their facts carry them, and an internet answer keeps its expiry.
 

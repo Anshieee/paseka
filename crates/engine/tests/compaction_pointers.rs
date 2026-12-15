@@ -100,6 +100,8 @@ fn append_turn(journal: &mut Journal, session: u64, n: usize) {
         messages,
         steps: vec![Step {
             request_id: turn.request_ids().unwrap().step(0),
+            model: None,
+            refusal_category: None,
             route: None,
             usage: None,
         }],

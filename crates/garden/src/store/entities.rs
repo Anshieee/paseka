@@ -421,7 +421,7 @@ fn namesakes(c: &Connection, e: &Entity) -> Result<Vec<String>, StoreError> {
             .collect::<Result<Vec<String>, _>>()?;
         ids.extend(found);
     }
-    ids.sort();
+    crate::sort::sort(&mut ids);
     ids.dedup();
     Ok(ids)
 }

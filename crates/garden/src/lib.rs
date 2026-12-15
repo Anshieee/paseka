@@ -36,6 +36,7 @@ pub mod rerank;
 pub mod search;
 pub mod second;
 pub mod serve;
+mod sort;
 pub mod store;
 pub mod translit;
 pub mod worker;

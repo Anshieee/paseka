@@ -58,7 +58,7 @@ concurrent_tool_timeout = 60
 owner_call_budget = 45
 # Seconds after its start at which an owner turn on the main channel that still runs goes on
 # in the background, not stopped, and the chat takes the next message (ADR-0140). 0 turns it off.
-detach_after = 30
+# detach_after = 90
 max_steps = 90
 # The qb prompt cache mode of every request: auto_1h (default), auto or off.
 prompt_cache = "auto_1h"

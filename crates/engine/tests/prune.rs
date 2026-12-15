@@ -270,6 +270,8 @@ fn store(journal: &mut Journal, session: u64, from: usize, to: usize) {
             messages: messages[1..].to_vec(),
             steps: vec![Step {
                 request_id: turn.request_ids().unwrap().step(0),
+                model: None,
+                refusal_category: None,
                 route: None,
                 usage: None,
             }],
@@ -287,6 +289,8 @@ fn store_usage(journal: &mut Journal, session: u64, input: u64) {
         messages: vec![assistant(vec![text_block("Fine.")])],
         steps: vec![Step {
             request_id: turn.request_ids().unwrap().step(0),
+            model: None,
+            refusal_category: None,
             route: None,
             usage: Some(usage(input)),
         }],

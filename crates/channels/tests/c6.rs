@@ -25,10 +25,11 @@ use paseka_channels::ingress::{Command, MessageKind, Output, Turn};
 use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
 use paseka_channels::tg::{
     Dispatch, EMPTY_ANSWER, FailureReply, Hold, Link, Outbound, SentTexts, TRANSIENT_FAILURE,
-    spawn_vital,
+    refusal_line, spawn_vital, switch_line,
 };
 use paseka_civil::Zone;
 use paseka_contracts::config::Language;
+use paseka_contracts::generated::c6::{ModelSwitch, Refusal};
 use serde_json::{Value, json};
 use support::fake_bot_api::{self, FakeBotApi, Recorded, typing_calls};
 use support::fake_c6::{Answer, FakeC6, Gate, Socket, end, error, ok, page, start, text};
@@ -980,6 +981,130 @@ fn the_empty_stand_in_of_a_final_shows_the_no_response_notice() {
     h.turn(7, "сделай", None);
     h.bot.wait_sent(1);
     assert_eq!(h.finish(), [sent(7, EMPTY_ANSWER)]);
+}
+
+/// What the owner is sent, waiting for `count` messages, for one accepted turn in `language`
+/// whose events after `start` are `events` and a completed `end` with the provider's `signals`.
+fn shown_signalled(
+    language: Language,
+    events: &[Value],
+    signals: &Value,
+    count: i64,
+) -> Vec<(Option<i64>, String)> {
+    let mut h = Harness::in_language(Duration::from_secs(2), language);
+    let engine = h.engine();
+    script_sends(&h.bot, count);
+    engine.script("submit_turn", accepted(0));
+    let mut page_events = vec![start()];
+    page_events.extend_from_slice(events);
+    let seq = u64::try_from(page_events.len()).expect("seq") + 1;
+    let mut ended = end(seq, "completed", None);
+    ended["signals"] = signals.clone();
+    page_events.push(ended);
+    engine.script("turn_events", page("t-0", "ended", &page_events));
+    h.turn(7, "do it", None);
+    h.bot.wait_sent(usize::try_from(count).expect("count"));
+    h.finish()
+}
+
+const REFUSED: &str = "⚠️ The model declined to answer this request.";
+
+#[test]
+fn a_refusal_replaces_the_reply_to_an_empty_or_missing_final() {
+    let finals = [
+        vec![text(2, "final", "(empty)")],
+        vec![text(2, "final", "")],
+        vec![],
+    ];
+    for events in finals {
+        assert_eq!(
+            shown_signalled(Language::En, &events, &json!({ "refusal": {} }), 1),
+            [sent(7, REFUSED)],
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refusal_with_a_category_follows_the_answer_as_its_own_message() {
+    let signals = json!({ "refusal": { "category": "synthetic-category" } });
+    assert_eq!(
+        shown_signalled(
+            Language::En,
+            &[text(2, "final", "The part I can answer")],
+            &signals,
+            2
+        ),
+        [
+            sent(7, "The part I can answer"),
+            sent(
+                7,
+                "⚠️ The model declined to answer this request. (category: synthetic-category)"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_model_switch_follows_the_answer_as_its_own_message() {
+    let signals = json!({ "model_switch": { "requested": "model-a", "answered": "model-b" } });
+    assert_eq!(
+        shown_signalled(Language::En, &[text(2, "final", "The answer")], &signals, 2),
+        [
+            sent(7, "The answer"),
+            sent(7, "ℹ️ Answered by model-b instead of model-a."),
+        ]
+    );
+}
+
+#[test]
+fn a_refusal_and_a_model_switch_give_the_refusal_line_then_the_switch_line() {
+    let signals = json!({
+        "refusal": {},
+        "model_switch": { "requested": "model-a", "answered": "model-b" },
+    });
+    assert_eq!(
+        shown_signalled(Language::En, &[text(2, "final", "(empty)")], &signals, 2),
+        [
+            sent(7, REFUSED),
+            sent(7, "ℹ️ Answered by model-b instead of model-a."),
+        ]
+    );
+}
+
+#[test]
+fn the_signal_lines_are_in_the_install_language() {
+    let refusal = Refusal {
+        category: Some("synthetic-category".to_owned()),
+    };
+    let switch = ModelSwitch {
+        requested: "model-a".to_owned(),
+        answered: "model-b".to_owned(),
+    };
+    let signals = json!({
+        "refusal": { "category": "synthetic-category" },
+        "model_switch": { "requested": "model-a", "answered": "model-b" },
+    });
+    let refused = refusal_line(&refusal, Language::Ru);
+    let switched = switch_line(&switch, Language::Ru);
+    assert_eq!(
+        shown_signalled(Language::Ru, &[text(2, "final", "The answer")], &signals, 3),
+        [sent(7, "The answer"), sent(7, &refused), sent(7, &switched)]
+    );
+    assert_ne!(refused, refusal_line(&refusal, Language::En));
+    assert!(refused.starts_with("⚠️ "), "{refused}");
+    assert!(refused.ends_with(" synthetic-category)"), "{refused}");
+    assert_ne!(switched, switch_line(&switch, Language::En));
+    assert!(switched.starts_with("ℹ️ "), "{switched}");
+    assert!(in_order(&switched, &["model-b", "model-a"]), "{switched}");
+}
+
+#[test]
+fn an_end_whose_signals_name_no_signal_is_malformed() {
+    assert_eq!(
+        shown_signalled(Language::En, &[], &json!({}), 1),
+        [sent(7, en(FailureReply::EngineUnreachable))]
+    );
 }
 
 /// A turn of `turn` that answers `answer` and completes.

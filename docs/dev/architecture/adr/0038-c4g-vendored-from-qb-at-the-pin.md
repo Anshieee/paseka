@@ -1,4 +1,4 @@
-# ADR-0038: C4G vendored from qb at the pin, C4 at the same pin (C4G 1.4.0, C4 0.4.0)
+# ADR-0038: C4G vendored from qb at the pin, C4 at the same pin (C4G 1.5.0, C4 0.4.0)
 
 Status: accepted
 Date: 2026-11-21
@@ -21,19 +21,19 @@ reference agent (`THIRD_PARTY_NOTICES.md#ref-agent`); the port map
 ### 1. Pin
 
 `ecosystem.lock` `[products.qb]` pins `repo = "https://github.com/pasekahq/quota-balancer"` at
-`commit = "c6ba3772766795711cdfd7025f44913a6e24e068"`, the commit of qb's release tag `v0.4.1`
-(`version = "0.4.1"`). The vendored sources at that commit:
+`commit = "bfd6c1752b1ed2493467986baf16e354441f701f"`, the commit of qb's release tag `v0.5.0`
+(`version = "0.5.0"`). The vendored sources at that commit:
 
 | File at the pin | Vendored as | sha256 |
 |---|---|---|
-| `docs/openapi-gateway.json` | C4G, byte for byte | `56d6b982476d396a865de4d8a43dd261df9b06bd19a856ab255f1338a95812a9` |
-| `docs/api.md` | prose contract of C4G and C4 | `ccb654784bf5f953b40cf0fe313b863220fd881c098e23f638a9a012dca5b4a9` |
+| `docs/openapi-gateway.json` | C4G, byte for byte | `ba648cf34cbcb3069f5255ae04989d71a3f0208f2a238450311bd84360aee0a1` |
+| `docs/api.md` | prose contract of C4G and C4 | `ce6de71fa4698a72be83f3da4d07000ba90f793c33c544456a6941f306d0ccb3` |
 | `crates/qb-proto/src/lib.rs` | C4, transcribed | `2ee883723a00a8a468be40070f4500580cde501e49cdbf7bb56ae7208359a39e` |
 
 The entry lists both contracts it vendors: `contracts = ["C4", "C4G"]` and `vendored` with
 their two files. `artifact` is the release's static `qb-x86_64-unknown-linux-musl` and `sha256`
 its line of the release's `SHA256SUMS`
-(`01311521bd3026a3e0dd64cc40f8673f54c172712ae3350a70357c3694e120fc`): the job of section 6
+(`806051ffbf5d60e63128daede941774a34af7eb3a0d6f81e5c3f6a5cc3a1855a`): the job of section 6
 tests that binary, and a host installs only it, after `sha256sum -c`, and never a version below
 the one it runs (`docs/dev/runbooks/engine-live-smoke.md` step 2). A pin without an artifact (a
 commit between releases) is built from source by the job.
@@ -45,7 +45,7 @@ commit between releases) is built from source by the job.
   its own id.
 - `contracts/c4g-qb-gateway.openapi.json` is qb's `docs/openapi-gateway.json` at the pin, byte
   for byte; the draft's content is gone. `contracts/index.json` marks it `vendored`, with qb's
-  version `1.4.0` and the pin as `source`.
+  version `1.5.0` and the pin as `source`.
 - The fixtures in `contracts/fixtures/c4g` follow the vendored form. Draft-only content is
   rewritten: route states that send `degraded` or name a vendor for a ladder route, a
   `quota_exhausted` end that is not retryable, an image by `path` (part of the shape, refused by
@@ -74,7 +74,7 @@ commit between releases) is built from source by the job.
 
 qb publishes no OpenAPI file for qbd's `/v1` API, so C4 stays a transcription of
 `crates/qb-proto/src/lib.rs` and `docs/api.md` at the pin. Its version is ulei's: each new
-transcription raises it under the rules of ADR-0005, and C4 0.3.0 is the transcription at the
+transcription raises it under the rules of ADR-0005, and C4 0.4.0 is the transcription at the
 pin of section 1.
 
 ### 5. Engine
@@ -82,6 +82,10 @@ pin of section 1.
 - Every `ErrorClass` of the vendored contract parses. A `no_route` or `no_login_for_tag` end,
   as an `error` event or as a non-200 body, ends the turn `failed` with a line naming the class
   and is never sent again. The engine sends no `tag`.
+- A `stop` event's non-empty `refusal_category`, cut to the 128 characters of C6, becomes the
+  `Refusal.category` of a turn that ended on a `refusal`, and its non-empty `model` is the model
+  that answered the step, else the `route` event's model (`provider_signals`). The client
+  refuses either field on another event type as a wrong payload.
 - The compaction maps every class explicitly: `auth`, `quota_exhausted` and `overloaded` keep
   their causes, and `unavailable`, `bad_request`, `context_too_long`, `cancelled`, `no_route`
   and `no_login_for_tag` are "other", so a new class of a later pin fails the build until it is

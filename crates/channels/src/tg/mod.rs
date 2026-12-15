@@ -16,6 +16,7 @@ mod provider;
 pub(crate) mod r2;
 mod sent;
 mod settings;
+mod signals;
 mod stash;
 
 pub use channel::{Channel, Dispatch, RunError};
@@ -29,4 +30,5 @@ pub use outbound::{Closed, Outbound, Outbox};
 pub use provider::FailureReply;
 pub use sent::SentTexts;
 pub use settings::{AlertSettings, Settings, SettingsError, Transport, load_bot, load_stash};
+pub use signals::{refusal_line, switch_line};
 pub use stash::{DEFAULT_FORM_URL, Reply, Stash, StashSettings};

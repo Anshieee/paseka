@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use paseka_contracts::generated::c6::{
     Ack, DeliveryReport, Error as WireError, ErrorCode, InboxTurns, InboxTurnsRequest,
-    InterruptRequest, InterruptResponse, RouteSet, SessionStatus, SetRouteRequest, StatusRequest,
-    SubmitTurnRequest, SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage,
+    InterruptRequest, InterruptResponse, ProviderSignals, RouteSet, SessionStatus, SetRouteRequest,
+    StatusRequest, SubmitTurnRequest, SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage,
     TurnEventsRequest, TurnOutcome, TurnState,
 };
 use serde::Serialize;
@@ -127,7 +127,7 @@ impl std::error::Error for Error {
 
 /// A page of C6 `turn_events`: where the turn is, and its events after the request's cursor,
 /// oldest first; the last one's `seq` is the cursor plus their number.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EventsPage {
     /// Where the turn is.
     pub state: TurnState,
@@ -136,7 +136,7 @@ pub struct EventsPage {
 }
 
 /// One event of a turn with the payload its type carries (ADR-0031 section 3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The turn started running.
     Start,
@@ -158,6 +158,8 @@ pub enum Event {
         outcome: TurnOutcome,
         /// Its one line.
         line: Option<String>,
+        /// What the model provider did instead of a normal answer, as the engine sent it.
+        signals: Option<ProviderSignals>,
     },
     /// The turn left the queue without running.
     Dropped,
@@ -195,9 +197,17 @@ impl Event {
                 if lined != event.line.is_some() {
                     return Err(lacks);
                 }
+                let signals = event.signals;
+                if signals
+                    .as_ref()
+                    .is_some_and(|s| s.refusal.is_none() && s.model_switch.is_none())
+                {
+                    return Err(Error::Malformed("TurnEvent signals name no signal"));
+                }
                 Self::End {
                     outcome,
                     line: event.line,
+                    signals,
                 }
             }
             (TurnEventType::Dropped, ..) => Self::Dropped,

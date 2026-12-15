@@ -1,13 +1,33 @@
 //! Links the static musl daemon with its relative relocations packed (`DT_RELR`): about 71 KB of
 //! `.rela.dyn` become under 1 KB, with the same code and the same addresses randomised.
 //!
-//! A static binary relocates itself, in the start code of the musl it is linked with: Rust's
-//! self-contained 1.2.5 applies `DT_RELR` (musl does since 1.2.4), so the host has no part in it.
+//! A static binary relocates itself, in the start code of the musl it is linked with, so the host
+//! has no part in it. musl applies `DT_RELR` since 1.2.4; the one Rust brings is 1.2.5 since
+//! [`PACKS_SINCE`] and 1.2.3 before. An older Rust therefore links the daemon as before, larger
+//! and working: packed, it would start with no address relocated.
 //! A build script, because CI's `RUSTFLAGS` override the rustflags of a target.
+
+use std::env;
+use std::process::Command;
+
+/// The minor version of the first Rust 1.x whose musl applies `DT_RELR`.
+const PACKS_SINCE: u32 = 93;
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {
+    let musl = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl");
+    if musl && rust_minor().is_some_and(|minor| minor >= PACKS_SINCE) {
         println!("cargo::rustc-link-arg-bin=paseka-garden=-Wl,-z,pack-relative-relocs");
     }
+}
+
+/// The minor version of the compiler that builds the daemon, from `rustc 1.93.0 (...)`.
+fn rust_minor() -> Option<u32> {
+    let out = Command::new(env::var_os("RUSTC")?)
+        .arg("--version")
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let version = text.split_whitespace().nth(1)?;
+    version.strip_prefix("1.")?.split('.').next()?.parse().ok()
 }

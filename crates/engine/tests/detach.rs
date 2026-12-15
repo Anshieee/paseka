@@ -2,7 +2,8 @@
 //! built binary on its C6 socket, its turns on the fake gateway: the `detached` event within the
 //! detach time and a second, the session's next turn at once, the detached turn run once to its
 //! end in its background session, run once more on the owner's message when it ends without an
-//! answer and then ended `failed`, the turns that stay attached, the owner call budget, the
+//! answer and then ended `failed`, the turns that stay attached, the default detach time and a
+//! queued turn's detach time counted from its own start, the owner call budget, the
 //! marks of both turns, the journal answering for a detached turn after a restart, which ends it
 //! `lost`, and once memory keeps it no longer, the steer of a running turn by its id, and the
 //! "now in the background" block of an owner turn while a detached turn of its session runs.
@@ -35,10 +36,12 @@ use paseka_contracts::generated::c4g::{
 };
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
 use paseka_engine::agent::steer;
+use paseka_engine::config::Config;
 use paseka_engine::hive::TURN_ENDED_TIMEOUT;
 use paseka_engine::journal::Journal;
 use paseka_engine::serve::{
-    HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, NO_ANSWER_TWICE, RERUN_PROMPT, lost,
+    Detaching, HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, NO_ANSWER_TWICE, RERUN_PROMPT, detaching,
+    lost,
 };
 use serde_json::{Value, json};
 
@@ -541,6 +544,78 @@ fn with_the_detach_off_a_slow_owner_turn_holds_its_lane_to_its_end() {
         Some(TurnOutcome::Completed)
     );
     assert!(journal(&dir).session_by_id(2).is_err());
+}
+
+#[test]
+fn with_the_detach_unset_turns_detach_after_ninety_seconds_and_a_shorter_owner_turn_answers_inline()
+{
+    let fake = FakeGateway::start(vec![held("The photo shows a bee.")]);
+    let dir = Scratch::new();
+    let hive = hive();
+    let path = settings(&dir, &fake, Some(&hive), "");
+    let file = Config::read(Some(path.as_path()), &|_| None).unwrap();
+    assert_eq!(
+        detaching(&file, None).unwrap(),
+        Some(Detaching {
+            after: Duration::from_secs(90),
+            hand_off: HAND_OFF_EN.to_owned(),
+        })
+    );
+    let engine = start(&dir.0, &path);
+    let s = &engine.socket;
+
+    let turn = owner(s, "What is on this photo?");
+    std::thread::sleep(AFTER * 2);
+    fake.release();
+
+    assert_eq!(
+        ended(s, SESSION, &turn).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    assert_eq!(
+        events(s, SESSION, &turn),
+        json!([
+            {"seq": 1, "type": "start"},
+            {"seq": 2, "type": "final", "text": "The photo shows a bee."},
+            {"seq": 3, "type": "end", "outcome": "completed"},
+        ])
+    );
+    assert_eq!(hive_calls(&hive, "hive_register_turn"), [] as [Value; 0]);
+    assert!(journal(&dir).session_by_id(2).is_err());
+}
+
+#[test]
+fn a_turn_that_waited_in_its_session_s_queue_detaches_no_sooner_than_n_after_its_own_start() {
+    let (fake, _dir, engine, _hive) = engine(
+        vec![held("The first answer."), held("The queued answer.")],
+        "",
+        |_| {},
+    );
+    let s = &engine.socket;
+
+    let first = owner(s, "A first question.");
+    let queued = submit(
+        s,
+        &json!({"session": SESSION, "prompt": "A queued task.", "channel": CHANNEL}),
+    );
+    assert_eq!(queued.position, Some(1));
+    let queued = queued.turn.unwrap();
+    std::thread::sleep(AFTER / 2);
+    let released = Instant::now();
+    fake.release();
+    let detached = until_detached(s, SESSION, &queued);
+
+    assert!(released.elapsed() >= AFTER);
+    assert_eq!(detached, detached_at_once());
+    assert_eq!(
+        ended(s, SESSION, &first).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    fake.release();
+    assert_eq!(
+        ended(s, SESSION, &queued).outcome,
+        Some(TurnOutcome::Completed)
+    );
 }
 
 #[test]

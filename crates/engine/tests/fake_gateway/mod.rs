@@ -667,6 +667,8 @@ pub(crate) fn empty(kind: EventType) -> StreamEvent {
         tool_call: None,
         usage: None,
         reason: None,
+        refusal_category: None,
+        model: None,
         error: None,
     }
 }
@@ -738,8 +740,19 @@ pub(crate) fn call(id: &str, name: &str, input: Value) -> StreamEvent {
 }
 
 pub(crate) fn stop(reason: StopReason) -> StreamEvent {
+    stop_of(reason, None, None)
+}
+
+/// A `stop` event for `reason` with the vendor's `refusal_category` and answering `model`.
+pub(crate) fn stop_of(
+    reason: StopReason,
+    refusal_category: Option<&str>,
+    model: Option<&str>,
+) -> StreamEvent {
     StreamEvent {
         reason: Some(reason),
+        refusal_category: refusal_category.map(Into::into),
+        model: model.map(Into::into),
         ..empty(EventType::Stop)
     }
 }

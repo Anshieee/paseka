@@ -193,7 +193,9 @@ pub fn rrf<T: Clone + Eq + Hash + Ord>(
         }
     }
     let mut out: Vec<(T, f32)> = scores.into_iter().map(|(t, s)| (t.clone(), s)).collect();
-    out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    crate::sort::sort_by(&mut out, |a, b| {
+        b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+    });
     Ok(out)
 }
 
@@ -660,7 +662,9 @@ fn weigh_history(store: &Store, hits: &mut [Hit], weight: f32) -> Result<(), Sea
             h.score *= weight;
         }
     }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    crate::sort::sort_by(hits, |a, b| {
+        b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id))
+    });
     Ok(())
 }
 
@@ -788,7 +792,9 @@ pub fn nearest(
                 .filter(|(id, _)| *id != fact.id && !skip(id))
                 .map(|(id, v)| (id, dot(own, v)))
                 .collect();
-            dense.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            crate::sort::sort_by(&mut dense, |a, b| {
+                b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0))
+            });
             let ids = dense
                 .into_iter()
                 .take(k)
@@ -805,7 +811,7 @@ pub fn nearest(
     }
     // BM25 statistics are the whole index's, so scores of separate entities compare; the
     // stable sort keeps each entity's own order on a tie.
-    lexical.sort_by(|a, b| b.1.total_cmp(&a.1));
+    crate::sort::sort_by(&mut lexical, |a, b| b.1.total_cmp(&a.1));
     let ids = lexical
         .into_iter()
         .map(|(id, _)| id)
@@ -829,7 +835,7 @@ fn siblings(store: &Store, id: &EntityId) -> Result<Vec<EntityId>, SearchError> 
             }
         }
     }
-    ids[1..].sort();
+    crate::sort::sort(&mut ids[1..]);
     Ok(ids)
 }
 

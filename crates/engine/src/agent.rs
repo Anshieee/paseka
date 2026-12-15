@@ -97,6 +97,11 @@ pub struct Step {
     pub route: Option<RouteInfo>,
     /// The last `usage` event.
     pub usage: Option<Usage>,
+    /// The model the vendor says answered, from the `stop` event; it may differ from the
+    /// `route` event's model.
+    pub model: Option<String>,
+    /// The vendor's category of a `refusal` stop.
+    pub refusal_category: Option<String>,
 }
 
 impl Step {
@@ -105,6 +110,8 @@ impl Step {
             request_id,
             route: None,
             usage: None,
+            model: None,
+            refusal_category: None,
         }
     }
 }
@@ -1131,6 +1138,8 @@ impl Agent<'_> {
     ) -> Result<Reply, Ended> {
         step.route = None;
         step.usage = None;
+        step.model = None;
+        step.refusal_category = None;
         if let Some(trace) = self.trace {
             let pixels = !self.images.is_empty() || request.messages.iter().any(images::has_image);
             trace.prefix(request, pixels);
@@ -1414,6 +1423,8 @@ fn read(turn: Turn, step: &mut Step) -> Result<Reply, Ended> {
             tool_call,
             usage,
             reason,
+            refusal_category,
+            model,
             error,
             ..
         } = item.map_err(ended)?;
@@ -1456,6 +1467,8 @@ fn read(turn: Turn, step: &mut Step) -> Result<Reply, Ended> {
             return Err(Ended::Gateway(error));
         }
         if let Some(reason) = reason {
+            step.model = model;
+            step.refusal_category = refusal_category;
             return Ok(Reply {
                 message: Message {
                     role: Role::Assistant,

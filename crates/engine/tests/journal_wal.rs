@@ -33,6 +33,8 @@ fn outcome(turn: Turn, reply: &str) -> Outcome {
         messages: vec![message(Role::Assistant, reply)],
         steps: vec![Step {
             request_id: turn.request_ids().unwrap().step(0),
+            model: None,
+            refusal_category: None,
             route: Some(route_info()),
             usage: None,
         }],

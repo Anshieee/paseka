@@ -347,7 +347,8 @@ pub fn apply(
             .ok_or_else(|| EdgeError::Corrupt(id.0.clone()))?;
         let rank = |h: &str| hints.iter().position(|x| x.0 == h).unwrap_or(usize::MAX);
         let mut verdicts: Vec<&c7::ReconcileVerdict> = item.verdicts.iter().collect();
-        verdicts.sort_by_key(|v| (precedence(v.relation), rank(&v.hint)));
+        let order = |v: &c7::ReconcileVerdict| (precedence(v.relation), rank(&v.hint));
+        crate::sort::sort_by(&mut verdicts, |a, b| order(a).cmp(&order(b)));
         let mut kept: HashSet<String> = HashSet::new();
         for v in &verdicts {
             if kept_pair(store.conn(), &id, &FactId(v.hint.clone()))? {

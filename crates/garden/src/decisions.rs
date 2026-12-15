@@ -218,7 +218,7 @@ fn entity_key(kind: EntityKind, name: &str, aliases: &[String]) -> Result<Value,
         )));
     }
     let mut aliases: Vec<String> = aliases.iter().map(|a| norm(a)).collect();
-    aliases.sort();
+    crate::sort::sort(&mut aliases);
     aliases.dedup();
     Ok(json!({"kind": kind.as_str(), "name": name, "aliases": aliases}))
 }
@@ -364,7 +364,7 @@ impl Store {
             found.extend(live_marks(c)?);
             found.extend(queued_refs(c)?);
             found.extend(place_verdicts(c)?);
-            found.sort_by_key(|f| f.at);
+            crate::sort::sort_by(&mut found, |a, b| a.at.cmp(&b.at));
             let mut out = Exported::default();
             for f in found {
                 match f.payload {

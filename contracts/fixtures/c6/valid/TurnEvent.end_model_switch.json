@@ -1,0 +1,11 @@
+{
+  "seq": 3,
+  "type": "end",
+  "outcome": "completed",
+  "signals": {
+    "model_switch": {
+      "requested": "model-b",
+      "answered": "model-a"
+    }
+  }
+}

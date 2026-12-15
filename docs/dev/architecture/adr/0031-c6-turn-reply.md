@@ -70,7 +70,7 @@ The wire stays ADR-0008: one `POST /v1/<name>` per connection, `Content-Length` 
 | `start` | The turn starts running: at once when the session is idle, else when it leaves the queue | none |
 | `interim` | An assistant message with tool calls is complete, before its calls run | `text` |
 | `final` | The turn ended `completed`, `max_steps` or `halted` and the text of its last assistant message is not empty | `text` |
-| `end` | The turn ended and its report holds its outcome | `outcome`; `line` as `TurnReport.line` |
+| `end` | The turn ended and its report holds its outcome | `outcome`; `line` as `TurnReport.line`; `signals` as `TurnReport.signals` |
 | `dropped` | The turn left the queue through `interrupt` without running | none |
 
 - Order: a turn that runs has `start`, any number of `interim`, at most one `final`, then `end`;
@@ -89,6 +89,13 @@ The wire stays ADR-0008: one `POST /v1/<name>` per connection, `Content-Length` 
 - `end` carries the turn's `TurnOutcome` and, for `quota_exhausted`, `context_exhausted` and
   `failed`, its `line` exactly as `TurnReport.line` holds it (the quota line of port map R5 as
   is); those turns have no `final`.
+- `signals` (C6 0.24.0) is what the model provider did instead of a normal answer, as structured
+  data the channel renders; the engine writes no owner text for it. `refusal` when the turn's last
+  step stopped with reason `refusal`, its outcome `completed` as for any stop; `model_switch` when
+  the model of the last step's C4G `route` event differs from the model the gateway's
+  `GET /v1/model/routes` lists for the turn's route alias, both taken without a trailing
+  `-YYYYMMDD`; a route that lists no model, a ladder route among them, has none. A turn without a
+  signal carries no `signals`.
 - Interrupted turn (ADR-0028 section 3): once its interrupt handle fires, no `interim` and no
   `final` is appended; `end` comes with `interrupted` when the turn is journaled. The queue head
   that `interrupt` drops gets `dropped`.

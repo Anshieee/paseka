@@ -259,6 +259,7 @@ fn c4g_fixtures_match_the_types() {
     roundtrip_extra::<c::StreamEvent>("c4g/valid/StreamEvent.extra_usage_field.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.route.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.stop.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.stop_refusal_category_model.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.text_delta.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.thinking.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.tool_call.json");
@@ -335,6 +336,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::McpServer>("c6/valid/McpServer.uds.json");
     roundtrip::<c::PromptVersion>("c6/valid/PromptVersion.rejected.json");
     roundtrip::<c::PromptVersion>("c6/valid/PromptVersion.restored.json");
+    roundtrip::<c::ProviderSignals>("c6/valid/ProviderSignals.refusal_and_switch.json");
     roundtrip::<c::RawMessage>("c6/valid/RawMessage.engine.json");
     roundtrip::<c::RawMessage>("c6/valid/RawMessage.without_ts.json");
     roundtrip::<c::RawSessionsPage>("c6/valid/RawSessionsPage.end.json");
@@ -368,6 +370,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.detached_card.json");
     roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.dropped.json");
     roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.end_completed.json");
+    roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.end_model_switch.json");
     roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.end_quota_exhausted.json");
     roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.final.json");
     roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.interim.json");
@@ -386,6 +389,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.completed.json");
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.delivered.json");
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.quota_exhausted.json");
+    roundtrip::<c::TurnReport>("c6/valid/TurnReport.refusal.json");
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.running.json");
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.unknown.json");
     roundtrip::<c::TurnState>("c6/valid/TurnState.dropped.json");
@@ -395,6 +399,7 @@ fn c6_fixtures_match_the_types() {
     refused::<c::InboxTurnsRequest>("c6/invalid/InboxTurnsRequest.extra_field.json");
     refused::<c::InjectResponse>("c6/invalid/InjectResponse.extra_field.json");
     refused::<c::InterruptRequest>("c6/invalid/InterruptRequest.extra_field.json");
+    refused::<c::ProviderSignals>("c6/invalid/ProviderSignals.extra_reason.json");
 }
 
 #[test]

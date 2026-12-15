@@ -133,10 +133,18 @@ pub fn resolve(
     if let Some(tokens) = config.route_positive(config::ROUTE_CONTEXT_LENGTH, alias, env)? {
         return Ok(Some((tokens, Source::Setting)));
     }
-    let model = routes
-        .and_then(|routes| routes.routes.iter().find(|route| route.alias == alias))
-        .and_then(|route| route.model.as_deref());
+    let model = routes.and_then(|routes| pinned_model(routes, alias));
     Ok(model.and_then(|model| model_default(model).map(|t| (t, Source::Model(model.to_owned())))))
+}
+
+/// The model `routes` names for `alias`: its pinned model, or a ready chain route's first step;
+/// `None` for a ladder route and an alias `routes` does not list.
+pub fn pinned_model<'a>(routes: &'a RoutesAnswer, alias: &str) -> Option<&'a str> {
+    routes
+        .routes
+        .iter()
+        .find(|route| route.alias == alias)
+        .and_then(|route| route.model.as_deref())
 }
 
 /// The line of the window of every alias `routes` lists and of each of `configured` it does not,

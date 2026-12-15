@@ -29,6 +29,7 @@
 use std::any::Any;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};
@@ -50,10 +51,10 @@ use paseka_contracts::generated::c6::{
     DetachedTurn as DetachedStatus, DetachedTurnRequest, DetachedTurnState, DraftBugReport,
     DraftBugReportRequest, Empty, Error as WireError, ErrorCode, IdleStatus, InboxTurns,
     InboxTurnsRequest, InjectRequest, InjectResponse, InterruptRequest, InterruptResponse,
-    JobResults, JobResultsRequest, JobsDone, RawMessage, RawSessionsPage, RawSessionsQuery,
-    RawSkipped, RouteSet, SessionStatus, SetRouteRequest, StatusRequest, SteerTurnRequest,
-    SubmitTurnRequest, SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage,
-    TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
+    JobResults, JobResultsRequest, JobsDone, ProviderSignals, RawMessage, RawSessionsPage,
+    RawSessionsQuery, RawSkipped, RouteSet, SessionStatus, SetRouteRequest, StatusRequest,
+    SteerTurnRequest, SubmitTurnRequest, SubmitTurnResponse, TurnEvent, TurnEventType,
+    TurnEventsPage, TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use regex_lite::{Captures, Regex};
@@ -62,6 +63,7 @@ use serde_json::Value;
 use crate::agent::empty::EMPTY_REPLY;
 use crate::agent::steer::{self, Pushed, Steers};
 use crate::agent::text_message;
+use crate::config::{self, Config};
 use crate::gateway::{self, Conn, MAX_BODY, Malformed};
 use crate::jobs::Jobs;
 use crate::journal::raw::{Raw, Window};
@@ -91,7 +93,7 @@ pub const JOB_RESULTS_LIMIT: u64 = 16;
 /// Largest `limit` of a `job_results` request and most jobs of a `jobs_done`.
 pub const MAX_JOB_RESULTS: u64 = 64;
 /// How long a top-level owner turn runs attached when `engine.detach_after` is unset.
-pub const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(30);
+pub const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(90);
 /// The hand-off of a detached turn in English, written without a model call.
 pub const HAND_OFF_EN: &str = "This will take a bit, I'm on it. \
     Feel free to keep writing, I'll send the answer here when it's ready.";
@@ -173,6 +175,25 @@ pub fn hand_off(language: Language) -> &'static str {
         Language::Ru => HAND_OFF_RU,
         Language::En => HAND_OFF_EN,
     }
+}
+
+/// When `serve` detaches a top-level owner turn under the settings of `config`, `env` being the
+/// value of `engine.detach_after`'s variable, with the hand-off in the install language; none
+/// when the setting turns it off.
+///
+/// # Errors
+/// [`config::Error`] of `engine.detach_after` or of the install language.
+pub fn detaching(
+    config: &Config,
+    env: Option<OsString>,
+) -> Result<Option<Detaching>, config::Error> {
+    let Some(after) = config.timeout(config::DETACH_AFTER, env, DEFAULT_DETACH_AFTER)? else {
+        return Ok(None);
+    };
+    Ok(Some(Detaching {
+        after,
+        hand_off: hand_off(config.language()?).to_owned(),
+    }))
 }
 
 /// The answer of a detached turn the engine stopped with it, in `language`.
@@ -645,7 +666,7 @@ pub fn first_words(text: &str, max: usize) -> String {
 }
 
 /// How a turn ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ending {
     /// Its C6 outcome.
     pub outcome: TurnOutcome,
@@ -660,6 +681,8 @@ pub struct Ending {
     pub resets_at: Option<u64>,
     /// Whether the turn ran a tool call; none when the runner does not know.
     pub tools_ran: Option<bool>,
+    /// What the model provider did instead of a normal answer; none without a signal.
+    pub signals: Option<ProviderSignals>,
     /// The compaction its lane runs once idle; none when the live set is under the threshold.
     pub idle_compaction: Option<IdleCompaction>,
 }
@@ -1255,7 +1278,7 @@ impl Running {
     /// The reaction, the answer and the line pass [`user_facing`].
     fn end(self, ending: Ending, ended: f64) -> Kept {
         let report = ended_report(self.turn, &ending, ended);
-        let line = report.line.clone();
+        let (line, signals) = (report.line.clone(), report.signals.clone());
         let mut events = self.events;
         let next = |events: &Vec<TurnEvent>| events.len() as u64 + 1;
         for reaction in ending.reactions {
@@ -1274,6 +1297,7 @@ impl Running {
         events.push(TurnEvent {
             outcome: Some(ending.outcome),
             line,
+            signals,
             ..event(next(&events), TurnEventType::End)
         });
         Kept {
@@ -3051,6 +3075,7 @@ fn run(
             line: None,
             answer: None,
             resets_at: None,
+            signals: None,
             ..ending
         },
     }
@@ -3288,6 +3313,7 @@ fn panicked(payload: &(dyn Any + Send)) -> Ending {
         reactions: Vec::new(),
         resets_at: None,
         tools_ran: None,
+        signals: None,
         idle_compaction: None,
     }
 }
@@ -3495,6 +3521,7 @@ fn event(seq: u64, r#type: TurnEventType) -> TurnEvent {
         message_id: None,
         outcome: None,
         line: None,
+        signals: None,
         card: None,
     }
 }
@@ -3523,6 +3550,7 @@ fn ended_report(turn: TurnId, ending: &Ending, ended: f64) -> TurnReport {
         outcome: Some(ending.outcome),
         ended: Some(ended),
         line: ending.line.as_deref().map(user_facing),
+        signals: ending.signals.clone(),
         resets_at: ending.resets_at,
         tools_ran: ending.tools_ran,
         delivery: None,
@@ -3536,6 +3564,7 @@ fn bare_report(turn: TurnId, state: TurnState) -> TurnReport {
         outcome: None,
         ended: None,
         line: None,
+        signals: None,
         resets_at: None,
         tools_ran: None,
         delivery: None,

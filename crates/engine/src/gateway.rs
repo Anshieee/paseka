@@ -595,8 +595,13 @@ pub(crate) fn feed<S: Stream>(
     Ok(())
 }
 
-/// The event carries the payload field of its type and no other.
+/// The event carries the payload field of its type and no other; only a `stop` may add
+/// `refusal_category` and `model`.
 fn payload_matches(event: &StreamEvent) -> bool {
+    let stop_extras = event.refusal_category.is_some() || event.model.is_some();
+    if stop_extras && event.r#type != EventType::Stop {
+        return false;
+    }
     let present = [
         event.route.is_some(),
         event.text.is_some(),

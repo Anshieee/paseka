@@ -29,6 +29,29 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 The entries go back to the versions v0.1.0-alpha.9 shipped, the compatibility baseline (ADR-0173).
 Older ones: `git show v0.1.0-alpha.9:contracts/CHANGELOG.md`.
 
+## C4G 1.5.0
+- Vendored again byte for byte at the release pin pasekahq/quota-balancer@bfd6c17 (qb 0.5.0)
+  with qb's version (ADR-0038). Additive: a `stop` `StreamEvent` may carry the optional
+  `refusal_category`, the vendor's category of a `refusal` (an open set), and `model`, the model
+  the vendor says answered, possibly a dated snapshot; `maxProperties` rises from 2 to 4, a
+  `stop` allows only `type`, `reason` and those two, and every other event keeps at most 2
+  properties. The engine takes both into C6 `ProviderSignals`. Fixtures
+  `StreamEvent.stop_refusal_category_model` and `StreamEvent.model_on_text_delta`. C4 0.4.0 is
+  unchanged but for the commit it names: `crates/qb-proto/src/lib.rs` is the same at both
+  commits.
+
+## C6 0.24.0
+- `TurnReport` and the `end` `TurnEvent` gain the optional `signals`, a `ProviderSignals`
+  (additive, ADR-0031 section 3): what the model provider did instead of a normal answer, as data
+  for the channel to render. `refusal` (`Refusal`, an optional vendor `category`) when the turn's
+  last step stopped with reason `refusal`, its `outcome` unchanged; `model_switch` (`ModelSwitch`:
+  `requested`, the model the gateway lists for the route alias, and `answered`, the model that
+  answered the last step) when the two differ after removing a trailing `-YYYYMMDD` from either;
+  a route without a listed model never has one. A turn without a signal has no `signals` and
+  serializes as before. Fixtures `TurnReport.refusal`, `TurnEvent.end_model_switch`,
+  `ProviderSignals.refusal_and_switch`, `ProviderSignals.empty`, `ProviderSignals.extra_reason`,
+  `ModelSwitch.without_answered` and `Refusal.empty_category`.
+
 ## C4G 1.4.0
 - Vendored again byte for byte at the release pin pasekahq/quota-balancer@c6ba377 (qb 0.4.1)
   with qb's version (ADR-0038). Additive: `ErrorClass` adds `no_login_for_tag` (503, not
@@ -107,6 +130,11 @@ Older ones: `git show v0.1.0-alpha.9:contracts/CHANGELOG.md`.
   facts; `pointers` never does. The descriptions of `reconcile_done` and of the contract say that
   a later dated `raw` or `owner` fact also supersedes an open-ended earlier fact on a judge's
   `supersedes` (ADR-0096 section 2). No existing field changes meaning.
+
+## C9 0.33.1
+- Description of `engine.detach_after`: the default is 90 s, not 30 (ADR-0140 section 1), so a
+  turn that ends within a minute answers inline. Description only: the key and its type are
+  unchanged.
 
 ## C9 0.33.0
 - `[garden]` gains the optional table `[garden.owner]` (additive, ADR-0046 section 2): `name`, a

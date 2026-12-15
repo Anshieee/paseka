@@ -62,16 +62,15 @@ pub fn find(store: &Store) -> Result<Vec<EntityId>, StoreError> {
             owner.kind
         )));
     }
-    let ids: BTreeSet<EntityId> = store
-        .entity_names()?
-        .into_iter()
-        .filter(|(id, kind, name)| {
-            (*kind == EntityKind::Person || !kind.is_identity())
-                && *id != owner_id
-                && names_alike(&owner, name)
-        })
-        .map(|(id, _, _)| id)
-        .collect();
+    let mut ids = BTreeSet::new();
+    for (id, kind, name) in store.entity_names()? {
+        if (kind == EntityKind::Person || !kind.is_identity())
+            && id != owner_id
+            && names_alike(&owner, &name)
+        {
+            ids.insert(id);
+        }
+    }
     Ok(ids.into_iter().collect())
 }
 
