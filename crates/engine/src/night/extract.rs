@@ -748,6 +748,7 @@ impl Model for Gateway {
             session_key: Some(format!("night-{}", self.run)),
             cache: None,
             request_id: format!("night-{}-{}", self.run, self.calls),
+            tag: None,
         };
         let deadline = Instant::now() + self.timeout;
         let mut turn = self.client.turn(&request).map_err(turn_error)?;

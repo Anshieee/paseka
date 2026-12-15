@@ -10,14 +10,14 @@ version = 1
 [products.qb]
 repo = "https://github.com/pasekahq/quota-balancer"
 class = 1
-version = "0.3.1"
-# The release v0.3.1: `commit` is its tag's commit, `artifact` its static x86_64 musl binary and
+version = "0.4.1"
+# The release v0.4.1: `commit` is its tag's commit, `artifact` its static x86_64 musl binary and
 # `sha256` that binary's line of the release's SHA256SUMS. A host installs qb only from this
 # artifact after `sha256sum -c`, and never below the version it already runs
 # (docs/dev/runbooks/engine-live-smoke.md step 2); CI's qb-contract job tests the same binary.
 # C4 is transcribed from qb's crates/qb-proto; C4G is qb's docs/openapi-gateway.json byte for byte.
-commit = "10da0cec7cb5b1059630a9e05101d8193ed2bf07"
-artifact = "https://github.com/pasekahq/quota-balancer/releases/download/v0.3.1/qb-x86_64-unknown-linux-musl"
-sha256 = "b9ddc9a38d52face602581b7be95c7240ec8e6cf0dce234a86add86a4c9ca2e1"
+commit = "c6ba3772766795711cdfd7025f44913a6e24e068"
+artifact = "https://github.com/pasekahq/quota-balancer/releases/download/v0.4.1/qb-x86_64-unknown-linux-musl"
+sha256 = "01311521bd3026a3e0dd64cc40f8673f54c172712ae3350a70357c3694e120fc"
 contracts = ["C4", "C4G"]
 vendored = ["contracts/c4-qb.openapi.json", "contracts/c4g-qb-gateway.openapi.json"]

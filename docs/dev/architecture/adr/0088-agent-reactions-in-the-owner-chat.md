@@ -36,8 +36,11 @@ reaction to the owner's own message read "text not found".
    Telegram `message_id` target as `send_message(action="react")` has. Without `message_id` it
    reacts to the turn's `message_id`, as `tg-react.sh` falls back to the session context's
    message id; a turn without one (an inbox event, a wake-up) needs an explicit id and gets the
-   helper's error text "No source message id; ...". At most 16 per turn. It is registered for
-   `serve` turns only: `ulei-engine run` has no channel to hand a reaction to.
+   helper's error text "No source message id; ...". It refuses at once an emoji outside the
+   Bot API's reaction list (`ReactionTypeEmoji`, compared without `U+FE0F`) with a tool error
+   that suggests 👍, and its description names only emoji of that list. At most 16 per turn.
+   It is registered for `serve` turns only: `ulei-engine run` has no channel to hand a
+   reaction to.
 3. **The owner message's id is in the journaled user message.** For a turn with `message_id` the
    engine sends and journals the prompt followed by a blank line and `[message_id: N]`. The
    model sees which id to pass, and a later turn (an inbox event about a task the owner asked
@@ -47,7 +50,8 @@ reaction to the owner's own message read "text not found".
    ending hands the record to `serve`, which appends one `reaction` event per call before
    `final`. `ulei-tg` sets each one with `setMessageReaction` on the chat's own message, for
    owner turns (`follow`) and inbox turns (`inbox`) alike, in order with the chat's deliveries.
-   A failed call is one stderr line, like the reference adapter's reaction calls. An
+   When Telegram refuses the emoji (`REACTION_INVALID`) it sets 👍 once in its place; each
+   outcome is one stderr line, like the reference adapter's reaction calls. An
    interrupted turn still hands over the reactions it recorded.
 5. **`SentTexts` keeps the owner's messages too.** The ingress records the plain text of every
    owner message in the private chat (an edit records the new text), in the same ring of 256
@@ -58,7 +62,7 @@ reaction to the owner's own message read "text not found".
 
 | Reference | ulei | Why |
 |---|---|---|
-| `tg-react.sh` calls the Bot API at once and returns Telegram's answer to the agent | The tool returns success when the reaction is recorded; the channel sets it when the turn ends, and a Telegram failure is a stderr line of `ulei-tg` | The engine holds no bot token by design (ADR-0069); C6 events of a turn are the one engine-to-channel path, and a reaction with the answer is what the owner sees either way. |
+| `tg-react.sh` calls the Bot API at once and returns Telegram's answer to the agent; the reference's description suggests ✅ | The tool refuses an emoji outside the Bot API's reaction list and returns success when the reaction is recorded; the channel sets it when the turn ends, sets 👍 once in place of an emoji Telegram refuses, and logs each outcome as a stderr line of `ulei-tg`; the description suggests 👌 for ✅ | The engine holds no bot token by design (ADR-0069); C6 events of a turn are the one engine-to-channel path, and a reaction with the answer is what the owner sees either way. Telegram's answer comes after the turn, so the tool checks the list itself, and an emoji Telegram still refuses becomes 👍 instead of no reaction at all; ✅ is not a Telegram reaction. |
 | `tg-react.sh --find --search TEXT` looks the owner message up in the session store | The id is a line of the journaled prompt, found with `session_search` | The engine's journal is the session store; one line in the prompt costs a few tokens and needs no new tool or index. |
 | `reactions-log` reads owner texts from the session store on disk | `SentTexts` keeps them in memory, lost on restart | `ulei-tg` has no store of its own (ADR-0032 section 7); after a restart a reaction to an older owner message shows its id only, as before. |
 | `reactions-log` shows the reaction block as ephemeral `pre_llm_call` context of every turn and keeps each reaction in its JSONL log | An owner turn gets the block as ephemeral context (C6 `context`); the wake-up turn after a reaction without text carries it in its prompt, after the wake-up text and a blank line | `ulei-tg` keeps no log (ADR-0018); with the block in the journaled prompt, later turns and `session_search` still show which message got which emoji, as the log did. A live wake-up on 2026-11-26 left only the wake-up text in the history, and the next turns could not tell the reaction. |

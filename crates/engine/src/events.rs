@@ -247,7 +247,7 @@ pub enum ErrorKind {
     Overloaded,
     /// The context did not fit the window.
     ContextTooLong,
-    /// The gateway refused the request: auth, a bad request or no route.
+    /// The gateway refused the request: auth, a bad request, no route or no login for its tag.
     Refused,
     /// The gateway cancelled the turn.
     Cancelled,
@@ -282,7 +282,10 @@ impl ErrorKind {
             ErrorClass::Unavailable => Self::GatewayUnavailable,
             ErrorClass::Overloaded => Self::Overloaded,
             ErrorClass::ContextTooLong => Self::ContextTooLong,
-            ErrorClass::Auth | ErrorClass::BadRequest | ErrorClass::NoRoute => Self::Refused,
+            ErrorClass::Auth
+            | ErrorClass::BadRequest
+            | ErrorClass::NoRoute
+            | ErrorClass::NoLoginForTag => Self::Refused,
             ErrorClass::Cancelled => Self::Cancelled,
         }
     }

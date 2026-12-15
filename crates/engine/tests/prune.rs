@@ -138,6 +138,7 @@ fn request_of(messages: &[Message]) -> TurnRequest {
         session_key: None,
         cache: None,
         request_id: String::new(),
+        tag: None,
     }
 }
 

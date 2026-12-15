@@ -1,4 +1,4 @@
-# ADR-0038: C4G vendored from qb at the pin, C4 at the same pin (C4G 1.0.0, C4 0.3.0)
+# ADR-0038: C4G vendored from qb at the pin, C4 at the same pin (C4G 1.4.0, C4 0.4.0)
 
 Status: accepted
 Date: 2026-11-21
@@ -21,19 +21,19 @@ entry for it.
 ### 1. Pin
 
 `ecosystem.lock` `[products.qb]` pins `repo = "https://github.com/pasekahq/quota-balancer"` at
-`commit = "b6c63342efa5265dbd214d45cca221a2ba3e8152"`, the commit of qb's release tag `v0.3.0`
-(`version = "0.3.0"`). The vendored sources at that commit:
+`commit = "c6ba3772766795711cdfd7025f44913a6e24e068"`, the commit of qb's release tag `v0.4.1`
+(`version = "0.4.1"`). The vendored sources at that commit:
 
 | File at the pin | Vendored as | sha256 |
 |---|---|---|
-| `docs/openapi-gateway.json` | C4G, byte for byte | `d565e0639ce3f75fc8f4acb75c79a55b4c0b336c6bdcf5cabed3dc55759437b6` |
-| `docs/api.md` | prose contract of C4G and C4 | `9547c51fa76dc51fc63859ea1f3997e4cff45b6cbbb9a19c10b9cd5fa6fcebc6` |
-| `crates/qb-proto/src/lib.rs` | C4, transcribed | `b71f439c834b10cc76ef44f008bf55002af31b9a477258ef1cd54b33cfb2e03c` |
+| `docs/openapi-gateway.json` | C4G, byte for byte | `56d6b982476d396a865de4d8a43dd261df9b06bd19a856ab255f1338a95812a9` |
+| `docs/api.md` | prose contract of C4G and C4 | `ccb654784bf5f953b40cf0fe313b863220fd881c098e23f638a9a012dca5b4a9` |
+| `crates/qb-proto/src/lib.rs` | C4, transcribed | `2ee883723a00a8a468be40070f4500580cde501e49cdbf7bb56ae7208359a39e` |
 
 The entry lists both contracts it vendors: `contracts = ["C4", "C4G"]` and `vendored` with
 their two files. `artifact` is the release's static `qb-x86_64-unknown-linux-musl` and `sha256`
 its line of the release's `SHA256SUMS`
-(`539f615d58c2c7d6eb8b84f1ca13f2418ccfc37d16cd5ec1957ec2b1e02e6407`): the job of section 6
+(`01311521bd3026a3e0dd64cc40f8673f54c172712ae3350a70357c3694e120fc`): the job of section 6
 tests that binary, and a host installs only it, after `sha256sum -c`, and never a version below
 the one it runs (`docs/dev/runbooks/engine-live-smoke.md` step 2). A pin without an artifact (a
 commit between releases) is built from source by the job.
@@ -45,7 +45,7 @@ commit between releases) is built from source by the job.
   its own id.
 - `contracts/c4g-qb-gateway.openapi.json` is qb's `docs/openapi-gateway.json` at the pin, byte
   for byte; the draft's content is gone. `contracts/index.json` marks it `vendored`, with qb's
-  version `1.0.0` and the pin as `source`.
+  version `1.4.0` and the pin as `source`.
 - The fixtures in `contracts/fixtures/c4g` follow the vendored form. Draft-only content is
   rewritten: route states that send `degraded` or name a vendor for a ladder route, a
   `quota_exhausted` end that is not retryable, an image by `path` (part of the shape, refused by
@@ -79,11 +79,13 @@ pin of section 1.
 
 ### 5. Engine
 
-- Every `ErrorClass` of the vendored contract parses. A `no_route` end, as an `error` event or
-  as a non-200 body, ends the turn `failed` with a line naming the class.
+- Every `ErrorClass` of the vendored contract parses. A `no_route` or `no_login_for_tag` end,
+  as an `error` event or as a non-200 body, ends the turn `failed` with a line naming the class
+  and is never sent again. The engine sends no `tag`.
 - The compaction maps every class explicitly: `auth`, `quota_exhausted` and `overloaded` keep
-  their causes, and `unavailable`, `bad_request`, `context_too_long`, `cancelled` and `no_route`
-  are "other", so a new class of a later pin fails the build until it is mapped.
+  their causes, and `unavailable`, `bad_request`, `context_too_long`, `cancelled`, `no_route`
+  and `no_login_for_tag` are "other", so a new class of a later pin fails the build until it is
+  mapped.
 - Every fake gateway of the Rust tests answers in the vendored form only, from the generated
   types: `cancel` answers `{"cancelled": true}` for a running turn, whose held-open stream then
   ends with a `cancelled` error event, and 404 `bad_request` otherwise, an unknown path 404
@@ -112,7 +114,9 @@ pin of section 1.
   tool-call turn: the events, the `route` of `login-1`, the usage, the stop reason, and tool ids
   and input unchanged in both directions. A cancel through `CancelHandle::cancel`: the stream
   ends `Cancelled`, qb answers `cancelled: true` or 404 within `CANCEL_TIMEOUT`, and the vendor
-  sees its request closed. And these failures, each with qb's class, `retryable`,
+  sees its request closed. A second turn while `max_turns = 1` runs one: it waits in qb's queue
+  without reaching the vendor and streams to its `stop` once the first is cancelled. And these
+  failures, each with qb's class, `retryable`,
   `retry_after` and `resets_at`:
 
 | Class | Induced by | The engine sees |
@@ -123,14 +127,16 @@ pin of section 1.
 | `context_too_long` | the vendor's 400 "prompt is too long" | `error` event, not retryable |
 | `overloaded` | the vendor's 529 with `retry-after: 5` on `chat` | `error` event, retryable, no `retry_after`: the re-pick that avoids the vendor finds none |
 | `overloaded` | the same on `chain` | `error` event, retryable, `retry_after` 5 |
-| `overloaded` | a second turn while `max_turns = 1` runs one | 429, retryable, `retry_after` 1 |
 | `unavailable` | the vendor's 500 with an HTML body | `error` event, retryable |
 | `cancelled` | `POST /v1/model/cancel` from outside the engine's client | `error` event after the turn's content, not retryable |
 | `bad_request` | an unknown route alias | 400, not retryable |
+| `no_login_for_tag` | a `tag` the gateway config does not declare | 503, not retryable |
 | `bad_request` | a body of 8 MiB, refused from its head while the engine still writes | 413, not retryable |
 
-- The class qb gives a caller that is not allowed, a 401 `auth` rejection, is not induced: the
-  test runs as the gateway's own uid.
+- Two classes qb gives are not induced. A caller that is not allowed gets a 401 `auth`
+  rejection, and the test runs as the gateway's own uid. A turn that waited 300 s in qb's queue
+  gets 503 `overloaded`, retryable, `retry_after` 1, with the message `qb gateway busy, not the
+  vendor`; the fake gateway's case holds that answer.
 - The same file runs each of those failures through the engine's fake gateway and expects the
   same classification.
 

@@ -222,6 +222,7 @@ pub fn draft_bug_report(
             session_key: None,
             cache: None,
             request_id: format!("bug-{id}"),
+            tag: None,
         };
         match side_turn(
             &client,

@@ -34,7 +34,7 @@ pub struct Item {
     pub text: String,
 }
 
-/// The id of the meta-skill whose default text points to [`config::TASK_BOARD_FILE`].
+/// The id of the meta-skill whose default text points to [`config::TASK_BOARD_FILE`] or the hive.
 const TASK_DELEGATION: &str = "task_delegation";
 /// The id of the meta-skill whose default text names `web_search` only when it is offered.
 const SEARCH: &str = "search";
@@ -222,6 +222,10 @@ const TASK_BOARD: &str = "Task delegation: to file a task or hand one out, read 
                           with read_file. It gives the address of the task board and the commands \
                           to use.";
 
+const HIVE_TASK_BOARD: &str = "Task delegation: the hive is your task board. To file a task or \
+                               hand one out, create a card with hive_create; see the cards with \
+                               hive_list and hive_show.";
+
 const NO_TASK_BOARD: &str = "Task delegation: no task board is configured, so you cannot file a \
                              task or hand one out. Say so instead.";
 
@@ -234,8 +238,9 @@ pub struct Core {
 
 impl Core {
     /// Every shipped item with its default text; the task-delegation text points to `task_board`
-    /// or says that no task board is configured, the search text names `web_search` only when
-    /// `offered` has the web tools, and the background-work and memory texts are in `language`.
+    /// when set, else to the hive's tools when `offered` has the hive, else says that no task
+    /// board is configured. The search text names `web_search` only when `offered` has the web
+    /// tools, and the background-work and memory texts are in `language`.
     pub fn defaults(task_board: Option<&Path>, offered: Offered, language: Language) -> Self {
         let items = DEFAULTS
             .iter()
@@ -246,6 +251,7 @@ impl Core {
                     (TASK_DELEGATION, Some(path)) => {
                         TASK_BOARD.replace("{task_board_file}", &path.display().to_string())
                     }
+                    (TASK_DELEGATION, None) if offered.hive => HIVE_TASK_BOARD.to_owned(),
                     (TASK_DELEGATION, None) => NO_TASK_BOARD.to_owned(),
                     (SEARCH, _) => {
                         SEARCH_TEXT.replace("{web}", if offered.web { WEB_TOOLS } else { "" })

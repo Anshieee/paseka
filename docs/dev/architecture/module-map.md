@@ -118,7 +118,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C2 | 0.13.0 | draft | json-schema | `contracts/c2-mcp-tools.json` | MCP facade of the core | `paseka-core`, `paseka-engine`, `paseka-hive-mcp`, `paseka-runtime-adapters` |
 | C3 | 0.1.2 | draft | json-schema | `contracts/c3-card-head.schema.json` | Card -> head -> report | `paseka-hive` |
 | C4 | 0.4.0 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `paseka-api`, `paseka-glue` |
-| C4G | 1.0.0 | vendored | openapi | `contracts/c4g-qb-gateway.openapi.json` | qb model gateway | `paseka-api`, `paseka-core`, `paseka-engine`, `hive-py` |
+| C4G | 1.4.0 | vendored | openapi | `contracts/c4g-qb-gateway.openapi.json` | qb model gateway | `paseka-api`, `paseka-core`, `paseka-engine`, `hive-py` |
 | C5 | 0.1.1 | draft | openapi | `contracts/c5-gate.openapi.json` | A2A gate owner side | `paseka-glue` |
 | C6 | 0.23.0 | draft | json-schema | `contracts/c6-runtime-adapter.schema.json` | Runtime adapter | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-memory`, `paseka-runtime-adapters` |
 | C7 | 0.22.0 | draft | json-schema | `contracts/c7-garden.schema.json` | Garden | `paseka-engine`, `paseka-garden`, `paseka-glue` |
@@ -134,4 +134,4 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 
 | Product | Repository | Version | Pin | Contract |
 |---|---|---|---|---|
-| qb | https://github.com/pasekahq/quota-balancer | 0.3.1 | `10da0cec7cb5` | C4, C4G |
+| qb | https://github.com/pasekahq/quota-balancer | 0.4.1 | `c6ba37727667` | C4, C4G |

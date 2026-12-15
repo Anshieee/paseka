@@ -178,6 +178,7 @@ impl Classifier {
             session_key: None,
             cache: self.cache,
             request_id: format!("ask-{}", random_hex(8).map_err(|e| e.to_string())?),
+            tag: None,
         };
         agent::side_turn(&self.client, &request, Some(self.timeout), interrupt)
             .map_err(|ended| ended.to_string())

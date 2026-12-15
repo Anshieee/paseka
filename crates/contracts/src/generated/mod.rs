@@ -65,7 +65,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C4G",
-        version: "1.0.0",
+        version: "1.4.0",
         file: "c4g-qb-gateway.openapi.json",
         title: "qb model gateway",
         status: "vendored",

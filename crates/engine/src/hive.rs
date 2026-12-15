@@ -130,6 +130,7 @@ pub fn title(
         session_key: None,
         cache: None,
         request_id: format!("card-title-{}", card.turn),
+        tag: None,
     };
     let text = side_turn(client, &request, Some(TITLE_TIMEOUT), &Interrupt::new())
         .map_err(|ended| format!("title call ended {ended:?}"))?;

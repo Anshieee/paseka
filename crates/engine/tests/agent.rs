@@ -220,6 +220,7 @@ fn expected_body_after(sent: Vec<Message>, step: usize, messages: &[Message]) ->
         session_key: template.session_key,
         cache: None,
         request_id: request_id(step),
+        tag: None,
     })
     .unwrap()
 }
@@ -820,6 +821,7 @@ fn errors_that_are_not_transient_are_not_resent() {
         },
         gateway_error(ErrorClass::QuotaExhausted),
         gateway_error(ErrorClass::NoRoute),
+        gateway_error(ErrorClass::NoLoginForTag),
         gateway_error(ErrorClass::Cancelled),
         GatewayError {
             retryable: false,
@@ -2467,6 +2469,7 @@ fn assert_classified(request: &TurnRequest, owner: &str, reply: &str) {
             session_key: None,
             cache: None,
             request_id: request.request_id.clone(),
+            tag: None,
         }
     );
 }

@@ -24,6 +24,8 @@ use crate::render::{
 const FORMATTING_FAILED: &str = "(Response formatting failed, plain text:)\n\n";
 /// Characters of the reply the resend after a formatting failure carries.
 const FORMATTING_FALLBACK_CHARS: usize = 3500;
+/// The reaction set in place of an emoji Telegram refuses as a reaction.
+const FALLBACK_REACTION: &str = "👍";
 
 /// The delivery thread is gone; nothing more is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,8 +100,8 @@ impl Outbox {
     }
 
     /// Sets `emoji` as the bot's reaction on message `message_id` of `chat_id`, after the
-    /// deliveries queued before it; a failure is one stderr line, as the reference's reaction
-    /// helper reports it and sends nothing to the chat.
+    /// deliveries queued before it, or 👍 when Telegram refuses that emoji; a failure is one
+    /// stderr line, as the reference's reaction helper reports it, and sends nothing to the chat.
     ///
     /// # Errors
     /// [`Closed`] when the delivery thread is gone.
@@ -438,22 +440,31 @@ struct Worker {
 }
 
 impl Worker {
-    /// `setMessageReaction` of `emoji` on message `message_id` of `chat_id`; the outcome is one
-    /// stderr line, so the journal shows a reaction Telegram took as well as one it refused.
+    /// `setMessageReaction` of `emoji` on message `message_id` of `chat_id`, and once of
+    /// [`FALLBACK_REACTION`] when Telegram refuses the emoji itself (`REACTION_INVALID`); each
+    /// outcome is one stderr line, so the journal shows a reaction taken as well as one refused.
     fn react(&self, chat_id: i64, message_id: i64, emoji: &str) {
-        match self
-            .sender
-            .client()
-            .set_message_reaction(chat_id, message_id, Some(emoji))
-        {
+        let client = self.sender.client();
+        let target = format!("message {message_id} of chat {chat_id}");
+        let Err(e) = client.set_message_reaction(chat_id, message_id, Some(emoji)) else {
+            eprintln!("paseka-tg: reaction {emoji} on {target} set");
+            return;
+        };
+        eprintln!("paseka-tg: reaction {emoji} on {target} failed: {e}");
+        let refused_emoji =
+            e.kind == ErrorKind::BadRequest && e.description.contains("REACTION_INVALID");
+        if !refused_emoji || emoji == FALLBACK_REACTION {
+            return;
+        }
+        match client.set_message_reaction(chat_id, message_id, Some(FALLBACK_REACTION)) {
             Ok(()) => {
                 eprintln!(
-                    "paseka-tg: reaction {emoji} on message {message_id} of chat {chat_id} set"
+                    "paseka-tg: reaction {FALLBACK_REACTION} on {target} set in place of {emoji}"
                 );
             }
             Err(e) => {
                 eprintln!(
-                    "paseka-tg: reaction on message {message_id} of chat {chat_id} failed: {e}"
+                    "paseka-tg: reaction {FALLBACK_REACTION} on {target} in place of {emoji} failed: {e}"
                 );
             }
         }

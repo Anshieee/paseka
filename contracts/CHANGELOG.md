@@ -20,6 +20,19 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `ListRequest.lengths`, `ListResponse.lengths`, `SourcesRequest.empty`,
   `SourcesResponse.two`, `SourcesRequest.extra_source`, `SourceStats.missing_last_seq`,
   `Listed.negative_text_len` and `ListRequest.lengths_not_boolean`.
+## C4G 1.4.0
+- Vendored again byte for byte at the release pin pasekahq/quota-balancer@c6ba377 (qb 0.4.1)
+  with qb's version (ADR-0038). Additive: `ErrorClass` adds `no_login_for_tag` (503, not
+  retryable), which the engine treats like `no_route`; `TurnRequest` gains the optional `tag`,
+  a tag of the gateway config's `[tags]`; a `tool_result` `Block` gains the optional `parts`,
+  its output as `text` and base64 `image` blocks; `UsageGroupBy` adds `tag`; new operation
+  `PATCH /v1/model/config/routes/{alias}` (`ConfigRoutePatch`). Descriptions of the batch operations, `spendReset`, `LoginSpend`,
+  `AuditAction` and `UsageRow` follow. The engine sends no `tag` and calls no new operation.
+  Fixtures `StreamEvent.error_no_login_for_tag`, `TurnRequest.tag`,
+  `TurnRequest.tool_result_image`, `ConfigRoutePatch.chain`, `ConfigRoutePatch.effort`,
+  `TurnRequest.bad_tag`, `ConfigRoutePatch.extra_field` and `ConfigRoutePatch.empty`. C4 0.4.0
+  is unchanged but for the commit it names: qbd's part of `crates/qb-proto/src/lib.rs` is the
+  same at both commits.
 
 ## C2 0.13.0
 - New tool `hive_turn_ended` (additive, ADR-0140 sections 4 and 5): `HiveTurnEndedInput` (`turn_id`,

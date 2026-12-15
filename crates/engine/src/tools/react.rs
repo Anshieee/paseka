@@ -13,19 +13,97 @@ use super::{Args, Context, Output, REACT_TO_MESSAGE, json_object, json_str, obje
 
 /// Most reactions one turn records; a later call fails.
 pub const MAX_REACTIONS: usize = 16;
-/// Most characters of an emoji.
-const MAX_EMOJI_CHARS: usize = 64;
+
+/// The emoji Telegram accepts as a reaction, without `U+FE0F`, from the `emoji` field of
+/// <https://core.telegram.org/bots/api#reactiontypeemoji>; any other emoji fails with
+/// `REACTION_INVALID`.
+const TELEGRAM_REACTIONS: [&str; 73] = [
+    "👍",
+    "👎",
+    "❤",
+    "🔥",
+    "🥰",
+    "👏",
+    "😁",
+    "🤔",
+    "🤯",
+    "😱",
+    "🤬",
+    "😢",
+    "🎉",
+    "🤩",
+    "🤮",
+    "💩",
+    "🙏",
+    "👌",
+    "🕊",
+    "🤡",
+    "🥱",
+    "🥴",
+    "😍",
+    "🐳",
+    "\u{2764}\u{200d}\u{1f525}",
+    "🌚",
+    "🌭",
+    "💯",
+    "🤣",
+    "⚡",
+    "🍌",
+    "🏆",
+    "💔",
+    "🤨",
+    "😐",
+    "🍓",
+    "🍾",
+    "💋",
+    "🖕",
+    "😈",
+    "😴",
+    "😭",
+    "🤓",
+    "👻",
+    "\u{1f468}\u{200d}\u{1f4bb}",
+    "👀",
+    "🎃",
+    "🙈",
+    "😇",
+    "😨",
+    "🤝",
+    "✍",
+    "🤗",
+    "🫡",
+    "🎅",
+    "🎄",
+    "☃",
+    "💅",
+    "🤪",
+    "🗿",
+    "🆒",
+    "💘",
+    "🙉",
+    "🦄",
+    "😘",
+    "💊",
+    "🙊",
+    "😎",
+    "👾",
+    "\u{1f937}\u{200d}\u{2642}",
+    "🤷",
+    "\u{1f937}\u{200d}\u{2640}",
+    "😡",
+];
 
 const DESCRIPTION: &str = "React to an owner message in the chat with a single emoji, the way \
     a person would tapback. Reach for it when a reaction is what a person would do: a plan you \
-    are on board with gets a 👍, a small verified task that needs no text reply gets a 👍 or ✅ \
+    are on board with gets a 👍, a small verified task that needs no text reply gets a 👍 or 👌 \
     on the owner's original request, and then the reply can be exactly NO_REPLY. Use it like a \
     person would: occasionally, not on every message, and never as a status signal. NEVER \
     narrate or explain a reaction. Without `message_id` it reacts to the owner message this \
     turn answers. Pass `message_id` only with an id you saw for an owner message (the \
     `[message_id: N]` line of an owner message, or the `#N` of a reaction line); never guess \
     or compute an id, and never react to an event. A different emoji replaces your earlier \
-    reaction on that message. The reaction is set when the turn ends.";
+    reaction on that message. Only Telegram's reaction emoji are taken, such as 👍, 👌, ❤️, \
+    🔥, 🎉 or 🙏. The reaction is set when the turn ends.";
 
 const NO_SOURCE: &str =
     "No source message id; find the original owner message first and pass its message_id";
@@ -87,9 +165,9 @@ impl ReactToMessage {
         if emoji.is_empty() {
             return Err("emoji is required: one emoji such as 👍".to_owned());
         }
-        if emoji.chars().count() > MAX_EMOJI_CHARS || emoji.chars().any(char::is_whitespace) {
-            return Err("emoji must be a single emoji such as 👍".to_owned());
-        }
+        let emoji = telegram_reaction(emoji).ok_or_else(|| {
+            format!("{emoji} is not a Telegram reaction emoji; react with one that is, such as 👍")
+        })?;
         let message_id = match message_id(args)? {
             Some(id) => id,
             None => self.source.ok_or_else(|| NO_SOURCE.to_owned())?,
@@ -104,6 +182,12 @@ impl ReactToMessage {
             ("emoji", json_str(emoji)),
         ])))
     }
+}
+
+/// The entry of [`TELEGRAM_REACTIONS`] that `emoji` names once its `U+FE0F` selectors are dropped.
+fn telegram_reaction(emoji: &str) -> Option<&'static str> {
+    let bare: String = emoji.chars().filter(|&c| c != '\u{fe0f}').collect();
+    TELEGRAM_REACTIONS.into_iter().find(|r| *r == bare)
 }
 
 /// The explicit `message_id`: an integer, or a string of digits, at least 1.
@@ -183,8 +267,8 @@ mod tests {
     fn an_explicit_id_wins_and_a_digit_string_is_taken() {
         let reactions = Reactions::default();
         let tool = ReactToMessage::new(Some(42), reactions.clone());
-        assert!(!call(&tool, json!({"emoji": "✅", "message_id": 7})).is_error);
-        assert!(!call(&tool, json!({"emoji": "✅", "message_id": "8"})).is_error);
+        assert!(!call(&tool, json!({"emoji": "👌", "message_id": 7})).is_error);
+        assert!(!call(&tool, json!({"emoji": "👌", "message_id": "8"})).is_error);
         let ids: Vec<u64> = reactions.take().iter().map(|r| r.message_id).collect();
         assert_eq!(ids, [7, 8]);
     }
@@ -230,5 +314,47 @@ mod tests {
         }
         assert!(call(&tool, json!({"emoji": "👍"})).is_error);
         assert_eq!(reactions.take().len(), MAX_REACTIONS);
+    }
+
+    #[test]
+    fn an_emoji_telegram_does_not_take_is_refused_with_a_suggestion() {
+        let reactions = Reactions::default();
+        let tool = ReactToMessage::new(Some(42), reactions.clone());
+        let out = call(&tool, json!({"emoji": "✅"}));
+        assert!(out.is_error);
+        assert!(
+            out.content.contains("not a Telegram reaction") && out.content.contains("👍"),
+            "{}",
+            out.content
+        );
+        assert_eq!(reactions.take(), []);
+    }
+
+    /// The emoji of `text`: its runs of characters outside ASCII.
+    fn named_emoji(text: &str) -> Vec<String> {
+        text.split(|c: char| c.is_ascii())
+            .filter(|run| !run.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn every_emoji_the_definition_names_and_the_thumbs_up_are_taken() {
+        let definition =
+            crate::tools::Tool::definition(&ReactToMessage::new(Some(42), Reactions::default()));
+        let schema = definition.input_schema["properties"]["emoji"]["description"]
+            .as_str()
+            .expect("emoji description");
+        let mut named = named_emoji(&definition.description);
+        named.extend(named_emoji(schema));
+        named.push("👍".to_owned());
+        assert_ne!(named_emoji(schema), [] as [String; 0]);
+        for emoji in &named {
+            let reactions = Reactions::default();
+            let tool = ReactToMessage::new(Some(42), reactions.clone());
+            let out = call(&tool, json!({ "emoji": emoji }));
+            assert!(!out.is_error, "{emoji}: {}", out.content);
+            assert_eq!(reactions.take().len(), 1, "{emoji}");
+        }
     }
 }

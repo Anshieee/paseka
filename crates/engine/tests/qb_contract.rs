@@ -104,8 +104,10 @@ const OVERLOADED_PIN: Seen = ended(ErrorClass::Overloaded, true, None);
 const OVERLOADED_CHAIN: Seen = ended(ErrorClass::Overloaded, true, Some(5));
 const UNAVAILABLE: Seen = ended(ErrorClass::Unavailable, true, None);
 const CANCELLED: Seen = ended(ErrorClass::Cancelled, false, None);
-/// The gateway already runs `max_turns` turns.
-const BUSY: Seen = rejected(429, ErrorClass::Overloaded, true, Some(1));
+/// `max_turns` turns ran for the whole wait of the gateway's own queue.
+const BUSY: Seen = rejected(503, ErrorClass::Overloaded, true, Some(1));
+/// A `tag` the gateway config does not declare.
+const NO_LOGIN_FOR_TAG: Seen = rejected(503, ErrorClass::NoLoginForTag, false, None);
 const UNKNOWN_ROUTE: Seen = rejected(400, ErrorClass::BadRequest, false, None);
 const TOO_LARGE: Seen = rejected(413, ErrorClass::BadRequest, false, None);
 
@@ -616,6 +618,19 @@ fn wait_for(child: &mut Child, socket: &Path, log: &Path) {
     }
 }
 
+/// Waits until the log at `log` holds `line`, at most [`WAIT`].
+fn wait_for_line(log: &Path, line: &str) {
+    let deadline = Instant::now() + WAIT;
+    while !fs::read_to_string(log).is_ok_and(|text| text.contains(line)) {
+        assert!(
+            Instant::now() < deadline,
+            "{} has no `{line}`",
+            log.display()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn qbd_config() -> String {
     let uid = rustix::process::geteuid().as_raw();
     format!(
@@ -886,9 +901,16 @@ fn qb_ends_a_turn_the_engine_cancels_and_closes_the_vendor_request() {
 
 #[test]
 #[ignore = "needs the qb binary of the pin; the CI job qb-contract runs it"]
-fn qb_refuses_a_turn_over_max_turns_and_ends_a_turn_another_caller_cancels() {
+fn qb_holds_a_turn_over_max_turns_until_a_turn_another_caller_cancels_ends() {
     let _port = vendor_port();
-    let vendor = Vendor::start(vec![held_text()]);
+    let mut next = vec![
+        message_start(),
+        block_start(0, &json!({"type": "text", "text": ""})),
+        text_delta(0, "Next"),
+        block_stop(0),
+    ];
+    next.extend(message_end("end_turn", 3));
+    let vendor = Vendor::start(vec![held_text(), streamed(&next)]);
     let qb = Qb::start(1);
 
     let mut turn = qb
@@ -900,7 +922,22 @@ fn qb_refuses_a_turn_over_max_turns_and_ends_a_turn_another_caller_cancels() {
         kinds(&first),
         [EventType::Route, EventType::Usage, EventType::TextDelta]
     );
-    assert_eq!(seen(&qb.turn(&request("turn-busy", "chat"))), BUSY);
+    let queued = {
+        let (socket, queued) = (qb.socket(), request("turn-queued", "chat"));
+        thread::spawn(move || {
+            let turn = Client::new(socket, WAIT, WAIT).turn(&queued);
+            events(turn.expect("send the queued turn").collect())
+        })
+    };
+    wait_for_line(
+        &qb.dir.path("gateway.log"),
+        "waits for one of 1 turns to end",
+    );
+    assert_eq!(
+        vendor.received().len(),
+        1,
+        "a queued turn reached the vendor"
+    );
 
     let (status, body) = post_cancel(&qb.socket(), "turn-held");
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
@@ -910,7 +947,9 @@ fn qb_refuses_a_turn_over_max_turns_and_ends_a_turn_another_caller_cancels() {
     assert_eq!(rest.len(), 1, "{rest:?}");
     assert_eq!(seen(&rest), CANCELLED);
     assert!(vendor.sees_a_close(), "qb did not close the vendor request");
-    assert_eq!(vendor.received().len(), 1);
+    let queued = queued.join().expect("the queued turn");
+    assert_eq!(kinds(&queued).last(), Some(&EventType::Stop), "{queued:?}");
+    assert_eq!(vendor.received().len(), 2);
 }
 
 #[test]
@@ -1020,6 +1059,21 @@ fn qb_rejects_an_unknown_route_alias_and_a_body_over_max_request_bytes() {
     assert_eq!(vendor.received().len(), 0);
 }
 
+#[test]
+#[ignore = "needs the qb binary of the pin; the CI job qb-contract runs it"]
+fn qb_refuses_an_unknown_tag_with_no_login_for_tag() {
+    let _port = vendor_port();
+    let vendor = Vendor::start(Vec::new());
+    let qb = Qb::start(4);
+
+    let tagged = TurnRequest {
+        tag: Some("team-a".to_owned()),
+        ..request("turn-tag", "chat")
+    };
+    assert_eq!(seen(&qb.turn(&tagged)), NO_LOGIN_FOR_TAG);
+    assert_eq!(vendor.received().len(), 0);
+}
+
 /// Every item of one turn of `request` against a fake answering `answer`.
 fn fake_turn(answer: Answer, request: &TurnRequest) -> Vec<Result<StreamEvent, Error>> {
     let fake = FakeGateway::start(vec![answer]);
@@ -1058,13 +1112,17 @@ fn the_fake_gateway_classifies_each_qb_failure_as_qb_does() {
         (error(gateway_error(ErrorClass::Unavailable)), UNAVAILABLE),
         (
             Answer::Reject(
-                429,
+                503,
                 GatewayError {
                     retry_after: Some(1),
                     ..gateway_error(ErrorClass::Overloaded)
                 },
             ),
             BUSY,
+        ),
+        (
+            Answer::Reject(503, gateway_error(ErrorClass::NoLoginForTag)),
+            NO_LOGIN_FOR_TAG,
         ),
         (
             Answer::Reject(400, gateway_error(ErrorClass::BadRequest)),

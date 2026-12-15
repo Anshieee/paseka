@@ -1388,6 +1388,7 @@ fn step_request() -> TurnRequest {
         session_key: None,
         cache: None,
         request_id: "s1-t1-0".into(),
+        tag: None,
     }
 }
 

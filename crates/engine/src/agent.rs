@@ -356,6 +356,7 @@ impl Live {
                 session_key: template.session_key.clone(),
                 cache: template.cache,
                 request_id: String::new(),
+                tag: None,
             },
             kinds: Vec::new(),
             input,
@@ -457,6 +458,7 @@ impl Live {
             session_key: request.session_key.clone(),
             cache: request.cache,
             request_id: request.request_id.clone(),
+            tag: request.tag.clone(),
         })
     }
 
@@ -1265,8 +1267,8 @@ fn no_progress(before: &[Message], compression: &Compression) -> Option<usize> {
 /// wait as the reference's `jittered_backoff` with `base_delay=2.0`, `max_delay=60.0`: 2 s
 /// doubled per attempt up to 60 s, plus up to half of that again at random. Only errors qb
 /// marks `retryable` are transient; `quota_exhausted` has its own end, `context_too_long` its
-/// compaction, `bad_request` the thinking-signature resend, and `auth`, `cancelled` and
-/// `no_route` never succeed when sent again.
+/// compaction, `bad_request` the thinking-signature resend, and `auth`, `cancelled`, `no_route`
+/// and `no_login_for_tag` never succeed when sent again.
 fn transient_wait(error: &GatewayError, attempt: u32) -> Option<Duration> {
     let retry_after = error
         .retry_after
@@ -1355,6 +1357,7 @@ fn without_thinking(request: &TurnRequest) -> TurnRequest {
         session_key: request.session_key.clone(),
         cache: request.cache,
         request_id: request.request_id.clone(),
+        tag: request.tag.clone(),
     }
 }
 
@@ -1487,6 +1490,7 @@ pub fn block(kind: BlockType) -> Block {
         input: None,
         content: None,
         is_error: None,
+        parts: None,
         vendor: None,
         opaque: None,
     }

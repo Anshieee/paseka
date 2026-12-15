@@ -579,7 +579,8 @@ impl Failure {
                 | ErrorClass::BadRequest
                 | ErrorClass::ContextTooLong
                 | ErrorClass::Cancelled
-                | ErrorClass::NoRoute => Cause::Other,
+                | ErrorClass::NoRoute
+                | ErrorClass::NoLoginForTag => Cause::Other,
             },
             Ended::Transport(gateway::Error::Timeout) => Cause::TimedOut,
             Ended::Transport(gateway::Error::Io(_) | gateway::Error::Cut) => Cause::Connection,
@@ -1368,6 +1369,7 @@ impl Compressor {
                 "compact-{}",
                 random_hex(8).map_err(|e| Some(Failure::other(e.to_string())))?
             ),
+            tag: None,
         };
         match agent::side_turn(&self.client, &request, self.settings.timeout, interrupt) {
             Ok(text) => Ok(text),

@@ -314,6 +314,43 @@ fn a_reaction_event_sets_the_emoji_on_the_named_message_before_the_answer() {
 }
 
 #[test]
+fn an_emoji_telegram_refuses_as_a_reaction_is_replaced_by_a_thumbs_up() {
+    let mut h = Harness::new(Duration::from_secs(2));
+    let engine = h.engine();
+    script_sends(&h.bot, 1);
+    h.bot.script(
+        "setMessageReaction",
+        fake_bot_api::fail(400, "Bad Request: REACTION_INVALID", None),
+    );
+    h.bot
+        .script("setMessageReaction", fake_bot_api::ok(json!(true)));
+    engine.script("submit_turn", accepted(0));
+    engine.script(
+        "turn_events",
+        page(
+            "t-0",
+            "ended",
+            &[
+                json!({ "seq": 1, "type": "start" }),
+                json!({ "seq": 2, "type": "reaction", "text": "✅", "message_id": 7 }),
+                json!({ "seq": 3, "type": "final", "text": "Done." }),
+                json!({ "seq": 4, "type": "end", "outcome": "completed" }),
+            ],
+        ),
+    );
+    h.turn(7, "note the task", None);
+    h.bot.wait_sent(1);
+    let emoji: Vec<Value> = h
+        .bot
+        .calls("setMessageReaction")
+        .iter()
+        .map(|call| call.json()["reaction"][0]["emoji"].clone())
+        .collect();
+    assert_eq!(emoji, [json!("✅"), json!("👍")]);
+    assert_eq!(h.finish(), [sent(7, "Done.")]);
+}
+
+#[test]
 fn a_second_turn_while_the_session_is_busy_is_submitted_for_the_engine_to_queue() {
     let mut h = Harness::new(Duration::from_secs(2));
     let engine = h.engine();

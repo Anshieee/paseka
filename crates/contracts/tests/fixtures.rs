@@ -237,6 +237,8 @@ fn c4g_fixtures_match_the_types() {
     roundtrip::<c::CancelAnswer>("c4g/valid/CancelAnswer.cancelled.json");
     roundtrip_extra::<c::CancelAnswer>("c4g/valid/CancelAnswer.extra_field.json");
     roundtrip::<c::CancelRequest>("c4g/valid/CancelRequest.basic.json");
+    roundtrip::<c::ConfigRoutePatch>("c4g/valid/ConfigRoutePatch.chain.json");
+    roundtrip::<c::ConfigRoutePatch>("c4g/valid/ConfigRoutePatch.effort.json");
     roundtrip_extra::<c::Error>("c4g/valid/Error.extra_field.json");
     roundtrip::<c::Error>("c4g/valid/Error.no_route.json");
     roundtrip::<c::Error>("c4g/valid/Error.rejected.json");
@@ -248,6 +250,7 @@ fn c4g_fixtures_match_the_types() {
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_bad_request.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_cancelled.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_context_too_long.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_no_login_for_tag.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_no_route.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_overloaded.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_quota_exhausted.json");
@@ -263,8 +266,11 @@ fn c4g_fixtures_match_the_types() {
     roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.all_blocks.json");
     roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.cache_auto_1h.json");
     roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.minimal.json");
+    roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.tag.json");
+    roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.tool_result_image.json");
     roundtrip_extra::<c::Usage>("c4g/valid/Usage.extra_field.json");
     refused::<c::CancelRequest>("c4g/invalid/CancelRequest.extra_field.json");
+    refused::<c::ConfigRoutePatch>("c4g/invalid/ConfigRoutePatch.extra_field.json");
     refused::<c::StreamEvent>("c4g/invalid/StreamEvent.extra_field.json");
     refused::<c::TurnRequest>("c4g/invalid/TurnRequest.extra_field.json");
 }

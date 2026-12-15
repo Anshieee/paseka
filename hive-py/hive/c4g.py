@@ -12,12 +12,8 @@ from dataclasses import dataclass
 TURN_PATH = '/v1/model/turn'
 # The vendored C4G's `ErrorClass` enum in its order, copied because a release ships no `contracts/`;
 # tests/hive/test_c4g_error_classes.py holds it equal to the JSON.
-C4G_ERROR_CLASSES = ('quota_exhausted', 'auth', 'unavailable', 'overloaded', 'bad_request', 'context_too_long',
-                     'cancelled', 'no_route')
-# Classes qb sends before the pinned C4G names them: `no_login_for_tag`, its draft refusal of a tagged request
-# (ADR-0068 section 2.6, item 4). An entry leaves this list when a pin bump brings it into the enum.
-DRAFT_ERROR_CLASSES = ('no_login_for_tag',)
-ERROR_CLASSES = C4G_ERROR_CLASSES + DRAFT_ERROR_CLASSES
+ERROR_CLASSES = ('quota_exhausted', 'auth', 'unavailable', 'overloaded', 'bad_request', 'context_too_long',
+                 'cancelled', 'no_route', 'no_login_for_tag')
 # Transport and protocol failures have no ErrorClass of their own; the gateway being unreachable is `unavailable`.
 TRANSPORT_CLASS = 'unavailable'
 
@@ -72,7 +68,7 @@ class UnixConnection(http.client.HTTPConnection):
 
 
 def request(route, prompt, max_tokens, request_id, system=None, tag=None):
-    """A TurnRequest of one user text message; `tag`, the card's user tag, is the draft field of ADR-0068 item 4."""
+    """A TurnRequest of one user text message; `tag`, the card's user tag, is C4G's `TurnRequest.tag`."""
     body = {'route': route, 'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}]}],
             'max_tokens': max_tokens, 'request_id': request_id}
     if system is not None:
