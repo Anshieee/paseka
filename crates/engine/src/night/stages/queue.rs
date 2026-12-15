@@ -780,10 +780,9 @@ impl Night<'_> {
                         .people
                         .get(&people::key(&candidate.entity))
                         .is_some_and(|p| p.card);
-                    match self
-                        .people
-                        .admit(&candidate.entity, topic, candidate.close, request)
-                    {
+                    // Only a first-hand fact that matters most gives a card at once.
+                    let close = candidate.close && !retold && candidate.matters.unwrap_or(3) >= 3;
+                    match self.people.admit(&candidate.entity, topic, close, request) {
                         people::Admitted::Propose(requests) => {
                             if !had_card {
                                 self.totals.people_cards += 1;

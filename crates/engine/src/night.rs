@@ -183,9 +183,9 @@ pub const DEFAULT_JUDGE_RESERVE_TOKENS: u64 = 200;
 pub const DEFAULT_JUDGE_MIN_COSINE: f64 = 0.9;
 /// The least `matters` (0 to 3) of a candidate stage c over the whole archive proposes; a
 /// retold one needs [`DEFAULT_MIN_MATTERS_RETOLD`].
-pub const DEFAULT_MIN_MATTERS: u8 = 2;
+pub const DEFAULT_MIN_MATTERS: u8 = 1;
 /// See [`DEFAULT_MIN_MATTERS`].
-pub const DEFAULT_MIN_MATTERS_RETOLD: u8 = 3;
+pub const DEFAULT_MIN_MATTERS_RETOLD: u8 = 2;
 
 /// The settings of a run.
 #[derive(Debug, Clone)]

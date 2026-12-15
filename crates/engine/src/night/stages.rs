@@ -577,6 +577,8 @@ struct Night<'a> {
     hint_baseline: Option<u64>,
     /// The ledger of people of stage c over the whole archive (ADR-0185 section 8).
     people: crate::night::people::Ledger,
+    /// The facts this run accepted, counted against the judge's reserve.
+    reserved_facts: u64,
 }
 
 fn need(path: Option<&PathBuf>, setting: Setting) -> Result<PathBuf, Fail> {
@@ -648,6 +650,7 @@ impl<'a> Night<'a> {
             pass_totals: PassTotals::default(),
             hint_baseline: None,
             people: crate::night::people::Ledger::default(),
+            reserved_facts: 0,
         }
     }
 }
@@ -1218,15 +1221,18 @@ impl Night<'_> {
         (tokens_in, tokens_out, usd)
     }
 
-    /// Moves the judge's reserve for `accepted` new facts, [`Settings::judge_reserve_tokens`]
-    /// each, from the extraction's budget to the judge's, as far as the extraction has budget
-    /// left: the extraction stops sooner rather than leave its facts unjudged (ADR-0185 section
-    /// 8). Nothing when stage d does not run.
+    /// Counts `accepted` new facts against the judge's reserve, [`Settings::judge_reserve_tokens`]
+    /// each: once the reserve of every fact this run accepted passes the judge's budget, the
+    /// excess moves from the extraction's budget to the judge's, as far as the extraction has
+    /// budget left, so the extraction stops sooner rather than leave its facts unjudged and a
+    /// light night keeps its whole budget (ADR-0185 section 8). Nothing when stage d does not
+    /// run.
     fn reserve_judge(&mut self, accepted: u64) {
         let tokens = self.settings.judge_reserve_tokens;
         if accepted == 0 || tokens == 0 || !self.options.stages.contains(&Stage::Judge) {
             return;
         }
+        self.reserved_facts += accepted;
         let each = self.settings.prices.cost(&crate::wire::c4g::Usage {
             input: tokens,
             output: tokens / 8,
@@ -1234,7 +1240,7 @@ impl Night<'_> {
             cache_write: 0,
         });
         #[allow(clippy::cast_precision_loss, reason = "a count of facts")]
-        let want = each * accepted as f64;
+        let want = (each * self.reserved_facts as f64 - self.judge_budget.limit).max(0.0);
         let moved = want.min((self.budget.limit - self.budget.spent).max(0.0));
         self.budget.limit -= moved;
         self.judge_budget.limit += moved;

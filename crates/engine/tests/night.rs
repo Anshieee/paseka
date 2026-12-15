@@ -2033,6 +2033,22 @@ fn accepted_facts_reserve_the_judge_from_the_extraction_budget() {
         "one budget in all: {}",
         totals.usd
     );
+
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    settings.archive = Some(rig.archive.socket().to_owned());
+    settings.garden = Some(rig.garden.socket().to_owned());
+    settings.gateway = Some(rig.gateway.socket().to_owned());
+    settings.state = Some(rig.dir.path("night"));
+    settings.judge_max_usd = 1.0;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.sessions, 6);
+    assert!(
+        totals.judge_reserved.abs() < f64::EPSILON,
+        "a judge's budget that covers the load takes nothing from the extraction"
+    );
 }
 
 /// The facts an earlier night left hinted are judged first, before any extraction call.
@@ -2071,9 +2087,12 @@ fn foreign_minor_retold_and_code_facts_never_reach_the_garden() {
         {"entity": "Lecture", "kind": "event", "fact": "A lecture on Bayes is on Friday.",
          "message": 1, "type": "event", "mine": false, "matters": 2, "about": "world"},
         {"entity": "Owner", "kind": "person", "fact": "The owner must print the visa.",
-         "message": 1, "type": "event", "mine": true, "matters": 1, "about": "owner"},
+         "message": 1, "type": "event", "mine": true, "matters": 0, "about": "owner"},
         {"entity": "Owner", "kind": "person", "fact": "The owner switched to tea.",
-         "message": 1, "type": "preference", "mine": true, "matters": 2, "about": "owner",
+         "message": 1, "type": "preference", "mine": true, "matters": 1, "about": "owner",
+         "retold": true},
+        {"entity": "Owner", "kind": "person", "fact": "The owner moved to Town 2.",
+         "message": 1, "type": "milestone", "mine": true, "matters": 2, "about": "owner",
          "retold": true},
         {"entity": "sync.py", "kind": "item", "fact": "sync.py copies the backups nightly.",
          "message": 1, "type": "other", "mine": true, "matters": 2, "about": "code"}]})
@@ -2098,7 +2117,10 @@ fn foreign_minor_retold_and_code_facts_never_reach_the_garden() {
     );
     let state = rig.state.lock().unwrap();
     let facts: Vec<&str> = state.proposed.iter().map(|p| p.fact.as_str()).collect();
-    assert_eq!(facts, ["The owner avoids flying."]);
+    assert_eq!(
+        facts,
+        ["The owner avoids flying.", "The owner moved to Town 2."]
+    );
     let (system, _) = turn_texts(&rig.gateway.requests()[0]);
     for asked in [
         "their preferences and",
@@ -2124,7 +2146,10 @@ fn a_person_gets_a_card_when_close_or_when_enough_facts_gathered() {
     let mut eclairs = person("Di Example", "Di Example loved eclairs.", false);
     eclairs["type"] = "preference".into();
     eclairs["valid_from"] = "2012-05-01".into();
+    let mut retold = person("Ed Example", "Ed Example is the owner's cousin.", true);
+    retold["retold"] = true.into();
     let answer = json!({"summary": "People.", "candidates": [
+        retold,
         person("Bo Example", "Bo Example is a neighbour of the owner.", false),
         person("Cy Example", "Cy Example is the owner's sister.", true),
         person("Di Example", "Di Example works at Acme.", false),
@@ -2146,7 +2171,7 @@ fn a_person_gets_a_card_when_close_or_when_enough_facts_gathered() {
             totals.people_released,
             totals.people_aged
         ),
-        (2, 5, 3, 1)
+        (2, 6, 3, 1)
     );
     let state = rig.state.lock().unwrap();
     let named: Vec<&str> = state
@@ -2176,6 +2201,10 @@ fn a_person_gets_a_card_when_close_or_when_enough_facts_gathered() {
             .unwrap();
     let people = &ledger["people"];
     assert_eq!(people["bo example"]["card"], false);
+    assert_eq!(
+        people["ed example"]["card"], false,
+        "a retold fact gives no card at once"
+    );
     assert_eq!(people["bo example"]["held"].as_array().unwrap().len(), 1);
     assert_eq!(people["cy example"]["why"], "close");
     assert_eq!(people["di example"]["why"], "facts");

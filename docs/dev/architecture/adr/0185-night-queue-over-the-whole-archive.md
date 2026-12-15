@@ -90,10 +90,11 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
    the facts were often other people's matters or one-off logistics, the owner's preferences and
    ties to people were the weakest gold categories, and labels reached 1,240 of 1,846 groups
    with kept text. The owner decided (messages 20111 and 20113):
-   - *The judge by load.* Every fact the garden accepts moves a reserve of 200 estimated judge
-     tokens (`Settings::judge_reserve_tokens`) from the extraction's `max_usd` to the judge's
-     budget, as far as the extraction has budget left, so the extraction stops sooner rather
-     than leave its facts unjudged. The garden's `reconcile_take` gives each dense hint its
+   - *The judge by load.* Every fact the garden accepts counts a reserve of 200 estimated judge
+     tokens (`Settings::judge_reserve_tokens`); once the reserve of the run's accepted facts
+     passes the judge's own `judge_max_usd`, the excess moves from the extraction's `max_usd` to
+     the judge's budget, as far as the extraction has budget left, so the extraction stops
+     sooner rather than leave its facts unjudged, and a light night loses nothing. The garden's `reconcile_take` gives each dense hint its
      cosine to the new fact in `score` (0 for a lexical hint, as before); the night asks its
      judge only about the hints at 0.90 or closer (`judge_min_cosine`, measured on the e5
      encoder: the near-duplicates of the v1.1 gardens were 0.92 and over, different facts of one
@@ -105,8 +106,9 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
      (milestone, work, relation, preference, state, event, place, decision, contact, other),
      `mine` (it concerns the owner or a close person) and `matters` (0 to 3, how much it will
      still matter in a month), and a new `about: code` for what code, a script or a config does.
-     A candidate with `mine` false, `matters` under 2 (under 3 for a retold one, proposed as
-     `agent`) or `about` code never reaches the garden. The prompt names what not to write
+     A candidate with `mine` false, `matters` under 1 (under 2 for a retold one, proposed as
+     `agent`) or `about` code never reaches the garden. A first variant with 2 and 3 cut 562 of
+     1,300 candidates of one archive and its gold score with them (the card's report). The prompt names what not to write
      (announcements, lectures, other people's biographies from channels, one-off logistics) and
      asks first for the owner's preferences, decisions and relations to people.
    - *People.* For another person the prompt asks only significant facts, with a `valid_from`
@@ -114,7 +116,8 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
      owner. A person's preference or state older than two years with no end given ends two years
      after it was stated (the garden keeps it as history), and its confidence halves every three
      years of age, not below the edge's 0.6. A person gets a card (an entity in the garden) at
-     once when `close`, else when `night.person_min_facts` facts about them gathered (C9 0.35.0,
+     once when a first-hand fact of `matters` 3 marks them `close` (the model marked 97 of 98
+     people close on any fact), else when `night.person_min_facts` facts about them gathered (C9 0.35.0,
      default 3); until then their facts wait in `people.json` of the state directory, a repeat
      in the same words once, and every run counts them again at its end. The ledger keeps each
      person's proposed facts by type: the dossier's split. Duplicates and changes within a
