@@ -37,6 +37,8 @@ use crate::zone;
 const STOCK_PAGE: u64 = 500;
 /// The file of the units done, one `source<TAB>unit` per line.
 const DONE: &str = "queue-done.txt";
+/// Most share of the extraction budget the units that ask to remember take before the rest.
+const REMEMBER_SHARE: f64 = 0.15;
 /// Characters of one line of a document's text.
 const LINE_CHARS: usize = 600;
 
@@ -311,8 +313,10 @@ impl Night<'_> {
         order
     }
 
-    /// Sends the units: first those that ask to remember, then the groups by rank in turns,
-    /// each group its next unit while its spend is under its quota, until the budget ends.
+    /// Sends the units: first those that ask to remember, within [`REMEMBER_SHARE`] of the
+    /// budget, by rank; then always the next unit of the group whose spend with that unit is
+    /// the smallest share of its quota (ties by rank), so that the budget follows the quotas;
+    /// a group whose next unit passes its quota waits until every other group's does too.
     fn spend(
         &mut self,
         garden: &Garden,
@@ -334,17 +338,21 @@ impl Night<'_> {
                 .rank
                 .cmp(&stock.groups.list[b.group as usize].rank)
         });
+        let cap = self.budget.spent + self.budget.limit * REMEMBER_SHARE;
         for u in first {
+            if self.budget.spent >= cap {
+                break;
+            }
             if let Some(stop) = self.send_unit(garden, archive, stock, u, dir)? {
                 return Ok(stop);
             }
         }
         let mut next = vec![0usize; queues.len()];
         loop {
-            let mut sent = false;
+            let mut best: Option<(f64, usize)> = None;
             for &g in order {
                 let group = &stock.groups.list[g];
-                if group.score <= 0.0 || group.spent >= group.quota {
+                if group.score <= 0.0 {
                     continue;
                 }
                 let queue = &queues[g];
@@ -354,14 +362,19 @@ impl Night<'_> {
                 let Some(&u) = queue.get(next[g]) else {
                     continue;
                 };
-                next[g] += 1;
-                sent = true;
-                if let Some(stop) = self.send_unit(garden, archive, stock, u, dir)? {
-                    return Ok(stop);
+                let share =
+                    (group.spent + stock.units[u].tokens) as f64 / group.quota.max(1) as f64;
+                if best.is_none_or(|(b, _)| share < b) {
+                    best = Some((share, g));
                 }
             }
-            if !sent {
+            let Some((_, g)) = best else {
                 return Ok(Stop::Done);
+            };
+            let u = queues[g][next[g]];
+            next[g] += 1;
+            if let Some(stop) = self.send_unit(garden, archive, stock, u, dir)? {
+                return Ok(stop);
             }
         }
     }

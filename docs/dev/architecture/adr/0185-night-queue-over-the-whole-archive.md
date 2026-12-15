@@ -48,9 +48,11 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
    share, by role, by the `me` mark of a chat export or by the label), first-hand, personal,
    freshness, density (kept over all) and duplicates (unique over all), times the label's
    lasting value. The budget left after the labels is shared among the groups by the square of
-   their score, a group's share at most its text, the surplus passed on. The groups then send
-   their units in turns by rank, each while its spend is under its quota; a unit that asks to
-   remember something about the owner goes first. A group's units go in the bit-reversed order
+   their score, a group's share at most its text, the surplus passed on. Then the night always
+   sends the next unit of the group whose spend with that unit is the smallest share of its
+   quota (ties by rank), so the spend follows the quotas; a group whose next unit passes its
+   quota waits until every group's does. The units that ask to remember something about the
+   owner go first, within 15% of the budget. A group's units go in the bit-reversed order
    of their times, so that any first share of them spreads over the group's whole span.
 5. **Units and extraction.** A unit is a run of a session's messages of at most 10,000 estimated
    tokens, a whole document (a chat export read as one line per message), a 40,000-byte part of
