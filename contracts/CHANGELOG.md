@@ -5,6 +5,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.35.0
+- `[night]` gains the optional integer `person_min_facts` (additive, ADR-0185 section 8): the
+  facts about a person stage c holds when `sources` is `*` before the person gets a card in the
+  garden, unless a fact marks the person close to the owner; 1 to 100, default 3. No existing
+  key changes meaning.
+
 ## C9 0.34.0
 - `[night]` gains the optional integer `concurrency` (additive, ADR-0185 section 7): the
   extraction calls stage c keeps in flight at once when `sources` is `*`, each on a group of its

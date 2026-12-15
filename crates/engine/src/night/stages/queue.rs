@@ -23,19 +23,22 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Extracted, Fail, MAX_TOKENS, Night, Repeat, STATE, Stop, TRIES, Usage, history_proposal, need,
-    tally, tried,
+    Extracted, Fail, MAX_TOKENS, Night, Repeat, STATE, Screened, Stop, TRIES, Usage,
+    history_proposal, need, tally, tried,
 };
 use crate::night::client::{Archive, Garden};
-use crate::night::extract::{self, CallError, History, Model, QUEUE_SYSTEM, Reply};
-use crate::night::inventory::{
-    self, DOC_CHARS, Group, Groups, HEAD_CHARS, LABEL_BATCH, LABEL_MIN_TOKENS, LABEL_SHARE,
-    LABEL_SYSTEM, PART_BYTES, Seen, Shape, UNIT_TOKENS, Verdict,
+use crate::night::extract::{
+    self, About, CallError, Candidate, History, Model, QUEUE_SYSTEM, Reply,
 };
+use crate::night::inventory::{
+    self, DOC_CHARS, Group, Groups, HEAD_CHARS, LABEL_BATCH, LABEL_FULL_SHARE, LABEL_MIN_TOKENS,
+    LABEL_SHARE, LABEL_SYSTEM, PART_BYTES, SHORT_BATCH, Seen, Shape, UNIT_TOKENS, Verdict,
+};
+use crate::night::people;
 use crate::night::render::{self, Message};
 use crate::night::spend::{Prices, estimate_tokens};
 use crate::wire::c4g::StopReason;
-use crate::wire::c7::{ProposalStatus, SeedbedDoneItem, SourceKind};
+use crate::wire::c7::{ProposalStatus, ProposeRequest, SeedbedDoneItem, SourceKind};
 use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Producer, ReadRequest};
 use crate::zone;
 
@@ -165,15 +168,25 @@ impl Night<'_> {
         let dir = need(self.state.as_ref(), STATE)?;
         self.pull(&archive);
         let done = read_done(&dir).map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
+        self.people = people::Ledger::read(&dir)
+            .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))?;
         let mut stock = self.stock(&archive, &done)?;
         self.totals.stock_entries = stock.rows.len() as u64;
         self.totals.stock_groups = stock.groups.list.len() as u64;
         self.label(&mut stock)?;
         let order = self.rank(&mut stock);
         let stop = self.spend(&garden, &archive, &mut stock, &order, &dir);
+        let released = match stop {
+            Ok(_) => self.release_people(&garden),
+            Err(_) => Ok(()),
+        };
         write_queue(&stock, &order, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        self.people
+            .write(&dir)
+            .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))?;
         self.count_sources(&stock);
         let stop = stop?;
+        released?;
         let waiting = stock
             .units
             .iter()
@@ -240,12 +253,28 @@ impl Night<'_> {
         Ok(stock)
     }
 
-    /// Labels the groups with kept text, the likeliest first, in calls of [`LABEL_BATCH`]
-    /// groups, until the label calls spent [`LABEL_SHARE`] of the extraction budget.
+    /// Labels every group with kept text, the likeliest first (ADR-0185 section 8): full cards
+    /// of the groups of [`LABEL_MIN_TOKENS`] or more in calls of [`LABEL_BATCH`] until the label
+    /// calls spent [`LABEL_FULL_SHARE`] of the extraction budget, then short cards of one sample
+    /// of every group left in calls of [`SHORT_BATCH`] until they spent [`LABEL_SHARE`], then
+    /// the label of the labelled group nearest by key for any group still without one. No call
+    /// when every unit left fits the budget.
     fn label(&mut self, stock: &mut Stock) -> Result<(), Fail> {
+        // Labels only rank the groups: when every unit left fits the budget, none is needed.
+        let left: u64 = stock
+            .units
+            .iter()
+            .filter(|u| u.state == State::Pending)
+            .map(|u| u.tokens)
+            .sum();
+        let price = self.settings.prices.input.max(f64::MIN_POSITIVE);
+        let budget = ((self.budget.limit - self.budget.spent).max(0.0) / price * 1e6) as u64;
+        if left <= budget {
+            return Ok(());
+        }
         let now = crate::journal::unix_now() as f64;
         let mut todo: Vec<usize> = (0..stock.groups.list.len())
-            .filter(|&g| stock.groups.list[g].kept() >= LABEL_MIN_TOKENS)
+            .filter(|&g| stock.groups.list[g].kept() > 0)
             .collect();
         let prior: Vec<f64> = stock
             .groups
@@ -254,43 +283,81 @@ impl Night<'_> {
             .map(|g| inventory::score(g, now) * (g.kept() as f64).ln_1p())
             .collect();
         crate::sort::sort_by(&mut todo, |&a, &b| prior[b].total_cmp(&prior[a]));
-        let cap = self.budget.limit * LABEL_SHARE;
         let start = self.budget.spent;
-        for batch in todo.chunks(LABEL_BATCH) {
-            if self.budget.spent - start >= cap {
+        let full: Vec<usize> = todo
+            .iter()
+            .copied()
+            .filter(|&g| stock.groups.list[g].kept() >= LABEL_MIN_TOKENS)
+            .collect();
+        let cap = start + self.budget.limit * LABEL_FULL_SHARE;
+        self.totals.labelled_groups += self.label_calls(stock, &full, false, cap)?;
+        let rest: Vec<usize> = todo
+            .iter()
+            .copied()
+            .filter(|&g| stock.groups.list[g].label.is_none())
+            .collect();
+        let cap = start + self.budget.limit * LABEL_SHARE;
+        self.totals.labelled_short += self.label_calls(stock, &rest, true, cap)?;
+        self.totals.labelled_kin += inventory::kin_labels(&mut stock.groups.list, &todo);
+        Ok(())
+    }
+
+    /// Label calls over `groups` in their order, full or `short` cards, while the extraction
+    /// budget's spend is under `cap`; the groups labelled.
+    fn label_calls(
+        &mut self,
+        stock: &mut Stock,
+        groups: &[usize],
+        short: bool,
+        cap: f64,
+    ) -> Result<u64, Fail> {
+        let size = if short { SHORT_BATCH } else { LABEL_BATCH };
+        let mut done = 0u64;
+        for batch in groups.chunks(size) {
+            if self.budget.spent >= cap {
                 break;
             }
             let prompt: String = batch
                 .iter()
                 .enumerate()
-                .map(|(n, &g)| stock.groups.list[g].card(n + 1) + "\n")
+                .map(|(n, &g)| {
+                    let group = &stock.groups.list[g];
+                    let card = if short {
+                        group.short_card(n + 1)
+                    } else {
+                        group.card(n + 1)
+                    };
+                    card + "\n"
+                })
                 .collect();
             let count = batch.len();
             let (answer, attempts, usage) = self.extract(LABEL_SYSTEM, &prompt, false, |t| {
                 inventory::parse_labels(t, count)
             })?;
+            let cards = if short { "short" } else { "card" };
             let labels = match answer {
                 Extracted::Answer(labels) => labels,
                 Extracted::OverBudget => break,
                 Extracted::Failed(why) => {
-                    self.line(&json!({"type": "label", "groups": count, "outcome": "left",
-                        "why": why, "attempts": attempts, "tokens_in": usage.0,
-                        "tokens_out": usage.1, "usd": usage.2}))?;
+                    self.line(&json!({"type": "label", "cards": cards, "groups": count,
+                        "outcome": "left", "why": why, "attempts": attempts,
+                        "tokens_in": usage.0, "tokens_out": usage.1, "usd": usage.2}))?;
                     continue;
                 }
             };
             let labelled = labels.len();
-            for (n, label) in labels {
+            for (n, mut label) in labels {
+                label.from = cards;
                 stock.groups.list[batch[n - 1]].label = Some(label);
             }
-            self.totals.labelled_groups += labelled as u64;
+            done += labelled as u64;
             self.line(
-                &json!({"type": "label", "groups": count, "labelled": labelled,
+                &json!({"type": "label", "cards": cards, "groups": count, "labelled": labelled,
                 "outcome": "done", "attempts": attempts, "tokens_in": usage.0,
                 "tokens_out": usage.1, "usd": usage.2}),
             )?;
         }
-        Ok(())
+        Ok(done)
     }
 
     /// Scores and ranks the groups and gives each its quota of the budget left; the groups by
@@ -685,43 +752,61 @@ impl Night<'_> {
         let messages = &job.messages[..kept];
         let mut seeded: Vec<String> = Vec::new();
         let mut refused = 0u64;
+        let now = crate::journal::unix_now() as f64;
         for candidate in &candidates {
             let Some(message) = candidate.message.and_then(|n| messages.get(n - 1)) else {
                 continue;
             };
-            let mut proposal = history_proposal(candidate, &message.id, message.at);
-            if let Ok(request) = proposal.as_mut()
-                && (candidate.retold || job.retelling)
-            {
+            let retold = candidate.retold || job.retelling;
+            let proposal = history_proposal(candidate, &message.id, message.at)
+                .and_then(|request| weigh(candidate, retold, self.settings.min_matters, request));
+            let Some(mut request) = self.totals.screen(proposal) else {
+                continue;
+            };
+            if retold {
                 request.source_kind = Some(SourceKind::Agent);
                 self.totals.retold += 1;
             }
-            let Some(request) = self.totals.screen(proposal) else {
-                continue;
-            };
-            let answer = self.send(Repeat::Busy, || garden.propose(&request))?;
-            if answer.status == ProposalStatus::Seeded {
-                if !seeded.contains(&answer.proposal_id) {
-                    seeded.push(answer.proposal_id);
+            let requests = if candidate.about == About::Person {
+                let topic = candidate.topic.unwrap_or("other");
+                if matches!(topic, "preference" | "state")
+                    && people::age(&mut request, message.at, now)
+                {
+                    self.totals.people_aged += 1;
+                }
+                if self.settings.person_min_facts > 1 {
+                    let had_card = self
+                        .people
+                        .people
+                        .get(&people::key(&candidate.entity))
+                        .is_some_and(|p| p.card);
+                    match self
+                        .people
+                        .admit(&candidate.entity, topic, candidate.close, request)
+                    {
+                        people::Admitted::Propose(requests) => {
+                            if !had_card {
+                                self.totals.people_cards += 1;
+                                self.totals.people_released += requests.len() as u64 - 1;
+                            }
+                            requests
+                        }
+                        people::Admitted::Held | people::Admitted::Repeated => {
+                            self.totals.people_held += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    vec![request]
                 }
             } else {
-                self.totals.proposed += 1;
-                self.totals.count(&answer);
-                refused += 1;
+                vec![request]
+            };
+            for request in &requests {
+                self.propose_one(garden, request, &mut seeded, &mut refused)?;
             }
         }
-        let items: Vec<SeedbedDoneItem> = seeded
-            .iter()
-            .map(|r| SeedbedDoneItem {
-                r#ref: r.clone(),
-                candidates: None,
-            })
-            .collect();
-        let stats = if items.is_empty() {
-            json!({})
-        } else {
-            self.done(garden, &items)?
-        };
+        let stats = self.seeded_done(garden, &seeded)?;
         let mut forest = None;
         let mut start = 0;
         let mut whole = 0u64;
@@ -755,6 +840,68 @@ impl Night<'_> {
         line["outcomes"] = stats;
         self.drops(&mut line, &dropped);
         self.line(&line)
+    }
+
+    /// Proposes `request`: a seeded record joins `seeded` for `seedbed_done`, any other answer
+    /// is counted and joins `refused`.
+    fn propose_one(
+        &mut self,
+        garden: &Garden,
+        request: &ProposeRequest,
+        seeded: &mut Vec<String>,
+        refused: &mut u64,
+    ) -> Result<(), Fail> {
+        let answer = self.send(Repeat::Busy, || garden.propose(request))?;
+        if answer.status == ProposalStatus::Seeded {
+            if !seeded.contains(&answer.proposal_id) {
+                seeded.push(answer.proposal_id);
+            }
+        } else {
+            self.totals.proposed += 1;
+            self.totals.count(&answer);
+            *refused += 1;
+        }
+        Ok(())
+    }
+
+    /// `seedbed_done` of the records `seeded`, with their counts; nothing when there are none.
+    fn seeded_done(&mut self, garden: &Garden, seeded: &[String]) -> Result<Value, Fail> {
+        let items: Vec<SeedbedDoneItem> = seeded
+            .iter()
+            .map(|r| SeedbedDoneItem {
+                r#ref: r.clone(),
+                candidates: None,
+            })
+            .collect();
+        if items.is_empty() {
+            Ok(json!({}))
+        } else {
+            self.done(garden, &items)
+        }
+    }
+
+    /// Counts the ledger of people again at the end of the walk: every person whose held facts
+    /// reached `night.person_min_facts` gets a card, and their facts go to the garden.
+    fn release_people(&mut self, garden: &Garden) -> Result<(), Fail> {
+        let released = self.people.release(self.settings.person_min_facts);
+        let mut seeded = Vec::new();
+        let mut refused = 0u64;
+        let mut facts = 0u64;
+        for (_, requests) in &released {
+            for request in requests {
+                self.propose_one(garden, request, &mut seeded, &mut refused)?;
+                facts += 1;
+            }
+        }
+        let stats = self.seeded_done(garden, &seeded)?;
+        self.totals.people_cards += released.len() as u64;
+        self.totals.people_released += facts;
+        let (cards, waiting, held) = self.people.counts();
+        self.line(
+            &json!({"type": "people", "released": released.len(), "facts": facts,
+            "refused_at_propose": refused, "outcomes": stats, "cards": cards,
+            "waiting": waiting, "held": held}),
+        )
     }
 
     /// The messages of `unit`: its entries' texts, a document's lines, or a part's lines.
@@ -892,6 +1039,25 @@ impl Night<'_> {
             },
         }
     }
+}
+
+/// The screen of stage c over the whole archive on the model's own marks (ADR-0185 section 8):
+/// a fact the model says concerns neither the owner nor a close person, or that will matter in a
+/// month less than `least` (the second of it for a retold fact), never reaches the garden.
+fn weigh(
+    candidate: &Candidate,
+    retold: bool,
+    least: (u8, u8),
+    request: ProposeRequest,
+) -> Result<ProposeRequest, Screened> {
+    if candidate.mine == Some(false) {
+        return Err(Screened::Foreign);
+    }
+    let least = if retold { least.1 } else { least.0 };
+    if candidate.matters.is_some_and(|m| m < least) {
+        return Err(Screened::Minor);
+    }
+    Ok(request)
 }
 
 /// Writes the queue: the groups by rank, the units left in order, and each entry's fate.

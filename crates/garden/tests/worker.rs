@@ -1322,6 +1322,14 @@ fn a_new_fact_gets_its_nearest_earlier_facts_as_hints_once_embedded_and_no_diges
         [],
         "the earlier fact is weighed when the later one is"
     );
+    let taken = take(&mut server);
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].basis, c7::HintBasis::Dense);
+    let score = taken[0].hints[0].score;
+    assert!(
+        score != 0.0 && score.abs() <= 1.0 + 1e-4,
+        "a dense hint carries its cosine to the new fact for the night's screen: {score}"
+    );
     assert_eq!(digest(&mut server).len(), 0, "the worker decides nothing");
     assert!(current(&scratch.store(), &meat));
     assert!(current(&scratch.store(), &vegetarian));

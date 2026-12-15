@@ -3082,6 +3082,27 @@ impl Store {
         self.vectors_where(model, valid_at, known_at, &Over::Entity(e))
     }
 
+    /// The vector of the fact version `id` under `model`, `None` when it has none yet.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the read fails or the stored vector is corrupt.
+    pub fn vector_of(&self, id: &FactId, model: &str) -> Result<Option<Vec<f32>>, StoreError> {
+        let blob: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT v.v FROM facts f JOIN fact_vectors v ON v.fact = f.seq
+                 WHERE f.id = ?1 AND v.model = ?2 ORDER BY f.seq DESC LIMIT 1",
+                params![id.0, model],
+                |r| r.get(0),
+            )
+            .optional()?;
+        blob.map(|b| {
+            decode_vector(&b).ok_or_else(|| StoreError::Corrupt(format!("vector of fact {}", id.0)))
+        })
+        .transpose()
+    }
+
     fn vectors_where(
         &self,
         model: &str,

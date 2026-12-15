@@ -167,8 +167,37 @@ pub struct Totals {
     /// Candidates that state a passing state, dropped before the garden (stage c over the whole
     /// archive).
     pub screened_moment: u64,
+    /// Candidates describing code, scripts or configs, dropped before the garden (stage c over
+    /// the whole archive).
+    pub screened_code: u64,
+    /// Candidates the model marked as not concerning the owner or a close person (`mine` false),
+    /// dropped before the garden.
+    pub screened_foreign: u64,
+    /// Candidates the model marked as mattering too little in a month (`matters` under the
+    /// threshold, a stricter one for a retold fact), dropped before the garden.
+    pub screened_minor: u64,
     /// Proposals marked as retold, with the agent as their source kind.
     pub retold: u64,
+    /// Facts about a person without a card yet, held in the night's ledger of people instead of
+    /// the garden.
+    pub people_held: u64,
+    /// People who got a card in this run: a fact marked them close, or their held facts reached
+    /// `night.person_min_facts`.
+    pub people_cards: u64,
+    /// Held facts proposed to the garden when their person got a card.
+    pub people_released: u64,
+    /// Facts about a person whose old preference or state the night dated into the past.
+    pub people_aged: u64,
+    /// Groups labelled from a short card of one sample.
+    pub labelled_short: u64,
+    /// Groups that took the label of the nearest labelled group by key.
+    pub labelled_kin: u64,
+    /// New facts the judge's vector screen found no close hint for: compatible without a call.
+    pub judge_screened: u64,
+    /// New facts judged before extraction, left from an earlier run.
+    pub judge_backlog: u64,
+    /// USD the extraction moved to the judge's budget, a reserve per accepted fact.
+    pub judge_reserved: f64,
     /// Entries the stock of the whole archive took (stage c over the whole archive).
     pub stock_entries: u64,
     /// Groups of the stock.
@@ -275,6 +304,18 @@ impl Totals {
             }
             Err(Screened::Moment) => {
                 self.screened_moment += 1;
+                None
+            }
+            Err(Screened::Code) => {
+                self.screened_code += 1;
+                None
+            }
+            Err(Screened::Foreign) => {
+                self.screened_foreign += 1;
+                None
+            }
+            Err(Screened::Minor) => {
+                self.screened_minor += 1;
                 None
             }
         }
@@ -385,6 +426,18 @@ impl Totals {
         total["stock_entries"] = self.stock_entries.into();
         total["stock_groups"] = self.stock_groups.into();
         total["labelled_groups"] = self.labelled_groups.into();
+        total["labelled_short"] = self.labelled_short.into();
+        total["labelled_kin"] = self.labelled_kin.into();
+        total["screened_code"] = self.screened_code.into();
+        total["screened_foreign"] = self.screened_foreign.into();
+        total["screened_minor"] = self.screened_minor.into();
+        total["people_held"] = self.people_held.into();
+        total["people_cards"] = self.people_cards.into();
+        total["people_released"] = self.people_released.into();
+        total["people_aged"] = self.people_aged.into();
+        total["judge_screened"] = self.judge_screened.into();
+        total["judge_backlog"] = self.judge_backlog.into();
+        total["judge_reserved"] = self.judge_reserved.into();
         total
     }
 }
@@ -522,6 +575,8 @@ struct Night<'a> {
     /// The garden's facts waiting for hints before this run proposed any; `None` when stage d
     /// does not wait for hints.
     hint_baseline: Option<u64>,
+    /// The ledger of people of stage c over the whole archive (ADR-0185 section 8).
+    people: crate::night::people::Ledger,
 }
 
 fn need(path: Option<&PathBuf>, setting: Setting) -> Result<PathBuf, Fail> {
@@ -592,6 +647,7 @@ impl<'a> Night<'a> {
             apply: true,
             pass_totals: PassTotals::default(),
             hint_baseline: None,
+            people: crate::night::people::Ledger::default(),
         }
     }
 }
@@ -612,6 +668,12 @@ impl Night<'_> {
         }
         if self.proposes_before_judge()
             && let Err(e) = self.read_hint_baseline()
+        {
+            return Stop::Failed(e);
+        }
+        if self.settings.judge_backlog_first
+            && self.proposes_before_judge()
+            && let Err(e) = self.judge_backlog()
         {
             return Stop::Failed(e);
         }
@@ -971,6 +1033,7 @@ impl Night<'_> {
         }
         self.totals.proposed += stats.proposed;
         self.totals.accepted += stats.accepted;
+        self.reserve_judge(stats.accepted);
         self.totals.digest += stats.digest;
         self.totals.refused += stats.refused;
         self.totals.duplicate += stats.duplicate;
@@ -1155,7 +1218,51 @@ impl Night<'_> {
         (tokens_in, tokens_out, usd)
     }
 
+    /// Moves the judge's reserve for `accepted` new facts, [`Settings::judge_reserve_tokens`]
+    /// each, from the extraction's budget to the judge's, as far as the extraction has budget
+    /// left: the extraction stops sooner rather than leave its facts unjudged (ADR-0185 section
+    /// 8). Nothing when stage d does not run.
+    fn reserve_judge(&mut self, accepted: u64) {
+        let tokens = self.settings.judge_reserve_tokens;
+        if accepted == 0 || tokens == 0 || !self.options.stages.contains(&Stage::Judge) {
+            return;
+        }
+        let each = self.settings.prices.cost(&crate::wire::c4g::Usage {
+            input: tokens,
+            output: tokens / 8,
+            cache_read: 0,
+            cache_write: 0,
+        });
+        #[allow(clippy::cast_precision_loss, reason = "a count of facts")]
+        let want = each * accepted as f64;
+        let moved = want.min((self.budget.limit - self.budget.spent).max(0.0));
+        self.budget.limit -= moved;
+        self.judge_budget.limit += moved;
+        self.totals.judge_reserved += moved;
+    }
+
     // Stage d.
+
+    /// Stage d over the facts an earlier run left hinted, before any extraction of this run:
+    /// the tail the judge's budget did not reach is judged first (ADR-0185 section 8).
+    fn judge_backlog(&mut self) -> Result<(), Fail> {
+        let garden = self.garden()?;
+        let before = self.totals.judged + self.totals.judge_screened;
+        self.spender = Spender::Judge;
+        self.judge_model = None;
+        let stop = self.judge_walk(&garden);
+        self.spender = Spender::Extraction;
+        let flushed = self.judge_done(&garden, &[]).map(drop);
+        stop?;
+        flushed?;
+        self.totals.judge_backlog = self.totals.judged + self.totals.judge_screened - before;
+        if self.totals.judge_backlog > 0 {
+            let line = json!({"type": "judge_backlog", "facts": self.totals.judge_backlog,
+                "usd": self.judge_budget.spent});
+            self.line(&line)?;
+        }
+        Ok(())
+    }
 
     /// The judge: takes the facts the garden hinted page by page, sends them in calls of whole
     /// entities, and hands the verdicts to `reconcile_done`, from a budget of its own. A batch
@@ -1201,10 +1308,16 @@ impl Night<'_> {
         }
     }
 
+    /// Walks the hinted facts page by page: a fact whose dense hints are all farther than
+    /// [`Settings::judge_min_cosine`] is compatible with them without a call, the rest go to the
+    /// model in calls of whole entities with their close hints only. Once the budget is spent
+    /// the walk goes on screening, without calls.
     fn judge_walk(&mut self, garden: &Garden) -> Result<Stop, Fail> {
         let mut after = None;
+        let mut spent = false;
         loop {
-            if self.judge_budget.exhausted() {
+            spent |= self.judge_budget.exhausted();
+            if spent && self.settings.judge_min_cosine <= 0.0 {
                 return Ok(Stop::SpendLimit);
             }
             let page = self
@@ -1217,16 +1330,35 @@ impl Night<'_> {
                 })?
                 .items;
             let Some(last) = page.last() else {
-                return Ok(Stop::Done);
+                return Ok(if spent { Stop::SpendLimit } else { Stop::Done });
             };
             after = Some(last.seq);
+            let (asked, compatible) = judge::screen(&page, self.settings.judge_min_cosine);
+            if !compatible.is_empty() {
+                let label = format!(
+                    "cosine<{:.2} {}",
+                    self.settings.judge_min_cosine,
+                    last.embedder.as_deref().unwrap_or("dense")
+                );
+                self.judge_done_as(garden, &compatible, &label)?;
+                self.totals.judge_screened += compatible.len() as u64;
+                self.line(&json!({"type": "judge_screen", "facts": compatible.len(),
+                    "asked": asked.len()}))?;
+            }
+            if spent {
+                continue;
+            }
             let budget = self
                 .settings
                 .max_prompt_tokens
                 .saturating_sub(estimate_tokens(JUDGE_SYSTEM));
-            for batch in judge::batches(&page, self.settings.judge_batch, budget) {
-                if let Some(stop) = self.judge_batch(garden, &batch)? {
-                    return Ok(stop);
+            for batch in judge::batches(&asked, self.settings.judge_batch, budget) {
+                if let Some(limit) = self.judge_batch(garden, &batch)? {
+                    if self.settings.judge_min_cosine <= 0.0 {
+                        return Ok(limit);
+                    }
+                    spent = true;
+                    break;
                 }
             }
         }
@@ -1306,11 +1438,22 @@ impl Night<'_> {
         garden: &Garden,
         items: &[ReconcileJudged],
     ) -> Result<Vec<crate::wire::c7::ReconcileDoneItem>, Fail> {
+        let label = self.judge_label(PROMPT_VERSION);
+        self.judge_done_as(garden, items, &label)
+    }
+
+    /// [`Night::judge_done`] under the judge's label `label`.
+    fn judge_done_as(
+        &mut self,
+        garden: &Garden,
+        items: &[ReconcileJudged],
+        label: &str,
+    ) -> Result<Vec<crate::wire::c7::ReconcileDoneItem>, Fail> {
         let mut stats = self.judge_stats.wire();
         if items.is_empty() && stats.is_none() {
             return Ok(Vec::new());
         }
-        let label = self.judge_label(PROMPT_VERSION);
+        let label = label.to_owned();
         // The garden adds the counts in a unit of work before the items, so a repeat leaves them
         // out: it may lose them, never count them twice.
         let answer = self.send(Repeat::Always, || {
@@ -1871,6 +2014,12 @@ pub enum Screened {
     Outsider,
     /// The fact is a passing state, not a lasting fact.
     Moment,
+    /// The fact describes code, a script or a config.
+    Code,
+    /// The fact concerns neither the owner nor a person close to the owner.
+    Foreign,
+    /// The fact will matter too little in a month.
+    Minor,
 }
 
 /// The C7 id of the owner's entity.
@@ -1885,6 +2034,7 @@ fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest,
         About::Assistant => return Err(Screened::Assistant),
         About::Outsider => return Err(Screened::Outsider),
         About::Moment => return Err(Screened::Moment),
+        About::Code => return Err(Screened::Code),
         About::Owner => (OWNER_ENTITY.to_owned(), EntityKind::Person),
         About::Person | About::World => (candidate.entity.clone(), candidate.kind),
     };

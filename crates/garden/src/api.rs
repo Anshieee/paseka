@@ -1064,11 +1064,25 @@ impl<R: Retriever> Garden<R> {
         let mut items = Vec::new();
         let conflicts = judge::any_open_conflict(&store)?;
         for w in judge::waiting(&store, after, limit)? {
+            // A dense hint carries its cosine to the new fact, so the night may ask its judge
+            // about the close ones only (ADR-0185 section 8); a lexical one stays 0.
+            let own = match (&w.basis, &w.model) {
+                (search::Basis::Dense, Some(model)) => store.vector_of(&w.fact.id, model)?,
+                _ => None,
+            };
             let hints = w
                 .hints
                 .into_iter()
-                .map(|h| wire_fact(&store, h, 0.0, conflicts))
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|h| {
+                    let score = match (&own, &w.model) {
+                        (Some(own), Some(model)) => store
+                            .vector_of(&h.id, model)?
+                            .map_or(0.0, |v| crate::embed::dot(own, &v)),
+                        _ => 0.0,
+                    };
+                    wire_fact(&store, h, score, conflicts)
+                })
+                .collect::<Result<Vec<_>, ApiError>>()?;
             items.push(c7::ReconcileItem {
                 seq: w.seq.unsigned_abs(),
                 entity: w.entity.id.0,

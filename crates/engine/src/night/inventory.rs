@@ -39,8 +39,19 @@ pub const SAMPLE_CHARS: usize = 220;
 pub const LABEL_SHARE: f64 = 0.12;
 /// Groups per label call.
 pub const LABEL_BATCH: usize = 40;
-/// Least estimated tokens of kept text a group needs for a label call.
+/// Least estimated tokens of kept text a group needs for a full card in a label call; a smaller
+/// one gets a short card.
 pub const LABEL_MIN_TOKENS: u64 = 300;
+/// Share of the extraction budget the label calls of full cards may spend; the rest of
+/// [`LABEL_SHARE`] labels every group left from a short card (ADR-0185 section 8).
+pub const LABEL_FULL_SHARE: f64 = 0.08;
+/// Groups per label call of short cards.
+pub const SHORT_BATCH: usize = 80;
+/// Characters of the one sample of a short card.
+pub const SHORT_SAMPLE_CHARS: usize = 120;
+/// Least segments of key (split at `/` and `:`) a group shares with a labelled one to take its
+/// label when no label call reached it.
+pub const KIN_SEGMENTS: usize = 2;
 
 /// The Russian markers of a request to remember, one per line.
 const REMEMBER_RU: &str = include_str!("remember.ru.txt");
@@ -439,6 +450,9 @@ pub struct Label {
     pub owner: u8,
     /// How much lasting knowledge of the owner's life it holds, 0 to 3.
     pub lasting: u8,
+    /// Where it came from: `card` (a full card), `short` (a short card of one sample) or `kin`
+    /// (the label of the labelled group nearest by key).
+    pub from: &'static str,
 }
 
 /// The stock of one group.
@@ -551,6 +565,28 @@ impl Group {
         s
     }
 
+    /// Its short line in a label call: number, key, size, owner's share, years and one sample
+    /// cut to [`SHORT_SAMPLE_CHARS`].
+    #[must_use]
+    pub fn short_card(&self, n: usize) -> String {
+        let kept = self.kept().max(1) as f64;
+        let mut s = format!(
+            "#{n} {} | ~{} tokens | owner {:.0}%",
+            self.key,
+            self.kept(),
+            100.0 * self.owner_tokens / kept,
+        );
+        if let Some((from, to)) = self.span {
+            let year = |t: f64| crate::zone::rfc3339_f64(t)[..4].to_owned();
+            let _ = write!(s, " | {}-{}", year(from), year(to));
+        }
+        if let Some(sample) = self.samples.first() {
+            let cut: String = sample.chars().take(SHORT_SAMPLE_CHARS).collect();
+            let _ = write!(s, " > {cut}");
+        }
+        s
+    }
+
     /// Its line of the queue file.
     #[must_use]
     pub fn json(&self, units: usize, done: usize) -> Value {
@@ -577,6 +613,7 @@ impl Group {
             line["label"] = json!({
                 "what": label.what, "kind": label.kind, "personal": label.personal,
                 "primary": label.primary, "owner": label.owner, "lasting": label.lasting,
+                "from": label.from,
             });
         }
         line
@@ -667,10 +704,52 @@ pub fn parse_labels(text: &str, count: usize) -> Result<Vec<(usize, Label)>, &'s
                 primary,
                 owner,
                 lasting,
+                from: "card",
             },
         ));
     }
     Ok(out)
+}
+
+/// The segments of a group's key, split at `/` and `:`.
+fn segments(key: &str) -> Vec<&str> {
+    key.split(['/', ':']).filter(|s| !s.is_empty()).collect()
+}
+
+/// Gives every group with kept text and no label the label of the labelled group that shares
+/// the longest start of its key, at least [`KIN_SEGMENTS`] segments, the likeliest such group
+/// first in `order`; each taken label is marked `kin`. The groups labelled so.
+pub fn kin_labels(groups: &mut [Group], order: &[usize]) -> u64 {
+    let mut by_prefix: std::collections::HashMap<String, Label> = std::collections::HashMap::new();
+    for &g in order {
+        let Some(label) = &groups[g].label else {
+            continue;
+        };
+        let parts = segments(&groups[g].key);
+        for n in KIN_SEGMENTS..parts.len() {
+            by_prefix
+                .entry(parts[..n].join("/"))
+                .or_insert_with(|| label.clone());
+        }
+    }
+    let mut taken = 0;
+    for group in groups.iter_mut() {
+        if group.label.is_some() || group.kept() == 0 {
+            continue;
+        }
+        let parts = segments(&group.key);
+        let found = (KIN_SEGMENTS..parts.len())
+            .rev()
+            .find_map(|n| by_prefix.get(&parts[..n].join("/")));
+        if let Some(label) = found {
+            group.label = Some(Label {
+                from: "kin",
+                ..label.clone()
+            });
+            taken += 1;
+        }
+    }
+    taken
 }
 
 /// The weights of the six criteria of a group's score: author, first-hand, personal,
@@ -822,6 +901,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_group_no_label_call_reached_takes_the_label_of_its_nearest_kin_by_key() {
+        let group = |key: &str, kept: u64| {
+            let mut g = Group {
+                key: key.to_owned(),
+                ..Group::default()
+            };
+            g.by_verdict[Verdict::Kept.index()] = kept;
+            g
+        };
+        let mut groups = vec![
+            group("files:life/raw/telegram/chats/1", 900),
+            group("files:life/raw/telegram/chats/2", 40),
+            group("files:life/raw/notes", 40),
+            group("other", 40),
+            group("files:life/raw/telegram/chats/3", 0),
+        ];
+        groups[0].label = Some(Label {
+            what: "a chat".to_owned(),
+            kind: "chat".to_owned(),
+            personal: 3,
+            primary: 3,
+            owner: 2,
+            lasting: 3,
+            from: "card",
+        });
+        groups[1].sample("Ada: moving next week", None);
+        assert!(
+            groups[1]
+                .short_card(1)
+                .starts_with("#1 files:life/raw/telegram/chats/2 | ~40 tokens")
+        );
+        assert!(groups[1].short_card(1).ends_with("> Ada: moving next week"));
+        assert_eq!(kin_labels(&mut groups, &[0, 1, 2, 3, 4]), 2);
+        assert_eq!(groups[1].label.as_ref().map(|l| l.from), Some("kin"));
+        assert_eq!(
+            groups[2].label.as_ref().map(|l| l.kind.as_str()),
+            Some("chat")
+        );
+        assert_eq!(
+            groups[3].label, None,
+            "no kin shares two segments of its key"
+        );
+        assert_eq!(groups[4].label, None, "nothing kept, nothing to rank");
+    }
+
+    #[test]
     fn keys_read_chats_sessions_files_and_slices() {
         let k = key("dialogue", "agent:main:telegram:dm:1/36/2408");
         assert_eq!(
@@ -961,6 +1086,7 @@ mod tests {
             primary: 3,
             owner: 2,
             lasting: 3,
+            from: "card",
         });
         let mut log = Group {
             key: "files:work/run".to_owned(),
@@ -975,6 +1101,7 @@ mod tests {
             primary: 0,
             owner: 0,
             lasting: 0,
+            from: "card",
         });
         let now = 1_797_000_000.0;
         assert!(score(&chat, now) > 3.0 * score(&log, now));

@@ -607,6 +607,11 @@ impl Rig {
             hint_wait: Duration::from_secs(10),
             concurrency: 1,
             pack_tokens: 0,
+            judge_reserve_tokens: 0,
+            judge_min_cosine: 0.0,
+            judge_backlog_first: false,
+            person_min_facts: 1,
+            min_matters: (0, 0),
         }
     }
 
@@ -1875,6 +1880,352 @@ fn every_source_drops_passing_states_and_marks_retold_facts() {
     let state = rig.state.lock().unwrap();
     assert_eq!(state.proposed.len(), 1);
     assert_eq!(state.proposed[0].source_kind, Some(c7::SourceKind::Agent));
+}
+
+/// A model answering the judge of stage d with `duplicate` of each new fact's first hint, the
+/// label calls with a label for every group of the call, and stage c with `history(prompt)`;
+/// each turn reports `input` input tokens and 50 output tokens.
+fn answering(gateway: &FakeGateway, input: u64, history: fn(&str) -> String) {
+    gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(move |request| {
+            let (system, prompt) = turn_texts(request);
+            if system.starts_with("You check new facts") {
+                let items: Vec<Value> = prompt
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .filter_map(|l| l.get("new").cloned())
+                    .map(|new| {
+                        json!({"ref": new["ref"], "verdicts": [
+                            {"hint": new["hints"][0], "relation": "duplicate"}]})
+                    })
+                    .collect();
+                return streamed(&json!({ "items": items }).to_string(), input);
+            }
+            if system.starts_with("You take stock") {
+                let groups: Vec<Value> = prompt
+                    .lines()
+                    .filter_map(|l| l.strip_prefix('#'))
+                    .filter_map(|l| l.split(' ').next()?.parse::<u64>().ok())
+                    .map(|g| {
+                        json!({"g": g, "what": "a chat", "kind": "chat", "personal": 3,
+                            "primary": 3, "owner": 2, "lasting": 3})
+                    })
+                    .collect();
+                return streamed(&json!({ "groups": groups }).to_string(), input);
+            }
+            streamed(&history(&prompt), input)
+        }),
+    );
+}
+
+/// A fact the garden hinted with `score`, the cosine of a dense hint.
+fn scored(id: &str, text: &str, score: f64) -> c7::Fact {
+    let mut fact = garden_fact(id, text);
+    fact.score = score;
+    fact
+}
+
+/// The judge of stage d asks the model only about the dense hints at `judge_min_cosine` or
+/// closer; a new fact none of whose hints is that close is compatible without a call.
+#[test]
+fn the_judge_asks_only_about_close_hints_and_passes_far_facts_without_a_call() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    answering(&rig.gateway, 1_000, |_| String::new());
+    {
+        let mut state = rig.state.lock().unwrap();
+        for (seq, new, hints) in [
+            (
+                1,
+                ("f9", "Ada keeps a dog named Biscuit."),
+                vec![
+                    scored("f1", "Ada has a dog called Biscuit.", 0.96),
+                    scored("f2", "Ada drinks coffee.", 0.85),
+                ],
+            ),
+            (
+                2,
+                ("f10", "Ada plays chess."),
+                vec![scored("f2", "Ada drinks coffee.", 0.84)],
+            ),
+        ] {
+            state.hinted.push(c7::ReconcileItem {
+                seq,
+                entity: "ada".to_owned(),
+                entity_name: "Ada".to_owned(),
+                fact: garden_fact(new.0, new.1),
+                hints,
+                basis: c7::HintBasis::Dense,
+                embedder: Some("e5".to_owned()),
+            });
+        }
+    }
+    let mut settings = rig.settings();
+    settings.judge_min_cosine = 0.9;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 1, "one call, for the close pair only");
+    let (_, prompt) = turn_texts(&rig.gateway.requests()[0]);
+    assert!(
+        prompt.contains("\"f9\"") && prompt.contains("\"f1\""),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("\"f2\"") && !prompt.contains("\"f10\""),
+        "{prompt}"
+    );
+    assert_eq!(
+        (totals.judge_screened, totals.judged, totals.merged),
+        (1, 1, 1)
+    );
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.judged.len(), 2);
+    assert_eq!(state.judged[0].judge, "cosine<0.90 e5");
+    assert_eq!(state.judged[0].items.len(), 1);
+    assert_eq!(state.judged[0].items[0].fact_id, "f10");
+    assert!(state.judged[0].items[0].verdicts.is_empty());
+    assert!(state.hinted.is_empty(), "nothing left for the next night");
+}
+
+/// Every fact the garden accepts moves a judge's reserve from the extraction's budget to the
+/// judge's: the extraction stops sooner, and the judge works on the reserve even with no budget
+/// of its own.
+#[test]
+fn accepted_facts_reserve_the_judge_from_the_extraction_budget() {
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.max_usd = 0.012;
+    settings.judge_max_usd = 0.0;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::SpendLimit, "the judge has no budget of its own");
+    assert_eq!(totals.sessions, 6, "without a reserve every unit fits");
+    assert_eq!(totals.judged, 0);
+
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    settings.archive = Some(rig.archive.socket().to_owned());
+    settings.garden = Some(rig.garden.socket().to_owned());
+    settings.gateway = Some(rig.gateway.socket().to_owned());
+    settings.state = Some(rig.dir.path("night"));
+    settings.judge_reserve_tokens = 2_000;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert!(
+        (1..6).contains(&totals.sessions),
+        "the reserve stops the extraction sooner: {}",
+        totals.sessions
+    );
+    assert!(totals.judge_reserved > 0.0);
+    assert!(totals.judged >= 1, "the judge works on the reserve");
+    assert!(
+        totals.usd <= 0.012 + 1e-9,
+        "one budget in all: {}",
+        totals.usd
+    );
+}
+
+/// The facts an earlier night left hinted are judged first, before any extraction call.
+#[test]
+fn the_tail_an_earlier_night_left_is_judged_first() {
+    let rig = Rig::new(Vec::new(), history());
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    three_hinted(&rig);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.judge_backlog_first = true;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    let (system, _) = turn_texts(&rig.gateway.requests()[0]);
+    assert!(system.starts_with("You check new facts"), "{system}");
+    assert_eq!(totals.judge_backlog, 3);
+    assert_eq!(totals.sessions, 3);
+    let lines = report(path.as_ref().unwrap());
+    let backlog = lines
+        .iter()
+        .position(|l| l["type"] == "judge_backlog")
+        .unwrap();
+    let first = lines.iter().position(|l| l["type"] == "session").unwrap();
+    assert!(backlog < first);
+}
+
+/// The fact-level screen of the extraction call: facts that concern neither the owner nor a
+/// close person, that will not matter in a month (a stricter bar for a retold one) and
+/// descriptions of code never reach the garden; the prompt asks for the owner's preferences,
+/// decisions and ties to people.
+#[test]
+fn foreign_minor_retold_and_code_facts_never_reach_the_garden() {
+    let answer = json!({"summary": "A day.", "candidates": [
+        {"entity": "Owner", "kind": "person", "fact": "The owner avoids flying.",
+         "message": 1, "type": "preference", "mine": true, "matters": 3, "about": "owner"},
+        {"entity": "Lecture", "kind": "event", "fact": "A lecture on Bayes is on Friday.",
+         "message": 1, "type": "event", "mine": false, "matters": 2, "about": "world"},
+        {"entity": "Owner", "kind": "person", "fact": "The owner must print the visa.",
+         "message": 1, "type": "event", "mine": true, "matters": 1, "about": "owner"},
+        {"entity": "Owner", "kind": "person", "fact": "The owner switched to tea.",
+         "message": 1, "type": "preference", "mine": true, "matters": 2, "about": "owner",
+         "retold": true},
+        {"entity": "sync.py", "kind": "item", "fact": "sync.py copies the backups nightly.",
+         "message": 1, "type": "other", "mine": true, "matters": 2, "about": "code"}]})
+    .to_string();
+    let entries: Vec<c10::Listed> = history().into_iter().take(4).collect();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.min_matters = (
+        night::DEFAULT_MIN_MATTERS,
+        night::DEFAULT_MIN_MATTERS_RETOLD,
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (
+            totals.screened_foreign,
+            totals.screened_minor,
+            totals.screened_code
+        ),
+        (1, 2, 1)
+    );
+    let state = rig.state.lock().unwrap();
+    let facts: Vec<&str> = state.proposed.iter().map(|p| p.fact.as_str()).collect();
+    assert_eq!(facts, ["The owner avoids flying."]);
+    let (system, _) = turn_texts(&rig.gateway.requests()[0]);
+    for asked in [
+        "their preferences and",
+        "their decisions and why",
+        "how they relate to people",
+        "will still matter in a month",
+    ] {
+        assert!(system.contains(asked), "{asked}");
+    }
+}
+
+/// A person gets a card in the garden at once when a fact marks them close to the owner, else
+/// only once `person_min_facts` facts about them gathered, counted again at the end of the
+/// night; until then their facts wait in the ledger, a repeat in the same words once. An old
+/// preference is dated into the past and weighed down.
+#[test]
+fn a_person_gets_a_card_when_close_or_when_enough_facts_gathered() {
+    let person = |entity: &str, fact: &str, close: bool| {
+        json!({"entity": entity, "kind": "person", "fact": fact, "message": 1,
+            "type": "relation", "mine": true, "matters": 3, "close": close,
+            "confidence": 0.9, "about": "person"})
+    };
+    let mut eclairs = person("Di Example", "Di Example loved eclairs.", false);
+    eclairs["type"] = "preference".into();
+    eclairs["valid_from"] = "2012-05-01".into();
+    let answer = json!({"summary": "People.", "candidates": [
+        person("Bo Example", "Bo Example is a neighbour of the owner.", false),
+        person("Cy Example", "Cy Example is the owner's sister.", true),
+        person("Di Example", "Di Example works at Acme.", false),
+        person("di example", "Di Example works at ACME!", false),
+        person("Di Example", "Di Example studied in Town 1.", false),
+        eclairs]})
+    .to_string();
+    let entries: Vec<c10::Listed> = history().into_iter().take(4).collect();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.person_min_facts = 3;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (
+            totals.people_cards,
+            totals.people_held,
+            totals.people_released,
+            totals.people_aged
+        ),
+        (2, 5, 3, 1)
+    );
+    let state = rig.state.lock().unwrap();
+    let named: Vec<&str> = state
+        .proposed
+        .iter()
+        .map(|p| p.entity.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        named,
+        ["Cy Example", "Di Example", "Di Example", "Di Example"],
+        "Bo waits without a card"
+    );
+    let eclairs = state
+        .proposed
+        .iter()
+        .find(|p| p.fact.contains("eclairs"))
+        .unwrap();
+    let from = eclairs.valid_from.unwrap();
+    let to = eclairs.valid_to.unwrap();
+    assert!(
+        (to - from - 2.0 * 365.25 * 86_400.0).abs() < 1.0,
+        "ended two years on"
+    );
+    assert_eq!(eclairs.confidence, Some(0.6));
+    let ledger: Value =
+        serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("people.json")).unwrap())
+            .unwrap();
+    let people = &ledger["people"];
+    assert_eq!(people["bo example"]["card"], false);
+    assert_eq!(people["bo example"]["held"].as_array().unwrap().len(), 1);
+    assert_eq!(people["cy example"]["why"], "close");
+    assert_eq!(people["di example"]["why"], "facts");
+    assert_eq!(people["di example"]["proposed"]["relation"], 2);
+    assert_eq!(people["di example"]["proposed"]["preference"], 1);
+}
+
+/// When the archive does not fit the budget every group with kept text gets a label: a full
+/// card for a group with enough text, a short card of one sample for the others.
+#[test]
+fn every_group_with_text_gets_a_label_when_the_archive_does_not_fit() {
+    let mut entries = Vec::new();
+    for c in 1..=4u32 {
+        let sessions = if c == 1 { 30 } else { 1 };
+        for s in 1..=sessions {
+            let seq = entries.len() as u64 + 1;
+            let at = f64::from(1_700_000_000 + c * 100_000 + s * 1_000);
+            let text = format!(
+                "conversation {c} session {s}: {}",
+                "Ada Example lives in Town. ".repeat(8)
+            );
+            entries.push(entry(seq, &format!("c-{c}/s-{s}/m-1"), "user", at, &text));
+        }
+    }
+    let rig = Rig::new(Vec::new(), entries);
+    answering(&rig.gateway, 100, |_| {
+        json!({"summary": "A conversation.", "candidates": []}).to_string()
+    });
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.max_usd = 0.002;
+    settings.prices = Prices {
+        output: 0.0,
+        ..Prices::DEFAULT
+    };
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert_eq!((totals.labelled_groups, totals.labelled_short), (1, 3));
+    let queue: Value =
+        serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("queue.json")).unwrap())
+            .unwrap();
+    let froms: Vec<&str> = queue["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["label"]["from"].as_str().unwrap_or("none"))
+        .collect();
+    assert_eq!(
+        froms.iter().filter(|f| **f == "card").count(),
+        1,
+        "{froms:?}"
+    );
+    assert_eq!(
+        froms.iter().filter(|f| **f == "short").count(),
+        3,
+        "{froms:?}"
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 Status: proposed (draft, not for merge)
 Date: 2026-12-15
-Affects: crates/engine, crates/memory, contract:C10, contract:C9
+Affects: crates/engine, crates/memory, crates/garden, contract:C10, contract:C9
 
 ## Context
 
@@ -84,6 +84,46 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
    what the run proposed before it, and the run then reports the failure. Measured, a night that
    ran out of the subscription's quota mid-extraction had left every fact it accepted unjudged
    (`judge_calls` 0 in the garden's health).
+
+8. **What lands in the garden, and the judge by load (v1.2).** Measured on v1.1, a third of one
+   garden were near-duplicates (the judge's fixed share reached 420 of 2,300 accepted facts),
+   the facts were often other people's matters or one-off logistics, the owner's preferences and
+   ties to people were the weakest gold categories, and labels reached 1,240 of 1,846 groups
+   with kept text. The owner decided (messages 20111 and 20113):
+   - *The judge by load.* Every fact the garden accepts moves a reserve of 200 estimated judge
+     tokens (`Settings::judge_reserve_tokens`) from the extraction's `max_usd` to the judge's
+     budget, as far as the extraction has budget left, so the extraction stops sooner rather
+     than leave its facts unjudged. The garden's `reconcile_take` gives each dense hint its
+     cosine to the new fact in `score` (0 for a lexical hint, as before); the night asks its
+     judge only about the hints at 0.90 or closer (`judge_min_cosine`, measured on the e5
+     encoder: the near-duplicates of the v1.1 gardens were 0.92 and over, different facts of one
+     entity from 0.84 up) and hands a fact with no such hint to `reconcile_done` as compatible,
+     with no call, under the label `cosine<0.90 <encoder>`. Once its budget is spent the walk
+     goes on screening without calls. What it leaves stays in the garden's queue, and the next
+     night judges it first, before any extraction (`judge_backlog_first`).
+   - *A fact-level screen in the same call.* `QUEUE_SYSTEM` asks each candidate's `type`
+     (milestone, work, relation, preference, state, event, place, decision, contact, other),
+     `mine` (it concerns the owner or a close person) and `matters` (0 to 3, how much it will
+     still matter in a month), and a new `about: code` for what code, a script or a config does.
+     A candidate with `mine` false, `matters` under 2 (under 3 for a retold one, proposed as
+     `agent`) or `about` code never reaches the garden. The prompt names what not to write
+     (announcements, lectures, other people's biographies from channels, one-off logistics) and
+     asks first for the owner's preferences, decisions and relations to people.
+   - *People.* For another person the prompt asks only significant facts, with a `valid_from`
+     for a preference or state; and `close` when the unit shows the person matters to the
+     owner. A person's preference or state older than two years with no end given ends two years
+     after it was stated (the garden keeps it as history), and its confidence halves every three
+     years of age, not below the edge's 0.6. A person gets a card (an entity in the garden) at
+     once when `close`, else when `night.person_min_facts` facts about them gathered (C9 0.35.0,
+     default 3); until then their facts wait in `people.json` of the state directory, a repeat
+     in the same words once, and every run counts them again at its end. The ledger keeps each
+     person's proposed facts by type: the dossier's split. Duplicates and changes within a
+     dossier then go to the judge like any other entity's.
+   - *Labels for every group.* Full cards of the groups of 300 tokens or more until 8% of the
+     budget, then short cards (key, size, owner's share, years, one sample of 120 characters,
+     80 a call) of every group left until 12%, then any group still without a label takes the
+     label of the labelled group sharing the longest start of its key (two segments at least).
+     When every unit left fits the budget no label call is made: labels only rank.
 
 ## Consequences
 

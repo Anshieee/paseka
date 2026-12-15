@@ -10,6 +10,7 @@ pub mod extract;
 pub mod inventory;
 pub mod judge;
 pub mod merge_judge;
+pub mod people;
 pub mod render;
 pub mod spend;
 pub mod stages;
@@ -155,12 +156,36 @@ pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(1);
 /// token, embeds about a thousand facts of 40 tokens in it.
 pub const DEFAULT_HINT_WAIT: Duration = Duration::from_secs(600);
 
+/// The facts about a person stage c over the whole archive holds before the person gets a card
+/// in the garden, unless a fact marks the person close to the owner (ADR-0185 section 8).
+pub const PERSON_MIN_FACTS: Setting = Setting {
+    key: "night.person_min_facts",
+    env: "PASEKA_NIGHT_PERSON_MIN_FACTS",
+};
+
 /// Stage c's parallel extraction calls by default, and the most (ADR-0185).
 pub const DEFAULT_CONCURRENCY: usize = 4;
 /// See [`DEFAULT_CONCURRENCY`].
 pub const MAX_CONCURRENCY: usize = 16;
 /// Most estimated tokens of a pack of a group's small units sent in one call (ADR-0185).
 pub const DEFAULT_PACK_TOKENS: u64 = 8_000;
+/// Default [`PERSON_MIN_FACTS`], and the most.
+pub const DEFAULT_PERSON_MIN_FACTS: usize = 3;
+/// See [`DEFAULT_PERSON_MIN_FACTS`].
+pub const MAX_PERSON_MIN_FACTS: usize = 100;
+/// Estimated judge input tokens the extraction sets aside from its budget for each fact the
+/// garden accepts, moved to the judge's budget (ADR-0185 section 8).
+pub const DEFAULT_JUDGE_RESERVE_TOKENS: u64 = 200;
+/// The least cosine of a dense hint the judge of stage d is asked about; a new fact with no
+/// hint as close is compatible with all of them without a call. Measured on the e5 encoder
+/// (ADR-0185 section 8): the near-duplicates of two archives were 0.92 and over, the facts of one
+/// entity it called different from 0.84 up.
+pub const DEFAULT_JUDGE_MIN_COSINE: f64 = 0.9;
+/// The least `matters` (0 to 3) of a candidate stage c over the whole archive proposes; a
+/// retold one needs [`DEFAULT_MIN_MATTERS_RETOLD`].
+pub const DEFAULT_MIN_MATTERS: u8 = 2;
+/// See [`DEFAULT_MIN_MATTERS`].
+pub const DEFAULT_MIN_MATTERS_RETOLD: u8 = 3;
 
 /// The settings of a run.
 #[derive(Debug, Clone)]
@@ -209,6 +234,21 @@ pub struct Settings {
     /// Most estimated tokens of a pack of a group's small units sent in one call; 0 sends each
     /// unit alone. Not a key: [`DEFAULT_PACK_TOKENS`].
     pub pack_tokens: u64,
+    /// Estimated judge input tokens set aside per accepted fact and moved from the extraction's
+    /// budget to the judge's; 0 keeps the judge on its own budget alone. Not a key:
+    /// [`DEFAULT_JUDGE_RESERVE_TOKENS`].
+    pub judge_reserve_tokens: u64,
+    /// The least cosine of a dense hint the judge is asked about; 0 asks about every hint. Not a
+    /// key: [`DEFAULT_JUDGE_MIN_COSINE`].
+    pub judge_min_cosine: f64,
+    /// Whether stage d first judges the facts an earlier run left, before any extraction. Not a
+    /// key: on.
+    pub judge_backlog_first: bool,
+    /// Facts about a person held before the person gets a card; 1 proposes every fact at once.
+    pub person_min_facts: usize,
+    /// The least `matters` of a candidate stage c over the whole archive proposes, and of a
+    /// retold one. Not keys: [`DEFAULT_MIN_MATTERS`], [`DEFAULT_MIN_MATTERS_RETOLD`].
+    pub min_matters: (u8, u8),
 }
 
 impl Settings {
@@ -299,6 +339,14 @@ impl Settings {
         if concurrency > MAX_CONCURRENCY {
             return Err(invalid(CONCURRENCY, "must be 1 to 16"));
         }
+        let person_min_facts = config.positive(
+            PERSON_MIN_FACTS,
+            env(PERSON_MIN_FACTS.env),
+            DEFAULT_PERSON_MIN_FACTS,
+        )?;
+        if person_min_facts > MAX_PERSON_MIN_FACTS {
+            return Err(invalid(PERSON_MIN_FACTS, "must be 1 to 100"));
+        }
         Ok(Self {
             gateway: optional_path(config::QB_SOCKET)?,
             garden: optional_path(config::GARDEN_SOCKET)?,
@@ -321,6 +369,11 @@ impl Settings {
             hint_wait: DEFAULT_HINT_WAIT,
             concurrency,
             pack_tokens: DEFAULT_PACK_TOKENS,
+            judge_reserve_tokens: DEFAULT_JUDGE_RESERVE_TOKENS,
+            judge_min_cosine: DEFAULT_JUDGE_MIN_COSINE,
+            judge_backlog_first: true,
+            person_min_facts,
+            min_matters: (DEFAULT_MIN_MATTERS, DEFAULT_MIN_MATTERS_RETOLD),
         })
     }
 }

@@ -9,7 +9,9 @@ use serde_json::{Map, Value};
 
 use crate::night::extract::{Malformed, object, only};
 use crate::night::spend::estimate_tokens;
-use crate::wire::c7::{Fact, ReconcileItem, ReconcileJudged, ReconcileRelation, ReconcileVerdict};
+use crate::wire::c7::{
+    Fact, HintBasis, ReconcileItem, ReconcileJudged, ReconcileRelation, ReconcileVerdict,
+};
 use crate::zone;
 
 /// The system prompt of stage d.
@@ -106,6 +108,38 @@ pub fn render(batch: &[&ReconcileItem]) -> String {
         }
     }
     out
+}
+
+/// The vector screen of one page of items (ADR-0185 section 8): an item with dense hints the
+/// garden scored keeps only those at `min_cosine` or closer, and an item none of whose hints is
+/// that close is compatible with all of them, judged without a call. Items with lexical hints,
+/// or hints the garden did not score (all 0), keep every hint; a `min_cosine` of 0 or less
+/// keeps every item whole. The items to ask the model about, and the verdicts of the others.
+#[must_use]
+pub fn screen(
+    items: &[ReconcileItem],
+    min_cosine: f64,
+) -> (Vec<ReconcileItem>, Vec<ReconcileJudged>) {
+    let mut asked = Vec::with_capacity(items.len());
+    let mut compatible = Vec::new();
+    for item in items {
+        let scored = item.basis == HintBasis::Dense && item.hints.iter().any(|h| h.score != 0.0);
+        if min_cosine <= 0.0 || !scored {
+            asked.push(item.clone());
+            continue;
+        }
+        let mut close = item.clone();
+        close.hints.retain(|h| h.score >= min_cosine);
+        if close.hints.is_empty() {
+            compatible.push(ReconcileJudged {
+                fact_id: id(&item.fact).to_owned(),
+                verdicts: Vec::new(),
+            });
+        } else {
+            asked.push(close);
+        }
+    }
+    (asked, compatible)
 }
 
 /// The calls of one page of items: whole entities, at most `per_call` new facts and `budget`
