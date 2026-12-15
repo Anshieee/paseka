@@ -1983,8 +1983,15 @@ fn the_judge_asks_only_about_close_hints_and_passes_far_facts_without_a_call() {
     assert_eq!(state.judged[0].judge, "cosine<0.90 e5");
     assert_eq!(state.judged[0].items.len(), 1);
     assert_eq!(state.judged[0].items[0].fact_id, "f10");
-    assert!(state.judged[0].items[0].verdicts.is_empty());
-    assert!(state.hinted.is_empty(), "nothing left for the next night");
+    assert_eq!(
+        state.judged[0].items[0].verdicts,
+        Vec::<c7::ReconcileVerdict>::new()
+    );
+    assert_eq!(
+        state.hinted,
+        Vec::<c7::ReconcileItem>::new(),
+        "nothing left for the next night"
+    );
 }
 
 /// Every fact the garden accepts moves a judge's reserve from the extraction's budget to the

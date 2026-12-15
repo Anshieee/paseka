@@ -266,10 +266,9 @@ pub fn age(request: &mut ProposeRequest, stated: Option<f64>, now: f64) -> bool 
     };
     request.valid_from = Some(from);
     let years = ((now - from) / YEAR).max(0.0);
-    if let Some(confidence) = request.confidence.or(Some(1.0)) {
-        let aged = confidence * 0.5_f64.powf(years / HALF_LIFE_YEARS);
-        request.confidence = Some(aged.max(LEAST_CONFIDENCE).min(confidence));
-    }
+    let confidence = request.confidence.unwrap_or(1.0);
+    let aged = confidence * 0.5_f64.powf(years / HALF_LIFE_YEARS);
+    request.confidence = Some(aged.max(LEAST_CONFIDENCE).min(confidence));
     if request.valid_to.is_none() && years > STALE_YEARS {
         request.valid_to = Some(from + STALE_YEARS * YEAR);
         return true;
