@@ -366,8 +366,7 @@ fn serve(mut stream: UnixStream, shared: &Shared) {
             .find(|(t, _)| *t == target)
             .map(|(_, respond)| Arc::clone(respond))
     };
-    let responded = responder.map(|respond| respond(&request));
-    if let Some(bytes) = responded {
+    if let Some(bytes) = responder.map(|respond| respond(&request)) {
         let _ = stream.write_all(&bytes);
         return;
     }
