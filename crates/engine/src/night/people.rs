@@ -25,6 +25,13 @@ pub const HALF_LIFE_YEARS: f64 = 3.0;
 /// The garden edge's default `min_confidence`: an aged fact keeps at least this much, so it is
 /// weighed down but not sent to the owner's digest.
 pub const LEAST_CONFIDENCE: f64 = 0.6;
+/// The least share of word stems two held facts of a person share (of the stems of either), and
+/// the least count of them, to be held once: a retelling in other documents of the same fact.
+pub const SAME_STEMS: f64 = 0.6;
+/// See [`SAME_STEMS`].
+pub const SAME_STEMS_LEAST: usize = 4;
+/// Characters of a word's stem.
+const STEM_CHARS: usize = 5;
 /// Seconds of a year.
 const YEAR: f64 = 365.25 * 86_400.0;
 
@@ -66,7 +73,7 @@ pub enum Admitted {
     Propose(Vec<ProposeRequest>),
     /// Held until the person gets a card.
     Held,
-    /// The person's held facts already state it in the same words.
+    /// The person's held facts already state it in nearly the same words.
     Repeated,
 }
 
@@ -83,6 +90,28 @@ fn words(text: &str) -> String {
         .map(str::to_lowercase)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The stems of the words of `text`: their first [`STEM_CHARS`] characters, so a word's
+/// inflections meet.
+fn stems(text: &str) -> std::collections::BTreeSet<String> {
+    words(text)
+        .split(' ')
+        .filter(|w| w.chars().count() > 1)
+        .map(|w| w.chars().take(STEM_CHARS).collect())
+        .collect()
+}
+
+/// The share of the stems of `a` and `b` both hold, of those either holds.
+#[allow(clippy::cast_precision_loss, reason = "counts of words")]
+fn overlap(a: &std::collections::BTreeSet<String>, b: &std::collections::BTreeSet<String>) -> f64 {
+    let both = a.intersection(b).count();
+    let either = a.union(b).count();
+    if both < SAME_STEMS_LEAST {
+        0.0
+    } else {
+        both as f64 / either as f64
+    }
 }
 
 impl Ledger {
@@ -204,8 +233,12 @@ impl Ledger {
             *person.proposed.entry(topic.to_owned()).or_default() += 1;
             return Admitted::Propose(vec![request]);
         }
-        let said = words(&request.fact);
-        if person.held.iter().any(|h| words(&h.request.fact) == said) {
+        let said = stems(&request.fact);
+        if person
+            .held
+            .iter()
+            .any(|h| overlap(&stems(&h.request.fact), &said) >= SAME_STEMS)
+        {
             return Admitted::Repeated;
         }
         person.held.push(Held {
@@ -297,15 +330,50 @@ mod tests {
             Admitted::Repeated,
             "the same words are held once"
         );
-        assert_eq!(ledger.release(2), Vec::new());
+        assert_eq!(
+            ledger.admit(
+                "Ada Example",
+                "work",
+                false,
+                request("Ada works at Acme, says Bob.")
+            ),
+            Admitted::Repeated,
+            "a retelling in nearly the same words is held once"
+        );
+        assert_eq!(
+            ledger.admit(
+                "Eve Example",
+                "relation",
+                false,
+                request("Eve is Bob's sister.")
+            ),
+            Admitted::Held
+        );
+        assert_eq!(
+            ledger.admit(
+                "Eve Example",
+                "relation",
+                false,
+                request("Eve is Cyd's sister.")
+            ),
+            Admitted::Held,
+            "a short fact of another person is no repeat"
+        );
+        assert_eq!(ledger.release(3), Vec::new());
         ledger.admit(
             "Ada Example",
             "relation",
             false,
             request("Ada is Bo's sister."),
         );
+        let released = ledger.release(3);
+        assert_eq!(released.len(), 0, "two facts each");
         let released = ledger.release(2);
-        assert_eq!(released.len(), 1);
+        assert_eq!(released.len(), 2);
+        let released: Vec<_> = released
+            .into_iter()
+            .filter(|(name, _)| name == "Ada Example")
+            .collect();
         assert_eq!(released[0].1.len(), 2);
         assert!(ledger.people["ada example"].card);
         assert_eq!(
@@ -321,7 +389,7 @@ mod tests {
             panic!("a close person gets a card at once");
         };
         assert_eq!(both.len(), 1);
-        assert_eq!(ledger.counts(), (2, 0, 0));
+        assert_eq!(ledger.counts(), (3, 0, 0));
         assert_eq!(ledger.people["ada example"].proposed["work"], 2);
     }
 

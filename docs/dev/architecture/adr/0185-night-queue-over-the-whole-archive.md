@@ -90,7 +90,7 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
    the facts were often other people's matters or one-off logistics, the owner's preferences and
    ties to people were the weakest gold categories, and labels reached 1,240 of 1,846 groups
    with kept text. The owner decided (messages 20111 and 20113):
-   - *The judge by load.* Every fact the garden accepts counts a reserve of 200 estimated judge
+   - *The judge by load.* Every fact the garden accepts counts a reserve of 450 estimated judge
      tokens (`Settings::judge_reserve_tokens`); once the reserve of the run's accepted facts
      passes the judge's own `judge_max_usd`, the excess moves from the extraction's `max_usd` to
      the judge's budget, as far as the extraction has budget left, so the extraction stops
@@ -119,7 +119,7 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
      once when a first-hand fact of `matters` 3 marks them `close` (the model marked 97 of 98
      people close on any fact), else when `night.person_min_facts` facts about them gathered (C9 0.35.0,
      default 3); until then their facts wait in `people.json` of the state directory, a repeat
-     in the same words once, and every run counts them again at its end. The ledger keeps each
+     in nearly the same words once (60% of the word stems and at least four in common), and every run counts them again at its end. The ledger keeps each
      person's proposed facts by type: the dossier's split. Duplicates and changes within a
      dossier then go to the judge like any other entity's.
    - *Labels for every group.* Full cards of the groups of 300 tokens or more until 8% of the

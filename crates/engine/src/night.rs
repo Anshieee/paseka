@@ -174,8 +174,10 @@ pub const DEFAULT_PERSON_MIN_FACTS: usize = 3;
 /// See [`DEFAULT_PERSON_MIN_FACTS`].
 pub const MAX_PERSON_MIN_FACTS: usize = 100;
 /// Estimated judge input tokens the extraction sets aside from its budget for each fact the
-/// garden accepts, moved to the judge's budget (ADR-0185 section 8).
-pub const DEFAULT_JUDGE_RESERVE_TOKENS: u64 = 200;
+/// garden accepts, moved to the judge's budget (ADR-0185 section 8). Measured on one archive: a
+/// fact the judge was asked about cost 470 to 600 input tokens, and about two in three accepted
+/// facts got a hint the vector screen kept.
+pub const DEFAULT_JUDGE_RESERVE_TOKENS: u64 = 450;
 /// The least cosine of a dense hint the judge of stage d is asked about; a new fact with no
 /// hint as close is compatible with all of them without a call. Measured on the e5 encoder
 /// (ADR-0185 section 8): the near-duplicates of two archives were 0.92 and over, the facts of one
