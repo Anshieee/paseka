@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-15
 Affects: crates/engine
+Takes over: ADR-0085 (the last section).
 Relates to: ADR-0085 (the owner's images reach the model as image blocks)
 
 ## Context
@@ -50,3 +51,28 @@ Relates to: ADR-0085 (the owner's images reach the model as image blocks)
 - An id names an image only within the request's history: after a compaction the ids are counted
   again, so an id the assistant wrote before it may name another image.
 - A difference from the reference agent, recorded here as rule 4 of the porting rules asks.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0085: The owner's images reach the model as image blocks
+
+- Decision 1: C6 `SubmitTurnRequest.images` carries 1 to 10 absolute paths of local image files in
+  arrival order.
+- Decision 2: `paseka-tg` writes the prepared text, or, when there is none, the note `[The owner
+  sent this image without a caption.]`, and then one `[Image attached at: <path>]` line per image,
+  so tools that take a path still reach the file. The note is not the reference's question "What do
+  you see in this image?": that made the model describe the image unasked instead of reading it in
+  the conversation's context.
+- Decision 3: the engine reads each file, at most 5 MiB raw, so that its base64 stays within the
+  vendors' limit per image, names its media type by signature (PNG, JPEG, GIF, WebP) and appends an
+  `image` block after the turn's input in the copy each request of the turn sends. The journal
+  keeps the prompt without the blocks: history does not grow by image bytes, and later turns are
+  not billed for them again. An image it cannot attach becomes a text line in that copy that says
+  so.
+- Decision 4: a token estimate takes an image block at a flat 1500 tokens, not by the length of its
+  base64.
+- A model without vision gets the block too: the routes of the owner's assistant have vision. A
+  text fallback per model, the reference's `image_input_mode`, can come later without a contract
+  change.

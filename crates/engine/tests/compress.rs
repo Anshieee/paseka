@@ -6,6 +6,8 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
+mod compaction_setup;
 mod fake_gateway;
 
 use std::fs;
@@ -13,6 +15,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use agent_setup::agent;
+use compaction_setup::{assistant, block, compressor_with, summary_of, user};
 use fake_gateway::{
     Answer, FakeGateway, InterruptMidWait, Recorder, Scratch, call, error_event, gateway_error,
     line, request, route, stop, text, text_block, text_step, tool_step, turns, untagged,
@@ -20,21 +24,20 @@ use fake_gateway::{
 };
 use paseka_civil::Zone;
 use paseka_engine::agent::{
-    Agent, COMPRESSION_RETRY_WAIT, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Sleeper, Step,
-    Template,
+    Agent, COMPRESSION_RETRY_WAIT, Ended, Outcome, Sleeper, Step, Template,
 };
 use paseka_engine::compress::text::{SUMMARY_END_MARKER, SUMMARY_PREFIX};
 use paseka_engine::compress::{
-    Compaction, Compression, Compressor, Error, Prune, Settings, Skip, Summary, Window,
+    Compaction, Compression, Compressor, Error, Settings, Skip, Summary, Window,
     estimate_tokens_rough,
 };
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::{Home, Journal, Turn};
-use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::policy::Chain;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{
-    Block, BlockType, ErrorClass, Message, Role, StopReason, TurnRequest, Usage,
+    BlockType, ErrorClass, Message, Role, StopReason, TurnRequest, Usage,
 };
 use paseka_engine::wire::c8::Session;
 use serde_json::json;
@@ -50,47 +53,15 @@ const WINDOW: Window = Window {
 const THRESHOLD: u64 = 8_000;
 const MODEL_SUMMARY: &str = "## Historical Task Snapshot\nUser asked: 'something else'\n\n## Goal\nKeep the build notes current.\n\n## Completed Actions\n1. RAN make in /srv/build — ok [tool: terminal]";
 
-fn user(text: &str) -> Message {
-    Message {
-        role: Role::User,
-        content: vec![text_block(text)],
-    }
-}
-
-fn assistant(content: Vec<Block>) -> Message {
-    Message {
-        role: Role::Assistant,
-        content,
-    }
-}
-
-fn block(value: serde_json::Value) -> Block {
-    serde_json::from_value(value).unwrap()
-}
-
 fn settings(timeout: Duration) -> Settings {
     Settings {
-        route: "compact".into(),
         timeout: Some(timeout),
-        max_tokens: 16_384,
-        cache: None,
-        protect_first_n: 3,
-        protect_last_n: 20,
-        target_ratio: 0.2,
-        threshold: 0.3,
-        threshold_tokens: Some(300_000),
-        prune: Prune::OFF,
-        structured_summary: false,
+        ..compaction_setup::settings()
     }
 }
 
 fn compressor(fake: &FakeGateway, timeout: Duration) -> Compressor {
-    Compressor::new(
-        Client::new(fake.socket(), SLOW, SLOW),
-        settings(timeout),
-        Redactor { enabled: true },
-        Zone::utc(),
-    )
+    compressor_with(fake, settings(timeout))
 }
 
 /// Output of call `n`: short for the first turn, else a distinct body of 1,200 characters.
@@ -158,16 +129,6 @@ fn long_session(path: &Path, count: usize) -> (Journal, u64) {
         append_turn(&mut journal, session, n);
     }
     (journal, session)
-}
-
-/// The summary in `messages`, from its prefix on.
-fn summary_of(messages: &[Message]) -> String {
-    let text = messages
-        .iter()
-        .map(text_of)
-        .find(|t| t.contains(SUMMARY_PREFIX))
-        .unwrap();
-    text[text.find(SUMMARY_PREFIX).unwrap()..].to_owned()
 }
 
 /// The text of the one user message of the summary request `body`.
@@ -249,24 +210,7 @@ fn next_turn(journal: &Journal, session: u64, history: &[Message], cwd: &Path) -
     let ids = turn.request_ids().unwrap();
     let mut history = history.to_vec();
     history.push(user("What next?"));
-    Agent {
-        client: &client,
-        tools: &tools,
-        chain: &mut chain,
-        cwd,
-        template: &template,
-        batch_timeout: Some(DEFAULT_CONCURRENT_TOOL_TIMEOUT),
-        owner_budget: None,
-        empty_guard: true,
-        origin: Origin::Other,
-        compaction: None,
-        context: None,
-        images: &[],
-        interim: None,
-        trace: None,
-        steers: None,
-    }
-    .run(
+    agent(&client, &tools, &mut chain, cwd, &template).run(
         &history,
         &|n| ids.step(n),
         &Interrupt::new(),
@@ -919,26 +863,14 @@ fn turn_at(
         }
     };
     let out = Agent {
-        client: &client,
-        tools: &tools,
-        chain: &mut chain,
-        cwd,
-        template: &template,
-        batch_timeout: Some(DEFAULT_CONCURRENT_TOOL_TIMEOUT),
-        owner_budget: None,
-        empty_guard: true,
-        origin: Origin::Other,
         compaction: Some(Compaction {
             compressor,
             window,
             clock: &clock,
             detached: Some(&detached),
         }),
-        context: None,
-        images: &[],
         interim: Some(&mut rehome),
-        trace: None,
-        steers: None,
+        ..agent(&client, &tools, &mut chain, cwd, &template)
     }
     .run(&history, &|n| ids.step(n), &Interrupt::new(), 16, sleeper);
     home.append(journal, &[user(prompt)], &out, NOW).unwrap();

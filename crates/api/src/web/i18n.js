@@ -39,7 +39,6 @@ window.PasekaI18n = (function () {
       home_answered_before: 'На этот вопрос уже ответили.',
       home_done: 'Сделано сегодня',
       home_next: 'Дальше по плану',
-      home_not_available: 'Пока не показывается.',
       home_unavailable: 'Список сейчас не получен; обновите страницу через минуту.',
       home_done_none: 'Сегодня агенты ещё ничего не закончили.',
       home_next_none: 'На ближайшие две недели ничего не запланировано.',
@@ -47,7 +46,6 @@ window.PasekaI18n = (function () {
 
       nav_board: 'Доска агентов',
       board_title: 'Доска агентов',
-      board_lead: 'Чем заняты агенты Улья: очередь, работа, ожидание, проверка и готовое за двое суток.',
       board_col_queue: 'В очереди',
       board_col_working: 'В работе',
       board_col_waiting: 'Ждёт',
@@ -58,8 +56,6 @@ window.PasekaI18n = (function () {
       board_not_configured: 'Доска появится, когда к Пасеке подключён Улей.',
       board_updated: 'Обновлено {d} назад, обновляется само',
       board_updating: 'Показано состояние {d} назад, читаю свежее…',
-      board_more: { one: 'Ещё {n} карточка', few: 'Ещё {n} карточки', many: 'Ещё {n} карточек' },
-      board_less: 'Свернуть',
       board_step: 'ступень {s}',
       board_round: 'раунд {r}',
       board_privileged: 'с правами root: sudo разрешён',
@@ -167,7 +163,6 @@ window.PasekaI18n = (function () {
       fn_on: 'Включено',
       fn_off: 'Выключено',
       fn_turn_on: 'Включить',
-      fn_turn_off: 'Выключить',
       fn_on_note: 'Включено. Вкладка «{t}» появилась в меню, бот начнёт напоминать.',
       fn_off_note: 'Выключено. Бот перестал напоминать, вкладка убрана. Данные сохранены: включите снова, и всё будет на месте.',
       fn_data_kept: 'При выключении данные остаются.',
@@ -185,7 +180,6 @@ window.PasekaI18n = (function () {
       day_prev: 'Предыдущий день',
       day_next: 'Следующий день',
       day_today: 'Сегодня',
-      day_label: 'День',
 
       unknown: 'неизвестно',
       no_target: 'цель не задана',
@@ -246,8 +240,6 @@ window.PasekaI18n = (function () {
       settings_save: 'Сохранить',
       settings_saved: 'Сохранено.',
       settings_from: 'с {d}',
-      settings_yes: 'да',
-      settings_no: 'нет',
       settings_none: 'У этой функции нет настроек.',
 
       set_title: 'Настройки',
@@ -435,9 +427,7 @@ window.PasekaI18n = (function () {
 
       adv_title: 'Настройки секретаря',
       adv_words: 'для продвинутых промпты инструкции тексты правила навыки',
-      adv_warning: WARNING,
       adv_lead: 'Здесь тексты, по которым работает Пасека: её ядро и функции. Обычно их менять не нужно.',
-      adv_modified: 'изменён',
       adv_factory: 'заводской',
       adv_older: 'правка сделана для прежней заводской версии',
       adv_back: 'Все промпты',
@@ -508,7 +498,6 @@ window.PasekaI18n = (function () {
       unit_share: '% энергии',
 
       error: 'Ошибка: {m}',
-      retry: 'Повторить',
     },
     en: {
       brand: 'Paseka',
@@ -542,7 +531,6 @@ window.PasekaI18n = (function () {
       home_answered_before: 'This question is already answered.',
       home_done: 'Done today',
       home_next: 'Next',
-      home_not_available: 'Not shown yet.',
       home_unavailable: 'The list could not be read now; reload the page in a minute.',
       home_done_none: 'The agents have not finished anything today yet.',
       home_next_none: 'Nothing is planned for the next two weeks.',
@@ -550,7 +538,6 @@ window.PasekaI18n = (function () {
 
       nav_board: 'Agents board',
       board_title: 'Agents board',
-      board_lead: 'What the hive\'s agents are doing: queue, work, waiting, checks and what was done in the last two days.',
       board_col_queue: 'Queued',
       board_col_working: 'In progress',
       board_col_waiting: 'Waiting',
@@ -561,8 +548,6 @@ window.PasekaI18n = (function () {
       board_not_configured: 'The board appears once a hive is connected to Paseka.',
       board_updated: 'Updated {d} ago, refreshes by itself',
       board_updating: 'Showing the state from {d} ago, reading a fresh one…',
-      board_more: { one: '{n} more card', other: '{n} more cards' },
-      board_less: 'Collapse',
       board_step: 'step {s}',
       board_round: 'round {r}',
       board_privileged: 'privileged: sudo allowed',
@@ -670,7 +655,6 @@ window.PasekaI18n = (function () {
       fn_on: 'On',
       fn_off: 'Off',
       fn_turn_on: 'Turn on',
-      fn_turn_off: 'Turn off',
       fn_on_note: 'On. The tab "{t}" is in the menu; the bot will start reminding you.',
       fn_off_note: 'Off. The bot stopped reminding you and the tab is gone. The data is kept: turn it on again and everything is there.',
       fn_data_kept: 'Turning it off keeps the data.',
@@ -688,7 +672,6 @@ window.PasekaI18n = (function () {
       day_prev: 'Previous day',
       day_next: 'Next day',
       day_today: 'Today',
-      day_label: 'Day',
 
       unknown: 'unknown',
       no_target: 'no target set',
@@ -749,8 +732,6 @@ window.PasekaI18n = (function () {
       settings_save: 'Save',
       settings_saved: 'Saved.',
       settings_from: 'from {d}',
-      settings_yes: 'yes',
-      settings_no: 'no',
       settings_none: 'This function has no settings.',
 
       set_title: 'Settings',
@@ -938,9 +919,7 @@ window.PasekaI18n = (function () {
 
       adv_title: 'Assistant settings',
       adv_words: 'advanced prompts instructions texts rules skills',
-      adv_warning: WARNING,
       adv_lead: 'These are the texts Paseka works by: its core and its functions. Usually there is no need to change them.',
-      adv_modified: 'changed',
       adv_factory: 'factory',
       adv_older: 'the change was made against an older factory text',
       adv_back: 'All prompts',
@@ -1011,7 +990,6 @@ window.PasekaI18n = (function () {
       unit_share: '% of energy',
 
       error: 'Error: {m}',
-      retry: 'Try again',
     },
   };
 

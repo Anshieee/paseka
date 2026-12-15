@@ -3,6 +3,7 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
 mod fake_exa;
 mod fake_gateway;
 
@@ -15,12 +16,13 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use agent_setup::agent;
 use fake_exa::{Answer, FakeExa, KEY, pages};
 use fake_gateway::{FakeGateway, Recorder, Request, Scratch, call, text_step, tool_step, unframed};
-use paseka_engine::agent::{Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Template};
+use paseka_engine::agent::Template;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
-use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::policy::Chain;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::web::{Op, Request as HelperRequest, WEB_EXTRACT, WEB_SEARCH, Web};
 use paseka_engine::tools::{Context, Interrupt, Output, Registry};
@@ -692,24 +694,7 @@ fn the_key_reaches_only_the_exa_header() {
         role: Role::User,
         content: vec![fake_gateway::text_block("look it up")],
     };
-    let outcome = Agent {
-        client: &client,
-        tools: &registry,
-        chain: &mut Chain::default(),
-        cwd: &dir.0,
-        template: &template,
-        batch_timeout: Some(DEFAULT_CONCURRENT_TOOL_TIMEOUT),
-        owner_budget: None,
-        empty_guard: true,
-        origin: Origin::Other,
-        compaction: None,
-        context: None,
-        images: &[],
-        interim: None,
-        trace: None,
-        steers: None,
-    }
-    .run(
+    let outcome = agent(&client, &registry, &mut Chain::default(), &dir.0, &template).run(
         std::slice::from_ref(&prompt),
         &|n| ids.step(n),
         &Interrupt::new(),

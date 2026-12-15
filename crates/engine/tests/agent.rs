@@ -4,6 +4,7 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
 mod fake_gateway;
 
 use std::fs;
@@ -14,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use agent_setup::{DenyTool, agent};
 use fake_gateway::{
     Answer, FakeGateway, InterruptMidWait, Recorder, STREAM_HEAD, SUMMARY_REQUEST, Scratch, call,
     cancels, chunk, dead, empty_step, error_event, gateway_error, json_bytes, line, qb_busy,
@@ -27,35 +29,18 @@ use paseka_engine::agent::{
 use paseka_engine::gateway::{Client, Error};
 use paseka_engine::policy::{
     Chain, Classifier, GuardrailConfig, INSTRUCTION_FIELDS, NOTE_FIELDS, NoAskGuard, Origin,
-    Policy, StopDecision, TextTemplate, ToolGuardrails, TurnReminder, Verdict, ends_with_question,
+    Policy, StopDecision, TextTemplate, ToolGuardrails, TurnReminder, ends_with_question,
 };
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, Tool};
 use paseka_engine::trace::Trace;
 use paseka_engine::wire::c4g::{
-    self, Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason, ToolCall,
+    self, Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason,
     TurnRequest,
 };
 use serde_json::{Map, Value, json};
 
 const SLOW: Duration = Duration::from_secs(2);
-
-/// Denies calls of one tool name.
-struct DenyTool(&'static str);
-
-impl Policy for DenyTool {
-    fn name(&self) -> &'static str {
-        "deny-tool"
-    }
-
-    fn pre_tool(&mut self, call: &ToolCall, _cwd: &Path) -> Verdict {
-        if call.name == self.0 {
-            Verdict::Deny("not this tool".into())
-        } else {
-            Verdict::Allow
-        }
-    }
-}
 
 /// Continues the first `left` turn ends with a fixed message.
 struct Nudge {
@@ -165,21 +150,12 @@ impl Run {
         }
         let template = template();
         let mut agent = Agent {
-            client: &client,
-            tools: &tools,
-            chain: &mut self.chain,
-            cwd: &self.cwd,
-            template: &template,
             batch_timeout: self.batch_timeout,
-            owner_budget: None,
             empty_guard: self.empty_guard,
             origin: self.origin,
-            compaction: None,
-            context: None,
             images: &self.images,
-            interim: None,
             trace: self.trace.as_ref(),
-            steers: None,
+            ..agent(&client, &tools, &mut self.chain, &self.cwd, &template)
         };
         agent.run(
             &self.history,

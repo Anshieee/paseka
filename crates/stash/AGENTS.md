@@ -20,6 +20,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The form protocol must match `docs/stash/seal.mjs` byte for byte: a change of either changes
   both, bumps the version and is checked by `tests/node.rs`, which runs the page's module under
   Node (it fails without `node` when `CI` is set).
+- `docs/stash/` is live: GitHub Pages serves `docs/` of `main`, so a merge changes the `/secret` form
+  of every install since v0.1.0-alpha.5 at once, whatever its release (the default `stash.form_url`).
+  Never move it. The page refuses a link of another protocol version than its own, so it must go on
+  taking version 1, which every release since v0.1.0-alpha.9 sends (ADR-0173).
 - A value never appears in an error, a `Debug` output or a file in clear; errors name files and
   secret names only.
 - `connectors` is data only: one constant entry per connector (name, titles, capabilities,

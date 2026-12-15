@@ -3,6 +3,8 @@
 Status: accepted
 Date: 2026-11-22
 Affects: crates/engine, contract:C9
+Amended by: ADR-0138 (section 3: the texts live in a store with versions, and the binary keeps only
+the seed), ADR-0168 (section 5: the unit of the ceiling, the calibrated token estimate).
 
 ## Context
 

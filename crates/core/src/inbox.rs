@@ -17,11 +17,14 @@ use paseka_contracts::generated::c1::{
     AckOutcome, Counts, EventTrust, Kind, ReconcileAudit, ReconcileOutcome, UncertainEvent,
     UncertainReason,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
-use packet::PacketMac;
 pub use packet::{Invalid, canonical};
+use packet::{MAX_ID, PacketMac};
 pub(crate) use packet::{fixed_notation, lower_hex, lower_hex_of_len, valid_id};
 
 /// Seconds a `deferred` event waits before it is offered again.
@@ -34,6 +37,9 @@ pub const LEASE_TTL: f64 = 120.0;
 pub const RETRY_DELAY: f64 = 15.0;
 /// Most characters of a `reconcile` note (C1 `ReconcileNote`).
 pub const MAX_NOTE_CHARS: usize = 500;
+/// The prefix of the id of the event that hands an `uncertain` event to the agent, before the
+/// uncertain event's id (ADR-0135). An `uncertain` event with this prefix is never handed on.
+pub const UNCERTAIN_EVENT_PREFIX: &str = "inbox:uncertain:";
 
 const KEY_FILE: &str = "producer.key";
 const KEY_LEN: usize = 32;
@@ -362,8 +368,10 @@ impl Inbox {
     }
 
     /// Closes the `uncertain` event `id` for `by` at `now` in one `BEGIN IMMEDIATE`
-    /// transaction: the row becomes `done` with `outcome` and its audit line is stored; an
-    /// error changes nothing.
+    /// transaction: the row becomes `done` with `outcome` and its audit line is stored. Its
+    /// handoff [`uncertain_event_id`], when `uncertain` or not yet claimed, becomes `done` with
+    /// `outcome` and an audit line naming `id`; one under a claim is left to its turn. An error
+    /// changes nothing.
     ///
     /// # Errors
     /// [`Error::InvalidNote`], [`Error::NotFound`], [`Error::NotUncertain`],
@@ -417,6 +425,7 @@ impl Inbox {
                 now
             ],
         )?;
+        settle_handoff(&tx, id, outcome, by, now)?;
         tx.commit()?;
         Ok(ReconcileAudit {
             id: id.to_owned(),
@@ -470,23 +479,28 @@ impl Inbox {
     /// Python `recover(now)` in one transaction: an expired `leased` event returns to
     /// `pending` without a lease, an expired `processing` one becomes `uncertain`
     /// (`expired-processing`), and a due `deferred` one becomes `uncertain`
-    /// (`deferred-exhausted`) after [`MAX_OFFERS`] claims, else returns to `pending`.
+    /// (`deferred-exhausted`) after [`MAX_OFFERS`] claims, else returns to `pending`. A handoff
+    /// that becomes `uncertain` after its original was closed is settled with it.
     ///
     /// # Errors
-    /// [`Error::Sqlite`].
+    /// [`Error::Io`] reading the own uid for such a handoff's audit line, or [`Error::Sqlite`].
     pub fn recover(&mut self, now: f64) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE events SET status='pending',lease=NULL WHERE status='leased' AND lease_until<?1",
             [now],
         )?;
-        tx.execute(
+        update_events(
+            &tx,
             "UPDATE events SET status='uncertain',outcome='expired-processing' WHERE status='processing' AND lease_until<?1",
             [now],
+            now,
         )?;
-        tx.execute(
+        update_events(
+            &tx,
             "UPDATE events SET status='uncertain',outcome='deferred-exhausted' WHERE status='deferred' AND available<=?1 AND attempts>=?2",
             params![now, MAX_OFFERS],
+            now,
         )?;
         tx.execute(
             "UPDATE events SET status='pending',lease=NULL WHERE status='deferred' AND available<=?1 AND attempts<?2",
@@ -612,11 +626,12 @@ impl Inbox {
 
     /// Python `ack(row, outcome)` at time `now`: settles the `processing` event `id` holding
     /// `lease` with `outcome`, status `done` for `success` and `silent`, else the outcome
-    /// itself; `deferred` becomes available at `now +` [`DEFER_SECONDS`]. True when that row
-    /// changed.
+    /// itself; `deferred` becomes available at `now +` [`DEFER_SECONDS`]. A handoff acked
+    /// `uncertain` after its original was closed is settled with it. True when that row changed.
     ///
     /// # Errors
-    /// [`Error::InvalidOutcome`] before any change, or [`Error::Sqlite`].
+    /// [`Error::InvalidOutcome`] before any change, [`Error::Io`] reading the own uid for such a
+    /// handoff's audit line, or [`Error::Sqlite`].
     pub fn ack(&mut self, id: &str, lease: &str, outcome: &str, now: f64) -> Result<bool, Error> {
         let outcome = ACK_OUTCOMES
             .into_iter()
@@ -625,7 +640,19 @@ impl Inbox {
         // Python writes the claimed row's `available`; while this lease is held it equals the
         // stored column, because only `retry`, `ack` and `defer` change it and each ends the lease.
         let deferred_until = (outcome == AckOutcome::Deferred).then_some(now + DEFER_SECONDS);
-        self.settle(id, lease, outcome, deferred_until)
+        let status = match outcome {
+            AckOutcome::Success | AckOutcome::Silent => "done",
+            AckOutcome::Uncertain | AckOutcome::Deferred => outcome.as_str(),
+        };
+        let tx = self.conn.transaction()?;
+        let changed = update_events(
+            &tx,
+            "UPDATE events SET status=?1,outcome=?2,available=coalesce(?3,available) WHERE id=?4 AND lease=?5 AND status='processing'",
+            params![status, outcome.as_str(), deferred_until, id, lease],
+            now,
+        )?;
+        tx.commit()?;
+        Ok(changed == 1)
     }
 
     /// `ack` `deferred` of the `processing` event `id` holding `lease`, available again at
@@ -634,25 +661,9 @@ impl Inbox {
     /// # Errors
     /// [`Error::Sqlite`].
     pub fn defer(&mut self, id: &str, lease: &str, until: f64) -> Result<bool, Error> {
-        self.settle(id, lease, AckOutcome::Deferred, Some(until))
-    }
-
-    /// Settles the `processing` event `id` holding `lease` with `outcome`, and `available` when
-    /// given.
-    fn settle(
-        &mut self,
-        id: &str,
-        lease: &str,
-        outcome: AckOutcome,
-        available: Option<f64>,
-    ) -> Result<bool, Error> {
-        let status = match outcome {
-            AckOutcome::Success | AckOutcome::Silent => "done",
-            AckOutcome::Uncertain | AckOutcome::Deferred => outcome.as_str(),
-        };
         let changed = self.conn.execute(
-            "UPDATE events SET status=?1,outcome=?2,available=coalesce(?3,available) WHERE id=?4 AND lease=?5 AND status='processing'",
-            params![status, outcome.as_str(), available, id, lease],
+            "UPDATE events SET status='deferred',outcome='deferred',available=?1 WHERE id=?2 AND lease=?3 AND status='processing'",
+            params![until, id, lease],
         )?;
         Ok(changed == 1)
     }
@@ -790,6 +801,127 @@ pub fn valid_note(note: &str) -> bool {
     !note.trim().is_empty()
         && !note.chars().any(char::is_control)
         && note.chars().count() <= MAX_NOTE_CHARS
+}
+
+/// The id of the event that hands the `uncertain` event `id` to the agent:
+/// [`UNCERTAIN_EVENT_PREFIX`] and `id`, or the lowercase hex SHA-256 of `id` when that would
+/// pass C1's 96 bytes.
+#[must_use]
+pub fn uncertain_event_id(id: &str) -> String {
+    if UNCERTAIN_EVENT_PREFIX.len() + id.len() <= MAX_ID {
+        return format!("{UNCERTAIN_EVENT_PREFIX}{id}");
+    }
+    let digest = Sha256::digest(id.as_bytes());
+    format!("{UNCERTAIN_EVENT_PREFIX}{}", lower_hex(&digest))
+}
+
+/// Settles in `tx` the event [`uncertain_event_id`] of `original` when it is `uncertain` or not
+/// yet claimed: `done` with `outcome` and an audit line whose note names `original`, its former
+/// reason or `pending`. One under a claim is left to its turn, which finds `original` closed.
+fn settle_handoff(
+    tx: &Transaction<'_>,
+    original: &str,
+    outcome: ReconcileOutcome,
+    by: Peer,
+    now: f64,
+) -> Result<(), Error> {
+    let id = uncertain_event_id(original);
+    let Some((status, reason)) = tx
+        .query_row(
+            "SELECT status, outcome FROM events WHERE id = ?1 AND status IN ('uncertain','pending')",
+            [&id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    close_handoff(tx, original, outcome, &reason.unwrap_or(status), by, now)
+}
+
+/// Runs in `tx` the `events` update `sql`, the only way a row becomes `uncertain`, and settles
+/// each handoff it made `uncertain` whose original is already `done` ([`close_handoff`], by this
+/// process); the number of rows it changed.
+fn update_events(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: impl rusqlite::Params,
+    now: f64,
+) -> Result<usize, Error> {
+    let returning = format!("{sql} RETURNING id, status, outcome, packet");
+    let mut changed = 0;
+    let mut handoffs = Vec::new();
+    {
+        let mut statement = tx.prepare(&returning)?;
+        let mut rows = statement.query(params)?;
+        while let Some(row) = rows.next()? {
+            changed += 1;
+            let id: String = row.get(0)?;
+            if row.get::<_, String>(1)? == "uncertain" && id.starts_with(UNCERTAIN_EVENT_PREFIX) {
+                handoffs.push((id, row.get::<_, String>(2)?, row.get::<_, Vec<u8>>(3)?));
+            }
+        }
+    }
+    for (id, reason, packet) in handoffs {
+        let Some(original) = handoff_original(&id, &packet) else {
+            continue;
+        };
+        let done: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE id = ?1 AND status = 'done')",
+            [&original],
+            |r| r.get(0),
+        )?;
+        if done {
+            let by = Peer {
+                uid: own_uid()?,
+                pid: std::process::id(),
+            };
+            let outcome = ReconcileOutcome::ReconciledDelivered;
+            close_handoff(tx, &original, outcome, &reason, by, now)?;
+        }
+    }
+    Ok(changed)
+}
+
+/// The original that the stored handoff `packet` of `id` names in its payload's
+/// `uncertain_event`; `None` when it names none whose [`uncertain_event_id`] is `id`, a row this
+/// store did not hand on, which stays `uncertain`.
+fn handoff_original(id: &str, packet: &[u8]) -> Option<String> {
+    let packet: Value = serde_json::from_slice(packet).ok()?;
+    let payload: Value = serde_json::from_str(packet["payload"].as_str()?).ok()?;
+    let original = payload["uncertain_event"].as_str()?;
+    (uncertain_event_id(original) == id).then(|| original.to_owned())
+}
+
+/// Settles in `tx` the handoff [`uncertain_event_id`] of `original`: `done` with `outcome` and an
+/// audit line for `by` at `now` with its former `reason` and a note naming `original`.
+fn close_handoff(
+    tx: &Transaction<'_>,
+    original: &str,
+    outcome: ReconcileOutcome,
+    reason: &str,
+    by: Peer,
+    now: f64,
+) -> Result<(), Error> {
+    let id = uncertain_event_id(original);
+    tx.execute(
+        "UPDATE events SET status='done',outcome=?1 WHERE id=?2",
+        params![outcome.as_str(), id],
+    )?;
+    tx.execute(
+        "INSERT INTO reconciled(id, outcome, reason, note, uid, pid, time) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            outcome.as_str(),
+            reason,
+            format!("original {original} reconciled"),
+            by.uid,
+            by.pid,
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {

@@ -89,7 +89,7 @@ pub const QB_SOCKET: Setting = Setting {
 };
 
 /// Unix socket of the garden's C7, which `forget`, `archive_search`, `garden_search`,
-/// `garden_propose` and the pointers of an owner turn call; unset, the garden is not configured.
+/// `garden_propose` and the recall of an owner turn call; unset, the garden is not configured.
 pub const GARDEN_SOCKET: Setting = Setting {
     key: "garden.socket",
     env: "PASEKA_GARDEN_SOCKET",
@@ -108,8 +108,8 @@ pub const GARDEN_CORE_CHAR_LIMIT: Setting = Setting {
     env: "PASEKA_GARDEN_CORE_CHAR_LIMIT",
 };
 
-/// Milliseconds of the whole C7 `pointers` call of an owner turn, above 0, at most 5000 (a larger
-/// value is cut to it); a later answer starts the turn without pointers (ADR-0107).
+/// Milliseconds of the whole recall of an owner turn (C7 `search`, ADR-0156), above 0, at most 5000
+/// (a larger value is cut to it); a later answer starts the turn without recalled facts (ADR-0107).
 pub const GARDEN_POINTERS_DEADLINE_MS: Setting = Setting {
     key: "garden.pointers_deadline_ms",
     env: "PASEKA_GARDEN_POINTERS_DEADLINE_MS",

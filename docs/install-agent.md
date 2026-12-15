@@ -7,22 +7,22 @@ your questions, opens two links, sends you a sign-in code and presses Start. Nev
 open a shell.
 
 **First, read this page at the release you install.** The copy on `main` may already describe
-flags, lines or steps that the newest release does not have yet. The install takes the newest
-[release](https://github.com/pasekahq/paseka/releases), pre-releases included, and runs that
-release's own `bootstrap.sh`. Find its tag the way the install does (GitHub's "Latest" label
-skips pre-releases, and its list is ordered by creation, not by version, so neither the first
-line of the list nor the label is the tag; the install takes the highest version of the first
-page):
+flags, lines or steps that the newest release does not have yet. The install of step 3.3 takes the
+newest stable [release](https://github.com/pasekahq/paseka/releases), the one GitHub marks
+"Latest", not a nightly pre-release, and runs that release's own `bootstrap.sh`. Print its tag the
+way the install finds it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --channel nightly --print-tag
+curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --print-tag
 ```
 
 Then follow `https://github.com/pasekahq/paseka/blob/<tag>/docs/install-agent.md`, whose links
 stay at that tag; if this page's address already holds `/blob/<tag>/` with that tag, go on here.
 The install's first line, `running bootstrap.sh of <tag>`, names the release it runs: if it is
-another tag, switch to that tag's page. The page at v0.1.0-alpha.9 still says it follows `main`;
-it is the right page for that release all the same.
+another tag, switch to that tag's page. The page at v0.1.0 prints the tag with `--channel nightly`,
+which names a nightly build the install does not take: keep the tag the command above prints. The
+page at v0.1.0-alpha.9 still says it follows `main`; it is the right page for that release all the
+same.
 
 Rules for the whole run:
 
@@ -33,8 +33,8 @@ Rules for the whole run:
   the person. Keys for services (web search, voice and so on) never pass through you at all: the
   person sends them to the bot with `/secret` (section 5).
 - Tell the person what costs money before you spend it (a server), and get their yes.
-- `--tag <tag>` installs another release than the newest; read the page at that tag then. When
-  a line you see differs from the page you follow, check that it is the page of the tag the
+- `--tag <tag>` installs another release than the newest stable one; read the page at that tag
+  then. When a line you see differs from the page you follow, check that it is the page of the tag the
   install named.
 
 ## 1. What to ask the person
@@ -161,16 +161,16 @@ ssh admin@<host> 'rm paseka-bot.token'
 It takes a few minutes. It creates the account `paseka`, installs the release, the model gateway
 qb at its pinned version, the garden's search model (about 121 MiB, downloaded once) and the
 packages the backup needs, and starts the services of profile `full`: the bot, the memory
-archive, the garden, the night gardener, the backup, the plugins' host with every plugin off, and
-the dashboard ([install](install.md) has the details and `--profile minimal`, the five units
-without memory, garden and backups). These lines are expected, not errors:
+archive, the garden, the night gardener, the backup, the plugins' host with every plugin off, the
+dashboard and the hive, the task queue ([install](install.md) has the details and
+`--profile minimal`, the five units without memory, garden, backups and the hive). These lines are
+expected, not errors:
 
 - `first install into ...`;
 - `the garden searches by meaning and words: its model ... verified, ...`: vector search is on;
 - one `info:` line about IOPS caps and the engine's sandbox;
 - one `left out until what each lacks is there, then rerun bootstrap.sh: ...` line naming the
-  connector runner, the hive's tools and watchdog and the backup replication, which need settings
-  the person may never want.
+  connector runner and the backup replication, which need settings the person may never want.
 
 Near the end it prints `no terminal for qb login: the model is not signed in ...` with the
 command that finishes the sign-in, and the sign-in URL on a line of its own.
@@ -197,9 +197,9 @@ ssh admin@<host> "sudo su - paseka -c '~/.local/bin/paseka doctor'"
 ```
 
 It prints one `ok` or `FAIL` line per check and exits 0 only when every line is `ok`. A `FAIL`
-line says what to do; section 6 has the usual ones. On a fresh install, `ok hive: not installed,
-no hive.toml` and one `ok <name>: not connected: ...; adds ...` line per connector are expected:
-they are offers, not faults (section 5).
+line says what to do; section 6 has the usual ones. On a fresh install, `ok hive: <identity>, the
+release of these binaries` says the hive is installed, and one `ok <name>: not connected: ...;
+adds ...` line per connector is expected: they are offers, not faults (section 5).
 
 ### 3.6 Hand it over
 
@@ -320,8 +320,9 @@ or a `FAIL` line with what to do. In the chat, `/secrets` lists the names and
 `/secret_delete NAME` deletes one. The other plugins need no key: `paseka plugin list` shows
 them, and the bot turns them on itself when the person agrees ([plugins](plugins.md)).
 
-The hive (the task queue whose agents work on longer tasks) is off until its config exists; it
-needs 8 GB or more. To turn it on, see [install](install.md#hive).
+The hive (the task queue whose agents work on longer tasks) is on after the install: profile `full`
+writes its config `~/.config/paseka/hive.toml` once and starts it, and `--profile minimal` leaves it
+off; it needs 8 GB or more. Its config, and turning it on by hand: [install](install.md#hive).
 
 ## 6. Common failures
 
@@ -350,8 +351,8 @@ needs 8 GB or more. To turn it on, see [install](install.md#hive).
 To change an answer later, run `sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka` with
 only the flag that changes (`--owner-id`, `--bot-name`, `--lang` or `--token-file`); it keeps the
 other answers. To upgrade, run the `curl ... | sudo sh -s -- --user paseka` command of step 3.3
-with no other flag: it installs the newest release and keeps every answer, the config and the
-data. Upgrades only go forward: never pass `--tag` with an older tag, since an older release may
+with no other flag: it installs the newest release of the install's channel (stable, unless it was
+installed with `--channel nightly`) and keeps every answer, the config and the data. Upgrades only go forward: never pass `--tag` with an older tag, since an older release may
 refuse the stores a newer one wrote. This works on an install of v0.1.0-alpha.9 or later. An
 install of an earlier pre-release is not supported: remove it with
 `sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka --uninstall` and run step 3.3 again.

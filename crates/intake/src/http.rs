@@ -49,16 +49,6 @@ pub struct Response {
 }
 
 impl Response {
-    /// An answer of `status` without body.
-    pub fn empty(status: u16) -> Self {
-        Self {
-            status,
-            headers: Vec::new(),
-            content_type: None,
-            body: Vec::new(),
-        }
-    }
-
     /// An `application/json` answer of `status`.
     pub fn json(status: u16, body: &serde_json::Value) -> Self {
         Self {

@@ -1,5 +1,9 @@
-//! Byte helpers shared by `tests/import.rs` and `tests/serve.rs`: standard base64 both ways,
-//! the hex sha256 the archive names an original by, and bytes deflate cannot shorten.
+//! Byte helpers shared by `tests/archive.rs`, `tests/import.rs` and `tests/serve.rs`: standard
+//! base64 both ways, the hex sha256 the archive names an original by, and bytes deflate cannot
+//! shorten.
+
+// Each test crate compiles this module and uses only a subset of it.
+#![allow(dead_code)]
 
 /// Standard base64 with padding.
 pub(crate) fn b64(bytes: &[u8]) -> String {

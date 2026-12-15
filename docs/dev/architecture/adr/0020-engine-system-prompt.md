@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-11-18
 Affects: crates/engine
 Amended by: ADR-0172 (section 6: `engine.index_file` leaves C9, a file holding it is refused as an unknown key)
+Amended by: ADR-0051 (`session_search` and its place in the prompt), ADR-0138 (the core's prompt
+texts live in a store), ADR-0140 (steer).
+Amended by: ADR-0161 (the memory guidance of the stable tier sends facts to the garden).
 
 ## Context
 
@@ -55,7 +58,7 @@ their environment variables are listed in `docs/dev/runbooks/engine-live-smoke.m
 | Guidance of tools the engine does not have: session search, skill management, kanban, computer use | `agent/prompt_builder.py` `SESSION_SEARCH_GUIDANCE`, `SKILLS_GUIDANCE`, `KANBAN_GUIDANCE`, `computer_use_guidance` | The reference adds each only with its tool; each comes with its tool here. |
 | The sentence of `MEMORY_GUIDANCE` that saves a new way of doing something as a skill with the skill tool | `agent/prompt_builder.py` `MEMORY_GUIDANCE` | The engine has no tool that writes a skill (`skill_manage`); the sentence comes with it, as in section 4. |
 | The user-profile guidance in place of the memory guidance | `agent/prompt_builder.py` `USER_PROFILE_GUIDANCE`; `agent/system_prompt.py` | The reference sends it when the MEMORY store is switched off and the USER store on; the engine has no store switches (ADR-0016 section 13). |
-| The mid-turn steering note | `agent/prompt_builder.py` `STEER_CHANNEL_NOTE` | Steering belongs to the C6 server; the note comes with it. Its text also names the reference product. |
+| The mid-turn steering note | `agent/prompt_builder.py` `STEER_CHANNEL_NOTE` | Its text names the reference product. The engine's steer (C6 `steer_turn`) words its own message (ADR-0140 section 6). |
 | The subscription prompt | `agent/prompt_builder.py` `build_nous_subscription_prompt` | Provider-specific; providers live in qb (ADR-0009). |
 | Guidance gated on the model name: tool-use enforcement, the Google operational guidance, the execution guidance, the model-name line of one provider; their settings `agent.tool_use_enforcement` and `agent.execution_guidance` | `agent/system_prompt.py`; `agent/prompt_builder.py` `TOOL_USE_ENFORCEMENT_MODELS`, `EXECUTION_GUIDANCE_MODELS` | The engine sends a route alias and qb picks the model (ADR-0009), so no model name is known when the prompt is built. The secretary's model matches neither default list, so its reference prompt carries none of them either. |
 | Host notes beyond the local host block: the WSL line and hint, the remote backend probe, the Windows notes, the embedder hint of the environment variable or `agent.environment_hint` | `agent/prompt_builder.py` `build_environment_hints` | The engine runs its tools on the local Linux host only; no deployment sets an embedder hint. |

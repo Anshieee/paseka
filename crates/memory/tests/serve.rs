@@ -6,6 +6,7 @@
 
 mod support {
     pub(crate) mod codec;
+    pub(crate) mod daemon;
 }
 
 mod fake_engine;
@@ -15,9 +16,8 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fake_engine::{FakeEngine, c4g, message, skipped};
@@ -29,6 +29,7 @@ use paseka_memory::wire::c10;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use support::codec::{b64, noise, sha, unb64};
+use support::daemon::{Daemon, Scratch};
 
 const MEMORY: &str = env!("CARGO_BIN_EXE_paseka-memory");
 
@@ -42,71 +43,6 @@ const EVERY_BYTE_B64: &str = concat!(
 
 /// Lowercase hex SHA-256 of the bytes 0 to 255.
 const EVERY_BYTE_ID: &str = "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880";
-
-/// A fresh 0700 directory short enough for a socket path, removed on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let temp = std::env::temp_dir();
-        let base = if temp.as_os_str().len() <= 48 {
-            temp
-        } else {
-            PathBuf::from("/tmp")
-        };
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("paseka-memory-it-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn archive(&self) -> PathBuf {
-        self.0.join("data/memory.archive")
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.0.join("run/memory.sock")
-    }
-
-    /// The engine's C6 socket; nothing listens there unless a test starts a [`FakeEngine`].
-    fn engine(&self) -> PathBuf {
-        self.0.join("engine.sock")
-    }
-
-    /// `paseka.toml` naming the archive, the socket and the engine.
-    fn config(&self) -> PathBuf {
-        let path = self.0.join("paseka.toml");
-        fs::write(
-            &path,
-            format!(
-                "[memory]\narchive = \"{}\"\nsocket = \"{}\"\n\n[engine]\nc6_socket = \"{}\"\n",
-                self.archive().display(),
-                self.socket().display(),
-                self.engine().display()
-            ),
-        )
-        .unwrap();
-        path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A running daemon, killed on drop.
-struct Daemon(Child);
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 enum Started {
     Ready(Daemon),

@@ -11,6 +11,7 @@ use paseka_stash::r2::{COMMENT, ENTRY, Target, bucket_name};
 use paseka_stash::{Secret, Store};
 use serde_json::{Value, json};
 
+use super::locale;
 use crate::connector::{agent, base_url};
 
 /// The Cloudflare API host.
@@ -88,15 +89,7 @@ impl Outcome {
 
 /// The text of `key` in `language`, else in English.
 fn words(language: Language, key: &'static str) -> &'static str {
-    let find = |text: &'static str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix(" = "))
-    };
-    let own = match language {
-        Language::Ru => find(RU),
-        Language::En => None,
-    };
-    own.or_else(|| find(EN)).unwrap_or(key)
+    locale::words(EN, RU, language, key)
 }
 
 /// Sets up the target for `token` and saves it into `store` at unix time `updated`; a failure

@@ -1,5 +1,9 @@
 # Encoder engine: milestone log
 
+Archived: a log of measurements of November and December 2026, not updated; what was decided from
+it is in ADR-0087; sections 4.1 and 4.2 are still read for a switch of the model
+(`docs/dev/runbooks/garden-service.md`).
+
 The dated results of the milestones of ADR-0087 section 4, with its sections 4.1 and 4.2. Section numbers in the text are those of [ADR-0087](../adr/0087-encoder-engine.md).
 
 - **E1 result (e5-small, 2026-11-24, pilot host).** All 16 golden cases pass. Worst layer max

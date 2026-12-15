@@ -4,6 +4,8 @@ Status: accepted
 Date: 2026-11-19
 Affects: crates/channels
 Amended by: ADR-0040 (one env-file reader in `ulei-contracts`).
+Amended by: ADR-0159 and ADR-0172 (sections 2, 3 and the consequences: the key is the stash's
+`GROQ_API_KEY`, read at each call; `telegram.stt_env_file` is gone from C9).
 
 ## Context
 
@@ -36,17 +38,16 @@ the key and the upload reach only the configured endpoint.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `telegram.stt_env_file` | none | Env-file holding `GROQ_API_KEY`. Unset: no transcriber, voice notes reach the agent as file and note. |
 | `telegram.stt_base_url` | `https://api.groq.com/openai/v1` | `http://` or `https://` base of the endpoint (`GROQ_BASE_URL`). |
 | `telegram.stt_model` | `whisper-large-v3-turbo` | Model sent with each file (`DEFAULT_GROQ_STT_MODEL`). |
 
 ### 3. Key
 
-Each call reads `GROQ_API_KEY` from the env-file, its last assignment winning, as the reference
-resolves the key at call time; a rotated key needs no restart. The env-file is read by
-`ulei_contracts::env_file`, the one reader of the env-files `ulei.toml` names (ADR-0040). The
-key is in no setting, `Debug` output, log line or error: an error body that echoes it shows `***`
-in its place (`bot_api::redact`).
+Each call reads `GROQ_API_KEY` from the owner's stash (`paseka_stash::Store`, ADR-0159), as the
+reference resolves the key at call time; a rotated key needs no restart. Without the key there is
+no transcriber and voice notes reach the agent as file and note. The key is in no setting, `Debug`
+output, log line or error: an error body that echoes it shows `***` in its place
+(`bot_api::redact`).
 
 ### 4. Limits
 
@@ -70,7 +71,7 @@ note in the turn, keeping the cause out of the prompt as the reference does.
 | Unsupported extension | `Unsupported format: <ext>. Supported: .aac, .caf, ...` |
 | Over 25 MiB | `File too large: <size>MB (max 25MB)` |
 | `.caf` | `CAF audio could not be converted to WAV.` |
-| Unreadable env-file | `cannot read the env-file <path>: <reason>` |
+| Unreadable stash | `cannot read GROQ_API_KEY from the stash: <reason>` |
 | Key missing or blank | `GROQ_API_KEY not set` |
 | File cannot be opened | `Permission denied: <path>`, else `Transcription failed: <reason>` |
 | Timeout | `Connection error: Request timed out.` |
@@ -96,15 +97,15 @@ holds the loop.
 | `.silk` conversion (`_prepare_audio_for_transcription`) | Absent; `.silk` is an unsupported format | A WeChat format; other platforms are not ported (port map section 4). |
 | CAF to WAV with ffmpeg (`_convert_caf_to_wav`) | A `.caf` file fails with the reference's conversion error | No subprocess or ffmpeg in the channel; Telegram voice notes are Ogg. The text is what the reference gives without ffmpeg. |
 | Silence trim before a cloud upload (`_trim_silence_for_cloud_stt`, on by default) | The original file is uploaded | Needs ffmpeg and ffprobe; the reference uploads the original when they are missing. |
-| `stt.enabled`, provider choice and auto-detection (`_get_provider`), other providers, the local retry (`transcribe_audio_local_fallback`) | One provider; the env-file setting is the switch | Other providers are out of the port map. |
+| `stt.enabled`, provider choice and auto-detection (`_get_provider`), other providers, the local retry (`transcribe_audio_local_fallback`) | One provider; the stash's `GROQ_API_KEY` is the switch | Other providers are out of the port map. |
 | Language hint, `stt.prompt`, `pre_transcription` hook (`_dispatch_stt_provider`) | Never sent | The request is the one `_transcribe_groq` sends with none of them set. |
-| Key from config, environment or credential pool (`resolve_provider_secret`) | Env-file only | Secrets stay out of `ulei.toml` (AGENTS.md hard rule 7). |
+| Key from config, environment or credential pool (`resolve_provider_secret`) | The stash only | Secrets stay out of `paseka.toml` (AGENTS.md hard rule 7). |
 | Redirects followed by the HTTP client | Not followed; the 3xx is an error status | Section 2. |
 | Each non-empty transcript echoed as `🎙️ "<transcript>"` through a plain `send` (silent, no reply target, a failure only logged) before the agent's turn, switched by `stt_echo_transcripts` (default on); a note queued behind a busy session is echoed when it drains (`_transcribe_and_echo_pending_voice`) | The same echo, one per transcript in order, switched by `telegram.stt_echo_transcripts` (default `true`; a value that is not a boolean is a startup error naming the key); the engine thread sends it and waits for it before the turn's `submit_turn`, also for a turn the engine then queues | The channel transcribes each note when it arrives (section 6) and hands every turn to the engine, which owns the queue (ADR-0033). |
 | Success log line (`Transcribed ... via Groq API`) | None | `ulei-tg` logs failures only. |
 
 ## Consequences
 
-- Owner voice notes reach the engine as their transcript when `telegram.stt_env_file` is set.
+- Owner voice notes reach the engine as their transcript when the stash holds `GROQ_API_KEY`.
 - The upload adds no dependency: ureq and rustls (ADR-0015, ADR-0017) and the multipart form of
   the Bot API client.

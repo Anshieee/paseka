@@ -2,7 +2,10 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: crates/backup, crates/toml-subset, crates/priv, bin:paseka-backup, dep:paseka-contracts, dep:paseka-toml-subset, dep:rusqlite, dep:sha2, dep:serde_json, dep:rustix, Cargo.toml, Cargo.lock, deploy/backup.sh, deploy/systemd/paseka-backup.service, deploy/systemd/paseka-backup.timer, deploy/systemd/paseka-backup-replicate.service, deploy/litestream.toml, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/backup_run.py, ci/install_run.py, ci/bootstrap_run.py, ci/units_run.py, ci/litestream_pin.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md, docs/dev/architecture/module-map.md, docs/dev/architecture/adr/0115-local-restic-backup.md, ci/priv_run.py, README.md, AGENTS.md
+Affects: crates/backup, crates/toml-subset, crates/priv, bin:paseka-backup, dep:paseka-contracts, dep:paseka-toml-subset, dep:rusqlite, dep:sha2, dep:serde_json, dep:rustix, Cargo.toml, Cargo.lock, deploy/backup.sh, deploy/systemd/paseka-backup.service, deploy/systemd/paseka-backup.timer, deploy/systemd/paseka-backup-replicate.service, deploy/litestream.toml, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/backup_run.py, ci/install_run.py, ci/bootstrap_run.py, ci/units_run.py, ci/litestream_pin.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md, docs/dev/architecture/module-map.md, ci/priv_run.py, README.md, AGENTS.md
+Amended by: ADR-0176 (sections 4.2, 6 and 11: the nightly budget is a warning the secretary passes
+on), ADR-0163 (the R2 target of the replicas, set up from the saved Cloudflare token).
+Takes over: ADR-0115, ADR-0122, ADR-0123, ADR-0124 (the last section).
 Amends: ADR-0115 (sections 2 to 10: the program, its config, the covered paths, the database copies, the retention, the unit, the restore, the failures and the CI check), ADR-0073 (sections 2 and 4 to 7: a command whose stdout is the caller's file descriptor; section 2: its TOML subset moves into a library crate)
 Relates to: ADR-0057 (the encrypted external copy in the same binary), ADR-0072 (library crates), ADR-0103 (the background class), ADR-0108 (WAL databases), ADR-0117 (`sudo` and the sandbox of a user unit), ADR-0163 (the R2 target of the replicas)
 
@@ -114,9 +117,9 @@ and a second copy of the reader would drift.
 
 Every error is one line `paseka-backup: config: <file> line <n>: <reason>`.
 
-Amended 2026-11-30 by ADR-0136: the crate's second entry point `parse_with_floats` also reads
-floats, for the qb gateway config of `paseka doctor` only; these files are read with `parse` and
-keep refusing floats.
+Amended 2026-11-30 by ADR-0136: the crate's second entry point `parse_lenient` reads every TOML
+form, for the qb gateway config of `paseka doctor` only; these files are read with `parse` and keep
+refusing floats.
 
 #### 4.2 `backup.toml`
 
@@ -1036,3 +1039,50 @@ backup compares `paseka-backup plan` with the reference's dry run on that manife
   owner's keys.
 - Every module path the account can read can be backed up, and every directory holding a WAL
   database outside `%S/paseka` needs its drop-in line, which `plan` prints.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0115: A nightly local restic backup of the account's paseka and qb state, by a user timer
+
+The shell script of that record is gone; a host that still has its `backup.env` is refused with one
+line naming it (section 3 above). What holds:
+- Decision 1: a copy in a repository on the same host answers a deleted directory or a broken
+  upgrade, not a lost host. Restic always encrypts its repository; its key is a generated password
+  file beside it, so a local copy is only trivially keyed, as the owner's rule allows for data on
+  the server. Whoever can read the account's files can read it.
+- Decision 2: losing the password file loses the repository.
+- Decision 4, the covered paths of qb, the keys of its `gateway.toml` whose files' directories are
+  backed up: `credentials` of each login, `qbd_bearer_file`, `spend_file`, `audit_file`, `[usage]
+  file`, `[batches] file`, `token_file` and `grace_file`, beside qb's config directory
+  `~/.config/qb`. They have no default location. A path that does not exist is skipped with one
+  line; a path that holds the home is refused.
+- Not covered: the system `qbd` state under `/var/lib/qb` and its config under `/etc/qb`, which the
+  account cannot read; the vendor CLI credentials a `qb agent` reads; the gateway's files when it
+  runs as another account; anything outside the named paths, such as a hive root elsewhere.
+- Decision 5: the writing units are not stopped for a backup. The owner's assistant would be down
+  each night, and the hive's heads write outside the paseka units. Each copy of a database is the
+  state of one commit, taken while its writers go on (section 7), and is one file in rollback
+  journal mode.
+- Decision 8: moving restored files into the live paths is the runbook's, with the units stopped
+  and the replaced directories kept (`docs/runbooks/backup-restore.md`).
+
+### From ADR-0122: the crate `paseka-backup` with its config decoder and `plan`
+
+- Decision 3: `plan` prints one `ReadWritePaths=-<dir>` line per directory the unit of section 12
+  cannot write by itself: the directory of each database, each local repository outside
+  `$HOME/.local/share/paseka-backup`, the spool outside the unit's cache directory, and
+  `$XDG_CONFIG_HOME/rclone` for an `rclone:` repository. An inner directory is dropped for the one
+  that holds it.
+
+### From ADR-0123: the spool and the database copies of `paseka-backup`
+
+- Decision 3: a database under two nested `scan_sqlite` trees is found by the first tree in the
+  order of the plan, under its module, and copied once.
+
+### From ADR-0124: `snapshots`, `restore` and `restore-test` of `paseka-backup`
+
+- Decision 3: `restore` moves only the entries of `manifest.json` whose spool name is relative and
+  whose source is absolute, both without `.` or `..`, so a manifest cannot move a file out of the
+  target; another entry is a failure line.

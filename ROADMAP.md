@@ -1,21 +1,22 @@
 # paseka roadmap: alpha → beta
 
 This is the public roadmap for outside contributors. It shows the stages from today's
-alpha to a beta and the open issues that move each stage forward. The detailed sprint
-plan of the maintainers (sprints U1–U5, pilot and cutover) is in [docs/dev/roadmap.md](docs/dev/roadmap.md).
+alpha to a beta, the open issues that move each stage forward and the larger steps that are
+not done yet.
 
 All issues below have the `help wanted` label unless marked *needs decision*. Each issue says
 where to start, how to check your change locally and when it is done. To take one, see
 [Contribute](README.md#contribute).
 
-## Where we are: alpha pre-releases
+## Where we are: alpha
 
 The MVP slice is built and piloted: the agent loop (`paseka-engine`) against qb's model
 gateway, the Telegram channel (`paseka-channels`) and the owner inbox delivery (`paseka-core`).
-Alpha pre-releases are published from CI on the
-[releases page](https://github.com/pasekahq/paseka/releases), for testers who can follow a
-runbook, not for general use; [Release and install](docs/install.md) says how to
-install one. Stage 1 below is not done until all of its criteria are met.
+The first stable release, `v0.1.0`, is out since 2026-12-12; stable releases and nightly
+pre-releases are published from CI on the
+[releases page](https://github.com/pasekahq/paseka/releases). Pre-releases are for testers, not for
+general use. [Release and install](docs/install.md) says how to install either. Stage 1 below is not
+done until all of its criteria are met.
 
 ## Stage 1: alpha (first pre-release, `v0.1.0-alpha`)
 
@@ -30,36 +31,19 @@ Done when:
 - the contract tooling (`xtask contracts`, `xtask arch`) catches the known gaps;
 - the README and ADRs agree with the code.
 
-Issues:
+Open issues:
 
 **Flaky tests**
-- [#333](https://github.com/pasekahq/paseka/issues/333) e2e `/stop` test should check the whole process group
-- [#334](https://github.com/pasekahq/paseka/issues/334) wall-clock-bound tests fail under load: inject a clock or wait on events
-- [#335](https://github.com/pasekahq/paseka/issues/335) core test `stale_socket_is_replaced` races
-- [#336](https://github.com/pasekahq/paseka/issues/336) channels inbox hold test flakes under load
 - [#337](https://github.com/pasekahq/paseka/issues/337) garden restart race on the dense check (*needs decision*)
-- [#338](https://github.com/pasekahq/paseka/issues/338) core deliver lease test races the consumer's first step (good first issue)
 - [#339](https://github.com/pasekahq/paseka/issues/339) inject a clock into `deliver::Consumer`
-- [#340](https://github.com/pasekahq/paseka/issues/340) `deliver.rs` upper wall-clock bounds fail on loaded runners
-- [#341](https://github.com/pasekahq/paseka/issues/341) CI test job red on a tree that passed minutes earlier
 
 **CI speed**
 - [#342](https://github.com/pasekahq/paseka/issues/342) split the serial budgets job into parallel parts
 - [#343](https://github.com/pasekahq/paseka/issues/343) re-measure a noisy budget inside `ci/budgets.sh`
-- [#344](https://github.com/pasekahq/paseka/issues/344) docs-only PRs run only the fast checks
 
 **Contract and architecture tooling**
 - [#354](https://github.com/pasekahq/paseka/issues/354) `xtask contracts compat` misses an added `allOf` / `if-then`
-- [#355](https://github.com/pasekahq/paseka/issues/355) contract ids sort wrongly (good first issue)
 - [#356](https://github.com/pasekahq/paseka/issues/356) refuse inline tables in C9 TOML instances
-- [#357](https://github.com/pasekahq/paseka/issues/357) `xtask arch`: admission check for the test lock file and license ids
-
-**Docs**
-- [#360](https://github.com/pasekahq/paseka/issues/360) docs tail after Garden v1 (good first issue)
-- [#361](https://github.com/pasekahq/paseka/issues/361) doc nits: heading spacing, crate description, MB vs MiB (good first issue)
-- [#362](https://github.com/pasekahq/paseka/issues/362) ADR-0001 rule 5: stale list of CI tools (good first issue)
-- [#363](https://github.com/pasekahq/paseka/issues/363) ADR-0031 Consequences is out of date (good first issue)
-- [#364](https://github.com/pasekahq/paseka/issues/364) `paseka status` docs
 
 ## Stage 2: beta
 
@@ -73,20 +57,14 @@ Done when:
 - SQLite hot paths have no full scans and the garden night run is within its budget;
 - the first beta release is published.
 
-Issues:
+Open issues:
 
 **Parity with the reference implementation**
 - [#345](https://github.com/pasekahq/paseka/issues/345) `paseka-engine`: continue a reply cut by the output limit, port the repetition guard
 - [#346](https://github.com/pasekahq/paseka/issues/346) `paseka-engine` web tools: non-UTF-8 settings paths, result cap for `web_extract`
-- [#347](https://github.com/pasekahq/paseka/issues/347) `paseka-tg`: redact secrets in provider failures before they reach the chat (*needs decision*)
-- [#348](https://github.com/pasekahq/paseka/issues/348) `agent::text` joins text blocks with `""` instead of `"\n"` (good first issue)
 
 **Refactoring**
 - [#349](https://github.com/pasekahq/paseka/issues/349) move the duplicated UDS HTTP/1.1 framing and base64 into `paseka-contracts`
-- [#350](https://github.com/pasekahq/paseka/issues/350) one HTTP/1.1 head parser for `core::serve` and `core::c6`
-- [#351](https://github.com/pasekahq/paseka/issues/351) one FTS5 query sanitizer for engine and memory
-- [#352](https://github.com/pasekahq/paseka/issues/352) garden tests: one shared module for the fake clock and scratch dir (good first issue)
-- [#353](https://github.com/pasekahq/paseka/issues/353) `paseka-channels`: one command-word split helper, checked arithmetic (good first issue)
 
 **Storage and performance**
 - [#358](https://github.com/pasekahq/paseka/issues/358) SQLite IO profile: WAL, batch commits, `EXPLAIN` tests for hot queries
@@ -96,6 +74,24 @@ Issues:
 **Features**
 - [#366](https://github.com/pasekahq/paseka/issues/366) hive ladder: name a model family, resolve it to the newest model at launch
 - [#367](https://github.com/pasekahq/paseka/issues/367) STT vocabulary that grows with the user's consent
+
+## Larger steps not done yet
+
+What is left of the maintainers' plan for after the MVP. None of these has a date.
+
+- **P1, the tools of C2 over MCP:** done for the hive (`paseka-hive-mcp`). The inbox and gate tools of
+  C2 have no server yet; the garden's are tools of the engine itself.
+- **P3, memory files rendered from the garden:** done for the core profile (`garden.core_file`).
+  `MEMORY.md` and `USER.md` are still files the engine's `memory` tool writes.
+- **P4, approval buttons in the channel:** not started. The engine has no approval prompts (ADR-0016,
+  section 14).
+- **P5, the Python inbox code removed:** not finished. Producers speak C1 to the daemon, but the hive
+  keeps its `drop` adapter over the old Python library beside the C1 client an install uses.
+- **G, the gate:** it has its own repository, [paseka-gate](https://github.com/pasekahq/paseka-gate).
+  The glue to it is not started: `crates/glue` is an empty shell, and `paseka-tg` passes the owner's
+  gate buttons and commands on itself (ADR-0083).
+- **P6, the task hive in Rust:** not started. `crates/hive` is an empty shell, and the hive that runs
+  is the Python one in `hive-py/` (ADR-0068).
 
 ## Related repositories
 

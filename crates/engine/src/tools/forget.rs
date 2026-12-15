@@ -469,7 +469,7 @@ fn kept_forest(refusal: String, named: &str, done: &str) -> String {
 }
 
 /// The line of a failed forest call.
-fn forest_failure(e: &archive::Error) -> String {
+pub(super) fn forest_failure(e: &archive::Error) -> String {
     match e {
         archive::Error::Unreachable(_) => format!("the forest is not reachable ({e})"),
         archive::Error::Rejected { .. } => format!("the forest: {e}"),

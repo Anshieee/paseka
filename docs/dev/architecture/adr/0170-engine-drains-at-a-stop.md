@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-06
 Affects: crates/engine, deploy/systemd, contract:C6
+Takes over: ADR-0029 (the last section).
 Amends: ADR-0029 (section 3, `serve` registers no handler), ADR-0028 (section 8, the rows on the queue across a restart and on the signals of `serve`), ADR-0042 (sections 6 and 7, the engine's stop), ADR-0008 (section 3, the status of the code `stopping`)
 Amended by: ADR-0033 (amendment of 2026-12-06: the channel holds an owner message refused during the drain and submits it once the engine is back, instead of the engine-failure text); the amendment of 2026-12-06 below (C6 0.23.0: the code `stopping`, which the clients read now and the engine answers once v0.1.0-alpha.9 is no longer supported; a queued turn is handed back unstarted instead of lost with the process)
 Relates to: ADR-0037 (windows 3 and 5: a turn cut by an engine restart ends `uncertain`), ADR-0036 (the delivery loop and its tick), ADR-0140 (section 3, a detached turn the engine stopped with it), ADR-0102 (background jobs), ADR-0114 (`deploy/bootstrap.sh` waits for the owner's turn before it restarts the engine)
@@ -233,3 +234,26 @@ read; the drain's answers keep code `internal`, status 500 and the text of v0.1.
 `crates/channels/tests/c6.rs` (ADR-0033), `crates/runtime-adapters/tests/c6_client.rs` (the
 `stopping` fixture with its status) and the drain check of `ci/units_run.py` (the refusal and the
 hand-back under systemd, by their status, code and text).
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0029: signals of `paseka-engine run` through `signal-hook`
+
+- Section 1: `signal-hook` 0.4 without default features, declared once in the workspace. The engine
+  forbids `unsafe`, std has no signal API, and the signal functions of `rustix` are `unsafe`;
+  `low_level::pipe::register` installs a handler that only sends one byte on a socket. `paseka-tg`
+  (ADR-0032) and `paseka-connectors serve` (ADR-0056 section 4) use the same crate in the same way:
+  one socket pair, one reader thread `signals`, no timer and no idle wake-up.
+- Section 2, `paseka-engine run`: before the turn starts, SIGINT, SIGTERM and SIGHUP get that
+  handler. The first of them fires the turn's interrupt handle, as the C6 `interrupt` does (the
+  reference's one-shot mode calls `request_hard_interrupt`): the running tool groups get SIGTERM
+  and after 1 s SIGKILL, the local gateway stream ends, and the turn's thread cancels the gateway
+  turn at qb as it unwinds. A first MCP connect that waits for a retry ends at once. The turn ends
+  `interrupted` and is journaled with every message it has, the input included.
+- The process then exits 130 with the line `paseka-engine: the turn was interrupted`. No tool
+  process group outlives it: a tool call returns once its group is gone, or 2 s after the SIGKILL.
+  Later signals change nothing. A signal that arrives before the handler is registered, while the
+  arguments and the config file are read, has its default action.
+- Section 3, `serve` without a handler, is what the decision above replaced.

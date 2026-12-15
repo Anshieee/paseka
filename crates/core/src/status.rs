@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use paseka_civil::civil_from_days;
 use paseka_contracts::config::{Config, Value as ConfigValue};
 use paseka_contracts::generated::c1::{Counts, Error as InboxError, Health as InboxHealth};
 use paseka_contracts::generated::c4g::{
@@ -557,19 +558,11 @@ pub(crate) fn seconds(time: f64) -> u64 {
     whole
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ` of a Unix time, by the civil-from-days algorithm of the proleptic
-/// Gregorian calendar, so no zone file is read.
+/// `YYYY-MM-DDTHH:MM:SSZ` of a Unix time in the proleptic Gregorian calendar, so no zone file is
+/// read.
 pub(crate) fn utc(secs: u64) -> String {
     let (days, rest) = (secs / 86_400, secs % 86_400);
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z % 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
+    let (year, month, day) = civil_from_days(days.cast_signed());
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         rest / 3_600,

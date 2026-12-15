@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use paseka_contracts::generated::{c4g, c7, c10};
 use serde_json::{Map, Value, json};
 
-use super::forget::{garden_failure, history_hit};
+use super::forget::{forest_failure, garden_failure, history_hit};
 use super::{
     ARCHIVE_READ, ARCHIVE_SEARCH, Args, Context, MAX_READ_CHARS, Output, json_array, json_object,
     json_str, object_schema,
@@ -576,14 +576,6 @@ fn entry(entry: &c10::Entry) -> String {
     }
     fields.push(("kind", json_str(&entry.kind)));
     json_object(fields)
-}
-
-/// The line of a failed forest call.
-fn forest_failure(e: &archive::Error) -> String {
-    match e {
-        archive::Error::Unreachable(_) => format!("the forest is not reachable ({e})"),
-        archive::Error::Rejected { .. } => format!("the forest: {e}"),
-    }
 }
 
 /// The line of a failed archive call.

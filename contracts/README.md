@@ -1,7 +1,8 @@
 # Contracts
 
 Language-neutral contracts between modules and with external products. `index.json` lists
-them; `CHANGELOG.md` records every version; `fixtures/` holds golden examples.
+them; `CHANGELOG.md` records every version since those of v0.1.0-alpha.9; `fixtures/` holds
+golden examples.
 
 - `CHANGELOG.md` takes each new entry at the top and merges with git's `union` driver (root
   `.gitattributes`), so two branches' new entries both stay, in either order.

@@ -3,27 +3,29 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
 mod fake_gateway;
+mod journal_turns;
 
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use agent_setup::agent;
 use fake_gateway::{
     Answer, FakeGateway, Recorder, SUMMARY_REQUEST, Scratch, call, empty_step, gateway_error,
     request, route, route_info, search_step, text, text_block, text_step, thinking, tool_step,
     turns, untagged, untagged_bodies, usage,
 };
-use paseka_engine::agent::{
-    Agent, Compacted, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Step, Template,
-};
+use journal_turns::find;
+use paseka_engine::agent::{Compacted, Ended, Outcome, Step, Template};
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::detached::Start;
 use paseka_engine::journal::marks::Target;
 use paseka_engine::journal::raw::Window;
 use paseka_engine::journal::search::{Hit, MAX_QUERY_CHARS, MessageRole, Search, Sort, fts5_query};
 use paseka_engine::journal::{Error, Home, Journal, SCHEMA_VERSION, Turn};
-use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::policy::Chain;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{
@@ -113,23 +115,7 @@ fn run(
         session_key: Some(KEY.into()),
         cache: None,
     };
-    let mut agent = Agent {
-        client,
-        tools: &tools,
-        chain: &mut chain,
-        cwd,
-        template: &template,
-        batch_timeout: Some(DEFAULT_CONCURRENT_TOOL_TIMEOUT),
-        owner_budget: None,
-        empty_guard: true,
-        origin: Origin::Other,
-        compaction: None,
-        context: None,
-        images: &[],
-        interim: None,
-        trace: None,
-        steers: None,
-    };
+    let mut agent = agent(client, &tools, &mut chain, cwd, &template);
     agent.run(
         history,
         &|n| ids.step(n),
@@ -1320,18 +1306,6 @@ fn appends_and_compactions_write_increasing_n_their_time_and_origin() {
         numbering(&journal, other),
         [(0, 3, at(AT + 1), Turn), (1, 4, at(AT + 1), Turn)]
     );
-}
-
-fn find(query: &str) -> Search<'_> {
-    Search {
-        query,
-        roles: &[],
-        session: None,
-        since: None,
-        until: None,
-        sort: Sort::Rank,
-        limit: 50,
-    }
 }
 
 /// `n` of every hit, in order.

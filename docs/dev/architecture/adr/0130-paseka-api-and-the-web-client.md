@@ -1,6 +1,6 @@
 # ADR-0130: `paseka-api` and the web client
 
-Status: proposed
+Status: accepted
 Date: 2026-11-30
 Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, contract:C12, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
 Amended by: ADR-0177 (section 1: the plugin prompt ops are removed, so `/api/prompts` and the plugin prompt list and editor of Settings > Advanced are gone; the core prompts' routes `/api/core-prompts` of ADR-0138 stay).

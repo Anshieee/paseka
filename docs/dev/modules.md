@@ -1,9 +1,7 @@
 # Modules
 
-Status: alpha. The agent loop (`paseka-engine`, against qb's model gateway), the Telegram channel
-(`paseka-channels`) and the owner inbox (`paseka-core`) make the MVP (see the [roadmap](roadmap.md) and
-[ROADMAP.md](../../ROADMAP.md)); `paseka-memory` serves the archive store as a daemon; `paseka-hive` and
-`paseka-glue` are still empty shells. Code moves in step by step from the existing Python system.
+Status: alpha (see [ROADMAP.md](../../ROADMAP.md)). `paseka-hive` and `paseka-glue` are still empty
+shells; the task hive that runs is the Python one in `hive-py/`.
 
 | Crate | Purpose |
 |---|---|
@@ -19,15 +17,21 @@ Status: alpha. The agent loop (`paseka-engine`, against qb's model gateway), the
 | `paseka-connector-test` | source connector over a synthetic source, the test subject of the connector runner (C11) |
 | `paseka-connector-mcp-example` | source connector wrapping a ready MCP server's listing tool, the pattern for wrapping one; not released (C11) |
 | `paseka-api` | the web dashboard and the clients' API: functions on and off, each plugin's tab drawn from its view spec, settings, prompts; three themes, Russian and English ([details](../dashboard.md), ADR-0130) |
-| `paseka-plugins` | the host of the product plugins: turns one on and off, runs its store and tools, and gives the engine its tools over MCP (part of `paseka-core`; [details](../plugins.md), ADR-0126, ADR-0129) |
+| `paseka-plugins` (a binary of `paseka-core`) | the host of the product plugins: turns one on and off, runs its store and tools, and gives the engine its tools over MCP ([details](../plugins.md), ADR-0126, ADR-0129) |
 | `paseka-plugin-nutrition` | the first plugin, the food journal with calories, protein, fat and carbs ([details](../plugins.md), ADR-0133) |
-| `paseka-plugin-garmin` | Garmin (optional, off by default): steps and workouts from the owner's Garmin watch through Garmin's Personal API with the owner's own key saved with /secret, imported into "Sport and movement" without doubles ([details](../plugins.md), ADR-0151) |
+| `paseka-plugin-garmin` | Garmin (optional, off by default): steps, workouts, weigh-ins and nights from the owner's Garmin through Garmin's Personal API with the owner's own key saved with /secret, imported into "Sport and movement" without doubles ([details](../plugins.md), ADR-0151) |
 | `paseka-plugin-activity` | "Sport and movement": the owner's own kinds of activity and goals by day or week, entries from the chat, an empty day 0 ([details](../plugins.md), ADR-0147) |
 | `paseka-plugin-finances` | the money journal "Finances": expenses and income from the chat with categories, deposits and debts as balances, totals in the main currency ([details](../plugins.md), ADR-0144) |
 | `paseka-feedback` | signals of an unhappy owner, local insights, the statistics batch and bug reports that leave only after the owner's yes ([details](../feedback.md), ADR-0127) |
 | `paseka-intake` | the project's own intake of approved reports; not run by an owner ([details](../feedback.md), ADR-0137) |
 | `paseka-stash` | the owner's secrets: the one-time form protocol and the encrypted store ([details](../secrets.md), ADR-0128) |
 | `paseka-priv` | privileged helper: a root daemon that runs a fixed, audited list of root commands for an engine installed with its sandbox, which has no sudo (ADR-0073, ADR-0117) |
+| `paseka-backup` | backup of the modules' state over restic, with SQLite snapshots and several repositories ([details](../runbooks/backup-restore.md), ADR-0118) |
+| `paseka-hive-mcp` | the task hive's tools for the engine over MCP on loopback, each call run as the hive's CLI (ADR-0071) |
+| `paseka-garden-embed` | the garden's embedder helper, a binary package of `paseka-garden` (ADR-0104) |
+| `paseka-infer` | library: the inference stack under the garden's embedder (ADR-0087) |
+| `paseka-civil` | library: calendar days and time zones (ADR-0166) |
+| `paseka-toml-subset` | library: the strict TOML subset of manifests and policies (ADR-0119) |
 
 Modules never depend on each other; they share only the generated contract types and talk
 over the wire. Standalone products (for example [qb](https://github.com/pasekahq/quota-balancer))
@@ -54,7 +58,7 @@ of the classes; `cargo xtask arch` enforces them.
 
 - `hive-py/`: the Python task hive (ADR-0068); its rules are in its `AGENTS.md`.
 - `plugins/<name>/`: a first-party plugin package (ADR-0126, ADR-0129): `plugin.toml`, `schema/`,
-  `skills/`, `prompts/`, `views/`, `seed/` and `evals/`. Data only: the program is the crate
+  `locale.json`, `skills/`, `views/`, `seed/` and `evals/`. Data only: the program is the crate
   `crates/plugin-<name>`. Fictional data only.
 - `contracts/`: the language-neutral contracts, their fixtures and `CHANGELOG.md` (hard rule 3).
 - `ecosystem.lock`: the pins of class-1 products (hard rule 4).

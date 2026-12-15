@@ -9,14 +9,14 @@ Affects: crates/engine, crates/runtime-adapters, lock:qb
 ADR-0006 orders the strangler steps S0-S7, puts the tool loop on the official Agent SDK
 engine (S6) and moves every switch after at least 14 days in shadow mode. The owner chose
 instead a thin vertical slice "the owner's assistant lives on ulei" on an engine of our own,
-next to the current runtime, which stays a hot standby. `docs/dev/roadmap.md` describes the slice
-and its sprints.
+next to the current runtime, which stays a hot standby. The plan of the slice and its sprints is
+history: `git show v0.1.0-alpha.9:docs/dev/roadmap.md`.
 
 ## Decision
 
 ### 1. Step order (amends ADR-0006)
 
-The steps follow `docs/dev/roadmap.md`:
+The steps follow that plan:
 
 | Step | What |
 |---|---|

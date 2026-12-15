@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-22
 Affects: crates/core, crates/contracts, crates/connector-test, crates/connector-mcp-example, contract:C11, contract:C9, dep:landlock, dep:ulei-contracts, dep:serde, dep:serde_json, dep:rustix, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, .github/workflows/ci.yml
+Takes over: ADR-0059, ADR-0061, ADR-0063, ADR-0064, ADR-0065, ADR-0067 (the last section).
 
 ## Context
 
@@ -704,3 +705,64 @@ section 5.7 on every run, which fails the job otherwise.
 - `connectors.log` grows by one line per run and is not rotated by ulei.
 - Not decided here: real connectors, a shared catalogue, rotation of the run log, and
   `ulei status` lines for the runner.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0059: The connector contract C11 0.1.0 and the `[connectors]` keys of C9
+
+- Decision 1: C11 is `contracts/c11-connector.schema.json`; where this ADR leaves a shape open, it
+  takes the smallest one that fits. `Manifest` is closed and carries no isolation field: `network`,
+  `landlock`, `allow`, `read` and `write` exist only as the owner's keys. `name` refuses
+  `dialogue`; the program, `command[0]`, is relative without a `..` segment, or under `/usr/`.
+  Every `too_large` id of a run is kept in its record, with no cap.
+- Decision 2: the lists of `connectors.<name>` (`allow`, `read`, `write`) are comma-separated
+  strings, so a path in `read` or `write` cannot contain a comma. `network` and `landlock` take one
+  value each, `direct` and `off`.
+- Decision 3: a C9 section may hold keys and an item section at once. Its item pattern leaves out
+  the names of the keys beside it, which `cargo xtask gen-contracts` requires, and the decoder
+  takes no section header that names a key. So a connector cannot be named like a key of
+  `connectors`, such as `log` or `enabled`.
+
+### From ADR-0061: The crate `connector-test`, the stdio test connector of C11
+
+- `crates/connector-test` is class 2 with the role "source connector" and the contract C11. The
+  pattern a connector writer copies stays small: the SHA-256 of the key file is written in the
+  crate on purpose, with no hash crate.
+
+### From ADR-0063: `rustix` in `connector-test` for the socket probes
+
+- The socket probes of the test connector use `rustix` (`net`). They run only when the connector's
+  argv names them (`--probe-inet`, `--probe-unix PATH`), and each puts one item with the call's
+  answer before the numbered items.
+
+### From ADR-0064: `landlock` in `core` for the connector launcher
+
+- `crates/core` uses the crate `landlock` without default features for the launcher of section 5.2:
+  the workspace denies `unsafe`, and `rustix` has no Landlock calls. A domain-less `RestrictSelf`
+  reads the kernel's status and tells `ENOSYS`, `EOPNOTSUPP` and the ABI apart, so a refusal names
+  the value seen (section 5.6).
+- The ruleset handles `AccessFs::from_all` of the kernel's ABI at `CompatLevel::HardRequirement`,
+  adds the scopes `Signal` and `AbstractUnixSocket` from ABI 6, and restricts the launcher before
+  it executes the connector.
+- A kernel with a newer ABI than the crate knows is restricted with the crate's latest; an update
+  of the crate extends the handled rights.
+
+### From ADR-0065: `listenfd` in `connector-test` for the broker's fd
+
+- `listenfd` takes the broker's fd (section 5.3) in the test connector and in the MCP example.
+  Neither std nor `rustix` owns an inherited fd by its number without `unsafe`: opening
+  `/proc/self/fd/3` fails with `ENXIO` on a socket, and `pidfd_getfd` is outside the unit's
+  `@system-service` filter.
+- The connector checks that `LISTEN_PID` names its own process (`listenfd` also accepts a missing
+  one), finds `broker` in `LISTEN_FDNAMES` and takes that fd as an `AF_UNIX` stream socket, marked
+  close-on-exec. The runner and the launcher only pass the fd on.
+
+### From ADR-0067: The crate `connector-mcp-example`, the MCP wrapper example of C11
+
+- `crates/connector-mcp-example` holds the example and `ulei-connector-mcp-synthetic`, the stdio
+  MCP server its tests and CI wrap. It is not released (section 6).
+- It shares no JSON-RPC types with the runner on purpose: the runner's MCP client stays in
+  `crates/core`, and `crates/contracts` holds no logic. It closes the broker's fd before it starts
+  the wrapped server, which would inherit it, and clears the child's environment.

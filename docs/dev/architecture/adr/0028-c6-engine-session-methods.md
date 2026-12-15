@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-11-18
 Affects: contract:C6, contract:C1, contract:C8, crates/engine, dep:rustix
 Amended by: ADR-0036 (the inbox delivery: `inject` runs the core's model text, the free owner session, the retry delay, turn-end detection and the ack); ADR-0037 (the durable delivery record of `inject`, C6 0.6.0, C8 0.5.0); ADR-0170 (section 8: `serve` drains at SIGTERM or SIGINT).
+Amended by: ADR-0094 (sections 5 and 8: `set_route` with `global` stores the engine's default
+route), ADR-0140 (section 8: a running turn takes an addition through `steer_turn`, and a long
+owner turn can be detached).
 
 ## Context
 
@@ -185,7 +188,7 @@ with its default scope `--session`, `ConversationState.model_override`,
   `400 bad_request`). An alias qb does not know is refused at the next turn, as the engine's
   `--route` is today: the gateway answers `bad_request` and that turn ends `failed`; the alias
   stays stored until the next `set_route`.
-- `--once` and `--global` are not in C6 0.3.0 (section 8).
+- `--once` is not in C6; `--global` is `SetRouteRequest.global` since ADR-0094.
 - `ulei-engine run --route` runs its one turn on the alias it names, whatever the session
   stores, and leaves the stored alias as it is. A journal without a stored route runs `run`
   as before the field existed.
@@ -248,19 +251,19 @@ runtime adapter of a foreign runtime serves: `inject`, `is_idle` and `status`. `
 | A prompt over the 32-turn cap is refused in the answer (`accepted` false, `queue_depth` 32) | `gateway/run.py` `_queue_or_replace_pending_event` drops it with a log warning | A wire caller must learn that its prompt will not run. |
 | `inject` never queues: a busy session answers `accepted` false | `gateway/run.py` `_queue_or_replace_pending_event`, the entry of every busy input in queue mode | The durable inbox holds the event and offers it again; a queued event would outlive its lease, and the in-memory queue does not survive a restart. |
 | A photo or media burst is not merged into the queue head; every item is its own turn | `gateway/run.py` `_queue_or_replace_pending_event` through `merge_pending_message_event` | C6 prompts are text; there are no media events to merge. |
-| The queue does not survive an engine restart; its turns read `unknown` | `gateway/run.py` `_queue_during_drain_enabled` keeps follow-ups across a gateway restart in queue mode | The engine has no drain and restart protocol in this contract; a caller sees `unknown` and submits again. |
+| The queue does not survive an engine restart; its turns read `unknown` | `gateway/run.py` `_queue_during_drain_enabled` keeps follow-ups across a gateway restart in queue mode | A stop drains since ADR-0170: a queued turn is handed back unstarted, and what is cut reads `unknown`; a caller then submits again. |
 | The turns left in the queue after `interrupt` run as ordinary turns, in order, before prompts submitted later | `gateway/run.py` `_run_agent_inner` drain (`_dequeue_pending_event`, `_promote_queued_event`) runs them under the invalidated generation, so `_handle_message_with_agent` discards their result as stale and `track_agent` skips their promotion | A fix of a known reference failure: a kept item must run and report like any turn. |
 | The session stays busy until the interrupted turn is journaled; a prompt in that window is queued, an `inject` is refused | `gateway/run.py` `_interrupt_and_clear_session` with `release_running_state` frees the slot at once and `_evict_cached_agent` lets the old run unwind beside a new one | Two turns never write one session's history at once. The window is bounded by `_kill_process`'s grace and the gateway cancel. |
 | `TurnId` is opaque, given at acceptance, and unique across restarts; the interrupted turn keeps its id | `gateway/run.py` `_begin_session_run_generation`, `_invalidate_session_run_generation`: an in-memory counter bumped at each run start and at each invalidation | The caller polls a turn by id after a restart or a replay; the per-turn interrupt handle does what the bump does inside the engine. |
 | `status` reports a named turn and the engine keeps the last 64 ended reports per session | None; the reference reports a turn only into its chat | Gaps 3 and 4: the core needs the outcome of its own turn after later turns ran. |
 | An alias qb does not know is stored and refused at the next turn | `gateway/slash_commands.py` `_handle_model_command` through `switch_model` checks the model before it stores the override | qb owns the routes (port map R1); the engine sends `--route` unchecked today and keeps one check, the gateway's. |
 | No `--once` scope | `gateway/slash_commands.py` `_handle_model_command` `--once` with `_snapshot_session_model_override` and `_restore_session_model_override` | No caller in this contract switches for one turn; a scope field is an additive change of a later C6. |
-| No `--global` scope | `gateway/slash_commands.py` `_handle_model_command` `--global` writes `config.yaml` (`resolve_persist_behavior`) | The default route is deployment configuration, which the engine reads and never writes. |
+| `--global` is stored in the engine's journal, not in the config (ADR-0094) | `gateway/slash_commands.py` `_handle_model_command` `--global` writes `config.yaml` (`resolve_persist_behavior`) | The config is deployment configuration, which the engine reads and never writes. |
 | The 2 s wait before the step a compaction after `context_too_long` retries ends at once on the turn's interrupt | `agent/conversation_loop.py` sleeps `time.sleep(2)` between compression retries | An interrupt stops the turn at once (port map R4); every other wait of the turn already ends on it. |
 | The retry waits of a first MCP connect end at once on the turn's interrupt, and the turn ends `interrupted` | `tools/mcp_tool.py` `MCPServerTask.run` retries the first connect on the MCP event loop, outside any turn | The engine connects at the start of each turn (port map R3), so a wait there would hold an interrupted turn for the whole retry ladder. |
 | `run` exits once its interrupted turn is journaled | `cli.py` `_signal_handler_q` waits a fixed grace of 1.5 s after `request_hard_interrupt` and raises `KeyboardInterrupt` | The turn reaches the journal and its tool groups are gone before the process exits; the unwind is bounded by `_kill_process`'s grace and the gateway cancel. |
-| `serve` ends at once on SIGINT and SIGTERM; its running turns are neither interrupted nor journaled | `gateway/run.py` `shutdown_signal_handler` schedules `runner.stop()` | The engine has no drain and restart protocol in this contract (the queue row above); ADR-0029 section 3. |
-| Steer and redirect are not in this contract | `run_agent.py` `steer`, `redirect`; `agent/agent_runtime_helpers.py` `apply_pending_steer_to_tool_results`; `busy_input_mode: steer` | Not in this delivery; the owner's emergency path is `interrupt` followed by a new turn in the same session (port map R4). |
+| `serve` drains on SIGINT and SIGTERM within a bound (ADR-0170) | `gateway/run.py` `shutdown_signal_handler` schedules `runner.stop()` | ADR-0170 names the bound and what a turn cut at its end reads as. |
+| Redirect is not in this contract; steer came later as `steer_turn` (ADR-0140 section 6) | `run_agent.py` `steer`, `redirect`; `agent/agent_runtime_helpers.py` `apply_pending_steer_to_tool_results`; `busy_input_mode: steer` | The owner's emergency path is `interrupt` followed by a new turn in the same session (port map R4). |
 
 ### 9. Dependencies of the server
 

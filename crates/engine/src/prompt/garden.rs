@@ -80,7 +80,7 @@ pub fn with_core_block(prompt: &str, block: &str) -> String {
 /// `search` returns for its [`recall_query`], best first, in the fenced memory-context block, within
 /// [`RECALL_K`] facts and [`RECALL_CHAR_BUDGET`] characters of fact text, a fact longer than
 /// [`RECALL_MAX_FACT_CHARS`] left out; `None` for a blank prompt or a miss. The call asks for
-/// private facts, queues no miss and ends within the client's `pointers` deadline.
+/// private facts, queues no miss and ends within the client's recall deadline.
 ///
 /// # Errors
 /// [`garden::Error`] of the call, a call past the client's deadline included.

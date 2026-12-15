@@ -28,18 +28,14 @@ use std::time::Duration;
 
 use helper_bin::embed;
 use paseka_contracts::BUILD_VERSION;
-use paseka_garden::api::ApiConfig;
 use paseka_garden::embed::{ONNX_FILE, TOKENIZER_FILE};
 use paseka_garden::miss::{self, ProducerKey};
 use paseka_garden::model::{
-    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind,
-    TtlKind, TtlTable,
+    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
 };
 use paseka_garden::profile::Profile;
-use paseka_garden::rerank;
-use paseka_garden::second::Provider;
 use paseka_garden::serve::{MAX_BODY, MAX_HEAD, Server, Settings, TIMEOUT, open};
-use paseka_garden::store::{ForgetQueued, OWNER, SeedMark, Store, starting_domains};
+use paseka_garden::store::{ForgetQueued, OWNER, SeedMark, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, SystemClock, Wake};
 use serde_json::{Value, json};
@@ -502,25 +498,16 @@ fn a_head_refused_before_the_request_is_read_whole_is_answered_to_a_client_still
 
 /// The default settings of the store at `store`.
 fn settings(store: &Path) -> Settings {
-    Settings {
-        store: store.to_owned(),
-        socket: store.with_extension("sock"),
-        producer_key: ProducerKey::read(
+    support::settings(
+        store.to_owned(),
+        store.with_extension("sock"),
+        ProducerKey::read(
             &key_file(store.parent().unwrap()),
             rustix::process::geteuid().as_raw(),
         )
         .unwrap(),
-        inbox_socket: store.with_extension("inbox"),
-        domains: starting_domains().unwrap(),
-        ttl: TtlTable::default(),
-        api: ApiConfig::default(),
-        schedule: Schedule::default(),
-        second_level: Provider::None,
-        reranker: rerank::Choice::None,
-        embedder: None,
-        core: None,
-        owner: None,
-    }
+        store.with_extension("inbox"),
+    )
 }
 
 /// What `Server::serve` answers for uid `uid` on a socketpair whose client sent `sent`.

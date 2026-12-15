@@ -6,27 +6,21 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod compaction_setup;
 mod fake_gateway;
 
 use std::path::Path;
-use std::time::Duration;
 
+use compaction_setup::{block, compressor_with, settings, summary_of, user};
 use fake_gateway::{FakeGateway, Scratch, request, text_block, text_step, turns};
-use paseka_civil::Zone;
 use paseka_engine::agent::{Ended, Outcome, Step};
-use paseka_engine::compress::text::SUMMARY_PREFIX;
-use paseka_engine::compress::{
-    Compression, Compressor, Prune, Settings, Summary, Superseded, Window,
-};
-use paseka_engine::gateway::Client;
+use paseka_engine::compress::{Compression, Compressor, Settings, Summary, Superseded, Window};
 use paseka_engine::journal::{Home, Journal, Turn};
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, SessionSearch};
-use paseka_engine::wire::c4g::{Block, BlockType, Message, Role, StopReason};
+use paseka_engine::wire::c4g::{BlockType, Message, Role, StopReason};
 use paseka_engine::wire::c8::MessageOrigin;
 use serde_json::{Value, json};
 
-const SLOW: Duration = Duration::from_secs(2);
 /// 2027-01-15 in UTC.
 const NOW: i64 = 1_800_000_000;
 const WINDOW: Window = Window {
@@ -41,40 +35,13 @@ const NARRATIVE: &str = "The build steps ran one by one; each finished.\n\nNothi
 const REJECTED: &str =
     "scroll rejected: anchor lives in the current session lineage (already in your active context)";
 
-fn settings(structured_summary: bool) -> Settings {
-    Settings {
-        route: "compact".into(),
-        timeout: Some(SLOW),
-        max_tokens: 16_384,
-        cache: None,
-        protect_first_n: 3,
-        protect_last_n: 20,
-        target_ratio: 0.4,
-        threshold: 0.3,
-        threshold_tokens: Some(300_000),
-        prune: Prune::OFF,
-        structured_summary,
-    }
-}
-
 fn compressor(fake: &FakeGateway, structured: bool) -> Compressor {
-    Compressor::new(
-        Client::new(fake.socket(), SLOW, SLOW),
-        settings(structured),
-        Redactor { enabled: true },
-        Zone::utc(),
-    )
-}
-
-fn block(value: Value) -> Block {
-    serde_json::from_value(value).unwrap()
-}
-
-fn user(text: &str) -> Message {
-    Message {
-        role: Role::User,
-        content: vec![text_block(text)],
-    }
+    let settings = Settings {
+        target_ratio: 0.4,
+        structured_summary: structured,
+        ..settings()
+    };
+    compressor_with(fake, settings)
 }
 
 /// The output of call `n`, 1,200 characters with a distinct needle.
@@ -198,15 +165,6 @@ fn one_liner(n: usize) -> String {
 
 fn pointer(n: u64) -> String {
     format!(" \u{2014} full output: session_search(around_message_id={n})")
-}
-
-fn summary_of(messages: &[Message]) -> String {
-    let text = messages
-        .iter()
-        .map(paseka_engine::agent::text)
-        .find(|t| t.contains(SUMMARY_PREFIX))
-        .unwrap();
-    text[text.find(SUMMARY_PREFIX).unwrap()..].to_owned()
 }
 
 /// Runs `session_search` with `input` over the journal at `path` from a turn of `session`.

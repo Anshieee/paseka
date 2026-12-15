@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-12-03
 Affects: contract:C12, crates/core, crates/plugin-activity, plugins/activity, crates/plugin-garmin, plugins/garmin, crates/api
 Amended by: ADR-0177 (section 1: the face rule of who writes; section 8: `[connector]` replaces `[check]`)
+Amended by: ADR-0167 (the core has a data layer that keeps the stored types `weight` and `sleep`
+and the user types and merges the records of two sources of a stored type; sections 1, 2, 3 and 5,
+the consequence "no new store" and two alternatives below), ADR-0165 (weight from connectors).
 Amends: ADR-0141 (section 4, "sources are optional plugins"), ADR-0151 (garmin, a source plugin), ADR-0152 (section 3, the run types listed per source; section 5, the question per source and type), ADR-0159 (section 2, the `source` capability; section 6, the registry; Q7, the form of Garmin's migration)
 Relates to: ADR-0126 (product plugins), ADR-0129 (C12 and the host), ADR-0147 (the activity crate), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0056 (the broker)
 
@@ -211,21 +214,23 @@ third-party connector, not now.
 - A new data type is a C12 minor version and a schema, not a private contract between two plugins.
 - Garmin is no longer a "function" in the plugin list; its key, sync and history live in the
   connector's settings and in "Sources".
-- The host learns one routing rule (`data.<type>` to consumers) on top of the existing outbox; no new
-  store, process or dependency.
+- The host learns one routing rule (`data.<type>` to consumers) on top of the existing outbox. The
+  types delivered this way (`steps_day`, `workout`) need no store in the core; for the stored
+  types ADR-0167 added one.
 
 ## Alternatives considered
 
 - **Keep `[[uses]]` per source** (activity uses garmin, strava, ...): every new source needs a
   release of every plugin that wants its data, and a plugin depends on another plugin. Rejected by
   the owner.
-- **A typed store in the core** that plugins query (the host keeps every record): the core would own
-  domain data and its migrations, and a replay or a merge rule would be core code. Rejected: the
-  outbox already gives at-least-once delivery in order, and each consumer keeps what it needs.
+- **A typed store in the core** that plugins query (the host keeps every record): rejected here, then
+  **built by ADR-0167** for the types more than one package reads or writes (weight, sleep, user
+  types). `steps_day` and `workout` are still only delivered, and their consumer keeps them.
 - **One event per record**: the owner's history is 1619 records, each a program run of the consumer.
   Rejected for batches of at most 100.
-- **Merging two sources in the host**: the host would need each plugin's notion of "the same thing".
-  Rejected: the consumer decides, with the rule of section 5 for activity.
+- **Merging two sources in the host**: rejected here for `steps_day` and `workout`, where the
+  consumer decides with the rule of section 5. For the stored types the core's data layer merges
+  (ADR-0167 section 4).
 - **Asking the owner on each duplicate workout**: rejected by the owner ("take the primary
   source's data").
 

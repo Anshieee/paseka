@@ -380,9 +380,7 @@ also when the run fails after the stop.
 (ADR-0153, amendment of 2026-12-08). The install keeps its channel in
 `~/.config/paseka/bootstrap.channel`, so a rerun without `--channel` stays on it, and
 `paseka doctor` prints one `update` line naming a newer release of that channel when one is out.
-`--print-tag` prints the tag the command would install and installs nothing. There is no stable
-release yet: until the first one (`v0.1.0`), stable takes the newest release as nightly does and
-says so. Upgrades never go down: an install newer than its channel's newest release (a nightly
+`--print-tag` prints the tag the command would install and installs nothing. Upgrades never go down: an install newer than its channel's newest release (a nightly
 install switched to stable before the next stable release) is refused with one line naming
 `--channel nightly` and `--tag`; it stays as it is.
 

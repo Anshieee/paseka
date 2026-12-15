@@ -3,6 +3,9 @@
 Status: accepted
 Date: 2026-11-26
 Affects: crates/engine, crates/garden, crates/memory, contract:C7, contract:C9, contract:C10, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/units_run.py, .github/workflows/ci.yml
+Amended by: ADR-0079 (the forest stage), ADR-0096 (stage d, the judge, with its own budget),
+ADR-0156 (section 2: the garden refuses no value for looking like a secret), ADR-0161 (section 3:
+the input and the rules of stages a and c), ADR-0178 (stage e, the merge of entities).
 
 ## Context
 
@@ -112,8 +115,8 @@ names the timed-out wait (section 5). The `total` line has `hint_wait` (seconds 
 wait ran out, else 0).
 
 Every write goes through `propose` and `seedbed_done`, the garden's one write path (ADR-0055
-section 2). The prompt says that the garden refuses secret values and that a fact may only say a
-secret exists; the garden's refusal screen still refuses a value that looks secret.
+section 2). The prompt asks the model to keep passwords, tokens, keys and card numbers out of
+facts; the garden itself refuses no value for looking like a secret (ADR-0156 section 0.1).
 
 ### 3. The extraction call
 

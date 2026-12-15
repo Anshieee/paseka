@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: crates/engine, crates/core, crates/channels, crates/hive-mcp, hive-py, contract:C2, contract:C6, contract:C8, contract:C9
+Takes over: ADR-0149 (the last section).
 Relates to: ADR-0028 (C6 session methods: one turn at a time, no steer), ADR-0102 (the owner call
 budget and the engine's background jobs), ADR-0068 and ADR-0071 (the hive and its typed tools),
 ADR-0036 and ADR-0135 (the owner inbox's delivery into the session), ADR-0093 (remote MCP servers),
@@ -394,3 +395,26 @@ an id of the core prompt store (ADR-0138), not a contract.
   for the background work to be a card on the board, not a new entity.
 - **Only the per-call offload of ADR-0102.** It frees the chat when one tool is long, not when the
   turn is long for other reasons.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0149: A running turn's journal home moves to a background child session
+
+- Decision 1: C8 `Session` has two optional fields, present on a background session only: `parent`,
+  the session it was started from, and `detached_turn`, the C6 id of the turn it holds.
+- Decision 2: a session with a `parent` is never the current session of its key. The current one
+  has the highest id among the key's sessions without a parent, so the owner's next turn still
+  resolves to the owner session, and the key's last stored turn is that session's.
+- Decision 3: `Journal::background_session` creates the child in one transaction, only while the
+  turn is still the session's next one (else `StaleTurn`). The child has the owner's key, system
+  prompt and route, and starts with a copy of the owner's live set as its turn 1 with origin
+  `compaction`, outside the history index, so a search never finds a message twice.
+- Decision 4: a running turn writes through `journal::Home`, the turn it took at its start, until
+  `Home::rehome` moves it to the child session's next turn. The final append and a compaction go
+  through it; a write and a re-home never interleave. The re-homed append signs the marks of the
+  turn's start with the child's turn, and its steps keep their request ids.
+- Decision 5: the detach of section 2 calls `Home::detach`: the re-home and, in the same
+  transaction, the turn's request and hand-off appended to the owner session under the turn's start
+  number, without signing the turn's marks.

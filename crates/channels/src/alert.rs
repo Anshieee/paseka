@@ -1,9 +1,10 @@
 //! The uncertain alerter (ADR-0097 section 5, ADR-0135): one run reads the owner inbox's
-//! `uncertain` events over C1 and tells the owner through [`notify::notify`] of those the agent
-//! did not settle when they are new, every 24 h while any stay, and when the inbox cannot be
-//! read; its state file holds what was told. The inbox hands each `uncertain` event to the agent
-//! first, so only the last resort reaches the owner directly: a handoff that itself ended
-//! `uncertain`, and an event still `uncertain` [`AGENT_SECS`] after it was stored.
+//! `uncertain` events over C1 and tells the owner through [`notify::notify`], in one sentence
+//! giving their count, of those the agent did not settle when they are new, every 24 h while any
+//! stay, and when the inbox cannot be read; its state file holds what was told. The inbox hands
+//! each `uncertain` event to the agent first, so only the last resort reaches the owner directly:
+//! a handoff that itself ended `uncertain`, and an event still `uncertain` [`AGENT_SECS`] after it
+//! was stored.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -13,7 +14,6 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use paseka_civil::Zone;
 use paseka_contracts::config::Language;
 use paseka_contracts::generated::c1::UncertainEvent;
 use serde::{Deserialize, Serialize};
@@ -30,17 +30,21 @@ pub const REPEAT_SECS: u64 = 24 * 60 * 60;
 /// one still `uncertain` after them is told directly.
 pub const AGENT_SECS: u64 = 6 * 60 * 60;
 /// The id prefix of the event by which the inbox hands an `uncertain` event to the agent
-/// (`paseka_core::deliver::UNCERTAIN_EVENT_PREFIX`); such an event that is `uncertain` itself is
+/// (`paseka_core::inbox::UNCERTAIN_EVENT_PREFIX`); such an event that is `uncertain` itself is
 /// told directly at once.
 pub const HANDOFF_PREFIX: &str = "inbox:uncertain:";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// The Russian of [`events_notice`] with `{count}` for the number, a locale file.
+const EVENTS_RU: &str = include_str!("uncertain.ru.txt");
+/// [`EVENTS_RU`] when the inbox listed as many events as it gives.
+const EVENTS_FULL_RU: &str = include_str!("uncertain_full.ru.txt");
 
 /// What the owner was told, as the state file holds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
-    /// Ids of the uncertain events the last notice named that are still uncertain.
+    /// Ids of the uncertain events the last notice counted that are still uncertain.
     reported: Vec<String>,
     /// Unix seconds of the last notice of uncertain events while any stay.
     notice_at: Option<u64>,
@@ -188,27 +192,27 @@ fn decide(
         Err(_) => return (None, state.clone()),
     };
     let full = events.len() as u64 >= LIMIT;
-    let events: Vec<UncertainEvent> = events.into_iter().filter(|e| direct(e, now)).collect();
-    let ids: Vec<String> = events.iter().map(|e| e.id.clone()).collect();
+    let ids: Vec<String> = events
+        .into_iter()
+        .filter(|e| direct(e, now))
+        .map(|e| e.id)
+        .collect();
     let quiet = State {
         reported: ids.clone(),
         notice_at: state.notice_at.filter(|_| !ids.is_empty()),
         fault_at: state.fault_at,
     };
     let reported: HashSet<&str> = state.reported.iter().map(String::as_str).collect();
-    let new: HashSet<&str> = ids
-        .iter()
-        .map(String::as_str)
-        .filter(|id| !reported.contains(id))
-        .collect();
-    if ids.is_empty() || (new.is_empty() && !due(state.notice_at, now)) {
+    let new = ids.iter().any(|id| !reported.contains(id.as_str()));
+    if ids.is_empty() || (!new && !due(state.notice_at, now)) {
         return (None, quiet);
     }
+    let notice = events_notice(ids.len(), full, language);
     let next = State {
         notice_at: Some(now),
         ..quiet
     };
-    (Some(events_notice(&events, &new, full, language)), next)
+    (Some(notice), next)
 }
 
 /// Whether `event` is told to the owner directly at `now`: the agent's own handoff of an
@@ -229,63 +233,23 @@ fn due(last: Option<u64>, now: u64) -> bool {
     last.is_none_or(|last| now < last || now - last >= REPEAT_SECS)
 }
 
-/// The count in `language`, `full` when the inbox listed as many events as it gives, and one
-/// line per event, oldest first; never the payload, which C1 does not give.
-fn events_notice(
-    events: &[UncertainEvent],
-    new: &HashSet<&str>,
-    full: bool,
-    language: Language,
-) -> String {
-    let (n, k) = (events.len(), new.len());
-    let mut text = match language {
+/// One sentence in `language`: the assistant did not settle `n` events, at least `n` when
+/// `full`. Never an event's id, kind, source or time: the agent reads those in the inbox.
+fn events_notice(n: usize, full: bool, language: Language) -> String {
+    match language {
         Language::En => {
-            let count = if full {
-                format!("at least {n} uncertain events, the oldest listed")
-            } else if n == 1 {
-                "1 uncertain event".to_owned()
-            } else {
-                format!("{n} uncertain events")
+            let count = match (full, n) {
+                (true, _) => format!("at least {n} background events"),
+                (false, 1) => "1 background event".to_owned(),
+                (false, _) => format!("{n} background events"),
             };
-            format!("paseka inbox: {count}, {k} new. The agent did not settle them.\n")
+            format!("The assistant did not settle {count} whose delivery is unconfirmed.")
         }
         Language::Ru => {
-            let count = if full {
-                format!("не меньше {n}, перечислены самые старые")
-            } else {
-                n.to_string()
-            };
-            format!(
-                "paseka inbox: неподтверждённых событий: {count}, новых: {k}. Агент их не закрыл.\n"
-            )
+            let text = if full { EVENTS_FULL_RU } else { EVENTS_RU };
+            text.trim_end().replace("{count}", &n.to_string())
         }
-    };
-    let (from, new_mark) = match language {
-        Language::En => (" | from ", " | new"),
-        Language::Ru => (" | от ", " | новое"),
-    };
-    for event in events {
-        let mark = if new.contains(event.id.as_str()) {
-            new_mark
-        } else {
-            ""
-        };
-        text += &[
-            "\n",
-            &event.id,
-            " | ",
-            event.kind.as_str(),
-            from,
-            &event.source,
-            " | ",
-            event.reason.as_str(),
-            " | ",
-            &utc(event.time),
-            mark,
-        ]
-        .concat();
     }
-    text
 }
 
 fn fault_notice(error: &c1::Error, language: Language) -> String {
@@ -299,16 +263,6 @@ fn fault_notice(error: &c1::Error, language: Language) -> String {
              если они есть, неизвестны. Это сообщение повторяется раз в 24 ч, пока сбой длится."
         ),
     }
-}
-
-/// `yyyy-mm-dd HH:MM UTC` of the Unix time `secs`.
-fn utc(secs: f64) -> String {
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "C1 times are whole Unix seconds far inside i64"
-    )]
-    let secs = secs.floor() as i64;
-    format!("{} UTC", Zone::utc().local(secs).ymd_hm())
 }
 
 /// The state in `path`: empty when the file does not exist in its existing directory.

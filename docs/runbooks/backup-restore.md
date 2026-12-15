@@ -206,21 +206,30 @@ Roll back: nothing to undo; `tag --remove <TAG>` gives the snapshot back to the 
 ## 4. Stop the units and the qb gateway
 
 ```sh
-systemctl --user stop paseka-backup.timer paseka-night.timer paseka-uncertain.timer \
-  paseka-hive-watchdog.timer
-systemctl --user stop paseka-backup.service paseka-connectors.service paseka-tg.service \
-  paseka-inbox.service paseka-engine.service paseka-hive-mcp.service paseka-night.service \
-  paseka-garden.service paseka-memory.service
-systemctl --user stop qb-gateway.service
-systemctl --user list-units 'paseka-*' 'qb-*' --state=active --no-pager
+systemctl --user stop 'paseka-*.timer'
+systemctl --user stop 'paseka-engine*'
+systemctl --user list-units --plain --no-legend 'paseka-*.service' 'hive-run-*.service' |
+  awk '$1 != "paseka-backup-replicate.service" { print $1 }' | xargs -r systemctl --user stop
+systemctl --user stop 'qb-*'
+systemctl --user list-units 'paseka-*' 'hive-run-*' 'qb-*' \
+  --state=active,activating,deactivating --no-pager
 ```
 
-On a host whose engine runs as the system unit (`mvp-pilot-cutover.md` 6.3, case (b)), also
-`sudo systemctl stop paseka-engine.service`. Stop anything else that writes under the restored
-paths, such as a module whose manifest lies under `backup.d` or the hive's dispatcher when its
-root is under `<STATE_HOME>/paseka`.
+The patterns match only what the manager has loaded, so a unit this host does not have is passed
+over. The timers stop first, so that none starts a run. The engine is next, while the channel and
+the inbox still take its running turn's answer (a stop lets the turn end and hand it over, a little
+over two minutes at most). Then every other unit stops: the channel, the inbox, the plugin host,
+the dashboard, the connector runner, the garden, the archive, and the hive with its running heads
+(`hive-run-*`). The qb gateway is last. The replicator of part 9 goes on running, to ship the last
+writes; step 6 stops it.
 
-Expected: the last command lists no unit.
+On a host whose engine runs as the system unit (`mvp-pilot-cutover.md` 6.3, case (b)), run
+`sudo systemctl stop paseka-engine.service` in place of the second command. Stop anything else that
+writes under the restored paths, such as the units of a module whose manifest lies under `backup.d`.
+
+Expected: the last command lists no unit, except `paseka-backup-replicate.service` where
+replication is on. A `paseka-alert@...` unit there reports a run the stop cut short and ends by
+itself within seconds; repeat the last command until it is gone.
 
 Roll back: start what was stopped, as in step 7.
 
@@ -259,6 +268,7 @@ Roll back: `rm -r <RESTORE_DIR>`.
 ## 6. Move the restored files into place, keeping the replaced ones
 
 ```sh
+systemctl --user stop 'paseka-backup-replicate*'
 stamp=<STAMP>
 for p in <PATHS>; do
   if [ -e "$p" ]; then mv "$p" "$p.before-restore-$stamp"; fi
@@ -274,6 +284,13 @@ Expected: each path holds the restored files, and each replaced path, with a dat
 `-shm` and `-journal` beside it, stays as `<path>.before-restore-<STAMP>` until the owner confirms
 in step 8. A restored database is one file in rollback journal mode.
 
+With replication on (part 9), run this step two `sync_interval`s (default `1m`) or more after
+step 4, so that the replicator has shipped the last writes before the first command stops it. The
+snapshot holds none of the databases the `replicated` lines of `paseka-backup plan` name: after the
+moves, restore each with the `replica-restore` block in step 6 of
+`docs/runbooks/fresh-host-restore.md`. It brings back the latest state; for the snapshot's, give
+`replica-restore` the snapshot's UTC time in RFC 3339 as a third argument.
+
 Pass: every `mv` exits 0. Fail: `Invalid cross-device link` or a copy instead of a rename means
 `<RESTORE_DIR>` is on another file system; stop and roll back.
 
@@ -282,18 +299,19 @@ Roll back: the rollback of step 8.
 ## 7. Start the units and check them
 
 ```sh
-systemctl --user start qb-gateway.service
-systemctl --user start paseka-engine.service paseka-inbox.service paseka-tg.service
-systemctl --user start paseka-memory.service paseka-garden.service paseka-connectors.service \
-  paseka-hive-mcp.service
-systemctl --user start paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer \
-  paseka-backup.timer
+for units in 'qb-*' 'paseka-*.service' 'paseka-*.timer'; do
+  systemctl --user list-unit-files --state=enabled --no-legend "$units" | awk '{ print $1 }' |
+    xargs -r systemctl --user start
+done
 ~/.local/bin/paseka status; echo "exit $?"
 ~/.local/bin/paseka doctor; echo "exit $?"
 ```
 
-Start only the units that ran before step 4 (`systemctl --user is-enabled <unit>`); in case (b),
-`sudo systemctl start paseka-engine.service` first.
+The loop starts the enabled units, those that start with the account's manager: one that is not
+installed or not enabled stays off. The qb gateway is first, then the services, which systemd
+orders by their `After=`. The timers are last, since a nightly run missed meanwhile may start at
+once. In case (b), run `sudo systemctl start paseka-engine.service` first. Then start what else
+step 4 stopped, such as a module's units.
 
 Expected: `paseka status` prints its lines with every daemon `up` and `exit 0`; `paseka doctor`
 prints one `ok` line per check and `exit 0`; a message to the bot gets its answer.
@@ -314,8 +332,8 @@ rm -r <RESTORE_DIR>
 Expected: `find` counts only the files of the restored spool (`manifest.json` and any command
 output), so `<RESTORE_DIR>` holds nothing else but the empty parents of the moved paths.
 
-Roll back, instead of confirming: stop the units as in step 4, put the kept files back and start
-the units as in step 7:
+Roll back, instead of confirming: stop the units as in step 4 and the replicator with the first
+command of step 6, put the kept files back and start the units as in step 7:
 
 ```sh
 for p in <PATHS>; do
@@ -358,9 +376,10 @@ keep a copy apart from the host with `<KEY>`, since no replica can be read witho
 installs the pinned Litestream into `~/.local/bin` when none is there or on `PATH`, and enables and
 starts `paseka-backup-replicate.service` with `paseka-backup-replica-watch.timer` and
 `paseka-backup-replica-check.timer` once replication is on, the age key exists and the unit's
-Litestream is v0.3.14 or a later 0.3; otherwise it prints one line `skipped <unit>: ...` per unit
-naming what is missing. `status` shows the unit `active (running)` with `litestream replicate` as
-its process, and `list-timers` the watch every 30 minutes and the check on Wednesday.
+Litestream is v0.3.14 or a later 0.3; otherwise its line `left out until what each lacks is there,
+then rerun bootstrap.sh: ...` names the three units with what is missing. `status` shows the unit
+`active (running)` with `litestream replicate` as its process, and `list-timers` the watch every 30
+minutes and the check on Wednesday.
 
 Pass: the unit is active and stays so. Fail: the unit restarts after a failure 5 s later; after
 its fifth start within 10 minutes it stays failed and `paseka-alert@paseka-backup-replicate.service`

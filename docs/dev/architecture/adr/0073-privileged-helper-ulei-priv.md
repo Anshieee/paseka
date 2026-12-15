@@ -4,6 +4,8 @@ Status: accepted
 Date: 2026-11-25
 Affects: crates/priv, dep:rustix, dep:serde_json
 Amended by: ADR-0118 (a policy command with `stdout = "caller"` writes its stdout into the file descriptor the client passes with the request; the policy's TOML subset moves into the library crate `paseka-toml-subset`).
+Amended by: ADR-0117 (the engine has `sudo` by default, so the helper is the one way to root only
+in an install with `--sandbox`), ADR-0109 (section 1: the helper carries the git build identity).
 
 ## Context
 
@@ -128,6 +130,9 @@ bounding set also bounds a command the owner adds to the policy later. Not set:
 - `IPAddressDeny`: no IP address family is allowed in the first place.
 
 ## Stage 2, not in this change
+
+Refused by the owner on 2026-11-29 (the proposal ADR-0105, pull request #269; ADR-0117, Context).
+The idea as it stood:
 
 Full root only temporarily, by a one-time code the owner gets through the gate (the owner's
 channel), so the model never sees a standing root grant. Shape: the owner asks for an elevation

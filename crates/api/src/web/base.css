@@ -145,7 +145,6 @@ textarea.json, textarea.prompt-text { font-family: ui-monospace, 'DejaVu Sans Mo
 .waiting > .q.is-answered .q-mark { color: var(--answered); }
 .waiting > .q.is-answered .q-note { color: var(--answered); font-weight: 500; }
 .waiting > .q.is-leaving { opacity: 0; transform: translateX(12px); }
-.not-available { max-width: 60ch; }
 
 /* ---------- functions ---------- */
 .fns { display: grid; gap: 14px; }

@@ -6,20 +6,20 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod fake_gateway;
+mod journal_turns;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use fake_gateway::{FakeGateway, Scratch, json_bytes, text_block};
-use paseka_engine::agent::{Ended, Outcome};
+use fake_gateway::{FakeGateway, Scratch, json_bytes};
+use journal_turns::{append_turn, find};
 use paseka_engine::journal::search::{MessageRole, Search, Sort};
 use paseka_engine::journal::{Journal, Turn, unix_now};
 use paseka_engine::policy::{Origin, Sender};
 use paseka_engine::tools::{
     ArchiveSearch, Context, Forget, Interrupt, Output, Registry, SessionSearch,
 };
-use paseka_engine::wire::c4g::{Message, Role, StopReason};
 use paseka_engine::wire::{c7, c10};
 use paseka_engine::zone::parse_utc;
 use paseka_engine::{archive, garden};
@@ -27,13 +27,6 @@ use serde_json::{Value, json};
 
 const AT: i64 = 1_700_000_000;
 const OWNER: Origin = Origin::TopLevelOwner;
-
-fn text(role: Role, text: &str) -> Message {
-    Message {
-        role,
-        content: vec![text_block(text)],
-    }
-}
 
 /// Seedbed records the fake garden holds.
 const SEEDS: [u64; 2] = [7, 8];
@@ -212,17 +205,7 @@ impl History {
 
     /// Appends the next turn of `session` at `at`: `prompt` answered by `reply`.
     fn turn(&mut self, session: u64, prompt: &str, reply: &str, at: i64) -> Turn {
-        let turn = self.journal.next_turn(session).unwrap();
-        let out = Outcome {
-            messages: vec![text(Role::Assistant, reply)],
-            steps: vec![],
-            ended: Ended::Stopped(StopReason::End),
-            compacted: None,
-        };
-        self.journal
-            .append(turn, &[text(Role::User, prompt)], &out, at)
-            .unwrap();
-        turn
+        append_turn(&mut self.journal, session, prompt, reply, at)
     }
 
     /// Calls `forget` with `input` in the running turn of `session` whose prompt has `origin`.
@@ -277,18 +260,6 @@ impl History {
             .collect();
         ns.sort_unstable();
         ns
-    }
-}
-
-fn find(query: &str) -> Search<'_> {
-    Search {
-        query,
-        roles: &[],
-        session: None,
-        since: None,
-        until: None,
-        sort: Sort::Rank,
-        limit: 50,
     }
 }
 

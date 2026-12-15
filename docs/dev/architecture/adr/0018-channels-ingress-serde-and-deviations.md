@@ -3,6 +3,8 @@
 Status: accepted
 Date: 2026-11-17
 Affects: crates/channels, dep:serde, dep:serde_json
+Amended by: ADR-0085 (images reach the model as image blocks of the turn), ADR-0166 (the time-zone
+reader is the library crate `paseka-civil`).
 
 ## Context
 
@@ -25,7 +27,8 @@ Rust with zero idle wake-ups. Any difference that is not forced by that shape ne
 
 Both are already in the workspace (ADR-0001, ADR-0007); no new third-party code enters the
 lockfile. Time zones are read from the system zone database (`TZif` with its POSIX footer) by
-a small std-only reader instead of a time crate.
+a small std-only reader instead of a time crate, since ADR-0166 the shared library crate
+`paseka-civil`.
 
 ### 2. Module `ingress`
 
@@ -47,7 +50,7 @@ the renderer/journal and the C6 client.
 | Wake-up text and context header name the owner and deployment files (`reactions-log` `WAKE_TEXT`) | `ReactionConfig` from config, with neutral defaults | Hard rule 7: no personal names or deployment specifics in code. |
 | The reaction time stamp is the processing time (`reactions-log` `_now`) | The reaction's own `date` in the configured zone | Deterministic, and the same minute in practice. |
 | Static stickers are described by a vision call with a cache (`_handle_sticker`) | The reference's fallback text for a failed description | Vision goes through qb (ADR-0009) and is not in the engine yet. |
-| Images are described or attached by the gateway (`_prepare_inbound_message_text`, image routing) | Each image is a note with its saved path in the turn's text, no description (ADR-0033 section 8) | No image input through the gateway yet (issue:8329caafa3601f025ea9). |
+| Images are described or attached by the gateway (`_prepare_inbound_message_text`, image routing) | Each image is a note with its saved path in the turn's text, no description (ADR-0033 section 8) | Replaced by ADR-0085: the images of a turn go to the engine as image blocks. |
 | Failed STT falls back to a local whisper (`transcribe_audio_local_fallback`) | No local fallback; the reference's failure note | Not used by the owner's profile. |
 | Voice duration comes from probing the file (`_probe_audio_duration`) | Telegram's `duration` | No audio decoder in the channel; same `M:SS` format. |
 | Download failures name the Python exception class | The I/O error kind (`TimedOut`, ...) or `ValueError` for non-image data | No exception classes in Rust; the note keeps its wording. |

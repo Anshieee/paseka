@@ -1,8 +1,8 @@
 //! A strict TOML subset (ADR-0118 section 4.1): `[table]` and `[[array]]` headers, `key = value`
 //! with bare keys, basic strings, unsigned decimal integers, booleans and flat arrays of strings
 //! or of integers, `#` comments. Every other TOML form is refused with its line.
-//! [`parse_with_floats`] also reads a decimal float (ADR-0136), and [`parse_lenient`] reads every
-//! TOML form, keeping only the values of [`Value`], for the files of other programs.
+//! [`parse_lenient`] reads every TOML form (ADR-0136), keeping only the values of [`Value`], for
+//! the files of other programs.
 //!
 //! ```toml
 //! allowed_uids = [1000]
@@ -30,7 +30,7 @@ pub enum Value {
     Strs(Vec<String>),
     /// A non-empty array of integers.
     Ints(Vec<u64>),
-    /// A finite float such as `10.0`, `-1.5` or `1e3`; only [`parse_with_floats`] gives it.
+    /// A finite float such as `10.0`, `-1.5` or `1e3`; only [`parse_lenient`] gives it.
     Float(f64),
 }
 
@@ -87,30 +87,21 @@ pub fn parse(text: &str) -> Result<Document, Error> {
     Parser::new(text, Mode::Strict).document()
 }
 
-/// Parses `text` as [`parse`] does, but reads a decimal float outside an array as
-/// [`Value::Float`] (ADR-0136): an optional sign, an integer part without a leading zero, then a
-/// fraction `.digits`, an exponent `e[sign]digits` or both, underscores only between digits.
-/// `inf`, `nan`, a float out of range and an array holding a float are still refused.
-///
-/// # Errors
-/// As [`parse`], and a malformed float.
-pub fn parse_with_floats(text: &str) -> Result<Document, Error> {
-    Parser::new(text, Mode::Floats).document()
-}
-
 /// Parses a TOML file of another program (ADR-0136 section 5): every TOML form is read, and only
 /// the entries whose value [`Value`] holds are kept, so a caller sees the keys it needs and is
 /// not refused for the others.
 ///
-/// On top of [`parse_with_floats`] it reads keys quoted as basic or literal strings and dotted
-/// keys, in headers (`[prices."model-a"]`, `[[fronts.clients]]`) and in entries; literal strings,
-/// multi-line strings and every escape of TOML as [`Value::Str`]; and it skips, after reading to
-/// their end, inline tables, nested or mixed arrays, arrays of floats, signed, hexadecimal, octal
-/// and binary integers, integers with underscores, `inf`, `nan`, dates and times. Inline tables
-/// and arrays may span lines. A text that is not TOML is still refused with its line: an
-/// unterminated string, array or inline table, an unknown escape or bare value, a key twice in
-/// one table, a `[name]` twice. TOML's other rules on defining tables are the other program's to
-/// check.
+/// On top of [`parse`] it reads a decimal float outside an array as [`Value::Float`]: an optional
+/// sign, an integer part without a leading zero, then a fraction `.digits`, an exponent
+/// `e[sign]digits` or both, underscores only between digits; a float out of range is refused. It
+/// reads keys quoted as basic or literal strings and dotted keys, in headers
+/// (`[prices."model-a"]`, `[[fronts.clients]]`) and in entries; literal strings, multi-line
+/// strings and every escape of TOML as [`Value::Str`]; and it skips, after reading to their end,
+/// inline tables, nested or mixed arrays, arrays of floats, signed, hexadecimal, octal and binary
+/// integers, integers with underscores, `inf`, `nan`, dates and times. Inline tables and arrays
+/// may span lines. A text that is not TOML is still refused with its line: an unterminated
+/// string, array or inline table, an unknown escape or bare value, a key twice in one table, a
+/// `[name]` twice. TOML's other rules on defining tables are the other program's to check.
 ///
 /// # Errors
 /// The first fault that makes the text no TOML, as above.
@@ -123,8 +114,6 @@ pub fn parse_lenient(text: &str) -> Result<Document, Error> {
 enum Mode {
     /// The subset only ([`parse`]).
     Strict,
-    /// The subset and decimal floats ([`parse_with_floats`]).
-    Floats,
     /// Every TOML form ([`parse_lenient`]).
     Lenient,
 }
@@ -642,13 +631,11 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             }
             _ if is_date(token) => return self.fail("dates are not supported"),
-            _ if self.mode != Mode::Strict && is_float(token) && !is_inf_nan(token) => {
-                match float_of(token) {
-                    Some(n) if n.is_finite() => Value::Float(n),
-                    Some(_) => return self.fail("float out of range"),
-                    None => return self.fail("malformed float"),
-                }
-            }
+            _ if lenient && is_float(token) && !is_inf_nan(token) => match float_of(token) {
+                Some(n) if n.is_finite() => Value::Float(n),
+                Some(_) => return self.fail("float out of range"),
+                None => return self.fail("malformed float"),
+            },
             _ if lenient && is_other_number(token) => {
                 self.pos += len;
                 return Ok(None);

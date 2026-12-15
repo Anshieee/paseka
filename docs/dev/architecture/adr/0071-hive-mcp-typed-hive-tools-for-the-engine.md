@@ -4,6 +4,10 @@ Status: accepted
 Date: 2026-11-25
 Amended by: ADR-0074 (a `hive-mcp` line in `ulei status`; the rollback stops `ulei-hive-mcp.service`), ADR-0082 (the timing flags of `hive_create`: reminders and series through the hive), ADR-0086 (the read-only snapshot tools `hive_inspect`, `hive_health`, `hive_file` and the filters of `hive_list`).
 Affects: crates/hive-mcp, dep:ulei-contracts, dep:serde_json, contract:C2, contract:C9, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, ci/hive_mcp_budget.py, ci/units_run.py, docs/dev/runbooks/mvp-pilot-cutover.md, .github/workflows/ci.yml
+Amended by: ADR-0095 (`hive_resolve`), ADR-0101 (`hive_reminder` and the series tools), ADR-0103
+(`urgent`), ADR-0140 (the tools of detached turns), ADR-0157 and ADR-0182. The title's five tools
+are now those of `contracts/c2-mcp-tools.json`.
+Takes over: ADR-0082, ADR-0086, ADR-0095 (the last section).
 
 ## Context
 
@@ -230,3 +234,78 @@ engine can name any source the pattern allows, as the secretary can today.
 - The hive CLI's argv and its JSON fields are now a dependency of ulei; a change to them in
   `hive-py/` must keep `crates/hive-mcp/tests/real_hive.rs` green.
 - `Cargo.lock` gains only the new package.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0082: Timed cards and series through the hive in `hive_create`
+
+- Why: paseka has no cron. The engine has no `cronjob` tool, no scheduler and no job store
+  (ADR-0016). The hive is the owner's scheduler: it holds a card until `not_before`, creates the
+  instances of a recurring card and rechecks a done card. The tools only ask it for a card with a
+  time on it.
+- Section 1: the timing fields of `hive_create` (`not_before`, `every`, `cron`, `tz`, `until`,
+  `max_runs`, `recheck_every`, `recheck_until`, `recheck_max`; their shapes are in C2) go as one
+  `--flag=value` word each. A time is RFC 3339 with an offset, a subset of what the hive parses, so
+  what the server lets through names the same instant there. The upper bounds (366 days, 10000
+  runs, 1000 rechecks) are ours: the hive has none, and a model must not ask for a million cards.
+- Section 2: the server checks before it runs anything, so the model gets a typed refusal in place
+  of an argparse dump. `every` and `cron` exclude each other; `tz` needs `cron`; `until` and
+  `max_runs` need `every` or `cron`; `every` needs `until` or `max_runs`, while `cron` may run
+  unbounded; `recheck_until` and `recheck_max` need `recheck_every`, which needs one of them; a
+  series takes no recheck and is always of class `series_run`; `until` and `recheck_until` lie
+  after `not_before`. Whether a time is in the future, a zone exists or cron fields mean a schedule
+  the hive decides, and its text comes back as the tool error.
+- Sections 2 and 3: `hold` excludes `not_before`, `every` and `cron`. In the hive `--hold` is a
+  `not_before` ten years ahead, which would silently push a series past its `until`. With
+  `hive_mcp.hold = true` every card waits for the owner's release, so a create with a time is
+  refused with a text that names the key; a recheck policy stays allowed, since it starts when the
+  held card is done.
+- Section 4: results go where every card's go. A one-off card reports its result; the cards of a
+  series report only a result marked `[NEWS]` or `[SERIES-STOPPED]`, unless the create sets
+  `owner_visible: true`. `hive_cancel` on a series' own card ends it.
+- A change of the hive's time parsing or create checks keeps `crates/hive-mcp/tests/real_hive.rs`
+  green.
+
+### From ADR-0086: Read-only snapshots of the hive: `hive_inspect`, `hive_health`, `hive_file`
+
+- Why: the engine's sandbox hides the hive's store, CLI and workspaces by design, so the secretary
+  was blind to what the owner asks: whether a head works or hangs, why a round was sent back, why a
+  card does not start, whether a result was delivered.
+- Section 1: `hive.py inspect`, `health` and `file` are each one store read and no write; nothing
+  is signalled, traced or attached to. Their fields and bounds are in `hive-py/hive/inspect.py` and
+  `hive-py/AGENTS.md`. The hive reads the owner inbox only through its delivery adapter.
+- Section 2: the tools `hive_inspect`, `hive_health` and `hive_file`, and the filters of
+  `hive_list`. `snapshot` is a free JSON object in C2, versioned by the CLI's `version`, so the
+  hive may add a field without a contract release; the summary fields beside it are typed.
+  `created_by` of `hive_list` is a filter, passed as `--creator`, never `--created-by`: the server
+  never sets a card's creator from an input.
+- Section 3, the threat model of section 7 above, amended:
+- `hive_file` is the one field that names a path. It is read-only and rooted at the card's
+  workspace, or at the results directory for a name the card's own text holds; it refuses an
+  absolute path, `..`, symlinks and secret-looking names, and reads at most 256 KiB per call. The
+  card id picks the root, so no path reaches another card's workspace. The run directories with
+  their logs are readable: a head that prints a secret into its log shows it to the secretary, as
+  it does on the owner's board.
+- `hive_inspect` shows the command lines of the heads' processes, which are the hive user's own; no
+  environment variable is read and no other user's process is listed. Every command line, action
+  text, commit subject, URL and `gh` error passes `inspect.redact`. The masking is a list of
+  patterns, not a guarantee: a secret in an unknown shape still shows.
+- `hive_health` shows the config's limits only, never environments, paths, commands, texts or the
+  delivery's keys. The `gh` lookups are read-only, with the hive user's own credentials, for at
+  most three numbers the heads' command lines name.
+- The sandbox stays closed: the hive's directories are not mounted into the engine. A rewrite of
+  the hive keeps the JSON shapes or bumps `version`.
+
+### From ADR-0095: `hive_resolve`: the author's decision on a disputed card over MCP
+
+- `hive_resolve` decides a disputed card: a head that finds its card wrong ends with `RESULT:
+  disputed`, and the card waits in `blocked` for its author. `accept` finishes it `done` with the
+  head's result; `rework` puts it back to `queued`, and the next round gets `text` as its
+  instructions.
+- `text` is required for both: the reason of an accept is kept in the card's `dispute_resolved`
+  event. The CLI allows an empty one for `accept`; the tool is stricter, not looser.
+- `--by` is the server's `hive_mcp.actor`, never an input. The permission check stays the CLI's,
+  under its dispatch lock: only a card in `blocked` with the wait `disputed`, and only by the
+  card's author, `secretary` or the config's `owner_actor`.

@@ -390,11 +390,6 @@ impl Registry {
         self.stash = stash;
     }
 
-    /// Saves the results too large for the context to files under `spill_dir` from now on.
-    pub fn spill_to(&mut self, spill_dir: &Path) {
-        self.spillover = Some(spill::spillover_dir(spill_dir));
-    }
-
     /// Saves results to files under the thresholds of `budget` from now on, which a route's
     /// window may still lower; [`Budget::default`] until then.
     pub fn spill_budget(&mut self, budget: Budget) {

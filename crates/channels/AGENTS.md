@@ -19,9 +19,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `alert` (ADR-0097 section 5) is the uncertain alerter: per run one C1 `uncertain` call and at
   most one `notify::notify`, never a C6 call or another C1 method; a notice carries neither a
   payload nor the message of a C1 error. It is the last resort (ADR-0135): the inbox hands every
-  `uncertain` event to the agent, so a notice names only a handoff (`inbox:uncertain:`) that is
-  `uncertain` itself and events still `uncertain` `AGENT_SECS` after they were stored, worded in
-  `engine.language`. Its state file is written atomically and a failed send
+  `uncertain` event to the agent, so a notice counts, in one sentence without any event's id,
+  kind, source or time, only a handoff (`inbox:uncertain:`) that is `uncertain` itself and events
+  still `uncertain` `AGENT_SECS` after they were stored, worded in `engine.language`. Its state file is written atomically and a failed send
   leaves it as it was. `paseka-tg uncertain` stays a thin wrapper of `alert::Alerter::run`, started
   by `paseka-uncertain.timer`.
 - `paseka-tg getme` reads only the Bot API client keys (`tg::load_bot`) and makes one `getMe`; it

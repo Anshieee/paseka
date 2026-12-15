@@ -19,7 +19,8 @@ const FIELDS: [&str; 7] = [
     "trust",
     "version",
 ];
-const MAX_ID: usize = 96;
+/// Most bytes of a C1 event id (`EventId`).
+pub(super) const MAX_ID: usize = 96;
 const MAX_PAYLOAD: usize = 65_536;
 const FUTURE_SECONDS: f64 = 300.0;
 /// Python `repr` prints a float in fixed notation, as `serde_json` does, only in this range.

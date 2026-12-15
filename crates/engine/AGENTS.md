@@ -15,14 +15,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `POST /v1/<method>` through `FakeGateway::respond`.
 - The garden reaches the model in three ways, all only with `garden.socket` or `garden.core_file`
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
-  stored only when it changed; C7 `pointers` at the start of an owner turn into its ephemeral
-  context, within `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 750 ms, when
-  unset; ADR-0107), a failure one stderr line and never a failed or delayed turn; and the tools
+  stored only when it changed; the recall of an owner turn, the text of the facts C7 `search` finds
+  for its message (`prompt::garden::recall`, ADR-0156), into its ephemeral context, within
+  `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 750 ms, when unset;
+  ADR-0107), a failure one stderr line and never a failed or delayed turn; and the tools
   `garden_search` and `garden_propose`, registered only when the socket is set, with
   `garden_review` (C7 `reconcile_review`, what the night's judge changed on its own, and with
   `list: merges` C7 `merge_review`, the entities the garden merged; it never reports them
   unasked). `tests/garden.rs` runs them on the fake and once on a real `paseka-garden serve`.
-- The one test of a real gateway is `tests/qb_contract.rs`: qb built at the pin, on fake vendors,
+- The one test of a real gateway is `tests/qb_contract.rs`: qb's binary at the pin, on fake vendors,
   ignored in the ordinary run and run by the CI job `qb-contract` (ADR-0038 section 6).
 - MCP servers are reached only on loopback over the `gateway.rs` reader (ADR-0015, ADR-0026);
   tests use the fake Streamable HTTP server `tests/fake_mcp/` with `mod fake_gateway; mod fake_mcp;`.

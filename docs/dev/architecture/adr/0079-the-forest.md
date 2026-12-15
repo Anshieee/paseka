@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-11-26
 Affects: crates/memory, crates/engine, contract:C10
 Amended by: ADR-0081 (the unit's `MemoryMax` is 256M; `forest_records` counts all records less the superseded ones).
+Amended by: ADR-0173 (section 1: an archive file older than schema 5 is refused, not migrated).
 
 ## Context
 
@@ -50,7 +51,7 @@ The records live in the archive's SQLite file, in tables that schema version 5 a
 `unicode61 remove_diacritics 2`, rowid the record's row, holding its text for `snippet()`) and
 `forest_marks`. Triggers refuse every update and delete of a record, its links and its
 supersession, and every delete of a mark; a mark's only change is its lift, once. A file of
-version 1 to 4 gains the tables at open; no stored row is rewritten.
+version 1 to 4 gained the tables at open; since ADR-0173 such a file is refused.
 
 No day roll-up is made. A day's sessions are each a record with its span, and `forest_search`
 filters by span; a roll-up would be a second model call per day over text the forest already

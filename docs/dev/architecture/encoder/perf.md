@@ -1,5 +1,8 @@
 # Encoder engine: where the remaining speed is
 
+Archived: a log of measurements of November and December 2026, not updated; nothing here is
+planned; ADR-0087 section 5 holds the design.
+
 ADR-0087 section 5.3. Section numbers in the text are those of [ADR-0087](../adr/0087-encoder-engine.md).
 
 ### 5.3 Where the remaining speed is

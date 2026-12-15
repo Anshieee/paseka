@@ -3,6 +3,9 @@
 Status: accepted
 Date: 2026-11-20
 Affects: crates/garden, contract:C7
+Amended by: ADR-0055 (the seedbed is the one way in), ADR-0096 (section 2: top-k reconciliation by
+a cosine threshold is gone; the night judges related facts), ADR-0156 (section 2: no candidate is
+refused for looking like a secret), ADR-0178 (entities that are one are merged at night).
 
 ## Context
 
@@ -30,29 +33,11 @@ bare `propose`.
    with an absent `valid_from` defaulting to the candidate's `observed_at`, else the record's
    write time:
    - reject: an empty text, entity or `source_ref`, a blank `attribute`, an inverted
-     interval, an unknown domain, a `never_cache` kind (live data),
-     or a value that looks secret in any field (`ulei_garden::secret::looks_secret`): a card
-     number passing Luhn, an IBAN passing mod 97, a SNILS or a personal INN passing its
-     checksum, a US SSN written `AAA-GG-SSSS` outside the never-issued ranges (area 000, 666
-     and 9xx, group 00, serial 0000), a passport (9 or 10 digits), SNILS, INN or SSN number
-     after its key (`паспорт`, `passport`, `СНИЛС`, `ИНН`, `SSN`) with labels such as `серия`
-     and `номер` between, a phone number of 10 to 15 digits (after `+`, after the trunk `8`
-     with eleven digits, with the area code in brackets, or dashed as `912-345-67-89` or
-     `555-010-0199`), and a secret key (`password`, `pass`, `pw`, `PIN`, `code`,
-     `seed phrase`, `пароль`, `код`, ...) followed within three words by a value after `:`,
-     `=` or a dash, a word with a digit or symbol after `is` or `это`, a PIN-like token (four
-     or more characters with a digit, or three digits after `cvv`, `cvc`, `pin`, `code`,
-     `password`, `пин`, `код` or `пароль`) or digits spelled out in Russian or English words
-     (four or more, three after those short keys: "one two three four", "ноль семь ноль
-     семь", "сорок два семнадцать"). A number after a date preposition ("changed in 2030")
-     is no value; one after a flat, floor, house, year or price word is a value when a secret
-     key governs it ("пароль от дома 4821") and is never refused without one ("квартира 12");
-     `zip` and `postal` codes and a `vault:` pointer are no values. Also a
-     well-known key prefix and a long random token. With `secret_ref` the text may only
-     mention the secret: the store's rule (ADR-0044 section 5) is checked before anything is
-     written, and `secret_ref` itself must be a `vault:` reference, since anything else may
-     be the value. Rejected candidates are not stored or logged; their queue row keeps only
-     the reason.
+     interval, an unknown domain, a `never_cache` kind (live data), or a `secret_ref` that is not
+     a `vault:` reference. No value is refused for looking like a secret (ADR-0156 section 0.1,
+     the owner's decision): phone numbers, addresses and documents are ordinary facts, and the
+     guidance to keep passwords and keys in the stash is the engine's, not a screen here.
+     Rejected candidates are not stored or logged; their queue row keeps only the reason.
    - entity: with `[garden.owner]` set (C9 0.33.0), the garden keeps one live entity of id
      `owner`, kind `person`, with the configured name and aliases, written when
      `paseka-garden serve` opens its store by the store's entity write that resolves no names;
@@ -103,18 +88,12 @@ bare `propose`.
    - otherwise `accepted`: written with provenance and the lifetime of its `ttl_kind` from
      the store's TTL table. An unknown entity is created with the proposed `kind` (default
      `item`) and an id slugged from its name.
-   - top-k reconciliation: a candidate without an `attribute` never conflicts at intake, so an
-     accepted one that is not a secret pointer waits in `reconcile_queue` with its candidate,
-     and the processing neither embeds it nor waits. Once it has a vector of the helper's model,
-     the daemon's worker (ADR-0047 section 6) takes it once: the five current facts of its
-     entity that hold at its valid time nearest to now, most like it by RRF of the lexical
-     ranking for its text and the dense ranking by cosine to its vector
-     (`search::similar`), leaving out facts still waiting themselves, so each pair is weighed
-     when its later fact is. The first of them with a cosine of at least
-     `EdgeConfig::reconcile_min_cosine` (`garden.edge.reconcile_min_cosine`, default 0.85) and
-     another normalised text makes a `contradiction` digest item with `conflicts_with` naming
-     it; the new fact stays written until the owner decides. Without a helper, or while it is
-     down, nothing is reconciled and the queue keeps the fact.
+   - related facts: a candidate without an `attribute` never conflicts at intake, so an accepted
+     one that is not a secret pointer waits in `reconcile_queue`. The garden gives it hints, the
+     nearest current facts of its entity and of entities that share a name with it, with no
+     threshold, and the night's judge decides (ADR-0096 sections 1 to 3). The earlier rule, a
+     `contradiction` item for a cosine of at least `garden.edge.reconcile_min_cosine`, is gone
+     with its key.
    - `resolve`: the owner's `accept` or `replace` skips the rank rule. On a contradiction of
      top-k reconciliation `reject` retracts the new fact in favour of its rival
      (`superseded_by`), `accept` retracts the rival in favour of the new fact and keeps it
@@ -145,7 +124,7 @@ bare `propose`.
    `search.rs` and its reranker (ADR-0045). Secret-pointer and private facts are returned only
    with `private`. Pointers pass the `PointerGate` of `ApiConfig::pointers` and return at most
    three, one per entity; finding none queues no miss (ADR-0047 section 3b). A search miss
-   never repeats a query that looks secret. A trivial prompt (`search::is_trivial_prompt`,
+   keeps its query as it is (ADR-0156 section 0.1). A trivial prompt (`search::is_trivial_prompt`,
    ported from the reference agent: empty, a slash command, or one bare greeting or
    acknowledgement) is not searched and yields no miss, on both tiers. A returned fact carries
    `proof_count`: 1 plus the `duplicate` proposals that named it or a version a merge of
@@ -169,5 +148,3 @@ bare `propose`.
   processing of the seedbed, and the day's candidates are found there until then (ADR-0055).
 - The pinned core profile (tier a) and the transport of the C7 methods are not part of
   this decision.
-- Secret detection is heuristic: it errs towards rejecting, and the proposer can always
-  rephrase with `secret_ref`. The store adds its own stricter check on secret-pointer facts.

@@ -38,7 +38,7 @@ impl Tokenizer {
     /// [`EmbedError::Load`] when the file is not such a tokenizer.
     pub fn from_json(text: &str) -> Result<Self, EmbedError> {
         let bad = |m: &str| EmbedError::Load(format!("tokenizer.json: {m}"));
-        let v: Value = serde_json::from_str(text).map_err(|e| bad(&e.to_string()))?;
+        let v: Value = serde_json::from_slice(text.as_bytes()).map_err(|e| bad(&e.to_string()))?;
         let model = &v["model"];
         if model["type"] != "Unigram" || model["byte_fallback"] == true {
             return Err(bad(
@@ -73,7 +73,7 @@ impl Tokenizer {
         };
         let normalizer = precompiled_of(&v["normalizer"])
             // The charsmap deserialiser borrows its base64 text, so it needs JSON text.
-            .map(|n| serde_json::from_str::<Precompiled>(&n.to_string()))
+            .map(|n| serde_json::from_slice::<Precompiled>(n.to_string().as_bytes()))
             .transpose()
             .map_err(|e| bad(&format!("precompiled charsmap: {e}")))?;
         Ok(Self {

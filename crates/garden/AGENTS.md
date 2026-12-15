@@ -13,9 +13,9 @@ helper, the binary of the package `paseka-garden-embed` (`crates/garden-embed`, 
 released, installed and run by `deploy/systemd/paseka-garden.service` (ADR-0075). Of the other modules,
 only the engine calls the daemon today: its turns, and the night gardener `paseka-engine night`
 (ADR-0078), run by the user timer `paseka-night.timer`, which calls `seedbed_take`,
-`seedbed_done`, `forget_take`, `forget_done`, `reconcile_take` and `reconcile_done`; until it
-processes them, seedbed records do not become facts and the digest receives nothing new from
-them. The engine's tool `garden_review` reads `reconcile_review`.
+`seedbed_done`, `forget_take`, `forget_done`, `reconcile_take`, `reconcile_done`, `merge_take` and
+`merge_done`; until it processes them, seedbed records do not become facts and the digest receives
+nothing new from them. The engine's tool `garden_review` reads `reconcile_review` and `merge_review`.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -60,7 +60,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   whose every source was posted in a space during one of their membership intervals there
   (`Store::join_space`, `Store::leave_space`), or one an owner's `Store::grant` names, by
   itself or by its entity. C7 `search` and `pointers` with a `view` read for its person: the
-  rule's SQL (`store::view`, the one copy of the predicate) sits inside every candidate query,
+  rule's SQL (`store::visibility::view`, the one copy of the predicate) sits inside every candidate query,
   lexical and stored vectors, and the resident matrix scores only `Store::visible_facts`, so a
   fact outside the view is never a candidate and the top `k` are taken among visible facts; no
   seedbed record or passage reaches a person. Without a view they read for the owner. Every
@@ -89,7 +89,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `Store::lexical` ranks records among facts and filters them by both time axes (written to
   processed), expiry and sensitivity; its expiry is `TtlTable::expiry` of the edge's
   `ttl_kind`. After its processing a record whose `source_ref` names a curated document
-  (`store::document_record`, the one place of that rule) stays in `Store::lexical` as a
+  (`store::seedbed::document_record`, the one place of that rule) stays in `Store::lexical` as a
   passage at any valid time. A record never gets a vector. While a record waits, and while it
   is a passage, its index row follows its resolved entity's name, aliases and merge, as the
   facts' rows do; any other processed record keeps its names.

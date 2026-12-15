@@ -1,6 +1,6 @@
 # ADR-0137: Feedback phase 2 (alpha): the project's intake `paseka-intake` and the upload from `paseka-feedback`
 
-Status: proposed
+Status: accepted
 Date: 2026-11-30
 Affects: crates/intake, bin:paseka-intake, crates/feedback, bin:paseka-feedback-upload, crates/channels, dep:ureq, dep:paseka-contracts, dep:rusqlite, dep:serde_json, dep:sha2, contract:C9, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/intake, ci/budgets.sh, ci/release.sh, deploy/install.sh, ci/install_run.py, ci/release_assets_run.py, .github/workflows/ci.yml, docs/paseka.example.toml
 Relates to: ADR-0127 (feedback; this amends its sections 9.1 to 9.3, 12, 13, 14 and open questions 2 and 8), ADR-0131 (the crate `paseka-feedback`), ADR-0134 (`/feedback` and `/bug` in `paseka-tg`), ADR-0015 (ureq with rustls), ADR-0130 (the hand-written HTTP of `paseka-api`), ADR-0001 (budgets)

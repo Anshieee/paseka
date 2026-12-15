@@ -1,8 +1,13 @@
 # ADR-0156: Garden recall: the text of every fact above a calibrated threshold in each owner turn, no secret filter for now, and why `pointers` misses its deadline (C7 0.15.0, C9 next minor)
 
-Status: accepted
+Status: accepted, partly built
 Date: 2026-12-01
 Affects: crates/garden, crates/engine, contract:C7, contract:C9
+Built: sections 0 and 0.1 (the text of `search` facts in every owner turn, and no secret screen),
+and of section 5 the bounded dense query (ADR-0045, amendment of 2026-12-09) and the deadline of
+750 ms (ADR-0107). Not built: the C7 method `recall` with its keys (sections 1 and 7), the
+calibrated thresholds (section 2), the migration (section 4), the context digest (section 6). Until
+`recall` is live, `pointers` stays in C7 without a caller in owner turns.
 Amends: ADR-0047 section 3b (passive pointers on every request), ADR-0046 section 2 (the edge's
 reject step on `secret::looks_secret`, the phone rule among it), ADR-0044 section 5 (the leak
 checks of a secret pointer's text), ADR-0044 section 6 (secret facts never indexed), ADR-0047
@@ -194,7 +199,8 @@ garden change:
 
 - On every owner turn the engine calls C7 `search` in place of `pointers`, with `k` 8,
   `private: true` and `no_miss: true` (a turn queues no miss, as `pointers` did), within the same
-  deadline `garden.pointers_deadline_ms` (default 400 ms).
+  deadline `garden.pointers_deadline_ms` (then 400 ms by default, 750 ms since 2026-12-07,
+  ADR-0107).
 - It renders the facts' text in the `<memory-context>` fence, best first, one line per fact:
   `- <text> [<fact_id>, from <valid_from date>]`, with `(unprocessed)` for a seedbed record and
   `(disputed)` for a disputed one. The caps of section 1 apply on the engine's side: at most 8

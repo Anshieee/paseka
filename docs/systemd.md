@@ -1,7 +1,9 @@
 # systemd user units
 
 [`deploy/systemd/`](../deploy/systemd) holds the user units `paseka-inbox.service`,
-`paseka-engine.service`, `paseka-tg.service` (ADR-0042), `paseka-connectors.service`, the connector
+`paseka-engine.service`, `paseka-tg.service` (ADR-0042), `paseka-plugins.service`, the product
+plugins' host `paseka-plugins serve` (ADR-0126, ADR-0129), `paseka-api.service`, the web dashboard
+`paseka-api serve` (ADR-0130), `paseka-connectors.service`, the connector
 runner's `paseka-connectors serve` (ADR-0056), `paseka-memory.service`, the archive's
 `paseka-memory serve` (ADR-0070), `paseka-hive-mcp.service` (ADR-0071) and `paseka-garden.service`, the
 garden's `paseka-garden serve` with its embedder helper (ADR-0075), and the oneshot
@@ -24,11 +26,16 @@ allow writes only to these directories, in the layout of ADR-0042 section 3:
 | `<state>/paseka/inbox` | `inbox.root` |
 | `<state>/paseka/engine` | `engine.journal`, `engine.terminal_output`, `engine.web_store`, `engine.no_ask_guard.log`, `engine.memory_file`, `engine.user_file`, `engine.skills_dir` |
 | `<state>/paseka/telegram` | `telegram.attachments_dir` |
+| `<state>/paseka/feedback` | the feedback store (ADR-0127) |
+| `<state>/paseka/plugins` | `plugins.state`, `plugins.env_file`; the plugins' host also writes the plugins' skills into `engine.skills_dir` |
+| `<state>/paseka/api` | the dashboard's sign-in links and sessions |
 | `<state>/paseka/connectors` | `connectors.state`, `connectors.log` |
 | `<state>/paseka/memory` | `memory.archive` |
 | `<state>/paseka/garden` | `garden.store`, `garden.core_file` |
 | `<state>/paseka/night` | `night.state` |
-| `<runtime>/paseka` | `inbox.socket`, `engine.c6_socket`, `memory.socket`, `garden.socket` |
+| `<state>/paseka/hive` | the hive's store and cards, for its tools and its watchdog |
+| `<state>/paseka/uncertain`, `<state>/paseka/alert` | what the uncertain alerter and the failure alert already told |
+| `<runtime>/paseka` | `inbox.socket`, `engine.c6_socket`, `plugins.socket`, `memory.socket`, `garden.socket` |
 | `<runtime>/paseka-connectors` | `connectors.run_dir` |
 
 `<state>` is `$XDG_STATE_HOME` (default `$HOME/.local/state`), `<runtime>` is `$XDG_RUNTIME_DIR`,
@@ -39,7 +46,8 @@ puts the binaries into `$HOME/.local/bin` and the units into `$XDG_CONFIG_HOME/s
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now paseka-engine.service paseka-inbox.service paseka-tg.service
+systemctl --user enable --now paseka-engine.service paseka-inbox.service paseka-tg.service \
+  paseka-plugins.service paseka-api.service
 ~/.local/bin/paseka status
 ~/.local/bin/paseka doctor
 ```
@@ -84,8 +92,9 @@ reach `memory.socket`. Setting it up and importing the old runtime's history:
 [docs/dev/runbooks/memory-archive.md](dev/runbooks/memory-archive.md).
 
 `paseka-garden.service` allows `AF_UNIX` only (its socket and the inbox's) and starts the embedder
-helper as its child, inside its limits. It starts without the embedder, its model and ONNX
-Runtime: `health` then answers `dense: off` and `search` is lexical. Once `paseka.toml` has
+helper as its child, inside its limits. It starts without the embedder and its model: `health` then
+answers `dense: off` and `search` is lexical. `deploy/bootstrap.sh` with profile `full` installs the
+release's model and turns the embedder on (ADR-0171). Once `paseka.toml` has
 `[garden]`: `systemctl --user enable --now paseka-garden.service`. Enabling it, adding the
 embedder and moving from a hand-made unit:
 [docs/dev/runbooks/garden-service.md](dev/runbooks/garden-service.md).

@@ -1,9 +1,13 @@
 # ADR-0147: The crate `plugin-activity`, the program of the activity plugin (phase 1)
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: crates/plugin-activity, dep:paseka-contracts, dep:serde, dep:serde_json, dep:rusqlite, plugins/activity, contract:C12, crates/api, crates/core, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, deploy/install.sh, docs/dev/architecture/module-map.md
 Amended by: ADR-0177 (section 1: `[[event]]` leaves the manifest, so activity emits no own events, `activity.day_changed` included, and its package has no `schema/events.json`).
+Amended by: ADR-0160 (phase 2 below: sources are connectors that send data types, so the package
+has no `[[uses]]` and no `activity_source_sync`), ADR-0152 (the built-in kinds, and the question
+about a device's type), ADR-0165 and ADR-0167 (weight and sleep come from the core's data layer).
+Takes over: ADR-0141 (the last section).
 Relates to: ADR-0141 (the activity plugin "Sport and movement", its phases and the owner's answers),
 ADR-0133 and ADR-0144 (the nutrition and finances crates, the pattern), ADR-0129 (C12 and the
 host), ADR-0130 (paseka-api and the web client, section 10: a plugin's settings have one place),
@@ -93,6 +97,10 @@ owner's data with no list in the package; the calorie balance is out of scope.
 
 ## Phase 2: sources (garmin)
 
+Replaced by ADR-0160: garmin is a connector, and activity reads the data types `steps_day` and
+`workout` with `[[reads]]`. What stays from below is how an entry of a source is kept: `origin`,
+`source_ref`, no second entry, and a deleted one is never brought back.
+
 ADR-0141 section 4 and the owner's answer 3, on the side of `activity`; the source plugin itself
 is the garmin record, ADR-0151. Nothing of a device is compiled into this crate: it reads a source only
 through that plugin's declared read tools, relayed by the host.
@@ -142,3 +150,30 @@ through that plugin's declared read tools, relayed by the host.
   only show it.
 - A schema change is a new migration file and a test, never an edit of an old one.
 - Another plugin may ship `views/settings.json` for a form of its own data in its settings page.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0141: The activity plugin "Sport and movement": the owner's own kinds and goals, devices as optional sources
+
+The whole record is in `archive/`; what holds of it:
+- Section 1: activity is a plugin of its own, not part of nutrition, and complete without any
+  device.
+- Section 2: kinds and goals are the owner's data. A new word makes the agent propose a kind,
+  created only after the owner confirms, so a typo does not become a kind. The exceptions are the
+  built-in kinds of ADR-0152. Archiving a kind keeps its entries. A past period is judged by the
+  goal it had.
+- Section 3: the program does every sum and every goal state. A day with no entry is 0, never
+  "unknown". A duplicate within the hour is refused unless forced.
+- Section 4: no device code in activity and none in the core. Sources are connectors that send
+  standard data types (ADR-0160). A manual entry and a device's of the same thing become one
+  question to the owner; a device type that fits no kind becomes one question too, and the answer
+  is kept.
+- Section 5: no reminder of its own; a goal that is behind is mentioned only by the core's goal
+  nudges (ADR-0143). The evening summary gets one block, each goal against the day.
+- Section 6: the calorie balance (spent against eaten) is out of scope.
+- The owner's answers of 2026-12-01: goal periods are day and week, no month; the history of a
+  device is imported once, with a preview. Strava and other sources come when the owner asks for
+  them.
+- Rejected: activity inside nutrition, a fixed list of kinds, and device code inside the plugin.

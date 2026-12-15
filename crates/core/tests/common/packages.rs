@@ -56,7 +56,11 @@ pub(crate) fn audit(host: &Host, plugin: &str) -> Vec<String> {
 
 /// The settings of a host over the packages in `scratch`'s `plugins`, with no stash.
 pub(crate) fn settings(scratch: &Scratch) -> Settings {
-    let root = &scratch.0;
+    settings_in(&scratch.0)
+}
+
+/// [`settings`] of a scratch install in the directory `root`.
+pub(crate) fn settings_in(root: &Path) -> Settings {
     let fake = PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugin-fake"));
     Settings {
         dir: root.join("plugins"),

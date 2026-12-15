@@ -3,6 +3,8 @@
 Status: accepted
 Date: 2026-11-27
 Affects: crates/engine, crates/core, contract:C1, contract:C6, contract:C8, contract:C9
+Amended by: ADR-0140 (section 3: the budget bounds the calls of an attached owner turn only; after
+the turn is detached it no longer applies).
 
 ## Context
 

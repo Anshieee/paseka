@@ -14,7 +14,7 @@ use common::{
 use paseka_contracts::generated::c1::{Kind, ReconcileOutcome, UncertainReason};
 use paseka_core::inbox::{
     DEFER_SECONDS, Error, EventRow, Guarded, Inbox, Invalid, LEASE_TTL, MAX_OFFERS, Peer,
-    RETRY_DELAY, canonical,
+    RETRY_DELAY, canonical, uncertain_event_id,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -1551,6 +1551,191 @@ fn reconcile_whose_audit_line_fails_leaves_the_row_uncertain() {
     assert!(matches!(result, Err(Error::Sqlite(_))), "{result:?}");
     assert_eq!(stored(&inbox, &id), before);
     assert_eq!(inbox.uncertain(10).expect("uncertain").len(), 1);
+}
+
+/// The state of the handoff of the reconciled event before its `reconcile`.
+#[derive(Debug, Clone, Copy)]
+enum Handoff {
+    Absent,
+    Pending,
+    Uncertain,
+    Claimed,
+}
+
+/// Reconciling an event settles its unclaimed or `uncertain` handoff in the same call, with an
+/// audit line naming the event, and leaves a claimed handoff to its turn.
+#[test]
+fn reconcile_settles_the_handoff_unless_a_turn_holds_it() {
+    let peer = Peer { uid: 1, pid: 2 };
+    for state in [
+        Handoff::Absent,
+        Handoff::Pending,
+        Handoff::Uncertain,
+        Handoff::Claimed,
+    ] {
+        let scratch = Scratch::new();
+        let root = scratch.root_with_key(&TEST_KEY);
+        let mut inbox = Inbox::open(&root).expect("open");
+        let original = publish_at(&mut inbox, "original", NOW);
+        settle(&mut inbox, NOW, "uncertain");
+        let handoff = uncertain_event_id(&original);
+        if !matches!(state, Handoff::Absent) {
+            let packet = signed_with("handoff", "id", Value::from(handoff.as_str()));
+            inbox.publish(&packet, NOW + 1.0).expect("publish handoff");
+        }
+        let claimed = match state {
+            Handoff::Uncertain => {
+                settle(&mut inbox, NOW + 1.0, "uncertain");
+                None
+            }
+            Handoff::Claimed => Some(processing(&mut inbox, NOW + 1.0, LEASE_TTL)),
+            Handoff::Absent | Handoff::Pending => None,
+        };
+        let before = inbox.get(&handoff).expect("get");
+        inbox
+            .reconcile(
+                &original,
+                ReconcileOutcome::ReconciledDelivered,
+                "told",
+                peer,
+                NOW + 2.0,
+            )
+            .expect("reconcile");
+        assert_eq!(stored(&inbox, &original).status, "done", "{state:?}");
+        let after = inbox.get(&handoff).expect("get");
+        let settled = match state {
+            Handoff::Absent => {
+                assert_eq!(after, None);
+                0
+            }
+            Handoff::Pending | Handoff::Uncertain => {
+                let after = after.expect("handoff row");
+                assert_eq!(
+                    (after.status.as_str(), after.outcome.as_deref()),
+                    ("done", Some("reconciled-delivered")),
+                    "{state:?}"
+                );
+                let note: String = read_only(&root.join("events.sqlite3"))
+                    .query_row(
+                        "SELECT note FROM reconciled WHERE id = ?1",
+                        [&handoff],
+                        |r| r.get(0),
+                    )
+                    .expect("handoff audit line");
+                assert_eq!(note, "original case:original reconciled", "{state:?}");
+                1
+            }
+            Handoff::Claimed => {
+                assert_eq!(after, before);
+                let row = claimed.expect("claimed handoff");
+                assert!(
+                    inbox
+                        .ack(&handoff, lease(&row), "success", NOW + 2.0)
+                        .expect("ack")
+                );
+                0
+            }
+        };
+        assert_eq!(
+            inbox.counts().expect("counts").reconciled,
+            Some(1 + settled),
+            "{state:?}"
+        );
+    }
+}
+
+/// How the turn of a handoff ends `uncertain`.
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    Ack,
+    Expired,
+}
+
+/// The signed handoff of `original` as the delivery loop publishes it: id
+/// `uncertain_event_id(original)`, kind `watchdog_alert`, its payload naming `original`.
+fn handoff_packet(original: &str) -> Value {
+    let mut fields = body("handoff");
+    fields.insert("id".to_owned(), Value::from(uncertain_event_id(original)));
+    fields.insert("kind".to_owned(), Value::from("watchdog_alert"));
+    let payload = json!({ "uncertain_event": original }).to_string();
+    fields.insert("payload".to_owned(), Value::from(payload));
+    sign(&TEST_KEY, &Value::Object(fields))
+}
+
+/// A handoff whose turn closed its original and then ended `uncertain`, by its ack or by an
+/// expired lease, is settled in that step; one whose original is still open stays `uncertain`
+/// and listed for the alerter.
+#[test]
+fn a_handoff_ending_uncertain_after_its_original_closed_is_settled_with_it() {
+    let peer = Peer { uid: 1, pid: 2 };
+    for (closed, ending) in [
+        (true, Ending::Ack),
+        (true, Ending::Expired),
+        (false, Ending::Ack),
+    ] {
+        let scratch = Scratch::new();
+        let root = scratch.root_with_key(&TEST_KEY);
+        let mut inbox = Inbox::open(&root).expect("open");
+        let original = publish_at(&mut inbox, "original", NOW);
+        settle(&mut inbox, NOW, "uncertain");
+        let handoff = inbox
+            .publish(&handoff_packet(&original), NOW + 1.0)
+            .expect("publish handoff");
+        let turn = processing(&mut inbox, NOW + 1.0, LEASE_TTL);
+        assert_eq!(turn.id, handoff);
+        if closed {
+            inbox
+                .reconcile(
+                    &original,
+                    ReconcileOutcome::ReconciledDelivered,
+                    "told in the turn",
+                    peer,
+                    NOW + 2.0,
+                )
+                .expect("reconcile");
+            assert_eq!(stored(&inbox, &handoff).status, "processing", "{ending:?}");
+        }
+        match ending {
+            Ending::Ack => assert!(
+                inbox
+                    .ack(&handoff, lease(&turn), "uncertain", NOW + 3.0)
+                    .expect("ack")
+            ),
+            Ending::Expired => inbox.recover(NOW + 2.0 + LEASE_TTL).expect("recover"),
+        }
+        let row = stored(&inbox, &handoff);
+        let listed: Vec<String> = inbox
+            .uncertain(10)
+            .expect("uncertain")
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        let reconciled = inbox.counts().expect("counts").reconciled;
+        if closed {
+            assert_eq!(
+                (row.status.as_str(), row.outcome.as_deref()),
+                ("done", Some("reconciled-delivered")),
+                "{ending:?}"
+            );
+            let note: String = read_only(&root.join("events.sqlite3"))
+                .query_row(
+                    "SELECT note FROM reconciled WHERE id = ?1",
+                    [&handoff],
+                    |r| r.get(0),
+                )
+                .expect("handoff audit line");
+            assert_eq!(note, "original case:original reconciled", "{ending:?}");
+            assert_eq!(listed, [] as [String; 0], "{ending:?}");
+            assert_eq!(reconciled, Some(2), "{ending:?}");
+        } else {
+            assert_eq!(
+                (row.status.as_str(), row.outcome.as_deref()),
+                ("uncertain", Some("uncertain"))
+            );
+            assert_eq!(listed, [original, handoff]);
+            assert_eq!(reconciled, Some(0));
+        }
+    }
 }
 
 #[test]

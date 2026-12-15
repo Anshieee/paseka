@@ -9,15 +9,17 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c4g::{Role, StopReason};
 use paseka_contracts::generated::c6::{
     Ack, IdleStatus, InboxTurns, InjectResponse, InterruptResponse, RouteSet, SessionStatus,
-    SubmitTurnResponse, TurnEvent, TurnEventsPage, TurnReport, TurnState,
+    SubmitTurnResponse, TurnEvent, TurnEventsPage, TurnOutcome, TurnReport, TurnState,
 };
 use paseka_engine::agent::{Ended, Outcome, text_message};
-use paseka_engine::journal::Journal;
+use paseka_engine::journal::{Journal, Writer};
+use paseka_engine::serve::{Ending, Runner, Server};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 
@@ -411,4 +413,61 @@ pub(crate) fn open_inbox(socket: &Path) -> UnixStream {
 pub(crate) fn report_delivery(socket: &Path, session: &str, turn: &str, delivery: &str) -> Ack {
     let body = json!({"session": session, "turn": turn, "delivery": delivery});
     serde_json::from_slice(ok(&post(socket, "report_delivery", &body))).unwrap()
+}
+
+/// A turn that ended with `outcome` and left nothing else.
+pub(crate) fn ending(outcome: TurnOutcome) -> Ending {
+    Ending {
+        outcome,
+        line: None,
+        answer: None,
+        reactions: Vec::new(),
+        resets_at: None,
+        tools_ran: None,
+        idle_compaction: None,
+    }
+}
+
+/// A server whose turns `runner` runs, over a journal in `dir`, that serves peers of `uid` with
+/// `timeout`.
+pub(crate) fn server_with(
+    dir: &Scratch,
+    runner: Arc<dyn Runner>,
+    uid: u32,
+    timeout: Duration,
+) -> Server {
+    let path = dir.path("journal.sqlite3");
+    let writer = Writer::open(&path).unwrap();
+    Server::new(
+        (writer, Journal::open_read_only(&path).unwrap()),
+        runner,
+        (OWNER.to_owned(), "main".to_owned()),
+        uid,
+        timeout,
+    )
+}
+
+/// Serves `sent` on one end of a socketpair while the other end reads; the raw answer and how
+/// long serving took.
+pub(crate) fn serve_pair(server: &Server, sent: &[u8]) -> (Vec<u8>, Duration) {
+    let (mut client, end) = UnixStream::pair().unwrap();
+    client.write_all(sent).unwrap();
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).unwrap();
+            answer
+        });
+        let started = Instant::now();
+        server.serve(&end);
+        let elapsed = started.elapsed();
+        drop(end);
+        (reader.join().unwrap(), elapsed)
+    })
+}
+
+/// The answer `server` gives to `method` with `body` on a socketpair.
+pub(crate) fn call_server(server: &Server, method: &str, body: &Value) -> Response {
+    let (raw, _) = serve_pair(server, &request(method, body.to_string().as_bytes()));
+    parse(&raw)
 }

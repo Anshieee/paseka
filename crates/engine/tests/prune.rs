@@ -5,25 +5,26 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
+mod compaction_setup;
 mod fake_gateway;
 
 use std::path::Path;
 use std::time::Duration;
 
+use agent_setup::agent;
+use compaction_setup::{assistant, block, compressor_with, settings, user};
 use fake_gateway::{
     FakeGateway, Recorder, Scratch, request, search_step, text_block, text_step, turns,
 };
-use paseka_civil::Zone;
-use paseka_engine::agent::{
-    Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Step, Template,
-};
+use paseka_engine::agent::{Agent, Ended, Outcome, Step, Template};
 use paseka_engine::compress::{Compaction, Compressor, Prune, Settings};
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
-use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::policy::Chain;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
-use paseka_engine::wire::c4g::{Block, Message, Role, StopReason, TurnRequest, Usage};
+use paseka_engine::wire::c4g::{Message, Role, StopReason, TurnRequest, Usage};
 use serde_json::json;
 
 const SLOW: Duration = Duration::from_secs(2);
@@ -38,47 +39,12 @@ const PRUNE: Prune = Prune {
 /// Characters of a tool result the prune replaces.
 const BIG: usize = 12_000;
 
-fn user(text: &str) -> Message {
-    Message {
-        role: Role::User,
-        content: vec![text_block(text)],
-    }
-}
-
-fn assistant(content: Vec<Block>) -> Message {
-    Message {
-        role: Role::Assistant,
-        content,
-    }
-}
-
-fn block(value: serde_json::Value) -> Block {
-    serde_json::from_value(value).unwrap()
-}
-
-fn settings(prune: Prune) -> Settings {
-    Settings {
-        route: "compact".into(),
-        timeout: Some(SLOW),
-        max_tokens: 16_384,
-        cache: None,
-        protect_first_n: 3,
-        protect_last_n: 20,
-        target_ratio: 0.2,
-        threshold: 0.3,
-        threshold_tokens: Some(300_000),
-        prune,
-        structured_summary: false,
-    }
-}
-
 fn compressor(fake: &FakeGateway, prune: Prune) -> Compressor {
-    Compressor::new(
-        Client::new(fake.socket(), SLOW, SLOW),
-        settings(prune),
-        Redactor { enabled: true },
-        Zone::utc(),
-    )
+    let settings = Settings {
+        prune,
+        ..settings()
+    };
+    compressor_with(fake, settings)
 }
 
 /// The `terminal` output of call `n`: `chars` characters, distinct per call.
@@ -365,26 +331,13 @@ fn turn(journal: &mut Journal, fake: &FakeGateway, prompt: &str, cwd: &Path) -> 
     };
     let clock = || NOW;
     let out = Agent {
-        client: &client,
-        tools: &tools,
-        chain: &mut chain,
-        cwd,
-        template: &template,
-        batch_timeout: Some(DEFAULT_CONCURRENT_TOOL_TIMEOUT),
-        owner_budget: None,
-        empty_guard: true,
-        origin: Origin::Other,
         compaction: Some(Compaction {
             compressor: &mut compressor,
             window: None,
             clock: &clock,
             detached: None,
         }),
-        context: None,
-        images: &[],
-        interim: None,
-        trace: None,
-        steers: None,
+        ..agent(&client, &tools, &mut chain, cwd, &template)
     }
     .run(
         &history,

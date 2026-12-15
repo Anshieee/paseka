@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-11-20
 Affects: crates/garden, dep:ort, dep:spm_precompiled
 Amended by: ADR-0081 (a hit whose evidence is a history archive item has its fused score times `history_weight`, 0.1 by default until 2026-12-09, now 1); the amendment of 2026-12-03 below (default `rrf_k = 5`, dense weight 2); the amendment of 2026-12-09 below (default `rrf_k = 60`, the dense side's query cut to 800 characters and embedded alongside the lexical side).
+Takes over: ADR-0050, ADR-0081 (the last section).
 
 ## Context
 
@@ -61,7 +62,8 @@ builds every feature without network access to model files or runtime libraries.
      3c), else over `Store::vectors` of the embedder's model; the dense side sees the raw
      query, the lexical side the cleaned one;
    - weighted RRF: each ranking counts an item once at its first rank `r` (from 1) and adds
-     `weight / (rrf_k + r)`; ties by id; defaults `rrf_k = 0`, weights 1 and 1, 100 candidates;
+     `weight / (rrf_k + r)`; ties by id; defaults `rrf_k = 60`, dense weight 2, lexical weight 1,
+     100 candidates (the amendments below say how they were measured; the first were 0, 1 and 1);
    - without an embedder (or with dense weight 0) the search is lexical only;
    - a reranker (`rerank::Reranker`) reorders the fused hits before they are cut to `k` or
      gated into pointers; it cannot add or drop a hit, and `NoReranker` keeps the fused order;
@@ -182,6 +184,8 @@ reference agent (`ref-agent` in `THIRD_PARTY_NOTICES.md`) to port as they are:
 
 ## Amendment 2026-12-03: default `rrf_k = 5`, dense weight 2
 
+The dense weight stands; `rrf_k = 5` was replaced by 60 in the next amendment.
+
 `SearchParams::at` now defaults to `rrf_k = 5` (`search::RRF_K`) and dense weight 2
 (`search::DENSE_WEIGHT`); the lexical weight stays 1, `candidates` 100, `history_weight` 0.1
 (ADR-0081). The owner asked for this default after a measurement on their own gold set: 56 questions
@@ -224,3 +228,52 @@ conversations, more than half of the garden, out of the top almost always.
   the same `SearchError` as before, the store's first; a panic of the embedding is
   `EmbedError::Run`; when the system gives no thread the embedding runs after the lexical side
   on the caller's thread. Running the two sides at once changes no candidate, score or order.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0050: The garden's real gold: the run outside the repository and its targets
+
+- Decision 1: the owner's corpus and gold set are personal. They never enter the repository, CI, an
+  issue or a pull request, and no one who builds the garden opens them. The owner's agent runs
+  `docs/dev/runbooks/garden-gold.md` on the owner's host from a checkout of the merged commit; the
+  figures go to the owner. The runbook holds the order of the steps (decision 2).
+- Decision 3, choices on the real corpus: the passage size is the largest `--passage-chars` up to
+  1200 among those measured whose hybrid recall@3 and MRR equal the best; another size than 1200 is
+  a change of this ADR. `garden.api.pointer_min_cosine` and `garden.api.pointer_min_lexical` follow
+  the rule of section 3 above, each measured with the other source switched off: the middle of the
+  widest range of values where no `none` row gets a pointer and the most scored rows get a pointer
+  to a gold file.
+- Decision 4, targets of the final run in hybrid mode: recall@3 not below the prototype's on the
+  same gold set (0.46 on gold v1), and warm p50 at most 100 ms on CPU with the query embedding
+  included and the helper's default 2 intra-op threads. MRR, p95, the pointer counts, the helper's
+  peak RSS and the wait of a query behind one passage are reported without a limit. A run that
+  misses a target is reported to the owner as a miss; no threshold or setting is moved to hide it.
+- Decision 5: the report holds figures only, with the commit, the model files' SHA-256, the CPU and
+  the thread count. It quotes no question, passage or corpus path.
+- The targets were written for bge-m3 under ONNX Runtime; a release now runs e5-small on the
+  encoder engine (ADR-0171). The amendments above hold the settings later measurements chose.
+
+### From ADR-0081: Garden provenance weight; the memory unit's limit
+
+- Section 1, as amended on 2026-12-09: `SearchParams::history_weight`, in [0, 1], multiplies the
+  fused score of a hit whose evidence is a history archive item (a `source_ref` that starts with
+  `archive:`), after fusion and before the cut to `k`. The default is 1, no discount, and the
+  provenance lookup is skipped. It was 0.1 while `rrf_k` was 0 and 5: with a small `rrf_k` a chat
+  restatement of a document's fact took the first rank ahead of it (recall@3 0.446 with the weight
+  against 0.304 without). With `rrf_k = 60` the discount kept more than half of the garden out of
+  the top, and removing it raised hit@3 from 0.26 to 0.50.
+- It is a class rule on provenance, not a per-query rule, and has no C9 key: a deployment that
+  needs another value is a C9 change of its own. `search::similar`, the reconciliation of new
+  facts, keeps the unweighted fusion. Rejected: a dedup of near-duplicates, which added nothing on
+  top of the weight, and another `source_kind` for history facts.
+- Section 2, the archive's unit: `MemoryHigh=128M` and `MemoryMax=256M` in
+  `deploy/systemd/paseka-memory.service`. The daemon's own memory keeps its 4 MiB budget (ADR-0051
+  section 7); the rest is page cache, which the cgroup charges. Under the first limit of 32 MB the
+  index pages of a 4.8 GB archive were reclaimed all the time, and a cold `health` took 30 s.
+  `MemoryHigh` is the working set the kernel keeps, `MemoryMax` at twice that the hard stop. A slow
+  `health` with a growing `max` in the unit's `memory.events` means the limit is too small for the
+  archive; a drop-in raises both.
+- `forest_records` of `health` is all records less the superseded ones, two plain counts over the
+  smallest index of each table, in place of a lookup per record.

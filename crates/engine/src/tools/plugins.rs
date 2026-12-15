@@ -7,17 +7,16 @@
 //! top-level owner turn turns a plugin on or off, since the owner agrees in his own chat; a
 //! `toggle` off also records that the owner declined the plugin, so it is not offered again.
 
-use std::fmt;
-use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use paseka_contracts::generated::c4g;
-use paseka_contracts::plugin_client::{ClientOp, ClientResponse, PluginEntry};
+use paseka_contracts::plugin_client::{ClientOp, PluginEntry};
 use serde_json::{Map, Value, json};
 
 use super::{Args, Context, DuplicateTool, Output, Registry, object_schema, py_json};
+use crate::plugin_host;
+pub use crate::plugin_host::Error;
 use crate::policy::Origin;
 
 /// The name of the plugin host's MCP server in `engine.mcp_servers`, as `deploy/paseka.toml.in`
@@ -55,32 +54,6 @@ const DISABLE_DESCRIPTION: &str = "Turn an installed plugin off, by its name, or
     data is kept.";
 
 const NOT_OWNER: &str = "only the owner's own chat turns a plugin on or off: ask the owner there";
-
-/// Why a call to the host failed.
-#[derive(Debug)]
-pub enum Error {
-    /// Connecting, writing or reading failed.
-    Io(io::Error),
-    /// The deadline passed before the answer's last byte.
-    Timeout,
-    /// The answer is not a `ClientResponse` with the expected result.
-    Malformed(String),
-    /// The host refused the call.
-    Refused(String),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "plugins socket: {e}"),
-            Self::Timeout => f.write_str("the plugin host timed out"),
-            Self::Malformed(what) => write!(f, "malformed plugin host answer: {what}"),
-            Self::Refused(why) => write!(f, "the plugin host refused: {why}"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
 
 /// Client of the plugin host's client socket for its plugins and their switch.
 #[derive(Debug, Clone)]
@@ -121,51 +94,14 @@ impl PluginHost {
         serde_json::from_value(answer).map_err(|e| Error::Malformed(e.to_string()))
     }
 
-    /// One request line and its one answer line, the whole exchange within `budget`.
+    /// The answer to `request`, the whole exchange within `budget`.
     fn call(&self, request: &Value, budget: Duration) -> Result<Value, Error> {
-        let deadline = Instant::now() + budget;
-        let left = || {
-            deadline
-                .checked_duration_since(Instant::now())
-                .filter(|d| !d.is_zero())
-                .ok_or(Error::Timeout)
-        };
-        let mut stream = UnixStream::connect(&self.socket).map_err(Error::Io)?;
-        let mut line = request.to_string().into_bytes();
-        line.push(b'\n');
-        stream.set_write_timeout(Some(left()?)).map_err(Error::Io)?;
-        stream.write_all(&line).map_err(timeout_or_io)?;
-        let mut answer = Vec::new();
-        let mut chunk = [0_u8; 4096];
-        while !answer.ends_with(b"\n") {
-            stream.set_read_timeout(Some(left()?)).map_err(Error::Io)?;
-            let read = stream.read(&mut chunk).map_err(timeout_or_io)?;
-            if read == 0 {
-                break;
-            }
-            answer.extend_from_slice(&chunk[..read]);
-            if answer.len() > MAX_ANSWER {
-                return Err(Error::Malformed("answer too long".into()));
-            }
-        }
-        let response: ClientResponse =
-            serde_json::from_slice(&answer).map_err(|e| Error::Malformed(e.to_string()))?;
-        if !response.ok {
-            return Err(Error::Refused(response.refusal.map_or_else(
-                || "no reason".to_owned(),
-                |r| format!("{}: {}", r.code.as_str(), r.message),
-            )));
-        }
-        response
-            .result
-            .ok_or_else(|| Error::Malformed("no result".into()))
-    }
-}
-
-fn timeout_or_io(e: io::Error) -> Error {
-    match e.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Error::Timeout,
-        _ => Error::Io(e),
+        plugin_host::call(
+            &self.socket,
+            request.to_string().into_bytes(),
+            budget,
+            MAX_ANSWER,
+        )
     }
 }
 
@@ -290,7 +226,7 @@ impl super::Tool for PluginToggle {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 
     use super::*;

@@ -7,67 +7,28 @@
 mod support;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::Shutdown;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use paseka_garden::api::ApiConfig;
 use paseka_garden::edge::{Edge, EdgeConfig};
-use paseka_garden::miss::{Inbox, ProducerKey};
-use paseka_garden::model::TtlTable;
+use paseka_garden::miss::Inbox;
 use paseka_garden::profile::{DELIMITER, Profile};
-use paseka_garden::rerank;
 use paseka_garden::second::Provider;
-use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
+use paseka_garden::serve::{Server, TIMEOUT, open};
 use paseka_garden::store::{Store, Writer, starting_domains};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Schedule, Wake, Worker};
 use serde_json::{Value, json};
-use support::{Fake, Scratch};
+use support::{Fake, Scratch, call};
 
 const NOW: i64 = 1_800_000_000;
 
 impl Scratch {
     fn core(&self) -> PathBuf {
         self.0.join("brain/CORE.md")
-    }
-
-    fn key(&self) -> ProducerKey {
-        let path = self.0.join("producer.key");
-        if !path.exists() {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .unwrap()
-                .write_all(&[0x5a; 32])
-                .unwrap();
-        }
-        ProducerKey::read(&path, rustix::process::geteuid().as_raw()).unwrap()
-    }
-
-    fn settings(&self) -> Settings {
-        Settings {
-            store: self.store(),
-            socket: self.0.join("garden.sock"),
-            producer_key: self.key(),
-            inbox_socket: self.0.join("inbox.sock"),
-            domains: starting_domains().unwrap(),
-            ttl: TtlTable::default(),
-            api: ApiConfig::default(),
-            schedule: Schedule::default(),
-            second_level: Provider::None,
-            reranker: rerank::Choice::None,
-            embedder: None,
-            core: None,
-            owner: None,
-        }
     }
 
     /// The core file read back; it must exist.
@@ -92,25 +53,6 @@ fn server(scratch: &Scratch, clock: &Fake, profile: &Arc<Profile>) -> Server<Fak
 
 fn profile(scratch: &Scratch, char_limit: usize) -> Arc<Profile> {
     Arc::new(Profile::new(scratch.core(), char_limit))
-}
-
-/// The `200` body of the answer of `server` to `method` with `body`.
-fn call(server: &mut Server<Fake>, method: &str, body: &Value) -> Vec<u8> {
-    let body = body.to_string();
-    let (mut client, end) = UnixStream::pair().unwrap();
-    write!(
-        client,
-        "POST /v1/{method} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-    .unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
-    server.serve(end);
-    let mut raw = Vec::new();
-    client.read_to_end(&mut raw).unwrap();
-    let start = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-    assert!(raw.starts_with(b"HTTP/1.1 200 "));
-    raw.split_off(start)
 }
 
 /// The answer of `server` to `candidate` on the night path: written by `propose`, then
@@ -449,7 +391,7 @@ fn an_expired_or_ended_pinned_fact_leaves_the_file_after_the_worker_pass_due_the
         Writer::new(Store::open(&scratch.store()).unwrap()),
         Schedule::default(),
         clock.clone(),
-        Inbox::new(scratch.0.join("inbox.sock"), scratch.key()),
+        Inbox::new(scratch.0.join("inbox.sock"), scratch.producer_key()),
         Provider::None.source(),
         EdgeConfig::default(),
     )

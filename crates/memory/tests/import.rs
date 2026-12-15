@@ -6,16 +6,15 @@
 
 mod support {
     pub(crate) mod codec;
+    pub(crate) mod daemon;
 }
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use paseka_memory::serve::MAX_BODY;
@@ -23,68 +22,9 @@ use paseka_memory::wire::c10;
 use rusqlite::Connection;
 use serde_json::json;
 use support::codec::{b64, noise, sha, unb64};
+use support::daemon::{Daemon, Scratch};
 
 const MEMORY: &str = env!("CARGO_BIN_EXE_paseka-memory");
-
-/// A fresh 0700 directory short enough for a socket path, removed on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let temp = std::env::temp_dir();
-        let base = if temp.as_os_str().len() <= 48 {
-            temp
-        } else {
-            PathBuf::from("/tmp")
-        };
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("paseka-memory-imp-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn archive(&self) -> PathBuf {
-        self.0.join("data/memory.archive")
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.0.join("run/memory.sock")
-    }
-
-    /// `paseka.toml` naming the archive, the socket and an engine nothing listens on.
-    fn config(&self) -> PathBuf {
-        let path = self.0.join("paseka.toml");
-        fs::write(
-            &path,
-            format!(
-                "[memory]\narchive = \"{}\"\nsocket = \"{}\"\n\n[engine]\nc6_socket = \"{}\"\n",
-                self.0.join("data/memory.archive").display(),
-                self.socket().display(),
-                self.0.join("engine.sock").display()
-            ),
-        )
-        .unwrap();
-        path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A running daemon, killed on drop.
-struct Daemon(Child);
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 fn start(scratch: &Scratch) -> Daemon {
     let mut child = Command::new(MEMORY)

@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-18
 Affects: crates/engine
+Takes over: ADR-0053, ADR-0132, ADR-0164 (the last section).
 
 ## Context
 
@@ -87,8 +88,63 @@ collected maps (22,118 B).
 | `--remap-path-prefix` | 11,708 B of source paths in panic locations | Shortens, does not remove; CI's global `RUSTFLAGS` overrides target rustflags. |
 | `-C relocation-model=static` (no PIE) | -88,576 B on the adopted build (`.rela.dyn` 88,848 B to 3,720 B) | Gives up ASLR of the engine and needs a rustflag. |
 
+### 5. Reductions known and not applied
+
+A study of the static musl build at main `d5b7d89` (2,620,544 B) found these; "cand" is the build
+with R1 and R2. The engine is at 3,866,368 B of its 4,194,304 B on main on 2026-12-15, so the next
+one needed is a change of its own, measured again first. The full study, with the bytes by section,
+crate and merge, is `git show 71cfaa33:docs/dev/architecture/engine-size.md`.
+
+| Reduction | Saving | Risk |
+|---|---|---|
+| R1. Packed relative relocations: a build script of `crates/engine` prints `cargo::rustc-link-arg-bin=ulei-engine=-Wl,-z,pack-relative-relocs` for musl (a build script survives CI's global `RUSTFLAGS`) | 98,232 B | Low: GNU ld 2.38 or later, and a musl that applies `DT_RELR` (1.2.4 or later; Rust's own is 1.2.5) |
+| R2. One JSON reader: `serde_json::from_slice(text.as_bytes())` at every `from_str` of the crate | 16,384 B | Low: the same value or error; nothing keeps a new `from_str` out |
+| R3. `-C relocation-model=static`, no PIE | 102,904 B, or 4,672 B after R1 | No ASLR for the engine; a rustflag in every build of the release. The owner's reserve |
+| R4. No unwind tables, by a linker script without `.eh_frame` | 213,000 B | `RUST_BACKTRACE` shows no frames; the script follows one binutils version. The owner's reserve |
+| R5. The MCP client in a helper process, as `ulei-web` is | 75,000 to 85,000 B, estimated | A second process, wire and failure mode, and a deviation from the reference. The owner's reserve |
+| R6. Twelve more `SQLITE_OMIT_*` and similar options in `LIBSQLITE3_FLAGS` | 12,416 B | SQLite does not support most of them in the amalgamation; they reach the inbox and the garden too. `SQLITE_OMIT_INCRBLOB` does not link |
+| R7. "z" for the whole profile | 12,288 B | The cold start and latency budgets of the other binaries (section 4). The owner's reserve |
+| R8. Tool schemas from one static JSON text each, in place of `json!` | at most 20,979 B, estimated | A malformed schema fails when the tool registers, not at compile time |
+| R9. No backtrace symbolizer | about 166,269 B, estimated | Needs nightly `panic = "immediate-abort"` |
+
+File sizes move in steps of 4,096 B, so a change smaller than a page can measure as 0 B.
+
 ## Consequences
 
 - The musl `ulei-engine` measures 2,276,096 B in the `budgets` job, leaving 345,344 B
   (337 KiB) of its budget for the C6 server.
 - A new sort in `crates/engine` goes through `crate::sort` (crate `AGENTS.md`).
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0053: `ulei-engine` static size limit of 4 MiB
+
+- By the owner's decision of 2026-11-22 the static size limit of `ulei-engine` is 4,194,304 B (4
+  MiB), the default of `ULEI_ENGINE_MAX_BINARY_BYTES` in `ci/budgets.sh`, in place of the 2.5 MiB
+  daemon row of ADR-0001. Its idle RSS (4,096 kB) and idle wake-up (0) limits stay, as does every
+  other binary's row. A raise of a budget is the owner's word, never a way to make CI green.
+
+### From ADR-0132: `paseka-tg` size: opt-level "z" for the package `paseka-channels`
+
+- `[profile.release.package.paseka-channels]` has `opt-level = "z"` and repeats `strip = true`, for
+  the reason of section 1 above: the package that links a binary governs its codegen. `paseka-tg`
+  waits on `getUpdates`, the C6 socket and the owner, and has no CPU or latency budget; its RSS and
+  idle wake-up budgets (ADR-0017 section 4) stay.
+- Every binary carries the C9 key catalogue, so each new `paseka.toml` section grows `paseka-tg`. A
+  section that steps it over its budget needs a size-neutral change of its own. Rejected: keys kept
+  out of C9 (it would split the contract), and a denser catalogue (about 2 KiB, for a change of the
+  generator and every reader).
+
+### From ADR-0164: `paseka-tg` size: opt-level "z" for the package `rustls`
+
+- `[profile.release.package.rustls]` has `opt-level = "z"` too. Under fat LTO a dependency is
+  optimised at its own package's level before the merged module is generated, so the "z" of the
+  linking package does not reach `rustls`, the largest dependency of `paseka-tg`. It took 12,288 B
+  from `paseka-tg`, 16,384 B from `paseka-feedback-upload` and 8,192 B from `paseka-web`; every
+  package that links it is size-first or has no latency budget on a TLS path.
+- Tried and worse: `paseka-stash` at "z" (one page over, and it reaches binaries that are at "s")
+  and `ureq` at "z" (13,248 B more unwind tables than the code it saves).
+- A binary grows by whole 4 KiB pages, so a few bytes can step several segments at once; measure
+  the static musl file, not `.text`.

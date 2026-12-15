@@ -7,6 +7,7 @@ Amended by: ADR-0053 (`ulei-engine` is held to 4 MiB static instead of the daemo
 Amended by: ADR-0068 (decision 5: the Python task hive lives in `hive-py/` next to the stdlib tools of `ci/` until step P6).
 Amended by: ADR-0072 (section 3: library crates, class `"lib"`, depend on no workspace crate; a module may also depend on a library that lists it in `users`).
 Amended by: ADR-0104 (section 3: binary packages, class `"bin"`, hold binaries of the one module they name and may depend on it; section 8 and the budget table: the package `ulei-garden-embed` at opt-level 3 and its row).
+Takes over: ADR-0010 (the last section).
 
 ## Context
 
@@ -88,3 +89,32 @@ Measured on the skeleton (local, 2026-11-16): 373 KiB, 256 kB, 0.5 ms, 22 syscal
 - `xtask` itself is tooling and is not covered by the MSRV job or the budgets.
 - The CI gates are: fmt, clippy, test, msrv, deny, gitleaks, architecture, contracts, budgets.
   `python3 -m ci.broad_check` runs the local subset.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0010: `ulei-engine` crate, its dependencies and budgets
+
+- Section 1: `crates/engine`, package `ulei-engine`, is class 2. `ulei-contracts` is its only
+  workspace dependency besides the library crates that list it in `users` (ADR-0072); it talks to
+  other modules only through the wire. Later engine work adds code to this crate, not a new crate.
+- Section 2: each dependency of the engine is admitted by an ADR. `ulei-engine` links one piece of
+  C code, the bundled SQLite; the TLS stack, with the C and assembly of `ring`, is linked only into
+  the helper `ulei-web` under the feature `web`. The list of dependencies is
+  `crates/engine/Cargo.toml`.
+- Section 3, how a size is measured: the static release binary for `x86_64-unknown-linux-musl`,
+  built with the release profile of section 8 above and the `opt-level` of ADR-0027; `stat -c %s`
+  of the file, and `file` must not call it dynamically linked. `ci/budgets.sh` does it on every CI
+  run and reports it with the RSS and the wake-ups in the engine's budgets annotation.
+- Section 4: `ulei-engine` takes the "every daemon" row except for its static size, which is at
+  most 4,194,304 B (4 MiB, the owner's decision, ADR-0027). Idle RSS is at most 4,096 kB, and idle
+  means 0 voluntary context switches over 10 s.
+- Idle is each waiting state, and each is held to both limits: `run` blocked on the gateway socket
+  before any answer, and `serve` listening with no turn and one held `inbox_turns` (ADR-0036
+  section 9), blocked in `accept` and on the hold's condition variable with no timer.
+- `ci/engine_idle.py` measures both against a fake gateway that reads the complete turn request and
+  never answers, with the work directory on the runner's disk, never tmpfs: the wake-ups are the
+  difference of `voluntary_ctxt_switches` over 10 s (summed over all threads for `serve`), the idle
+  RSS is `VmHWM`. The run fails when the engine exits, sends no complete request within 10 s, or,
+  for `serve`, answers the held request or starts or ends a thread while it is measured.

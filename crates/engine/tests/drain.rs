@@ -22,9 +22,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use c6_wire::{
-    OWNER, config, connect, ended, events_request, hold_inbox, inject, is_idle, open_inbox, parse,
-    post, prompt, read_inbox, read_page, report, report_delivery, request, setup, start, submit,
-    turn_events, until_ended,
+    OWNER, call_server, config, connect, ended, ending, events_request, hold_inbox, inject,
+    is_idle, open_inbox, parse, post, prompt, read_inbox, read_page, report, report_delivery,
+    request, setup, start, submit, turn_events, until_ended,
 };
 use fake_gateway::{Answer, FakeGateway, Scratch, route, stop, text, text_step, turns, usage};
 use paseka_contracts::generated::c4g::StopReason;
@@ -32,7 +32,7 @@ use paseka_contracts::generated::c6::{
     Ack, Delivery, Error as WireError, ErrorCode, InboxTurns, InjectResponse, SessionStatus,
     SubmitTurnResponse, TurnEventType, TurnEventsPage, TurnOutcome, TurnReport, TurnState,
 };
-use paseka_engine::journal::{Journal, Writer};
+use paseka_engine::journal::Journal;
 use paseka_engine::serve::{
     DRAINING, Detach, Drain, Drained, Ending, HANDED_BACK, Input, READ_TIMEOUT, RETRY_AFTER_S,
     Runner, STOPPING, Server,
@@ -331,56 +331,15 @@ impl Runner for Gated {
     }
 }
 
-fn ending(outcome: TurnOutcome) -> Ending {
-    Ending {
-        outcome,
-        line: None,
-        answer: None,
-        reactions: Vec::new(),
-        resets_at: None,
-        tools_ran: None,
-        idle_compaction: None,
-    }
-}
-
 /// A server whose turns `runner` runs over a journal in `dir`, for this process's uid.
 fn server_with(dir: &Scratch, runner: Arc<dyn Runner>) -> Server {
-    let path = dir.path("journal.sqlite3");
-    Server::new(
-        (
-            Writer::open(&path).unwrap(),
-            Journal::open_read_only(&path).unwrap(),
-        ),
-        runner,
-        (OWNER.to_owned(), "main".to_owned()),
-        rustix::process::geteuid().as_raw(),
-        READ_TIMEOUT,
-    )
-}
-
-/// Sends `sent` on one end of a socketpair that `server` serves; the raw answer.
-fn serve_pair(server: &Server, sent: &[u8]) -> Vec<u8> {
-    let (mut client, end) = UnixStream::pair().unwrap();
-    client.write_all(sent).unwrap();
-    std::thread::scope(|scope| {
-        let reader = scope.spawn(move || {
-            let mut answer = Vec::new();
-            client.read_to_end(&mut answer).unwrap();
-            answer
-        });
-        server.serve(&end);
-        drop(end);
-        reader.join().unwrap()
-    })
+    let uid = rustix::process::geteuid().as_raw();
+    c6_wire::server_with(dir, runner, uid, READ_TIMEOUT)
 }
 
 /// The body of the answer `server` gives to `method` with `body`.
 fn call(server: &Server, method: &str, body: &Value) -> Vec<u8> {
-    parse(&serve_pair(
-        server,
-        &request(method, body.to_string().as_bytes()),
-    ))
-    .body
+    call_server(server, method, body).body
 }
 
 /// The report of `turn` of `session` that `server` gives.
@@ -547,15 +506,8 @@ fn a_queued_turn_is_handed_back_unstarted_and_the_drain_waits_for_the_hand_back_
             "the hand-back of the queued turn is not read"
         );
 
-        let answer = parse(&serve_pair(
-            &server,
-            &request(
-                "turn_events",
-                json!({"session": "chat", "turn": queued, "after": 0})
-                    .to_string()
-                    .as_bytes(),
-            ),
-        ));
+        let body = json!({"session": "chat", "turn": queued, "after": 0});
+        let answer = call_server(&server, "turn_events", &body);
         assert_eq!(answer.status, 500, "{}", answer.head);
         let handed: WireError = serde_json::from_slice(&answer.body).unwrap();
         assert_eq!(

@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-12-01
 Affects: none
 Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only); the amendment of 2026-12-13 below (the bot pushes of gen.yml and backport.yml with the org's GitHub App, which also makes the release refs of cut.yml and release-gate.yml)
+Takes over: ADR-0112, ADR-0120 (the last section).
 Amends: ADR-0112 (section 3, the tag's commit is an ancestor of `main`; section 6, a tag with `-` is a pre-release), ADR-0125 (section 3, when the `live` run runs)
 Relates to: ADR-0154 (plugin distribution), ADR-0003 and `ecosystem.lock` (qb pinned as a class-1 product), ADR-0128 (`pasekahq/paseka-stash`), ADR-0129 (the C12 contract and its version range), ADR-0120 (signed releases), ADR-0068 section 5 (a compatibility promise kept by additive changes), ADR-0074 and `deploy/rollback.sh` (the rollback)
 
@@ -143,13 +144,10 @@ sections above, they replace them; the rest stands.
   checkout refuses to install a channel's newest release when the account already runs a newer one
   (ADR-0173, no downgrades). `--print-tag` prints the tag an install would take. `paseka doctor`
   says when a newer release of the installed channel is out (its `update` line, never a failure).
-- **Until the first stable release.** Every release so far is a pre-release `v0.1.0-alpha.N`, so
-  GitHub marks none latest. Until there is one, channel stable takes the newest release as nightly
-  does and says so on stderr. The first stable release is the first Saturday release under this
-  cycle: the tag `v0.1.0` on `release/0.1`, which `release.yml` publishes without `--prerelease`.
-  GitHub marks it latest, and from then on the README's command installs it (`v0.1.0` sorts after
-  every `v0.1.0-alpha.N`, so every alpha install upgrades to it). Workflow `channels.yml` checks
-  daily that main's script installs what GitHub marks latest.
+- **The first stable release** is `v0.1.0` of 2026-12-12 on `release/0.1`. GitHub marks it latest,
+  so the README's command installs it, and every alpha install upgrades to it (`v0.1.0` sorts
+  after every `v0.1.0-alpha.N`). Workflow `channels.yml` checks daily that main's script installs
+  what GitHub marks latest.
 
 ### The week (replaces the days of section 1 and section 4)
 
@@ -345,3 +343,45 @@ its own and `backport.yml` no longer starts `ci.yml` by hand; it still starts `a
 which has no `pull_request` trigger. The backport's token asks for no `workflows` permission, so
 a backport that changes `.github/workflows` still fails its push and opens an issue. A fork's pull
 request gets no secrets: its backport is still run by hand.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0112: A pushed `v*` tag on `main` becomes a GitHub release built by the workflow `Release`
+
+- Section 2: the workflow's permissions are `contents: read`. The job that publishes is the only
+  one with `contents: write`; it checks out no code and runs none of the repository's. Every action
+  is pinned by full commit SHA.
+- Section 3, the guard before the build: one error annotation when the tag names no commit, the
+  checkout is not that commit, the commit is on neither `main` nor a release branch, or `git
+  describe --tags --long --dirty` is not `<tag>-0-g<abbrev>` of the commit. After the build every
+  binary answers `<name> <identity>` with that identity (ADR-0109).
+- Section 4: the build is `ci/release.sh` with the whole history and no build cache: a second build
+  from a clean target directory is compared byte for byte, and `deploy/install.sh --verify` passes.
+- Section 5: `ci/release_assets.sh` writes the archive `paseka-x86_64-unknown-linux-musl.tar.gz`,
+  with `SHA256SUMS` and every file it lists, in byte order, owner 0, the commit's time and no gzip
+  name or time, so the same release gives the same bytes; and its `.sha256` line. It then unpacks
+  them as a host does and checks the line, `SHA256SUMS` and `deploy/install.sh --verify`. `ci.yml`
+  runs it on every change that builds a release, so all but the publishing runs before any tag
+  exists.
+- Section 6: the notes name the identity and hold the archive's `SHA256SUMS`. A tag pushed again
+  for an existing release fails the publishing; the release is deleted by hand first.
+- Section 7: a host installs a named tag from its assets, checked by their lines; the CI artifact
+  of a commit is the path for a commit without a tag.
+
+### From ADR-0120: Releases carry keyless sigstore build provenance; releases published before it are signed after the fact
+
+- Section 1: the job `provenance` of `release.yml` runs after the publishing, so its failure never
+  stops a release. It checks the assets against their lines and attests them with `actions/attest`:
+  one sigstore bundle with an SLSA build provenance statement whose subjects are all the assets'
+  digests, the garden's model included (ADR-0171). The bundle goes to the release as
+  `paseka-x86_64-unknown-linux-musl.intoto.jsonl` and into the repository's attestations. The job
+  attests the bytes its own run built, so the provenance is true. It is keyless: GitHub's OIDC
+  identity, no stored key or secret.
+- Section 2, signing a release published before that by hand, is gone with its workflow (amendment
+  of 2026-12-07). A failed `provenance` job is rerun.
+- Section 3, the owner's check: `gh attestation verify <archive> --repo pasekahq/paseka --bundle
+  <bundle> --signer-workflow pasekahq/paseka/.github/workflows/release.yml`. `deploy/bootstrap.sh`
+  and `deploy/install.sh` check only the sha256 lines, which guard against corruption, not against
+  a changed release.

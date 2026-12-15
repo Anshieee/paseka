@@ -18,10 +18,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use c6_wire::{
-    OWNER, command, config, connect, ended, events_request, exchange, exchange_refused, hold_inbox,
-    inject, interrupt, is_idle, open_inbox, parse, prompt, read_inbox, read_page, report,
-    report_delivery, request, set_route, setup, start, start_with, status, submit, turn_events,
-    until_ended,
+    OWNER, call_server, command, config, connect, ended, ending, events_request, exchange,
+    exchange_refused, hold_inbox, inject, interrupt, is_idle, open_inbox, parse, prompt,
+    read_inbox, read_page, report, report_delivery, request, serve_pair, server_with, set_route,
+    setup, start, start_with, status, submit, turn_events, until_ended,
 };
 use fake_gateway::{
     Answer, FakeGateway, LIVENESS, SUMMARY_REQUEST, Scratch, call, cancels, dead, error_event,
@@ -849,53 +849,13 @@ struct Instantly;
 
 impl Runner for Instantly {
     fn run(&self, _: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
-        Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
-            answer: None,
-            reactions: Vec::new(),
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
-        }
+        ending(TurnOutcome::Completed)
     }
 }
 
 /// A server over a journal in `dir` that serves peers of `uid` with `timeout`.
 fn server(dir: &Scratch, uid: u32, timeout: Duration) -> Server {
     server_with(dir, Arc::new(Instantly), uid, timeout)
-}
-
-/// A server whose turns `runner` runs, over a journal in `dir`.
-fn server_with(dir: &Scratch, runner: Arc<dyn Runner>, uid: u32, timeout: Duration) -> Server {
-    let path = dir.path("journal.sqlite3");
-    let writer = Writer::open(&path).unwrap();
-    Server::new(
-        (writer, Journal::open_read_only(&path).unwrap()),
-        runner,
-        (OWNER.to_owned(), "main".to_owned()),
-        uid,
-        timeout,
-    )
-}
-
-/// Serves `sent` on one end of a socketpair while the other end reads; the raw answer and how
-/// long serving took.
-fn serve_pair(server: &Server, sent: &[u8]) -> (Vec<u8>, Duration) {
-    let (mut client, end) = UnixStream::pair().unwrap();
-    client.write_all(sent).unwrap();
-    std::thread::scope(|scope| {
-        let reader = scope.spawn(move || {
-            let mut answer = Vec::new();
-            client.read_to_end(&mut answer).unwrap();
-            answer
-        });
-        let started = Instant::now();
-        server.serve(&end);
-        let elapsed = started.elapsed();
-        drop(end);
-        (reader.join().unwrap(), elapsed)
-    })
 }
 
 fn own_uid() -> u32 {
@@ -1636,10 +1596,7 @@ fn hold_pair(server: &Server) -> UnixStream {
 fn the_delivery_of_an_inbox_turn_is_kept_as_long_as_its_report() {
     let dir = Scratch::new();
     let server = server(&dir, own_uid(), READ_TIMEOUT);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let report = |id: &str| {
         let status: SessionStatus =
             serde_json::from_slice(&call("status", json!({"session": OWNER, "turn": id}))).unwrap();
@@ -1862,15 +1819,7 @@ impl Runner for Lingering {
             self.finished.lock().unwrap().send(()).unwrap();
             self.release.lock().unwrap().recv().unwrap();
         }
-        Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
-            answer: None,
-            reactions: Vec::new(),
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
-        }
+        ending(TurnOutcome::Completed)
     }
 }
 
@@ -1885,10 +1834,7 @@ fn an_interrupt_after_the_turn_finished_neither_claims_it_nor_drops_the_queue_he
         handles: Mutex::new(Vec::new()),
     });
     let server = server_with(&dir, runner.clone(), own_uid(), READ_TIMEOUT);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let submit = |prompt: &str| -> SubmitTurnResponse {
         serde_json::from_slice(&call(
             "submit_turn",
@@ -1948,13 +1894,8 @@ impl Runner for Panicking {
             panic!("synthetic runner fault");
         }
         Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
             answer: Some("next".to_owned()),
-            reactions: Vec::new(),
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
+            ..ending(TurnOutcome::Completed)
         }
     }
 }
@@ -1968,10 +1909,7 @@ fn a_runner_that_panics_ends_its_turn_failed_and_frees_the_session() {
         runs: Mutex::new(0),
     });
     let server = server_with(&dir, runner, own_uid(), READ_TIMEOUT);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let submit = |prompt: &str| -> String {
         let answer: SubmitTurnResponse = serde_json::from_slice(&call(
             "submit_turn",
@@ -2040,15 +1978,7 @@ impl Runner for Deciding {
             self.decided.lock().unwrap().send(()).unwrap();
             self.release.lock().unwrap().recv().unwrap();
         }
-        Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
-            answer: None,
-            reactions: Vec::new(),
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
-        }
+        ending(TurnOutcome::Completed)
     }
 }
 
@@ -2063,10 +1993,7 @@ fn a_turn_an_interrupt_claims_after_its_runner_decided_ends_interrupted() {
         runs: Mutex::new(0),
     });
     let server = server_with(&dir, runner, own_uid(), READ_TIMEOUT);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let submit = |prompt: &str| -> String {
         let answer: SubmitTurnResponse = serde_json::from_slice(&call(
             "submit_turn",
@@ -2121,13 +2048,8 @@ impl Runner for Narrating {
         }
         interim("after");
         Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
             answer: Some("late".to_owned()),
-            reactions: Vec::new(),
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
+            ..ending(TurnOutcome::Completed)
         }
     }
 }
@@ -2136,10 +2058,7 @@ impl Runner for Narrating {
 fn an_interim_handed_over_after_the_interrupt_fired_is_not_appended() {
     let dir = Scratch::new();
     let server = server_with(&dir, Arc::new(Narrating), own_uid(), READ_TIMEOUT);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let answer: SubmitTurnResponse = serde_json::from_slice(&call(
         "submit_turn",
         json!({"session": "chat", "prompt": "hi"}),
@@ -2580,13 +2499,8 @@ struct Sized;
 impl Runner for Sized {
     fn run(&self, input: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
         Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
             answer: Some("a".repeat(input.request.prompt.parse().unwrap())),
-            reactions: Vec::new(),
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
+            ..ending(TurnOutcome::Completed)
         }
     }
 }
@@ -2595,10 +2509,7 @@ impl Runner for Sized {
 fn a_page_carries_the_events_that_fit_512_kib_and_an_event_too_big_alone_answers_500() {
     let dir = Scratch::new();
     let server = server_with(&dir, Arc::new(Sized), own_uid(), READ_TIMEOUT);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw)
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body);
     let finished = |length: usize| {
         let body = json!({"session": "chat", "prompt": length.to_string()});
         let answer: SubmitTurnResponse =
@@ -2653,16 +2564,12 @@ impl Runner for Reacting {
     fn run(&self, input: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
         let message_id = input.request.message_id.unwrap();
         Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
             answer: Some("Done.".to_owned()),
             reactions: vec![Reaction {
                 message_id,
                 emoji: "👍".to_owned(),
             }],
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
+            ..ending(TurnOutcome::Completed)
         }
     }
 }
@@ -2671,10 +2578,7 @@ impl Runner for Reacting {
 fn a_turn_hands_its_reactions_over_as_reaction_events_before_final() {
     let dir = Scratch::new();
     let server = server_with(&dir, Arc::new(Reacting), own_uid(), READ_TIMEOUT);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw)
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body);
     let body = json!({"session": "chat", "prompt": "Book it.", "message_id": 42});
     let answer: SubmitTurnResponse =
         serde_json::from_slice(&call("submit_turn", body).body).unwrap();
@@ -2730,16 +2634,13 @@ impl Runner for Carded {
         self.release.lock().unwrap().recv().unwrap();
         interim("Still counting.");
         Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
             answer: Some("There are 42.".to_owned()),
             reactions: vec![Reaction {
                 message_id: 7,
                 emoji: "👍".to_owned(),
             }],
-            resets_at: None,
             tools_ran: Some(false),
-            idle_compaction: None,
+            ..ending(TurnOutcome::Completed)
         }
     }
 
@@ -2760,10 +2661,7 @@ fn a_detached_turn_carries_its_card_and_ends_in_its_record_with_nothing_more_on_
         after: Duration::from_millis(100),
         hand_off: "It goes on.".to_owned(),
     }));
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let answer: SubmitTurnResponse = serde_json::from_slice(&call(
         "submit_turn",
         json!({"session": "chat", "prompt": "Count the stars."}),
@@ -2836,13 +2734,9 @@ impl Runner for Late {
             .recv_timeout(LIVENESS)
             .expect("the test releases the turn once it detached");
         Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
             answer: Some("There are 42.".to_owned()),
-            reactions: Vec::new(),
-            resets_at: None,
             tools_ran: Some(false),
-            idle_compaction: None,
+            ..ending(TurnOutcome::Completed)
         }
     }
 
@@ -2865,10 +2759,7 @@ fn a_turn_its_runner_seats_only_past_the_detach_time_detaches_once_seated() {
         after,
         hand_off: "It goes on.".to_owned(),
     }));
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let answer: SubmitTurnResponse = serde_json::from_slice(&call(
         "submit_turn",
         json!({"session": "chat", "prompt": "Count the stars."}),
@@ -2920,13 +2811,8 @@ impl Runner for Spent {
         drop(detach.seat(Home::new(start), vec![prompt]));
         self.release.lock().unwrap().recv().unwrap();
         Ending {
-            outcome: TurnOutcome::Failed,
             line: Some("paseka-engine: gateway error".to_owned()),
-            answer: None,
-            reactions: Vec::new(),
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
+            ..ending(TurnOutcome::Failed)
         }
     }
 
@@ -2966,13 +2852,9 @@ impl Runner for Racing {
         drop(seated);
         self.unseated.0.lock().unwrap().send(()).unwrap();
         Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
             answer: Some("There are 42.".to_owned()),
-            reactions: Vec::new(),
-            resets_at: None,
             tools_ran: Some(false),
-            idle_compaction: None,
+            ..ending(TurnOutcome::Completed)
         }
     }
 
@@ -3006,10 +2888,7 @@ fn a_detach_that_loses_its_race_after_the_registration_withdraws_the_card_and_st
             after: Duration::from_millis(100),
             hand_off: "It goes on.".to_owned(),
         }));
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let answer: SubmitTurnResponse = serde_json::from_slice(&call(
         "submit_turn",
         json!({"session": "chat", "prompt": "Count the stars."}),
@@ -3051,10 +2930,7 @@ fn a_turn_whose_runner_withdrew_its_seat_stays_attached_past_n_and_ends_as_it_en
         after,
         hand_off: "It goes on.".to_owned(),
     }));
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let answer: SubmitTurnResponse = serde_json::from_slice(&call(
         "submit_turn",
         json!({"session": "chat", "prompt": "Count the stars."}),
@@ -3105,27 +2981,20 @@ impl Runner for Leaking {
         );
         let completed = input.request.prompt == "final";
         Ending {
-            outcome: if completed {
+            line: (!completed).then(|| format!("gateway error auth: {leak}")),
+            answer: completed.then_some(leak),
+            ..ending(if completed {
                 TurnOutcome::Completed
             } else {
                 TurnOutcome::Failed
-            },
-            line: (!completed).then(|| format!("gateway error auth: {leak}")),
-            answer: completed.then_some(leak),
-            reactions: Vec::new(),
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
+            })
         }
     }
 }
 
 /// Runs the turn `prompt` in session `chat` to its end: its report's line and its C6 events.
 fn ended_turn(server: &Server, prompt: &str) -> (Option<String>, Value) {
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(server, &request(method, body.to_string().as_bytes()));
-        parse(&raw)
-    };
+    let call = |method: &str, body: Value| call_server(server, method, &body);
     let body = json!({"session": "chat", "prompt": prompt});
     let answer: SubmitTurnResponse =
         serde_json::from_slice(&call("submit_turn", body).body).unwrap();
@@ -3187,13 +3056,8 @@ impl Runner for Chatty {
     fn run(&self, _: &Input, _: &Interrupt, _: &Detach, interim: &mut dyn FnMut(&str)) -> Ending {
         interim(&format!("checking key {}", vendor_token()));
         Ending {
-            outcome: TurnOutcome::Completed,
-            line: None,
             answer: Some(bare_bearer()),
-            reactions: Vec::new(),
-            resets_at: None,
-            tools_ran: None,
-            idle_compaction: None,
+            ..ending(TurnOutcome::Completed)
         }
     }
 }
@@ -3274,10 +3138,7 @@ fn a_delivery_record_that_cannot_be_read_or_written_answers_500_and_starts_nothi
 fn a_delivery_that_cannot_be_written_to_its_record_is_refused_and_stored_nowhere() {
     let dir = Scratch::new();
     let server = server(&dir, own_uid(), READ_TIMEOUT);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     let report = |id: &str| {
         let status: SessionStatus =
             serde_json::from_slice(&call("status", json!({"session": OWNER, "turn": id}))).unwrap();
@@ -3335,10 +3196,7 @@ fn a_turn_ends_and_its_held_events_are_answered_while_an_inject_waits_for_the_jo
     // host needs the room.
     let deadline = Duration::from_secs(5);
     let server = server_with(&dir, runner, own_uid(), deadline);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw).body
-    };
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
     call("set_route", json!({"session": OWNER, "route": "main"}));
     let _hold = hold_pair(&server);
     let answer: SubmitTurnResponse = serde_json::from_slice(&call(

@@ -25,10 +25,10 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 
 | Class | Slice | Members | Caps |
 |---|---|---|---|
-| interactive | `paseka.slice` | paseka-engine, paseka-inbox, paseka-tg, paseka-memory, paseka-hive-mcp, paseka-garden, paseka-uncertain, paseka-hive-watchdog | none |
+| interactive | `paseka.slice` | paseka-engine, paseka-inbox, paseka-tg, paseka-plugins, paseka-api, paseka-memory, paseka-hive-mcp, paseka-garden, paseka-uncertain, paseka-hive-watchdog, paseka-alert@, and the hive's dispatcher paseka-hive (nice 5, idle IO class) | none |
 | Hive heads | `hive-heads.slice` | every head and script of the hive, idle IO class, nice 10 | `CPUWeight=50`, `CPUQuota` half the CPUs, 33 % of the read and 20 % of the write IOPS |
 | urgent owner heads | `hive-urgent.slice` | the urgent-lane runs, `CPUWeight=1000`, best-effort IO class at level 0 | `CPUWeight=1000`, 15 % and 10 % |
-| background | `background.slice` | paseka-night, paseka-connectors and its runs, the host's backups, imports and other batch work, idle IO class | `CPUWeight=1`, `CPUQuota` a quarter of the CPUs, 25 % and 20 % |
+| background | `background.slice` | paseka-night, paseka-connectors and its runs, paseka-backup, paseka-backup-replicate, paseka-backup-replica-watch, paseka-backup-replica-check, paseka-hive-steward, paseka-hive-rotation, the host's own backups, imports and other batch work, idle IO class | `CPUWeight=1`, `CPUQuota` a quarter of the CPUs, 25 % and 20 % |
 
 `hive-heads.slice` and `hive-urgent.slice` lie under `hive.slice`, which has `CPUWeight=30` and
 no cap: the whole hive yields the CPU to `paseka.slice` and `app.slice` at 100. Their cgroups are

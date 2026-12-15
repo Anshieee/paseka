@@ -4,6 +4,8 @@ Status: accepted
 Date: 2026-11-19
 Affects: crates/channels, dep:rustix
 Amended by: the amendments of 2026-12-06 below (the engine thread holds work while the engine is away; the drain's code `stopping` next to its text, and the turns it hands back)
+Amended by: ADR-0085 (section 8: images reach the model as image blocks, so the note "You cannot
+view images yet" is gone).
 
 ## Context
 
@@ -115,7 +117,7 @@ accepting or polling:
 | `/model <alias>` checks the model and shows its context (`_handle_model_command`) | The engine stores any valid alias; no context line | ADR-0028 section 5: qb refuses an unknown alias at the next turn. |
 | A prompt over the queue cap is dropped with a log warning (`_queue_or_replace_pending_event`) | The owner gets the failure notice | ADR-0028 section 8: the caller learns that the prompt will not run, and the caller here is the owner. |
 | The failure answer is `Sorry, I encountered an unexpected error.` with `Try again or use /reset to start a fresh session.` and a hint by the provider's HTTP status (`_handle_message_with_agent`) | The engine-unreachable notice of section 5 in the install language, naming `paseka doctor`, without a hint or `/reset` | The engine reaches models through qb (port map R1); the channel sees only the C6 failure, which neither a retry nor `/reset` mends, and `paseka doctor` names its cause. The owner's decision: a friend's install answers in the language it was installed in. |
-| Images reach the model natively or as a `vision_analyze` description with the path (`gateway/run.py` `_prepare_inbound_message_text`, `_enrich_message_with_vision`) | Each image of a turn puts one note before the owner's text, in arrival order, notes and text joined by a blank line: `[The user sent an image. It is saved at: <path>. You cannot view images yet, so do not describe its content.]` with the saved file in the attachments dir. A turn without text is the notes alone. The notes are part of `prompt`, not `context`, and the owner gets no line about them | No image input through the gateway yet (issue:8329caafa3601f025ea9). The reference's note for an image it could not view keeps only the path; `vision_analyze` does not exist here, so the note says the agent cannot view the image instead. |
+| Images reach the model natively or as a `vision_analyze` description with the path (`gateway/run.py` `_prepare_inbound_message_text`, `_enrich_message_with_vision`) | The images of a turn go to the engine as image blocks with their saved paths (C6 `images`, ADR-0085); later turns see them by label through `view_image` (ADR-0184) | `vision_analyze` does not exist here: the model itself sees the image. |
 
 ## Consequences
 

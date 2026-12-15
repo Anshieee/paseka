@@ -4,24 +4,18 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod fake_gateway;
+mod journal_turns;
 
-use fake_gateway::{Scratch, text_block};
-use paseka_engine::agent::{Ended, Outcome};
+use fake_gateway::Scratch;
+use journal_turns::{append_turn, text};
 use paseka_engine::journal::marks::Target;
 use paseka_engine::journal::{Journal, Turn};
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, SessionSearch};
-use paseka_engine::wire::c4g::{Message, Role, StopReason};
+use paseka_engine::wire::c4g::Role;
 use serde_json::{Value, json};
 
 const AT: i64 = 1_700_000_000;
 const AT_UTC: &str = "2023-11-14T22:13:20Z";
-
-fn text(role: Role, text: &str) -> Message {
-    Message {
-        role,
-        content: vec![text_block(text)],
-    }
-}
 
 /// A journal in a scratch directory, the tool run from the turns of session `current`.
 struct History {
@@ -49,17 +43,7 @@ impl History {
 
     /// Appends the next turn of `session` at `at`: `prompt` answered by `reply`.
     fn turn(&mut self, session: u64, prompt: &str, reply: &str, at: i64) -> Turn {
-        let turn = self.journal.next_turn(session).unwrap();
-        let out = Outcome {
-            messages: vec![text(Role::Assistant, reply)],
-            steps: vec![],
-            ended: Ended::Stopped(StopReason::End),
-            compacted: None,
-        };
-        self.journal
-            .append(turn, &[text(Role::User, prompt)], &out, at)
-            .unwrap();
-        turn
+        append_turn(&mut self.journal, session, prompt, reply, at)
     }
 
     fn call(&self, input: Value) -> Output {

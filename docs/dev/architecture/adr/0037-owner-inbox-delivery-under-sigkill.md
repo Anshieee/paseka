@@ -5,6 +5,8 @@ Date: 2026-11-19
 Amended by: ADR-0099 (the owner's `reconcile` closes an `uncertain` row as `done`).
 Amended by: ADR-0108 (the journal runs WAL with `synchronous=FULL`; a SIGKILL still leaves a turn appended whole or not at all).
 Affects: crates/core, crates/engine, contract:C6, contract:C8
+Amended by: ADR-0135 (section 5: one more test-only flag, `--uncertain-handoff on|off`; an
+`uncertain` event is handed to the agent before the owner hears of it).
 
 ## Context
 
@@ -152,11 +154,12 @@ no-timer rule of ADR-0036 section 11.
 
 ### 5. The delivery time scale
 
-In flight the loop polls every 2 s (ADR-0036 section 2 step 7), so 10^4 sequential events take
-at least 5.5 h; a lease a killed consumer left runs 120 s, and a refused or failed `inject`
-waits 15 s. `ulei-inbox serve` takes three test-only flags that set these periods in
-milliseconds; each is a usage error unless `inbox.deliver` of `ulei.toml` is true (ADR-0040
-section 3), and with a value that is not a number in its range:
+In flight the loop polls every 2 s (ADR-0036 section 2 step 7), so 10^4 sequential events take at
+least 5.5 h; a lease a killed consumer left runs 120 s, and a refused or failed `inject` waits 15
+s. `ulei-inbox serve` takes three test-only flags that set these periods in milliseconds (ADR-0135
+section 3 adds a fourth, `--uncertain-handoff on|off`); each is a usage error unless
+`inbox.deliver` of `ulei.toml` is true (ADR-0040 section 3), and with a value that is not a number
+in its range:
 
 | Flag | Sets | Range | Without the flag |
 |---|---|---|---|

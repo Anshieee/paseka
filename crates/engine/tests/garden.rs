@@ -7,12 +7,9 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod fake_gateway;
+mod real_garden;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fake_gateway::{FakeGateway, Scratch, json_bytes};
@@ -23,6 +20,7 @@ use paseka_engine::tools::{
     Context, GardenPropose, GardenReview, GardenSearch, Interrupt, Output, Registry,
 };
 use paseka_engine::wire::c7;
+use real_garden::Garden;
 use serde_json::{Value, json};
 
 fn fact(text: &str) -> c7::Fact {
@@ -671,75 +669,12 @@ fn the_core_block_is_appended_replaced_and_removed_as_the_prompts_last_part() {
     assert_eq!(with_core_block(base, ""), base);
 }
 
-/// The `paseka-garden` binary of this build: in the target directory that holds this test.
-fn garden_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.ancestors()
-        .map(|dir| dir.join("paseka-garden"))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "no paseka-garden above {}; build the workspace (cargo test --workspace)",
-                exe.display()
-            )
-        })
-}
-
-/// `paseka-garden serve` on a fresh store in `dir`, killed on drop; the lexical pointer gate is
-/// set for a store of one record, whose bm25 stays far below the default's corpus scale.
-struct Garden(Child);
-
-impl Garden {
-    fn start(dir: &Scratch) -> Self {
-        let key = dir.path("producer.key");
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&key)
-            .unwrap()
-            .write_all(&[0x5a; 32])
-            .unwrap();
-        let config = dir.path("garden.toml");
-        fs::write(
-            &config,
-            format!(
-                "[garden]\nstore = \"{}\"\nsocket = \"{}\"\nproducer_key_file = \"{}\"\n\n\
-                 [garden.api]\npointer_min_lexical = 0\n\n[inbox]\nsocket = \"{}\"\n",
-                dir.path("garden.sqlite3").display(),
-                dir.path("garden.sock").display(),
-                key.display(),
-                dir.path("inbox.sock").display(),
-            ),
-        )
-        .unwrap();
-        let mut child = Command::new(garden_binary())
-            .args(["serve", "--config"])
-            .arg(&config)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        assert!(line.starts_with("paseka-garden ready /"), "{line:?}");
-        Self(child)
-    }
-}
-
-impl Drop for Garden {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 #[test]
 fn the_text_of_a_proposed_fact_reaches_garden_search_and_the_recall_in_the_real_garden() {
     let store = Scratch::new();
-    let _daemon = Garden::start(&store);
+    // The lexical pointer gate is set for a store of one record, whose bm25 stays far below the
+    // default's corpus scale.
+    let _daemon = Garden::start(&store, "[garden.api]\npointer_min_lexical = 0\n\n");
     let client = garden::Client::new(store.path("garden.sock"));
     let proposed = |input: Value| {
         let mut registry = Registry::new();

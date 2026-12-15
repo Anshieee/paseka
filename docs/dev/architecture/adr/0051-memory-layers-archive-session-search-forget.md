@@ -3,6 +3,11 @@
 Status: accepted
 Date: 2026-11-21
 Affects: crates/memory, crates/engine, crates/garden, contract:C6, contract:C7, contract:C8, contract:C9, contract:C10, dep:rusqlite, dep:serde_json, dep:rustix, dep:sha2, dep:miniz_oxide
+Amended by: ADR-0079 (sections 1 and 6: the forest exists, and `archive_search` reads it before the
+archive), ADR-0076 (section 2: an original over the body limit goes in parts), ADR-0172 (the
+journal opens at version 12 only, so the migrations of sections 3 and 4 are history), ADR-0179
+(section 4: `session_search` reaches what a compaction replaced).
+Takes over: ADR-0060, ADR-0062 (the last section).
 
 ## Context
 
@@ -542,3 +547,21 @@ archive does not need. No crate of the workspace compresses today.
   record.
 - Not decided here: the systemd unit, release and install of `ulei-memory`; items above 1 MiB;
   the forest's own records and marks; the night stage.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0060: `rusqlite`, `sha2`, `miniz_oxide` and `serde_json` in the memory crate for the archive store
+
+- The archive store uses the workspace's `rusqlite` (bundled SQLite with FTS5), `sha2`,
+  `serde_json` and `miniz_oxide`. `.cargo/config.toml` omits SQLite's JSON functions, so the JSON
+  of the audit row is written and read by `serde_json`. `miniz_oxide` is taken without default
+  features and with `with-alloc`; its `simd` stays off.
+
+### From ADR-0062: `rustix` and `serde_json` in the memory crate for the daemon's transport
+
+- The daemon's transport takes `rustix` with `process`: `socket_peercred` for the peer check,
+  `geteuid` for the daemon's own uid, `getuid` for the uid the command `delete` writes into the
+  audit row. Standard base64 of `bytes_b64` is written in the crate on purpose; no base64 crate is
+  added.

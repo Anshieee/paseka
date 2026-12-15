@@ -14,15 +14,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   grammar needs an ADR, since every user's files change meaning with it.
 - It reads syntax only: which tables and keys a file may hold, their types and ranges are the
   user's checks. The empty array is `Value::Strs`.
-- `parse_with_floats` (ADR-0136) reads the same grammar plus a TOML decimal float outside an
-  array as `Value::Float`; it is for files of other programs (qb's gateway config in
-  `paseka doctor`). `parse` keeps refusing floats; the users' own files are read with it.
+- `parse` refuses floats; the users' own files are read with it.
 - `parse_lenient` (ADR-0136 section 5) reads every TOML form for files of other programs (qb's
   gateway config in `paseka doctor`): quoted and dotted keys in headers and entries joined by `.`
-  into one name, literal and multi-line strings and every escape as `Value::Str`; it reads to their
-  end and skips, without an entry, values `Value` does not hold (inline tables, nested or mixed
-  arrays, other integer forms, `inf`, `nan`, dates). It still refuses text that is no TOML with its
-  line. Never read the users' own files with it, and add no `Value` variant for a skipped form.
+  into one name, literal and multi-line strings and every escape as `Value::Str`, a decimal float
+  outside an array as `Value::Float`; it reads to their end and skips, without an entry, values
+  `Value` does not hold (inline tables, nested or mixed arrays, other integer forms, `inf`, `nan`,
+  dates). It still refuses text that is no TOML with its line. Never read the users' own files with
+  it, and add no `Value` variant for a skipped form.
 - It is a library crate (class `"lib"`, ADR-0072): no dependency, no workspace crate, no binary;
   it reads no file, environment or `paseka.toml`, the caller hands it the text. Only the modules
   in `users` of its `Cargo.toml` may depend on it; a new user needs an ADR. `cargo xtask arch`

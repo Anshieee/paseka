@@ -79,7 +79,7 @@ most 100) and publishes, for each one without it, one event of its own signed wi
 producer key (`Inbox::publish_own`):
 
 - id `inbox:uncertain:<event id>`, or `inbox:uncertain:` and the lowercase hex SHA-256 of the
-  event id when that would pass C1's 96 bytes (`deliver::uncertain_event_id`); its source is
+  event id when that would pass C1's 96 bytes (`inbox::uncertain_event_id`); its source is
   `inbox`;
 - kind `watchdog_alert`, an existing internal kind, so C1 does not change;
 - `source_ts` the event's stored time, trust `untrusted-source-data`;
@@ -88,7 +88,8 @@ producer key (`Inbox::publish_own`):
 
 The same event gives the same packet, and an id the store holds is not published again, so each
 event is handed on once. An `uncertain` event whose id has the prefix is never handed on: a
-handoff that itself ends `uncertain` goes to the alerter alone (section 4). A failure of the
+handoff that itself ends `uncertain` while its event is still open goes to the alerter alone
+(section 4). A failure of the
 handoff never fails the step; one stderr line says when it starts failing
 (`deliver::HANDOFF_FAILED`). An event already `uncertain` before an upgrade is handed on at the
 first step.
@@ -103,6 +104,17 @@ mention the inbox, event ids or this check to the owner; `NO_REPLY_DONE` when no
 to say. The agent's `reconcile` runs as the install's account, so ADR-0099's peer check and
 audit line hold as they are; the audit line names the agent's process. `reconcile` is no longer
 the owner's only way out of `uncertain`: the agent closes such an event on the owner's behalf.
+
+A handoff never outlives its event. `Inbox::reconcile` of an event settles, in the same
+transaction, its handoff `inbox::uncertain_event_id(<id>)` when that is `uncertain` or `pending`
+(not yet claimed): the handoff becomes `done` with the same outcome and gets its own audit line,
+note `original <id> reconciled`, reason its former `UncertainReason` or `pending`. A handoff
+under a claim (`leased`, `processing`) is left to its turn, which finds the event closed. When
+a handoff becomes `uncertain` (an `uncertain` ack of its turn, or `expired-processing` or
+`deferred-exhausted` in `recover`) and the event its payload names in `uncertain_event` is
+already `done`, it is settled the same way in that transaction, the audit line naming the
+store's own process. Every update that sets `uncertain` runs through one function of
+`inbox`, `update_events`, which applies this rule.
 
 `paseka-inbox serve` takes the test-only flag `--uncertain-handoff on|off` (default `on`, a
 usage error without `inbox.deliver`, as the flags of ADR-0037 section 5). Only the delivery kill
@@ -120,11 +132,13 @@ repeat rules, but it tells the owner only of the events the agent did not settle
   it and did not close it, or the handoff never ran (`inbox.deliver` off). A `deferred-exhausted`
   event takes about 3 h of offers, so the agent has at least about 3 h.
 
-Every other `uncertain` event is with the agent: it is neither named nor put into `reported`,
+Every other `uncertain` event is with the agent: it is neither counted nor put into `reported`,
 so it comes back as new once it is due. The "cannot read the inbox" notice is unchanged. The
-first line of the events notice is now `paseka inbox: <count>, <k> new. The agent did not settle
-them.`, and both notices are worded in `engine.language` (`AlertSettings.language`, Russian or
-English, English without the key), the language of the channel's own failure replies.
+events notice is the one sentence of ADR-0097 section 5, the count of the events the agent did
+not settle and nothing of each event, and both notices are worded in `engine.language`
+(`AlertSettings.language`, Russian or English, English without the key; the Russian in the
+locale files `crates/channels/src/uncertain.ru.txt` and `uncertain_full.ru.txt`), the language
+of the channel's own failure replies.
 
 ### 5. Deviations from the reference
 
@@ -143,6 +157,6 @@ English, English without the key), the language of the channel's own failure rep
 - Each `uncertain` event adds one turn of the owner session; the step reads the `uncertain`
   rows once more, a read the loop already pays in `recover`.
 - On the first start after the upgrade, events already `uncertain` are handed to the agent; those
-  older than 6 h are also named once by the alerter.
+  older than 6 h are also counted once by the alerter.
 - Changed binaries: `paseka-engine` (section 1), `paseka-inbox` (section 3), `paseka-tg`
   (section 4).

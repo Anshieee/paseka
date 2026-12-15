@@ -6,16 +6,16 @@
 //! text the owner gets, keeps the first marked line of the turn and drops the others, and the
 //! engine reports C12 `goals_nudged` with whether a line was kept.
 
-use std::fmt;
-use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use paseka_contracts::generated::c12::GoalPeriod;
 use paseka_contracts::plugin_client::{
-    ClientOp, ClientRequest, ClientResponse, GoalOffer, GoalsContext, GoalsNudged, Lang,
+    ClientOp, ClientRequest, GoalOffer, GoalsContext, GoalsNudged, Lang,
 };
+
+use crate::plugin_host;
+pub use crate::plugin_host::Error;
 
 /// The whole `goals_context` call, connect to last byte: a later answer starts the turn without
 /// the block (ADR-0143 section 5, as the garden's pointers of ADR-0077). 400 ms, a bound of its own
@@ -33,32 +33,6 @@ const MAX_ANSWER: usize = 256 * 1024;
 /// usual voice, the one the owner shaped in its character and memory: no tone of its own
 /// (ADR-0143, amendment of the tone).
 pub const PROMPT_RULES: &str = "goal_nudges";
-
-/// Why a call to the host failed.
-#[derive(Debug)]
-pub enum Error {
-    /// Connecting, writing or reading failed.
-    Io(io::Error),
-    /// The deadline passed before the answer's last byte.
-    Timeout,
-    /// The answer is not a `ClientResponse` with the expected result.
-    Malformed(String),
-    /// The host refused the call.
-    Refused(String),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "plugins socket: {e}"),
-            Self::Timeout => f.write_str("the plugin host timed out"),
-            Self::Malformed(what) => write!(f, "malformed plugin host answer: {what}"),
-            Self::Refused(why) => write!(f, "the plugin host refused: {why}"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
 
 /// Client of the plugin host's client socket for the two goal operations.
 #[derive(Debug, Clone)]
@@ -102,44 +76,10 @@ impl Client {
         serde_json::from_value(answer).map_err(|e| Error::Malformed(e.to_string()))
     }
 
-    /// One request line and its one answer line, the whole exchange within `budget`.
+    /// The answer to `request`, the whole exchange within `budget`.
     fn call(&self, request: &ClientRequest, budget: Duration) -> Result<serde_json::Value, Error> {
-        let deadline = Instant::now() + budget;
-        let left = || {
-            deadline
-                .checked_duration_since(Instant::now())
-                .filter(|d| !d.is_zero())
-                .ok_or(Error::Timeout)
-        };
-        let mut stream = UnixStream::connect(&self.socket).map_err(Error::Io)?;
-        let mut line = serde_json::to_vec(request).map_err(|e| Error::Malformed(e.to_string()))?;
-        line.push(b'\n');
-        stream.set_write_timeout(Some(left()?)).map_err(Error::Io)?;
-        stream.write_all(&line).map_err(timeout_or_io)?;
-        let mut answer = Vec::new();
-        let mut chunk = [0_u8; 4096];
-        while !answer.ends_with(b"\n") {
-            stream.set_read_timeout(Some(left()?)).map_err(Error::Io)?;
-            let read = stream.read(&mut chunk).map_err(timeout_or_io)?;
-            if read == 0 {
-                break;
-            }
-            answer.extend_from_slice(&chunk[..read]);
-            if answer.len() > MAX_ANSWER {
-                return Err(Error::Malformed("answer too long".into()));
-            }
-        }
-        let response: ClientResponse =
-            serde_json::from_slice(&answer).map_err(|e| Error::Malformed(e.to_string()))?;
-        if !response.ok {
-            return Err(Error::Refused(response.refusal.map_or_else(
-                || "no reason".to_owned(),
-                |r| format!("{}: {}", r.code.as_str(), r.message),
-            )));
-        }
-        response
-            .result
-            .ok_or_else(|| Error::Malformed("no result".into()))
+        let line = serde_json::to_vec(request).map_err(|e| Error::Malformed(e.to_string()))?;
+        plugin_host::call(&self.socket, line, budget, MAX_ANSWER)
     }
 }
 
@@ -164,13 +104,6 @@ fn request(op: ClientOp) -> ClientRequest {
         state: None,
         code: None,
         confirm: None,
-    }
-}
-
-fn timeout_or_io(e: io::Error) -> Error {
-    match e.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Error::Timeout,
-        _ => Error::Io(e),
     }
 }
 

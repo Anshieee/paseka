@@ -62,9 +62,6 @@ body { line-height: var(--cell); }
 .q-text { font-size: 18px; font-weight: 400; }
 .q.is-answered .q-text { color: var(--ink); }
 
-/* Done (ink) and next (pencil). */
-.blk-next .not-available { color: var(--pencil); }
-
 /* Ballpoint buttons. */
 .btn { border: 1.5px solid var(--ink); border-radius: 4px; background: var(--paper); color: var(--ink); min-height: 36px; }
 .btn:hover { background: var(--ink-soft); }

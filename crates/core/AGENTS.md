@@ -6,7 +6,9 @@ the source connectors' runner `paseka-connectors` (C10 client, C11) and the prod
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
-- S1 lands here: the owner inbox in Rust over the same `events.sqlite3` file and the same C1 packet (HMAC-SHA256, at-least-once, `id` idempotent), first in shadow mode next to the Python copy.
+- The owner inbox lives here: the daemon `paseka-inbox` over `events.sqlite3` and the C1 packet
+  (HMAC-SHA256, at-least-once, `id` idempotent). `paseka-inbox shadow` compares it with a live Python
+  inbox (ADR-0007 section 7).
 - The `paseka` binary is measured by `ci/budgets.sh`; keep it small and free of startup I/O.
 - Everything that opens `events.sqlite3` lives in the `paseka-inbox` binary; `paseka` links no SQLite and
   forwards `paseka inbox ...`, `paseka status ...` and `paseka doctor ...` to its sibling (ADR-0007,
@@ -34,9 +36,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   through `journalctl` on `PATH` with `doctor::command`; its tests put a fake `journalctl` on `PATH`.
 - `uncertain` is final for delivery; only C1 `reconcile` (ADR-0099) leaves it, and
   `Inbox::reconcile` changes the row and stores its audit line in table `reconciled` in one
-  transaction. The caller is the socket peer's credentials, never an argument. The delivery loop
-  hands each `uncertain` event to the agent once, as its own signed `watchdog_alert` event
-  `inbox:uncertain:<id>` (`deliver::uncertain_event_id`), never for such an event itself; the
+  transaction, and in it settles the event's handoff when that is `uncertain` or `pending`.
+  The caller is the socket peer's credentials, never an argument. Every update that sets
+  `uncertain` (`ack`, `recover`) runs through `update_events`, which settles a handoff that
+  becomes `uncertain` after its original is `done`. The delivery loop hands each `uncertain` event to the agent once, as its own signed `watchdog_alert` event
+  `inbox:uncertain:<id>` (`inbox::uncertain_event_id`), never for such an event itself; the
   agent checks it and closes the event with `paseka inbox reconcile` (ADR-0135).
   `--uncertain-handoff off` is for the delivery kill test only.
 - The delivery loop takes no turn for a `garden_miss` (`deliver::takes_turn`): after the busy check
@@ -44,7 +48,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   calling `inject` (ADR-0169).
 - `prompt::model_text` builds an event's prompt byte for byte as the reference does for `weekly` and every task kind,
   but for the reaction sentence, which names the engine's `react_to_message` tool (ADR-0036 section 4);
-  an event whose id has `deliver::UNCERTAIN_EVENT_PREFIX` gets the policy of the handoff of an `uncertain` event
+  an event whose id has `inbox::UNCERTAIN_EVENT_PREFIX` gets the policy of the handoff of an `uncertain` event
   (ADR-0135) whatever its kind; the hive's `reminder_due` and `watchdog_alert` get the reminder policy (decide through the `hive_reminder` tool, the
   tool's send is the only send, `NO_REPLY_DONE` after it) and `reminder_fallback` its own (already delivered, send
   nothing), ADR-0101; the engine's `job_result` gets its own (tell the owner the result of the earlier request the
@@ -203,7 +207,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   A package is refused at load, at enable and by `paseka plugin check`, with one line, when its
   manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
   events`, `[[input]]`, `[budget]`: the table `manifest::REMOVED`, in any contract version) or
-  names a contract other than C12 1.0.x or, in the window `manifest::PREVIOUS`, 0.5.x; a refused
+  names a contract other than C12 1.0.x or 1.1.x (`manifest::CONTRACT`) or, in the window
+  `manifest::PREVIOUS`, 0.5.x; a refused
   package is listed off with its line and the others run. An own plugin (ADR-0177 section 12,
   `plugins::install`): `paseka-plugins install` copies a package folder or a tar archive (listed
   with the system's `tar` first; only plain files and directories under relative paths) into

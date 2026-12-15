@@ -416,7 +416,7 @@ systemctl --user show -p Id -p NRestarts paseka-engine.service paseka-inbox.serv
 Expected: exit 0 and `NRestarts=0` for each unit; a restart is a fatal exit whose one stderr line
 is in the unit's journal (ADR-0042 section 7).
 
-Pass: every item of part 4 passes, or each failure is filed into U5 (`docs/dev/roadmap.md`, "Pilot").
+Pass: every item of part 4 passes, or each failure is filed into U5 (the MVP plan, "Pilot").
 Fail: a restart or an item that is neither green nor filed.
 
 Roll back of the whole pilot, in order: 1.6, 1.4, 1.3, then 1.2 when qb is not kept; revoke the
@@ -695,7 +695,7 @@ Roll back: part 3.
 ### 2.7 The first 7 days
 
 Within the first day run part 4 on the live bot, item 4.6 with the hive's real return. The old
-runtime stays installed and its files stay in place for 30 days (`docs/dev/roadmap.md`, "Cutover");
+runtime stays installed and its files stay in place for 30 days (the MVP plan, "Cutover");
 never start `<OLD_UNIT>` by hand while the paseka units run: part 3 is the way back. Every day, as
 `<PASEKA_USER>`:
 

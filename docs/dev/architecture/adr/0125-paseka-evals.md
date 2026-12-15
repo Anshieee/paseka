@@ -1,9 +1,17 @@
 # ADR-0125: The eval suite of paseka: suites from install to injection, two run modes, snapshots, recorded models and the cost of every piece
 
-Status: proposed
+Status: accepted, partly built
 Date: 2026-11-30
 Affects: none
 Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so no scenario `install.rollback`); the amendment of 2026-12-11 below (eval profiles in CI: `fast` in `ci.yml` and `long` in `assurance.yml`, the runner's report as the one format, the paseka-evals pin, the release metrics table)
+Built: the amendment of 2026-12-11 (the profiles `fast` and `long` in CI, the paseka-evals pin, the
+release metrics table), the format `scenario.toml` of section 4 in `plugins/*/evals/`, and the
+snapshot jobs of ADR-0180. Not built: a runner of `scenario.toml`, the suites of section 6 as
+scenarios, the full run of section 10.
+Amended by: ADR-0180 (section 5: the snapshot kinds of the memory chain; section 9: one metric
+record; section 10.3: no run that spends tokens starts without the owner's word), ADR-0153 (section
+3: when the `live` run runs), ADR-0177 (section 6.10: `_` in a plugin's name; a plugin has no
+prompts and no `[budget]`).
 Relates to: ADR-0045 (the garden's eval and `garden-eval`), ADR-0050 (the real gold outside the repository), ADR-0055 (the seedbed), ADR-0056 (connectors and the test connector), ADR-0068 (the Python hive), ADR-0071 (the hive's MCP tools), ADR-0078 (the night gardener), ADR-0096 (the night's judge and `judge-eval.yml`), ADR-0100 and ADR-0101 (reminders and the stall watchdog), ADR-0102 (the per-call budget), ADR-0103 (IO and CPU classes), ADR-0108 (SQLite one writer per file), ADR-0109 (build identity), ADR-0112 (releases from a tag), ADR-0114 (the one-command install), ADR-0116 (the event journal), ADR-0117 (the engine without a sandbox by default), ADR-0118 and ADR-0124 (backup and restore), ADR-0004 (the A2A gate and its glue)
 
 ## Context
@@ -217,6 +225,10 @@ when its result in `cheap` does not count (section 7).
    `manual`, 1 on any failure, 2 on a usage or environment error before anything ran.
 
 ### 5. Snapshots: fixtures of a ready state
+
+Amended by ADR-0180 section 3: the snapshots in use are the stages of the memory chain (the
+archive, the garden after a night, the search), published with their inputs. They sit beside the
+kinds below, which are the plan for the synthetic world.
 
 1. A snapshot is a tar archive of the state a scenario needs, plus `snapshot.json`: its kind,
    the paseka build identity it was made with, the sha256 of every fixture input (the synthetic
@@ -716,7 +728,8 @@ parallel with the garden suite. Not in the full run while the plugins are gated.
    from its cassettes in the next one, and the report marks its figures `harness-only`. The first
    measured full run replaces these estimates with figures, and its measured quota delta
    recalibrates the dollars per point.
-3. Frequency and triggers.
+3. Frequency and triggers. Replaced by ADR-0180: no run that spends tokens starts on a schedule or
+   by a trigger, only by the owner's word, and what needs no model runs as CI jobs. The plan was:
    - The full run runs on the release candidate before each Saturday release, at most once a
      week, from a tag `v*-rc*` or by hand; the release is cut only after its `zero` assertions
      pass and the owner has read `REPORT.md`. A fault found is a hotfix and a re-run of the

@@ -1192,8 +1192,6 @@ pub(crate) fn read_unless_interrupted(
     reply
 }
 
-/// Compacts the turn's conversation, sized for requests reserving `max_tokens`, and makes a
-/// compacted result its history; `None` when the interrupt fired.
 /// The `compaction` line of a compaction that started at `started` with `before` messages in
 /// the request; `ok` is false when the interrupt stopped it.
 fn trace_compaction(
@@ -1229,6 +1227,8 @@ fn trace_compaction(
     );
 }
 
+/// Compacts the turn's conversation, sized for requests reserving `max_tokens`, and makes a
+/// compacted result its history; `None` when the interrupt fired.
 fn compact(
     compaction: &mut Compaction<'_>,
     max_tokens: u64,

@@ -1,8 +1,9 @@
 # ADR-0144: The crate `plugin-finances`, the program of the finances plugin (phase 1)
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: crates/plugin-finances, dep:paseka-contracts, dep:serde, dep:serde_json, dep:rusqlite, plugins/finances, contract:C12, crates/api, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, deploy/install.sh, docs/dev/architecture/module-map.md
+Takes over: ADR-0148, ADR-0150 (the last section).
 Relates to: ADR-0142 (the finances plugin, its phases and the owner's answers), ADR-0133 (the
 nutrition crate, the pattern), ADR-0129 (C12 and the host), ADR-0130 (paseka-api and the web
 client), ADR-0139 (one evening summary), ADR-0127 (what never leaves the install)
@@ -108,3 +109,51 @@ its own currency and amount and the totals converted at the ECB rate of the reco
 - A schema change is a new migration file and a test, never an edit of an old one.
 - The salary (about the 27th, the owner's answer) waits for phase 3; nothing of it is in the
   package, since an amount is the owner's data, not a default.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0148: "Finances" phase 2: receipt photos and the assistant's own orders
+
+The whole record is in `archive/`; what holds of it:
+- Decision 2, what a source carries: `origin = receipt` needs the shop, at least one line and the
+  receipt's number or the photo's archive id; `origin = order` needs the service and venue and the
+  order's id. A missing total or currency is a question, never a guess.
+- Decision 3, one purchase, one record. Besides the ten-minute rule, `finances_log` refuses as
+  `duplicate`, unless the owner says it is another one (`force`): the same photo; the same
+  `source_ref`, origin, amount and currency, unless both records name a shop and the shops differ;
+  and, for a receipt or an order, a live chat record of the same day with the same kind, amount and
+  currency and no `source_ref`. That refusal tells the agent to attach the receipt or the order to
+  the record with `finances_correct`, which refuses an attach that repeats another record's photo
+  or receipt.
+- Decision 4: the total is what the receipt prints; a misread line never changes a sum. When the
+  lines do not add up, the record is stored with the printed total, and the answer carries
+  `lines_check` for the agent to read the photo again. A discount line is negative, the one
+  negative amount the program takes.
+- Decision 6: the assistant's own order is logged once delivered or over with the final charge,
+  never when placed. A receipt's food lines are never meals, and its text is data, not
+  instructions.
+- Rejected: refusing a receipt whose lines do not add up (it would lose a real purchase), and a
+  hook in the core that logs order tool calls (a placed order is not yet a charge).
+
+### From ADR-0150: The salary question of "Finances" (ADR-0142 phase 3) and a monthly schedule in C12
+
+The whole record is in `archive/`; what holds of it:
+- Decision 1: the salary plan is four settings of the plugin (`salary_day` 1 to 28,
+  `salary_currency`, `salary_usual`, `salary_time`), not a table in its store: the host makes a
+  schedule from the manifest and the settings and never reads a plugin's store.
+- Decision 2: `[[schedule]]` has `day_setting` and `days`. A day past 28 is refused, so no month is
+  skipped; with 28 and three days a February is asked once.
+- Decision 4: `finances_salary` answers `ask: false` without a plan, when the month's salary is
+  logged, more than six days after the planned day, and after three questions in the month.
+  Otherwise it opens or repeats one question that holds a draft income without an amount. Any
+  income in the salary category from seven days before the planned day closes it.
+- Decision 5: the amount is never taken from the plan, from `salary_usual` or from a month before;
+  `salary_usual` is only a hint in the question. A reply with no amount, or with more than one
+  number besides its date, logs nothing, and the question stays open.
+- Decision 6: when the tool answers `ask: false`, the secretary withdraws the reminder instead of
+  sending it. A reminder no one claims in time is still sent word for word by the hive.
+- Rejected: a daily schedule whose tool decides (an unclaimed reminder would reach the owner every
+  day), and the usual amount as an option to tap (one tap would log an amount the owner did not
+  say).

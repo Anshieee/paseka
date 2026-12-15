@@ -1,8 +1,11 @@
 # ADR-0181: Spaces, fact visibility by provenance, guest turns and agents of other people (the contract with paseka-gate)
 
-Status: accepted
+Status: accepted, partly built
 Date: 2026-12-12
 Affects: crates/garden, contract:C7
+Built: step 1 of section 12 (see "Step 1 as built"). Steps 2 to 4 are a plan: no turn has a
+principal yet, and the engine asks the garden with no view.
+Takes over: ADR-0004 (the last section).
 Relates to: ADR-0004 (the split of the A2A gate into a product and glue, C5), ADR-0083 (the gate's protocol updates in the owner's chat), ADR-0051 (memory layers: journal, archive, forest), ADR-0077 (the engine sees the garden), ADR-0046 and ADR-0047 (C7, `private`, sensitivity), ADR-0081 (provenance of facts), ADR-0096 (the judge of new facts and its supersede rule), ADR-0178 (night merges of entities), ADR-0128 (the stash), ADR-0022 (turn origin); paseka-gate ADR 0002 (no approve tool), 0006 (trust levels T0 to T3, shelves), 0011 (peer-turn protection levels), 0013 (tenant address and keys), 0017 (conversation trust), 0018 (source registry), 0020 (pairing and verified peers)
 
 ## Context
@@ -341,3 +344,21 @@ visibility check, the writes that would join facts apply the merge rule, and a t
   itself, and an unreachable gate degrades every guest to a stranger.
 - Existing installs change nothing until the build steps land: today's facts stay owner-only and
   the bot keeps answering only its owner.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0004: Split of the A2A gate into a product and glue (step G)
+
+- The A2A gate is a class-1 product with its own repository, `pasekahq/paseka-gate`: the wire
+  profile, preview, consent and single release, the ledger, replay protection and the guest
+  sandbox. What ties it to one owner's assistant belongs here, as glue: C1 in place of its copy of
+  the inbox, C7 in place of a private search, the owner's channel in place of its Telegram facade.
+  That step (G) is not done: `crates/glue` is an empty shell, and `paseka-tg` passes the owner's
+  gate buttons and commands on itself (ADR-0083).
+- Until then `contracts/c5-gate.openapi.json` is a draft derived from the gate's wire document;
+  after it, C5 is a vendored copy pinned in `ecosystem.lock`, with an ADR that has `Affects:
+  lock:guest-gate`.
+- The gate stays Python, security code with a running product, and talks to this repository only
+  over the wire.

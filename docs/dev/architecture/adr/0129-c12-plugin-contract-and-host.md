@@ -1,9 +1,12 @@
 # ADR-0129: C12 product plugin contract 0.1.0 and the host `paseka-plugins`
 
-Status: proposed
+Status: accepted
 Date: 2026-11-30
 Affects: contract:C12, contract:C9, crates/core, crates/engine, crates/contracts, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, deploy/paseka.toml.in, ci/release.sh, ci/budgets.sh, docs/dev/architecture/module-map.md
 Amended by: ADR-0177 (section 1's version rule: the stable core C12 1.0 and the one-release window; section 1: the client socket ops `prompts`, `prompt`, `prompt_set` and `prompt_restore` and the shapes `PromptEntry` and `PromptText` are removed, and the client socket leaves C12 for the hand-written module `paseka_contracts::plugin_client`; section 5: an own plugin's program is in its folder)
+Amended by: ADR-0151 (section 5: a plugin's network goes through the core's broker), ADR-0154
+(section 10: the packages are to be downloaded on enable; not built), ADR-0160 and ADR-0167 (data
+types between packages), ADR-0177 (section 8: no events of plugins or of the core).
 Relates to: ADR-0126 (product plugins, proposed: this record implements its phase 1 host side), ADR-0125 section 6.10 (the plugin eval contract), ADR-0056 and ADR-0064 (the connectors' launcher), ADR-0071 (typed tools over MCP), ADR-0108 (one SQLite writer per file), ADR-0119 (the strict TOML subset)
 
 ## Context
@@ -117,6 +120,10 @@ otherwise runs the tool in that plugin's own run with `face = "plugin"`, `on_beh
 `may_call = false` (depth one). A cycle in `[[uses]]` is refused when a plugin is enabled.
 
 ### 8. Events
+
+Replaced by ADR-0177 section 1: the manifest has no `[[event]]` and `[[on]]`, and the host emits no
+`core.*` events. The table `outbox` and the delivery below stay: `notify` (ADR-0177 section 14) and
+the data types `data.<type>` (ADR-0160) go through them.
 
 The host takes `events` only from a successful `Response`, only names the plugin declares, and
 writes them to `outbox` with their deliveries to every enabled listener (`[[on]]`, and for another

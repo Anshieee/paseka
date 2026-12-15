@@ -1,5 +1,5 @@
 //! Helpers the garden's integration tests share: a clock the test sets, a scratch directory, a
-//! lexical garden, one C7 request and answer over a socket, the synthetic garden of the
+//! lexical garden, the daemon's settings, one C7 request and answer over a socket, the synthetic garden of the
 //! visibility rule with its space, source, viewer and membership builders, the garden of the
 //! read leak test over it and the garden of the merge rule with its judge's queue, the entity,
 //! fact and candidate builders and the seedbed record
@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -27,15 +27,18 @@ use paseka_garden::embed::HashEmbedder;
 use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, GrantTarget, Posted, Provenance,
-    Sensitivity, Source, SourceKind, Space, TtlKind, Viewer, VisitAttrs,
+    Sensitivity, Source, SourceKind, Space, TtlKind, TtlTable, Viewer, VisitAttrs,
 };
 use paseka_garden::places::{Bed, Observation, PlaceRef, PlaceWrite, Status, VerdictWrite};
-use paseka_garden::rerank::NoReranker;
+use paseka_garden::rerank::{self, NoReranker};
 use paseka_garden::search::index_missing;
-use paseka_garden::serve::Server;
-use paseka_garden::store::{ForgetRef, Link, LinkReason, MergeOrigin, Merged, Store};
+use paseka_garden::second::Provider;
+use paseka_garden::serve::{Server, Settings};
+use paseka_garden::store::{
+    ForgetRef, Link, LinkReason, MergeOrigin, Merged, Store, starting_domains,
+};
 use paseka_garden::wire::c7;
-use paseka_garden::worker::Clock;
+use paseka_garden::worker::{Clock, Schedule};
 
 /// A clock the test sets, shared by every clone (the request path and the worker).
 #[derive(Clone, Default)]
@@ -75,11 +78,62 @@ impl Scratch {
     pub(crate) fn store(&self) -> PathBuf {
         self.0.join("garden.sqlite3")
     }
+
+    /// A synthetic producer key, 32 bytes `0x5a`, written owner-only on first use.
+    pub(crate) fn producer_key(&self) -> ProducerKey {
+        let path = self.0.join("producer.key");
+        if !path.exists() {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .unwrap()
+                .write_all(&[0x5a; 32])
+                .unwrap();
+        }
+        ProducerKey::read(&path, rustix::process::geteuid().as_raw()).unwrap()
+    }
+
+    /// The daemon's settings of this directory's store, its sockets `garden.sock` and
+    /// `inbox.sock` beside it, with [`Scratch::producer_key`].
+    pub(crate) fn settings(&self) -> Settings {
+        settings(
+            self.store(),
+            self.0.join("garden.sock"),
+            self.producer_key(),
+            self.0.join("inbox.sock"),
+        )
+    }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The daemon's settings with every optional key of `paseka.toml` unset.
+pub(crate) fn settings(
+    store: PathBuf,
+    socket: PathBuf,
+    producer_key: ProducerKey,
+    inbox_socket: PathBuf,
+) -> Settings {
+    Settings {
+        store,
+        socket,
+        producer_key,
+        inbox_socket,
+        domains: starting_domains().unwrap(),
+        ttl: TtlTable::default(),
+        api: ApiConfig::default(),
+        schedule: Schedule::default(),
+        second_level: Provider::None,
+        reranker: rerank::Choice::None,
+        embedder: None,
+        core: None,
+        owner: None,
     }
 }
 
@@ -157,6 +211,29 @@ pub(crate) fn served<C: Clock>(server: &mut Server<C>, sent: &[u8]) -> (u16, Vec
     read_all(&mut client)
         .and_then(|raw| parse(&raw))
         .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The `200` body of the answer of `server` to `method` with `body` on a socketpair.
+pub(crate) fn call<C: Clock>(
+    server: &mut Server<C>,
+    method: &str,
+    body: &serde_json::Value,
+) -> Vec<u8> {
+    let body = body.to_string();
+    let (mut client, end) = UnixStream::pair().unwrap();
+    write!(
+        client,
+        "POST /v1/{method} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    server.serve(end);
+    let mut raw = Vec::new();
+    client.read_to_end(&mut raw).unwrap();
+    let start = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    assert!(raw.starts_with(b"HTTP/1.1 200 "));
+    raw.split_off(start)
 }
 
 /// The owner's name in [`owner_garden`].

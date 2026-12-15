@@ -3,6 +3,7 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod support {
+    pub(crate) mod codec;
     pub(crate) mod scratch;
 }
 
@@ -16,7 +17,7 @@ use paseka_memory::archive::{
 };
 use paseka_memory::wire::c10::{ErrorCode, ListRequest, ListResponse, PutStatus, SearchRequest};
 use rusqlite::Connection;
-use sha2::{Digest, Sha256};
+use support::codec::{self, sha};
 use support::scratch::{Scratch, own};
 
 const CALLER: Caller = Caller {
@@ -84,15 +85,7 @@ fn names(listed: &[(u64, String)]) -> Vec<&str> {
 
 /// Bytes deflate cannot shorten.
 fn noise(len: usize) -> Vec<u8> {
-    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-    (0..len)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x.to_le_bytes()[0]
-        })
-        .collect()
+    codec::noise(len, 0x9e37_79b9_7f4a_7c15)
 }
 
 fn count(db: &Path, table: &str) -> i64 {
@@ -711,16 +704,6 @@ fn schema_dump(conn: &Connection) -> String {
         }
     }
     out
-}
-
-fn sha(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::new(), |mut out, b| {
-            use std::fmt::Write as _;
-            let _ = write!(out, "{b:02x}");
-            out
-        })
 }
 
 fn upload<'a>(external_id: &'a str, text: &'a str, original: &[u8], id: &'a str) -> Upload<'a> {

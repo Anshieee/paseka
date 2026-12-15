@@ -7,34 +7,24 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod fake_gateway;
+mod journal_turns;
+mod real_garden;
 
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fake_gateway::{FakeGateway, Scratch, json_bytes, text_block};
-use paseka_engine::agent::{Ended, Outcome};
+use fake_gateway::{FakeGateway, Scratch, json_bytes};
+use journal_turns::append_turn;
 use paseka_engine::journal::marks::Target;
 use paseka_engine::journal::{Journal, Turn};
 use paseka_engine::tools::{ArchiveRead, ArchiveSearch, Context, Interrupt, Output, Registry};
-use paseka_engine::wire::c4g::{Message, Role, StopReason};
 use paseka_engine::wire::{c7, c10};
 use paseka_engine::{archive, garden};
+use real_garden::Garden;
 use serde_json::{Value, json};
 
 const AT: i64 = 1_700_000_000;
 const TEXT_ID: &str = "11aa";
 const IMAGE_ID: &str = "22bb";
-
-fn text(role: Role, text: &str) -> Message {
-    Message {
-        role,
-        content: vec![text_block(text)],
-    }
-}
 
 fn entry(source: &str, external_id: &str) -> c10::Entry {
     c10::Entry {
@@ -275,17 +265,7 @@ impl World {
 
     /// Appends the next turn of `session` at `at`: `prompt` answered by `reply`.
     fn turn(&mut self, session: u64, prompt: &str, reply: &str) -> Turn {
-        let turn = self.journal.next_turn(session).unwrap();
-        let out = Outcome {
-            messages: vec![text(Role::Assistant, reply)],
-            steps: vec![],
-            ended: Ended::Stopped(StopReason::End),
-            compacted: None,
-        };
-        self.journal
-            .append(turn, &[text(Role::User, prompt)], &out, AT)
-            .unwrap();
-        turn
+        append_turn(&mut self.journal, session, prompt, reply, AT)
     }
 
     /// `side/<session>/<seq>` of every message of session `side`, in order, with its `n`.
@@ -696,74 +676,10 @@ fn an_unreachable_or_unset_garden_still_returns_the_archive_hits_and_says_the_li
     }
 }
 
-/// The `paseka-garden` binary of this build: in the target directory that holds this test.
-fn garden_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.ancestors()
-        .map(|dir| dir.join("paseka-garden"))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "no paseka-garden above {}; build the workspace (cargo test --workspace)",
-                exe.display()
-            )
-        })
-}
-
-/// `paseka-garden serve` on a fresh store in `dir`, killed on drop.
-struct Garden(Child);
-
-impl Garden {
-    fn start(dir: &Scratch) -> Self {
-        let key = dir.path("producer.key");
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&key)
-            .unwrap()
-            .write_all(&[0x5a; 32])
-            .unwrap();
-        let config = dir.path("garden.toml");
-        fs::write(
-            &config,
-            format!(
-                "[garden]\nstore = \"{}\"\nsocket = \"{}\"\nproducer_key_file = \"{}\"\n\n\
-                 [inbox]\nsocket = \"{}\"\n",
-                dir.path("garden.sqlite3").display(),
-                dir.path("garden.sock").display(),
-                key.display(),
-                dir.path("inbox.sock").display(),
-            ),
-        )
-        .unwrap();
-        let mut child = Command::new(garden_binary())
-            .args(["serve", "--config"])
-            .arg(&config)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        assert!(line.starts_with("paseka-garden ready /"), "{line:?}");
-        Self(child)
-    }
-}
-
-impl Drop for Garden {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 #[test]
 fn a_lifted_hit_is_one_unprocessed_record_of_the_real_garden_however_often_it_is_found() {
     let store = Scratch::new();
-    let _daemon = Garden::start(&store);
+    let _daemon = Garden::start(&store, "");
     let real = garden::Client::new(store.path("garden.sock"));
     let mut lost = hit(TEXT_ID, vec![entry("notes", "n-1")]);
     lost.text = Some("The shed key hangs behind the blue door.".into());

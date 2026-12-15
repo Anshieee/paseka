@@ -262,7 +262,7 @@ fn ref_key(c: &Connection, r: &ForgetRef) -> Result<Value, StoreError> {
         )
         .optional()?
         .ok_or_else(|| StoreError::NotFound(r.text()))?;
-    let said: c7::ProposeRequest = serde_json::from_str(&candidate)
+    let said: c7::ProposeRequest = serde_json::from_slice(candidate.as_bytes())
         .map_err(|_| StoreError::Corrupt(format!("{}: candidate", r.text())))?;
     if said.source_ref.trim().is_empty() || said.fact.trim().is_empty() {
         return Err(StoreError::Invalid(format!(
@@ -341,7 +341,7 @@ impl Store {
                 at: r.get(1)?,
                 by: r.get(2)?,
                 kind: DecisionKind::parse(&kind).ok_or_else(|| bad("kind"))?,
-                payload: serde_json::from_str(&payload).map_err(|_| bad("payload"))?,
+                payload: serde_json::from_slice(payload.as_bytes()).map_err(|_| bad("payload"))?,
             });
         }
         Ok(out)
@@ -689,7 +689,7 @@ fn seed_of_key(c: &Connection, key: &Value) -> Result<Lookup<i64>, StoreError> {
         .collect::<Result<_, _>>()?;
     let mut found = Vec::new();
     for (seq, candidate) in rows {
-        let written: c7::ProposeRequest = serde_json::from_str(&candidate)
+        let written: c7::ProposeRequest = serde_json::from_slice(candidate.as_bytes())
             .map_err(|_| StoreError::Corrupt(format!("{}: candidate", seed_ref(seq))))?;
         if written.source_ref == source_ref && written.fact == said {
             found.push(seq);
@@ -731,7 +731,7 @@ fn payloads(c: &Connection, kind: DecisionKind) -> Result<Vec<Value>, StoreError
         .collect::<Result<_, _>>()?;
     rows.into_iter()
         .map(|(id, p)| {
-            serde_json::from_str::<Value>(&p)
+            serde_json::from_slice::<Value>(p.as_bytes())
                 .map_err(|_| StoreError::Corrupt(format!("decision {id}: payload")))
         })
         .collect()

@@ -2104,10 +2104,6 @@
     document.getElementById('main').focus();
   });
 
-  window.PasekaApp = {
-    lineDiff: lineDiff,
-  };
-
   window.addEventListener('hashchange', function () {
     const parts = route();
     if (parts[0] === 'login') { render(); return; }

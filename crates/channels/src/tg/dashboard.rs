@@ -11,6 +11,7 @@ use std::thread;
 
 use paseka_contracts::config::Language;
 
+use super::locale;
 use super::outbound::Outbox;
 
 const EN: &str = include_str!("dashboard.en.txt");
@@ -18,15 +19,7 @@ const RU: &str = include_str!("dashboard.ru.txt");
 
 /// The line of `key` in `language`, else in English, else the key itself.
 fn words(language: Language, key: &'static str) -> &'static str {
-    let find = |text: &'static str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix(" = "))
-    };
-    let own = match language {
-        Language::Ru => find(RU),
-        Language::En => None,
-    };
-    own.or_else(|| find(EN)).unwrap_or(key)
+    locale::words(EN, RU, language, key)
 }
 
 /// How `paseka-api login` went.

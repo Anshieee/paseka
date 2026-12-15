@@ -353,7 +353,7 @@ fn api(config: &Config) -> Result<ApiConfig, String> {
 fn number(entry: &Entry, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
     match &entry.value {
         config::Value::Integer(n) => i32::try_from(*n).ok().map(f64::from),
-        config::Value::String(s) => decimal(s),
+        config::Value::String(s) => places::decimal(s, false),
         config::Value::Bool(_) | config::Value::Strings(_) => None,
     }
     .filter(|x| range.contains(x))
@@ -520,15 +520,6 @@ fn embedder(config: &Config) -> Result<Option<EmbedderSettings>, String> {
             120,
         )?)),
     }))
-}
-
-/// The value of plain decimal text: digits with at most one `.` between digits.
-fn decimal(text: &str) -> Option<f64> {
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    (digits(whole) && digits(fraction))
-        .then(|| text.parse().ok())
-        .flatten()
 }
 
 /// The garden of `settings`: the store created owner-only, migrated, with `settings.domains`

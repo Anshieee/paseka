@@ -7,8 +7,9 @@ and C1 (`garden_miss`) to the owner inbox. Decisions: ADR-0043 to ADR-0051 and A
 [`AGENTS.md`](AGENTS.md).
 
 The model sees the garden through `paseka-engine` (ADR-0077): the core profile ends the system
-prompt of every turn, an owner turn carries the garden's pointers, and the tools `garden_search`
-and `garden_propose` call C7 `search` and `propose`. The second-level providers over the wire are
+prompt of every turn, an owner turn carries the text of the facts C7 `search` finds for its message
+(ADR-0156; the engine no longer calls `pointers`), and the tools `garden_search` and
+`garden_propose` call C7 `search` and `propose`. The second-level providers over the wire are
 not built (ADR-0047 section 9). The daemon serves C7 on its socket to local clients of its own
 uid. Both
 binaries are in the release and run under the user unit `paseka-garden.service` (ADR-0075; below).
@@ -41,7 +42,7 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
   open-ended earlier one; contradictions wait in the digest; `reconcile_review` lists these
   changes on demand and `reconcile_undo` reverses one. The garden offers pairs of entities that
   may be one to a judge (`merge_take`) and merges a pair judged `same` (`merge_done`,
-  ADR-0178); no night stage calls them yet. `merge_review` lists the merges on demand and
+  ADR-0178); the night's stage e calls both. `merge_review` lists the merges on demand and
   `merge_undo` reverses one.
 - The places bed (ADR-0080): places as `place` entities with a status (`candidate`, `active`,
   `gone`) and the source that found them, typed attributes each with its own `checked_at`,
@@ -65,7 +66,8 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
 | Full facts with provenance, up to 50 | `search` | ADR-0047 section 3c, ADR-0045 |
 
 `search` and `pointers` fuse a lexical ranking (SQLite FTS5 bm25 over the text, the entity's
-names, Russian stems and transliteration) with a dense ranking (bge-m3 int8 cosine) by RRF.
+names, Russian stems and transliteration) with a dense ranking (the cosine of the embedder's
+vectors, e5-small's in an install of the release, ADR-0171) by RRF.
 Without the embedder (`health` answers `dense: off`) they are lexical; while its helper is down
 they answer lexical with `lexical_only: true`. With a `view` they read for that person: only the
 facts the person may see by their sources, membership intervals and the owner's grants, filtered
@@ -118,7 +120,7 @@ socket = "<runtime>/paseka/inbox.sock"
 
 [garden]
 store = "<state>/paseka/garden/garden.sqlite3"
-socket = "<runtime>/paseka/garden/garden.sock"
+socket = "<runtime>/paseka/garden.sock"
 producer_key_file = "<inbox-root>/producer.key"
 core_file = "<state>/paseka/garden/core.md"
 ```
@@ -133,11 +135,13 @@ encoder engine (`native`). With `garden.embedder.enabled = true` the daemon star
 `garden.embedder.ort_library`, which C9 requires and the `native` backend ignores. A helper built
 with `onnx` instead runs `onnx/model_quantized.onnx` and `tokenizer.json` of bge-m3 in the model
 directory through the ONNX Runtime library `ort_library` names. The model stays outside the
-repository and the release; nothing is downloaded at run time (ADR-0045, ADR-0047 sections 1, 2
-and 10, ADR-0087). The `native` helper maps the engine's weight file `model.paseka-infer` in the
-model directory: replace it only by writing the new file beside it and renaming it into place,
-never by writing over it or truncating it in place (`cp` onto it, an editor saving in place),
-which changes or removes the pages the running helper reads (ADR-0087 section 8).
+repository and the release's archive: each release carries e5-small's weight file as an asset of its
+own, which `deploy/bootstrap.sh` installs in profile full (ADR-0171). Nothing is downloaded at run
+time (ADR-0045, ADR-0047 sections 1, 2 and 10, ADR-0087). The `native` helper maps the engine's
+weight file `model.paseka-infer` in the model directory: replace it only by writing the new file
+beside it and renaming it into place, never by writing over it or truncating it in place (`cp` onto
+it, an editor saving in place), which changes or removes the pages the running helper reads
+(ADR-0087 section 8).
 
 ## Places commands
 
@@ -223,9 +227,9 @@ before any merge. Bad arguments or a missing store exit 2.
 ## Release and unit
 
 The release holds `paseka-garden` and `paseka-garden-embed` with `native`, both static musl like the
-other binaries. On the host the helper needs the model directory with the engine's weight file;
-the release does not ship it, and the daemon needs neither while the embedder is off (ADR-0075,
-ADR-0104).
+other binaries. On the host the helper needs the model directory with the engine's weight file, an
+asset of the release beside the archive (ADR-0171); the daemon needs neither while the embedder is
+off (ADR-0075, ADR-0104).
 
 `deploy/install.sh` puts both binaries into `$HOME/.local/bin` and
 `deploy/systemd/paseka-garden.service` into the user's unit directory. The unit runs `paseka-garden
@@ -298,7 +302,7 @@ after a `forget_done` that closed a fact, and the resident matrix, whose worker 
 failed row answers `500 store_failed` and leaves the rows before it cleared.
 
 ```sh
-curl -sS --unix-socket <runtime>/paseka/garden/garden.sock -d '{}' http://localhost/v1/health
+curl -sS --unix-socket <runtime>/paseka/garden.sock -d '{}' http://localhost/v1/health
 ```
 
 A `search` miss goes to the miss outbox and is published to the inbox as a C1 `garden_miss`
@@ -323,7 +327,7 @@ section 5) and `garden-onnx` (the ONNX path and the daemon with its real helper 
 model written at run time, ADR-0047 section 8); `release` ships both binaries and
 `systemd-units` starts the unit without the model and checks `health` and a `search` (ADR-0075).
 No model weights and no personal data enter
-the repository or CI.
+the repository, and no personal data enters CI; the jobs that need the real e5-small download it.
 
 ## The real gold set
 

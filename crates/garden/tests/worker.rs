@@ -11,10 +11,6 @@ mod support;
 mod tiny_bert;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::Shutdown;
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -23,7 +19,6 @@ use std::thread;
 use std::time::Duration;
 
 use helper_bin::embed;
-use paseka_garden::api::ApiConfig;
 use paseka_garden::edge::{EdgeConfig, HINT_WAIT};
 use paseka_garden::embed::check::Verdict;
 use paseka_garden::embed::pipe::{
@@ -31,20 +26,19 @@ use paseka_garden::embed::pipe::{
 };
 use paseka_garden::embed::supervisor::{STEADY, Supervisor};
 use paseka_garden::embed::{Embedder, ONNX_FILE, TOKENIZER_FILE};
-use paseka_garden::miss::{Inbox, ProducerKey};
+use paseka_garden::miss::Inbox;
 use paseka_garden::model::{
-    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind,
-    TtlKind, TtlTable,
+    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
 };
-use paseka_garden::rerank::{self, NoReranker};
+use paseka_garden::rerank::NoReranker;
 use paseka_garden::search::{SearchParams, Searcher};
 use paseka_garden::second::Provider;
 use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
-use paseka_garden::store::{MergeOrigin, ModelChecks, Store, Writer, starting_domains};
+use paseka_garden::store::{MergeOrigin, ModelChecks, Store, Writer};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Passes, QUIET, QUIET_CAP, Schedule, SystemClock, Wake, Worker};
 use serde_json::json;
-use support::{Fake, Scratch, entity};
+use support::{Fake, Scratch, call, entity};
 
 const NOW: i64 = 1_800_000_000;
 const SCHEDULE: Schedule = Schedule {
@@ -56,25 +50,9 @@ const SCHEDULE: Schedule = Schedule {
 };
 
 impl Scratch {
-    /// A synthetic producer key, written owner-only on first use.
-    fn key(&self) -> ProducerKey {
-        let path = self.0.join("producer.key");
-        if !path.exists() {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .unwrap()
-                .write_all(&[0x5a; 32])
-                .unwrap();
-        }
-        ProducerKey::read(&path, rustix::process::geteuid().as_raw()).unwrap()
-    }
-
     /// An inbox nobody serves; these tests queue no miss.
     fn inbox(&self) -> Inbox {
-        Inbox::new(self.0.join("inbox.sock"), self.key())
+        Inbox::new(self.0.join("inbox.sock"), self.producer_key())
     }
 
     /// The store with the café entity.
@@ -395,25 +373,6 @@ fn with_provider_none_a_waiting_recheck_sets_no_deadline() {
     assert_eq!(waiting.len(), 1);
 }
 
-/// The `200` body of the answer of `server` to `method` with `body` on a socketpair.
-fn call<C: Clock>(server: &mut Server<C>, method: &str, body: &serde_json::Value) -> Vec<u8> {
-    let body = body.to_string();
-    let (mut client, end) = UnixStream::pair().unwrap();
-    write!(
-        client,
-        "POST /v1/{method} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-    .unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
-    server.serve(end);
-    let mut raw = Vec::new();
-    client.read_to_end(&mut raw).unwrap();
-    let start = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-    assert!(raw.starts_with(b"HTTP/1.1 200 "));
-    raw.split_off(start)
-}
-
 /// The answer of `server` to `candidate` on the night path over a socketpair: written by
 /// `propose`, then processed at once by `seedbed_done`.
 fn decided<C: Clock>(server: &mut Server<C>, candidate: &serde_json::Value) -> c7::ProposeResponse {
@@ -429,25 +388,7 @@ fn decided<C: Clock>(server: &mut Server<C>, candidate: &serde_json::Value) -> c
 #[test]
 fn a_fact_a_request_writes_wakes_the_worker_and_an_earlier_expiry_moves_its_deadline() {
     let scratch = Scratch::new();
-    let garden = open(
-        &Settings {
-            store: scratch.store(),
-            socket: scratch.0.join("garden.sock"),
-            producer_key: scratch.key(),
-            inbox_socket: scratch.0.join("inbox.sock"),
-            domains: starting_domains().unwrap(),
-            ttl: TtlTable::default(),
-            api: ApiConfig::default(),
-            schedule: SCHEDULE,
-            second_level: Provider::None,
-            reranker: rerank::Choice::None,
-            embedder: None,
-            core: None,
-            owner: None,
-        },
-        None,
-    )
-    .unwrap();
+    let garden = open(&settings(&scratch), None).unwrap();
     let wake = Arc::new(Wake::default());
     let uid = rustix::process::geteuid().as_raw();
     let mut server = Server::new(garden, uid, TIMEOUT, Arc::clone(&wake), SystemClock);
@@ -503,25 +444,7 @@ fn a_fact_a_request_writes_wakes_the_worker_and_an_earlier_expiry_moves_its_dead
 #[test]
 fn a_request_reads_its_time_from_the_daemon_clock() {
     let scratch = Scratch::new();
-    let garden = open(
-        &Settings {
-            store: scratch.store(),
-            socket: scratch.0.join("garden.sock"),
-            producer_key: scratch.key(),
-            inbox_socket: scratch.0.join("inbox.sock"),
-            domains: starting_domains().unwrap(),
-            ttl: TtlTable::default(),
-            api: ApiConfig::default(),
-            schedule: SCHEDULE,
-            second_level: Provider::None,
-            reranker: rerank::Choice::None,
-            embedder: None,
-            core: None,
-            owner: None,
-        },
-        None,
-    )
-    .unwrap();
+    let garden = open(&settings(&scratch), None).unwrap();
     let uid = rustix::process::geteuid().as_raw();
     let clock = Fake::at(NOW);
     let mut server = Server::new(garden, uid, TIMEOUT, Arc::new(Wake::default()), clock);
@@ -603,19 +526,8 @@ fn private_store(scratch: &Scratch) -> Store {
 /// The settings of the store of `scratch` with [`SCHEDULE`].
 fn settings(scratch: &Scratch) -> Settings {
     Settings {
-        store: scratch.store(),
-        socket: scratch.0.join("garden.sock"),
-        producer_key: scratch.key(),
-        inbox_socket: scratch.0.join("inbox.sock"),
-        domains: starting_domains().unwrap(),
-        ttl: TtlTable::default(),
-        api: ApiConfig::default(),
         schedule: SCHEDULE,
-        second_level: Provider::None,
-        reranker: rerank::Choice::None,
-        embedder: None,
-        core: None,
-        owner: None,
+        ..scratch.settings()
     }
 }
 

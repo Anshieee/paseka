@@ -21,9 +21,9 @@ use common::{Scratch, hex, sign, unix_now, write_mode};
 use paseka_contracts::generated::c1::PublishResponse;
 use paseka_core::c6::Client;
 use paseka_core::deliver::{
-    self, ENGINE_REACHABLE, ENGINE_UNREACHABLE, Off, Pace, TICK, TICK_FAILED, uncertain_event_id,
+    self, ENGINE_REACHABLE, ENGINE_UNREACHABLE, Off, Pace, TICK, TICK_FAILED,
 };
-use paseka_core::inbox::{EventRow, Inbox, RETRY_DELAY, own_uid};
+use paseka_core::inbox::{EventRow, Inbox, RETRY_DELAY, own_uid, uncertain_event_id};
 use paseka_core::prompt::model_text;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

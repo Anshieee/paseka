@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-11-22
 Affects: crates/garden, contract:C7
 Amended by: the amendment of 2026-12-13 below (passages of curated documents, C7 0.18.0).
+Amended by: ADR-0156 (section 2: no candidate is refused for looking like a secret), ADR-0078 and
+ADR-0096 (section 5: the night process and its judge exist), ADR-0178 (section 8: the binary's size
+limit).
 
 ## Context
 
@@ -117,12 +120,13 @@ found and task results (`agent`), the second level's answers to a miss (`interne
 section 5), rechecks of expired facts (the source's kind, ADR-0047 section 6), and archive hits
 lifted by the engine (`raw`, section 6). `propose` now:
 
-1. runs the edge's refusal screen, unchanged (an empty text or `source_ref`, an empty `entity`
-   when one is given, a blank `attribute`, an inverted interval, an unknown domain, a
-   `never_cache` kind, a `pin` from another source than the owner or on a secret pointer, a value
-   that looks secret, a `secret_ref` that is no vault reference), and refuses as `invalid` a
-   candidate already past its expiry (section 3). A refused candidate is answered `rejected` with
-   its reason and leaves only the proposal row with the reason, as today; no record is written;
+1. runs the edge's refusal screen, unchanged (an empty text or `source_ref`, an empty `entity` when
+   one is given, a blank `attribute`, an inverted interval, an unknown domain, a `never_cache`
+   kind, a `pin` from another source than the owner or on a secret pointer, a `secret_ref` that is
+   no vault reference; since ADR-0156 no value is refused for looking secret), and refuses as
+   `invalid` a candidate already past its expiry (section 3). A refused candidate is answered
+   `rejected` with its reason and leaves only the proposal row with the reason, as today; no record
+   is written;
 2. otherwise writes one record (section 1) with the disputed check of section 4, and answers
    `seeded` with `proposal_id` the record's ref `seed:<seq>` and `conflicts_with` when the record
    is disputed;
@@ -153,8 +157,7 @@ handle's C7 method).
 
 Reasons: the owner's decision of 11:04 names reconciliation with the garden and contradictions
 into the digest as night work, so the edge's decision moves to the night; the refusal screen
-stays at write time because no secret value may be stored anywhere in the garden, the seedbed
-included (`crates/garden/AGENTS.md`, ADR-0044 section 5).
+stays at write time, since a malformed candidate has no use for the night.
 
 Rejected:
 - The edge at write time and a copy in the seedbed: two parallel write paths into the garden for
@@ -353,7 +356,7 @@ measure the seedbed, driven by `ci/garden_run.py`:
 | `search` over facts and records | p50, connect to last byte, on 2,000 facts and the unprocessed records the request loop writes | `ULEI_GARDEN_MAX_SEARCH_P50_US` 20,000 us |
 | `pointers` over facts and records | as above | `ULEI_GARDEN_MAX_POINTERS_P50_US` 10,000 us |
 | Peak RSS | VmHWM after 10^4 requests (`pointers`, `search`, `propose` into the seedbed) | `ULEI_GARDEN_MAX_RSS_KB` 4,352 kB (ADR-0047 section 7) |
-| Size, ready, idle | the daemon with the seedbed code; ready on the filled store; the seedbed adds no deadline, so idle stays 0 | 2,621,440 B, 10,000 us, 0 |
+| Size, ready, idle | the daemon with the seedbed code; ready on the filled store; the seedbed adds no deadline, so idle stays 0 | 2,883,584 B (raised by ADR-0178), 10,000 us, 0 |
 
 The driver fills the 2,000 facts through `propose`, `seedbed_take` and `seedbed_done` (the night
 path), and its request loop's `propose` calls leave their records unprocessed, so `search` and
@@ -436,8 +439,8 @@ card 3.
 
 - One write path: every candidate of the day is a seedbed record; `facts` grow only when the
   night stage processes records, and the digest receives contradictions and doubts only then.
-- Until the night process (issue:509d9dc62473f22ed7d7) calls `seedbed_take` and `seedbed_done`,
-  nothing new enters `facts` and the digest stays empty; the day's records are found by
+- Until the night process (ADR-0078) calls `seedbed_take` and `seedbed_done`, nothing new enters
+  `facts` and the digest stays empty; the day's records are found by
   `search` and `pointers` as unprocessed for as long as they wait.
 - A pin and a recheck's new version take effect at the night's processing: the core profile
   shows a fact pinned today after the night.

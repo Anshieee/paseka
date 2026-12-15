@@ -12,15 +12,15 @@ nothing. The engine's `PASEKA_*` variables are not read, so a unit that sets the
 sockets than the file names.
 
 ```text
-inbox: up /run/paseka/inbox.sock (paseka-inbox 0.0.1)
+inbox: up /run/paseka/inbox.sock (paseka-inbox v0.1.0-0-g0123abc)
 queue: pending 0, leased 0, processing 0, deferred 0, uncertain 0, reconciled 0
-engine: up /run/paseka/engine.sock
+engine: up /run/paseka/engine.sock (paseka-engine v0.1.0-0-g0123abc)
 channel: up
 session: owner-session idle since 2026-01-01T09:00:00Z, queue 0, route main
 last turn: turn-1 completed at 2026-01-01T09:00:00Z
 qb: up /run/qb/gateway.sock (1.0.0)
 route main: ready vendor-a/model-a
-hive-mcp: up 127.0.0.1:8740
+hive-mcp: up 127.0.0.1:8740 (paseka-hive-mcp v0.1.0-0-g0123abc)
 ```
 
 The last line is `paseka-hive-mcp` (ADR-0074): an unauthenticated request to `hive_mcp.listen`,
@@ -46,8 +46,10 @@ the running `paseka-inbox serve` through C1 `reconcile`; it opens no database. O
 row closes: it becomes `done` with outcome `reconciled-delivered`, and the daemon stores one audit
 line (event, outcome, former reason, note, the caller's uid and pid, time) in the same
 transaction. The note is 1 to 500 characters, not blank, on one line; it is visible in the
-process list, so it never holds a secret. The `uncertain` count of `paseka status` drops by the
-closed event and its `queue` line counts the audit lines as `reconciled <n>`.
+process list, so it never holds a secret. The assistant's own check of that event, if it is
+`uncertain` or still waiting, is closed with it and gets an audit line of its own. The
+`uncertain` count of `paseka status` drops by the closed events and its `queue` line counts the
+audit lines as `reconciled <n>`.
 
 ```text
 reconciled hive:card-1:done: done, reconciled-delivered (was expired-processing), by uid 1000 pid 4242 at 2026-01-01T09:00:00Z

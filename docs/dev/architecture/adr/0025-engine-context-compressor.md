@@ -4,6 +4,10 @@ Status: accepted
 Date: 2026-11-18
 Affects: crates/engine
 Amended by: ADR-0110 (a route without `context_length` takes the default window of the model qb pins to it); the amendment of 2026-12-15 in section 4 (a session over the threshold is compacted while idle in `serve`; a turn compacts between its steps only from the emergency limit).
+Amended by: ADR-0168 (the rough token estimate is calibrated on the engine's own requests and
+charges thinking), ADR-0179 (old tail output is replaced by pointers, and the summary's template),
+ADR-0098 (the pruning pass over old tool output before compaction).
+Takes over: ADR-0098, ADR-0110, ADR-0168 (the last section).
 
 ## Context
 
@@ -164,3 +168,75 @@ In `paseka-engine serve` an owner's answer never waits for a threshold compactio
   threshold subtracts.
 - A second compaction of a session that restarted in between finds the earlier summary in the
   live set and updates it, as one that never stopped does.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0098: Engine proactive prune of old tool results
+
+- Section 1, the prune between compactions: `Compressor::prune` ports `prune_tool_results_only`.
+  The agent calls it before every step that did not compact, with or without a window, when the
+  last message holds the results of the step's tool calls and the turn holds no prefill or nudge.
+  It does nothing unless the prompt size the compaction gate reads is at least
+  `proactive_prune_tokens` (0 never prunes), the conversation has more rows than `protect_last_n`
+  plus the head and one, and the rough tokens of the rows reached the runway of the last prune.
+- It runs the three passes of `_prune_old_tool_results` with a tail of `protect_last_n` rows by
+  count, not by the token budget, and no pressure pass. It is kept only when a pass replaced a tool
+  result (cut arguments alone do not count) and the rough tokens fell by at least
+  `proactive_prune_min_reclaim_tokens`. A kept prune is stored with the turn as a compaction's set
+  is, with the originals archived, and writes a `compaction` trace line with the trigger
+  `proactive_prune`. It sends no model turn and resets none of the turn's recovery.
+- Section 2, the runway: the rough tokens after the prune plus the most of the tokens it reclaimed,
+  `proactive_prune_tokens` and `proactive_prune_min_reclaim_tokens`. A compaction clears it. It is
+  stored as C8 `PruneRearm`, a row of the journal's `settings` table, in the transaction of the
+  pruned set: `ulei-engine run` is one process per turn, and without a durable copy every turn
+  would prune again and break the prompt cache from the oldest newly pruned message on.
+- Section 3, the keys `engine.compression.proactive_prune_tokens` (120000),
+  `proactive_prune_min_result_chars` (8000; at least 200, 0 is the default) and
+  `proactive_prune_min_reclaim_tokens` (4096; 0 keeps any prune). The first is the owner's profile
+  value, the other two the reference's defaults.
+- Section 4, differences from the reference: no capability gate on the store and no kept original
+  after a failed commit, since C8 stores the pruned set in the turn's transaction; no defence of
+  just-loaded skill views, as in section 3 above; a switch of the model keeps the runway, which
+  does not depend on the window; the prune comes before the next step, not after each tool batch,
+  because the engine stores a turn once, at its end.
+
+### From ADR-0110: The window of a route without a setting is the default of the model qb pins to it
+
+- Decision 1, the window of a route (`crates/engine/src/window.rs`): the setting
+  `engine.routes.<alias>.context_length`; else the default of the model the gateway pins to the
+  alias, by the reference's static table and longest-key lookup; else no window, and the route
+  compacts only after `context_too_long`.
+- Decision 2: `serve` reads the routes once after it binds its socket and writes one stderr line
+  with each alias, its window and the source of it. A turn reads them again only when that read
+  failed; each C6 `set_route` replaces them with its own read. `run` reads them only for a route
+  without the setting. A failed read never fails a turn: the setting alone decides.
+- Decision 3: the table is the reference's at the pinned version without its nine keys that hold
+  capitals, which a match against the lowercase id never reaches. A new model family gets a window
+  when the table is ported again.
+- Differences from the reference: no provider probes and no cache (models only through qb); an
+  unmatched model gets no window instead of 256,000, since a guessed window compacts a small route
+  too late or a large one too early; the model is the one qb pins, and a ladder route has none.
+- A login whose vendor serves a smaller window than the table gives the model needs the setting on
+  that host.
+
+### From ADR-0168: The engine's rough token estimate is calibrated on its own requests and charges thinking
+
+- Decision 1: `compress::estimate_tokens_rough` counts one token per CJK character, two per five
+  ASCII characters and three per five other characters, rounded up, in place of the reference's one
+  per four characters. Every caller (the tail walks, the rough request count without a reading, the
+  no-progress check, the core's ceiling of ADR-0054 section 5) uses the same unit.
+- Decision 2: the weight of a row in the tail walks is its content as the request escapes it, plus
+  each `tool_use` and each `thinking` block as sent. A thinking block's JSON is its signature,
+  about 0.4 tokens per character of it.
+- Decision 3: the core's ceiling of ADR-0054 section 5 keeps its size, 1,536 ASCII characters,
+  which is 615 tokens in this unit.
+- Why this deviates from the reference: measured on 229 steps of real sessions, a token is 2.37
+  ASCII characters and 1.70 of other scripts, and thinking blocks stay in every later request at
+  their full size. With four characters a token the kept tail weighed twice its budget, and a
+  session compacted again every seven minutes.
+- The weights fit Claude's tokenizer on that mix; another vendor or plain English prose is
+  overcounted by up to about a third, which only shortens the tail. Rejected: a real tokenizer (a
+  model file and a dependency for a budget that tolerates 20 % error), and a lower `target_ratio`
+  in a config, which hides the error for one mix and leaves thinking uncharged.

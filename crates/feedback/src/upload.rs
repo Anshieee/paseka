@@ -32,7 +32,8 @@ pub fn helper() -> Result<PathBuf, String> {
         .map_err(|e| format!("own executable path unknown: {e}"))
 }
 
-fn quote(bytes: &[u8]) -> String {
+/// The first [`QUOTE_CHARS`] characters of an answer on one line.
+pub fn quote(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes).replace(['\n', '\r'], " ");
     let text = text.trim();
     let mut out: String = text.chars().take(QUOTE_CHARS).collect();

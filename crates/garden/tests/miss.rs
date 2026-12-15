@@ -10,7 +10,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,14 +17,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit, Mac};
-use paseka_garden::api::ApiConfig;
 use paseka_garden::edge::EdgeConfig;
 use paseka_garden::miss::{self, Inbox, ProducerKey};
-use paseka_garden::model::TtlTable;
-use paseka_garden::rerank;
 use paseka_garden::second::Provider;
 use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
-use paseka_garden::store::{Store, starting_domains};
+use paseka_garden::store::Store;
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Schedule, SystemClock, Wake, Worker};
 use serde_json::{Value, json};
@@ -51,38 +47,12 @@ impl Scratch {
         self.0.join("inbox.sock")
     }
 
-    fn key(&self) -> ProducerKey {
-        let path = self.0.join("producer.key");
-        if !path.exists() {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .unwrap()
-                .write_all(&KEY)
-                .unwrap();
-        }
-        ProducerKey::read(&path, rustix::process::geteuid().as_raw()).unwrap()
-    }
-
     /// The request side of the daemon on the store, and the worker sharing its writer.
     fn daemon(&self, clock: &Fake) -> (Server, Arc<Wake>, Worker<Fake>) {
         let garden = open(
             &Settings {
-                store: self.store(),
-                socket: self.0.join("garden.sock"),
-                producer_key: self.key(),
-                inbox_socket: self.inbox_socket(),
-                domains: starting_domains().unwrap(),
-                ttl: TtlTable::default(),
-                api: ApiConfig::default(),
                 schedule: SCHEDULE,
-                second_level: Provider::None,
-                reranker: rerank::Choice::None,
-                embedder: None,
-                core: None,
-                owner: None,
+                ..self.settings()
             },
             None,
         )
@@ -91,7 +61,7 @@ impl Scratch {
         let uid = rustix::process::geteuid().as_raw();
         let writer = garden.writer().unwrap().clone();
         let server = Server::new(garden, uid, TIMEOUT, Arc::clone(&wake), SystemClock);
-        let inbox = Inbox::new(self.inbox_socket(), self.key());
+        let inbox = Inbox::new(self.inbox_socket(), self.producer_key());
         let worker = Worker::new(
             writer,
             SCHEDULE,
@@ -384,7 +354,13 @@ fn a_repeated_query_is_queued_and_published_once_a_day() {
     let mut store = Store::open(&scratch.store()).unwrap();
     let later = SystemClock.now() + miss::COALESCE + 1;
     assert_eq!(
-        miss::queue(&mut store, &scratch.key(), "best bakery in Fogtown", later).unwrap(),
+        miss::queue(
+            &mut store,
+            &scratch.producer_key(),
+            "best bakery in Fogtown",
+            later
+        )
+        .unwrap(),
         miss::Queued::Added
     );
     clock.0.set(later);
@@ -508,7 +484,7 @@ fn the_same_query_keeps_its_row_and_id_hash_across_a_restart_with_the_same_key()
     let later = SystemClock.now() + miss::COALESCE + 1;
     miss::queue(
         &mut store,
-        &scratch.key(),
+        &scratch.producer_key(),
         "ferry to the north island",
         later,
     )

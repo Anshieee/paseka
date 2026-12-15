@@ -1,8 +1,11 @@
 # ADR-0133: The crate `plugin-nutrition`, the program of the nutrition plugin
 
-Status: proposed
+Status: accepted
 Date: 2026-11-30
 Affects: crates/plugin-nutrition, dep:paseka-contracts, dep:serde, dep:serde_json, dep:rusqlite, plugins/nutrition, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, docs/dev/architecture/module-map.md
+Amended by: ADR-0177 (points 3 and 6: no events between plugins, so `nutrition_close_day` is gone
+and `event_seen` and `day_summary` stay unused in the store; the evening block is
+`nutrition_evening`).
 Relates to: ADR-0126 sections 2, 11 and 12 (product plugins and nutrition, proposed), ADR-0129 (C12 and the host), ADR-0125 section 6.10 (the plugin eval contract)
 
 ## Context
@@ -48,8 +51,8 @@ program speaks. This record fixes the crate and the choices ADR-0126 leaves to i
    `nutrition_correct` edits in place and writes one `meal_revision` with the previous version.
    `nutrition_product_upsert` starts a new version when the brand or a value changes, and keeps a
    value whose source ranks higher (owner over label over Open Food Facts over estimate); old
-   meals keep their snapshot. `nutrition_close_day` writes the day's `day_summary` once per event
-   id. `nutrition_waiting` lists open questions, asks one or answers one; it is a `write` tool.
+   meals keep their snapshot. `nutrition_close_day` is gone with the events between plugins
+   (ADR-0177). `nutrition_waiting` lists open questions, asks one or answers one; it is a `write` tool.
 7. **Phase-1 limits.** `nutrition_lookup_barcode` answers from the local catalogue only, and
    otherwise "not found locally; online lookup unavailable": the host grants no network yet
    (ADR-0129 section 5). `energy_target_mode` offers only `fixed`; `expenditure` waits for the

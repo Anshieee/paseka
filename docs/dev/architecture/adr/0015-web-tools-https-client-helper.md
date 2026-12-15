@@ -3,6 +3,9 @@
 Status: accepted
 Date: 2026-11-17
 Affects: crates/engine, dep:ureq, dep:rustls, dep:ring, dep:webpki-roots
+Amended by: ADR-0183 (section 1: `ureq` comes with `rustls-no-provider` and `rustls-webpki-roots`,
+and every agent names the `ring` provider itself).
+Takes over: ADR-0021, ADR-0183 (the last section).
 
 ## Context
 
@@ -34,9 +37,9 @@ HTTPS and takes the TLS stack fixed here.
 
 | Crate | Features | Why |
 |---|---|---|
-| `ureq` 3 | `default-features = false`, `rustls` | Blocking HTTP/1.1 client without an async runtime. Its `rustls` feature brings rustls with TLS 1.2 and 1.3, the `ring` provider and the `webpki-roots` store. |
-| `rustls` 0.23 | via `ureq` | TLS in Rust; no OpenSSL. |
-| `ring` 0.17 | via `ureq` | Crypto provider. 778,112 B smaller than `aws-lc-rs` (section 4). Its C and assembly build with the `cc` toolchain that the musl build already needs for bundled SQLite. |
+| `ureq` 3 | `default-features = false`, `rustls-no-provider`, `rustls-webpki-roots` | Blocking HTTP/1.1 client without an async runtime, with rustls for TLS 1.2 and 1.3 and the `webpki-roots` store. The feature `rustls` is not used: it picks a provider by itself (ADR-0183). |
+| `rustls` 0.23 | `ring` | TLS in Rust; no OpenSSL. |
+| `ring` 0.17 | via `rustls` | Crypto provider. 778,112 B smaller than `aws-lc-rs` (section 4). Its C and assembly build with the `cc` toolchain that the musl build already needs for bundled SQLite. |
 | `webpki-roots` 1 | via `ureq` | Mozilla roots compiled in. No file read at run time, the same trust on every host and in a static musl binary, pinned by `Cargo.lock`. |
 
 Not enabled: `gzip` (+45,184 B measured), `brotli`, `charset`, `json`, `cookies`,
@@ -130,7 +133,7 @@ The helper has no idle state: it exists only during a call.
   difference and the ported shaping code.
 - RSS: the limit leaves 13,148 kB over the 68,772 kB measured at a 16,700,000-byte reply.
 - CI: `ci/web_rss.py` serves the reply from a fake Exa on loopback plain http to the helper
-  built with the `web-loopback-http` test switch (ADR-0021) and reads the helper's peak RSS
+  built with the `web-loopback-http` test switch (ADR-0021, below) and reads the helper's peak RSS
   with GNU `time`. The shipped `web` build takes only `https://` base URLs and trusts only the
   bundled roots.
 
@@ -313,3 +316,42 @@ Vendor hosts stay excluded by the `cargo xtask arch` rule of ADR-0009, unchanged
 - A remote or https MCP server is outside this decision.
 - ADR-0021 adds `ureq` and `ring` to `crates/engine` behind the `web` feature, with the test
   switch the tests and the RSS driver use.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0021: `ureq` and `ring` in `crates/engine` behind the `web` feature for the `ulei-web` helper
+
+- `ureq`, `rustls` and `ring` are optional dependencies of `crates/engine` behind two features.
+  `web` builds the helper: the bin `ulei-web` has `required-features = ["web"]`, and its request
+  handling and result shaping (`src/web.rs`, `src/web/`) compile only with it. `ring` also gives
+  the SHA-256 of a stored page's file name, from the crate that provides the TLS crypto already.
+- `web-loopback-http` is a test switch that implies `web`: the helper and `engine.web_base_url`
+  also take an `http://` Exa base URL whose host is a loopback address literal, and `ureq` is not
+  limited to `https`. Release packaging never enables it.
+- `ulei-engine` is built without either feature, so no TLS code is compiled for it: CI checks its
+  dependency graph for `ureq`, `rustls`, `ring` and `webpki-roots`, and `ci/budgets.sh` checks the
+  binary for `rustls` code.
+- The checks (`clippy`, `test`, `msrv`, `ci/broad_check.py`) build `--all-features`, so the helper
+  is linted, compiled at the MSRV and tested; a plain `cargo test` skips it. The budgets job builds
+  it twice: the shipped `web` build for the size row, the loopback build in its own target
+  directory for the RSS row (`ci/web_rss.py`).
+
+### From ADR-0183: ring stays the TLS provider under ureq 3.6, set explicitly per agent
+
+The record itself is in `archive/`, where the ADR gate still finds its `Affects:` for a comparison
+with a release older than it.
+- Decision 1: `crates/channels`, `crates/engine` (feature `web`) and `crates/feedback` take `ureq`
+  with `default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"]`, and
+  `rustls` 0.23 directly with `default-features = false, features = ["ring", "std", "tls12"]`, as
+  `crates/plugin-garmin` does. The feature `rustls` of `ureq` 3.6 would link aws-lc-rs and its C
+  build.
+- Decision 2: every `ureq` agent sets
+  `TlsConfig::builder().unversioned_rustls_crypto_provider(ring::default_provider())`. Without it
+  `ureq` panics at the first TLS connection, so no agent silently gets another provider.
+- Decision 3: each call of the deprecated `rustls::crypto::ring::default_provider` carries
+  `#[allow(deprecated)]` and a note pointing to pasekahq/paseka#826; no workspace-wide allow.
+- The owner keeps `ring` for now (2026-12-15). The move to aws-lc-rs, which brings the hybrid
+  post-quantum key exchange X25519MLKEM768, is pasekahq/paseka#826; until then the key exchange is
+  X25519, SECP256R1 and SECP384R1.

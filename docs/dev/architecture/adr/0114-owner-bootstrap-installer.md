@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-11-29
 Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/hive.toml.in, deploy/claude-hive.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
 Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release).
+Amended by: ADR-0171 (sections 1 and 2: profile full installs the garden's model and turns the
+embedder on), ADR-0117 (`--profile system` installs no sandbox without `--sandbox`), ADR-0153 (the
+release channels), ADR-0173 (the compatibility baseline and no downgrades).
 
 Builds on ADR-0042 section 10 (the release and `deploy/install.sh`), ADR-0112 (the GitHub
 release assets), ADR-0069 and ADR-0111 (the engine's system unit and `install.sh --system`) and
@@ -30,8 +33,9 @@ A POSIX sh script for the owner's account, run as that account (or as root, sect
 checkout or read from a pipe (`curl -fsSL .../deploy/bootstrap.sh | sh`). Its whole body is one
 function called on the last line, so a truncated download runs nothing.
 
-- Release: `--tag TAG`, else the newest release of `GET /repos/pasekahq/ulei/releases?per_page=1`,
-  prereleases included; none is one error line naming `--release-dir`. The archive must match its
+- Release: `--tag TAG`, else the newest release of the install's channel, `stable` (the release
+  GitHub marks latest) or `nightly` (the second amendment of 2026-12-08 below); none is one error
+  line naming `--release-dir`. The archive must match its
   `.sha256` line before it is unpacked into a temporary directory. `--release-dir DIR` takes an
   unpacked release directory instead. `install.sh --verify` checks `SHA256SUMS` before anything is
   written; `install.sh` then installs. The script copies none of `install.sh`'s logic.
@@ -265,14 +269,13 @@ installs.
   `--uninstall` or `--qb-code-file`, which install no release: the root record's copy
   `bootstrap.NAME.sh` runs both, as NAME under `env -i` and as root under `sudo`, which drop
   `PASEKA_*`.
-- Otherwise it takes `--tag`, else the newest release as section 1 does (the same request, parsing
-  and check), unpacks the tag's source archive as section 1 does into a temporary directory,
-  prints `running bootstrap.sh of TAG` and runs that `deploy/bootstrap.sh` with
-  `PASEKA_BOOTSTRAP_RELEASED=1` and its own arguments, `--tag TAG` first in an install that names
-  none (`--uninstall` and `--qb-code-file` refuse `--tag`). Read from a pipe, the child's input is
-  `/dev/null`; run from a file, it keeps the caller's. It is run, not exec'd: the script then
-  removes the directory and exits with the child's status. `--github`, `--github-api` and their
-  variables apply as in the flag loop.
+- Otherwise it takes `--tag`, else the newest release of the channel as section 1 does, unpacks the
+  tag's source archive as section 1 does into a temporary directory, prints `running bootstrap.sh
+  of TAG` and runs that `deploy/bootstrap.sh` with `PASEKA_BOOTSTRAP_RELEASED=1` and its own
+  arguments, `--tag TAG` first in an install that names none (`--uninstall` and `--qb-code-file`
+  refuse `--tag`). Read from a pipe, the child's input is `/dev/null`; run from a file, it keeps
+  the caller's. It is run, not exec'd: the script then removes the directory and exits with the
+  child's status. `--github`, `--github-api` and their variables apply as in the flag loop.
 - The release's script finds its own directory a checkout, so it fetches no second source
   archive, and with `--tag` it fetches no releases list: a run fetches what it fetched before
   (releases list, source archive, the asset and its `.sha256`, the model asset in profile full).

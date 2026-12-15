@@ -73,9 +73,13 @@ of either process are never blocked. That bound is accepted instead of IPC to `s
 | inbox shadow store (`crates/core/src/inbox/shadow.rs`) | rollback journal, as the inbox | `ulei-inbox shadow` only; its live reads are read-only |
 | hive `hive.db` (`hive-py/hive/store.py`, Python) | WAL | the hive's processes, each its own connection |
 
-Follow-up, not done here: the owner inbox moves to WAL and one writer per process once the
-Python inbox no longer shares the file (the mode is a file property, so it changes for both
-sides at once, ADR-0007).
+Stores added since follow the same rule, one writer connection per file and process, and are
+described by their own ADRs: the plugins' registry and stores (ADR-0129), feedback and the intake
+(ADR-0127, ADR-0137), the core prompts (ADR-0138).
+
+Follow-up, not done: the owner inbox moves to WAL and one writer per process. It waited for the
+Python inbox to stop sharing the file (the mode is a file property, so it changes for both sides at
+once, ADR-0007).
 
 ## Consequences
 

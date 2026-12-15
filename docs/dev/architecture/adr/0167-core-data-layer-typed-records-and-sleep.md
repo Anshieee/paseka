@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-05
 Affects: contract:C12, crates/core, crates/plugin-activity, plugins/activity, crates/plugin-garmin, plugins/garmin, crates/plugin-nutrition, plugins/nutrition, crates/api
+Takes over: ADR-0165 (the last section).
 Amends: ADR-0160 (section 1, the manifest keys of a connector; section 2, the table of standard data types; section 3, delivery, for the stored types; section 5, for weight; the Consequences' "no new store"; the Alternatives "a typed store in the core" and "merging two sources in the host"), ADR-0165 (section 1, the type's name and kind; section 2, where weigh-ins are kept and merged; section 4, what makes Garmin read weigh-ins)
 Amended by: ADR-0175 (sections 5, 8, 10 and 12: the import and the hold are removed, C12 0.5.0); ADR-0177 (section 2: the core types grow only by addition, `DataTypeName` opened; section 9: the limits of a user type, `paseka plugin types` and the similarity check)
 Relates to: ADR-0129 (C12 and the host), ADR-0154 (plugin distribution), ADR-0126 (product plugins), ADR-0118 (the backup's scan of SQLite files), ADR-0072 (library crates), ADR-0151 (garmin)
@@ -493,3 +494,30 @@ card that finds its version taken uses the next free one and records it in this 
   lists the types, and the check and the install compare a new type with the others by time form
   and normalized fields, units and synonyms: a warning and a yellow line at consent, never a
   refusal; a duplicate later moves into the core type (ADR-0177 sections 9 and 11).
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0165: Weight in "Sport and movement": weigh-ins by hand and the standard data type `weigh_in`
+
+The whole record is in `archive/`; what holds of it:
+- Section 1: the record of a weigh-in is the type `weight` of section 2 above. The host checks it
+  as the others and drops a bad one with its audit line.
+- Section 2, by hand: `activity_weight_log` takes the weight in kg as the owner said it, as decimal
+  text, never through a float. The same weight by hand within the hour is refused as a duplicate
+  unless forced. `activity_weight_correct` keeps the previous version; a corrected value is the
+  owner's, and no later record overrides it. A correction's bare `HH:MM` is a time of the
+  weigh-in's own date, never of today.
+- Section 2, the merge rule is section 4.1 above: at most 3 hours and at most 0.5 kg apart, never
+  two paths of one source. The 3-hour window keeps a morning and an evening weigh-in apart, which a
+  merge by day would not. Of two paths the device's grams win over the typed ones, since a hand
+  entry is usually the scale's number read off later; the record names both, and the owner's
+  correction overrides both.
+- Section 3: a day without a weigh-in is `null` in the series, never 0, and the bars start at
+  `floor`, the whole kilogram under the period's lowest weight.
+- Section 4: garmin's setting `weight` is on by default; a failed request for weigh-ins stops
+  nothing else of the sync; turning it off keeps what is stored.
+- Weight is not a kind of activity (ADR-0152): it has no sum over a day and no goal of "at least",
+  so it is outside the day's sums, the week's matrix, goals and nudges. Rejected with it: a
+  separate "Body" plugin for one measure.

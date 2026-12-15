@@ -39,7 +39,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.
 - **The hive** (ADR-0130 section 8, ADR-0145): with `hive_mcp.hive_command` and `hive_mcp.hive_config`
-  set, `src/board.rs` reads the hive only through its long-lived reader `<hive_command> reader`
+  set, `src/board/reader.rs` reads the hive only through its long-lived reader `<hive_command> reader`
   (argv, never a shell, cleared environment, `HIVE_CONFIG`), started once and asked over its
   stdin and stdout (one JSON line each way, matched by `id`, several at once), and only reads:
   never a create, steer or cancel. While the reader cannot start or ended without an answer, the

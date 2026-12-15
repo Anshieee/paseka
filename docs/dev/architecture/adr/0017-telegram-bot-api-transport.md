@@ -4,6 +4,8 @@ Status: accepted
 Date: 2026-11-17
 Affects: crates/channels, dep:ureq, dep:serde_json
 Amended by: ADR-0032 (the renderer's `TypingRefresh` is the one typing cooldown; `Sender` keeps none).
+Amended by: ADR-0183 (section 1: the TLS features and the explicit `ring` provider, as in
+ADR-0015), ADR-0166 (the time-zone reader, and section 4's size limit).
 
 ## Context
 
@@ -24,10 +26,10 @@ each binary that takes it for its own ADR naming its crate, `dep:ureq` and its b
 
 | Crate | Features | Why |
 |---|---|---|
-| `ureq` 3 | `default-features = false`, `rustls` | The ADR-0015 stack unchanged: blocking HTTP/1.1, rustls with `ring` and bundled `webpki-roots`. No `gzip`, `json` or `multipart`. |
+| `ureq` 3 | `default-features = false`, `rustls-no-provider`, `rustls-webpki-roots` | The ADR-0015 stack unchanged: blocking HTTP/1.1, rustls with `ring` and bundled `webpki-roots`. No `gzip`, `json` or `multipart`. |
 | `serde_json` (workspace) | workspace features | JSON request bodies and the Bot API envelope; updates stay `serde_json::Value` for the ingress. |
 
-`rustls`, `ring` and `webpki-roots` come through `ureq` as in ADR-0015; the licences that
+`webpki-roots` comes through `ureq` and `ring` through `rustls`, as in ADR-0015; the licences that
 ADR lists (ISC, BSD-3-Clause, CDLA-Permissive-2.0) are added to `deny.toml` with this change.
 
 ### 2. Transport shape
@@ -81,7 +83,7 @@ again 10 s later, then `VmHWM`.
 
 ### 4. Proposed budget row of `ulei-tg`
 
-`ulei-tg` takes the "every daemon" row of ADR-0001 unchanged. The change that adds the
+`ulei-tg` takes the "every daemon" row of ADR-0001 but for its static size. The change that adds the
 binary adds the row to `ci/budgets.sh` for the musl release build:
 
 | Measure | Limit | Environment variable |

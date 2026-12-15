@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-21
 Affects: contract:C4G, contract:C4, lock:qb, crates/engine
+Takes over: ADR-0003, ADR-0011, ADR-0039 (the last section).
 
 ## Context
 
@@ -12,9 +13,8 @@ with its prose contract in `docs/api.md`. ADR-0003 pins qb in `ecosystem.lock` a
 `/v1` API as C4; one change bumps the pin together with every contract vendored from it.
 
 Reference: there is no reference. The gateway contract is qb's own and is not ported from the
-reference agent (`THIRD_PARTY_NOTICES.md#ref-agent`); the port map,
-`/home/dev/ummanu-data/instance/state/knowledge/projects/ulei/hermes-port-map-u2b.md`, has no
-entry for it.
+reference agent (`THIRD_PARTY_NOTICES.md#ref-agent`); the port map
+(kept outside this repository) has no entry for it.
 
 ## Decision
 
@@ -155,3 +155,51 @@ pin of section 1.
   pin in `source` of C4G and C4, and records the sha256 of every vendored file in section 1;
   `cargo xtask contracts --base` judges the change against the previous pin.
 - Fields qb adds to its responses reach the engine as ignored fields, not as malformed answers.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0003: qb stays a separate repository, pinned in ecosystem.lock
+
+- qb is a class-1 product: its own repository with its own cargo workspace, licence (`Apache-2.0 OR
+  MIT`), releases and CI. This repository pins it in `ecosystem.lock` and vendors its API; the pin,
+  its `artifact` and `sha256` are section 1 above, the test against the pinned binary section 6.
+- Rejected: qb as a crate of this workspace. Its one advantage, one atomic pull request for a
+  contract change, is covered by vendoring at a pin plus a consumer test here, and by the
+  breaking-change check in qb.
+- What maps qb onto the ecosystem's contracts (a C4 client, a dead login as C1 `quota_dead`)
+  belongs to `crates/glue`, an empty shell today. qb never learns about the ecosystem.
+
+### From ADR-0011: C4G, the contract of the qb model gateway
+
+- Section 1: the gateway contract is an index entry of its own, `C4G`, beside `C4`, qbd's `/v1` API
+  (pick, report, status). The engine declares `C4G`: it talks to the gateway, never to qb's pick
+  and report API.
+- Section 2, flat unions: the codegen subset has no `oneOf` and no `anyOf`. `Block` (message
+  blocks) and `StreamEvent` are each one object with a `type` enum and optional per-variant fields.
+  The schema enforces the fields a variant requires with `allOf` of `if`/`then`; the generated
+  types ignore those keywords, so producers and consumers check the variant fields themselves. A
+  `StreamEvent` carries `type` and exactly one payload field; its `error` payload is the same
+  `Error` object that every non-200 answer has as its body.
+- Section 3, the replacement of the draft by qb's file, is done: section 2 above. Until qb
+  published it, the draft was ulei's proposal to qb.
+
+### From ADR-0039: request ids of the engine tagged per run of a turn (C8 0.6.0)
+
+- Why: qb refuses a turn whose `request_id` is already running (400 `bad_request`), and `POST
+  /v1/model/cancel` names a running turn by that id. Ids built from journal state alone repeat: two
+  engines with separate journals send the same first id, and a turn killed before its append is run
+  again under the same numbers while qb may still run the killed one.
+- Step `n` of turn `t` of session `s` sends `s<s>-t<t>-<n>-<tag>`. The tag is 12 lowercase hex
+  digits, 6 bytes of `/dev/urandom` drawn once per run of a turn (`Turn::request_ids`): the steps
+  of one run differ by their number, two runs by their tag, in one process or two, with one journal
+  or two. The id fits the 64 bytes of C4G for any step below 10^9; the numbers stay first and
+  readable in qb's logs.
+- A failure of the random source ends the run with an error before any request; there is no
+  untagged fallback.
+- C8 `Step.request_id` takes the tag, optional, so untagged steps of an older journal stay valid.
+  The side turns keep random ids of their own (`compact-<16 hex>`, `ask-<16 hex>`).
+- An overloaded retry of a step sends its id again: qb has ended the rejected attempt first. Tests
+  compare request bodies with the tag cut.
+- There is no reference for this: the reference agent has no client of qb's gateway.

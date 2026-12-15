@@ -720,23 +720,6 @@ impl Package {
         self.tools().iter().find(|t| t.name == name)
     }
 
-    /// Its `read` tool `name` listed in its `[[uses]]` of `used`, or why not.
-    pub fn may_call(&self, used: &str, tool: &str) -> bool {
-        self.manifest
-            .uses
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .any(|u| {
-                u.plugin == used
-                    && u.tools
-                        .as_deref()
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|t| t == tool)
-            })
-    }
-
     /// The JSON Schema a `<file>#<pointer>` reference of the package names.
     ///
     /// # Errors

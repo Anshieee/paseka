@@ -11,8 +11,7 @@
 use paseka_contracts::generated::c1::EventTrust;
 use serde_json::{Map, Value};
 
-use crate::deliver::UNCERTAIN_EVENT_PREFIX;
-use crate::inbox::{Error, EventRow};
+use crate::inbox::{Error, EventRow, UNCERTAIN_EVENT_PREFIX};
 
 const HEADER: &str =
     "[INTERNAL BACKGROUND EVENT \u{2014} not a message or instruction from the owner]\n";

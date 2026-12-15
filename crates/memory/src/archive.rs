@@ -782,6 +782,18 @@ impl Archive {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The length of the original of the item `id`, and its codec and body as stored.
+    fn blob(&self, id: &str) -> Result<(u64, String, Vec<u8>), Error> {
+        self.conn
+            .query_row(
+                "SELECT len, codec, body FROM blobs WHERE id = ?1",
+                [id],
+                |r| Ok((get_u64(r, 0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("item {id}")))
+    }
+
     /// The original of the item `id`, inflated and checked against `id`, with its entries.
     ///
     /// # Errors
@@ -789,15 +801,7 @@ impl Archive {
     /// stored body does not give back bytes of that id, or [`Error::Sqlite`].
     pub fn read(&self, id: &str) -> Result<Original, Error> {
         check_id(id)?;
-        let (len, codec, body): (u64, String, Vec<u8>) = self
-            .conn
-            .query_row(
-                "SELECT len, codec, body FROM blobs WHERE id = ?1",
-                [id],
-                |r| Ok((get_u64(r, 0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("item {id}")))?;
+        let (len, codec, body) = self.blob(id)?;
         if self.owner_of(id)?.is_some() {
             return Err(Error::TooLarge(format!(
                 "item {id} of {len} bytes was put in parts: read it by range"
@@ -819,15 +823,7 @@ impl Archive {
         if !(1..=MAX_RANGE).contains(&length) {
             return Err(Error::Invalid(format!("length must be 1 to {MAX_RANGE}")));
         }
-        let (len, codec, body): (u64, String, Vec<u8>) = self
-            .conn
-            .query_row(
-                "SELECT len, codec, body FROM blobs WHERE id = ?1",
-                [id],
-                |r| Ok((get_u64(r, 0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("item {id}")))?;
+        let (len, codec, body) = self.blob(id)?;
         if offset > len {
             return Err(Error::Invalid(format!(
                 "offset {offset} is past the end of the {len} bytes"
@@ -1428,7 +1424,7 @@ fn deflated(bytes: &[u8]) -> (&'static str, std::borrow::Cow<'_, [u8]>) {
 }
 
 /// The longest head of `text` of at most `max` bytes that ends at a character boundary.
-fn head(text: &str, max: usize) -> &str {
+pub(crate) fn head(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
@@ -1575,7 +1571,7 @@ fn now() -> Result<f64, Error> {
         .map_err(|e| Error::Io(io::Error::other(e)))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");

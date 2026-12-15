@@ -4,6 +4,7 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
 mod fake_gateway;
 mod turn_inputs;
 
@@ -12,6 +13,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use agent_setup::agent;
 use fake_gateway::{FakeGateway, Scratch, request, text_step, turns};
 use paseka_contracts::generated::c4g::Role;
 use paseka_engine::agent::{Agent, Template, ThreadSleeper, text_message};
@@ -196,21 +198,10 @@ fn the_counted_request_is_the_first_request_the_loop_sends() {
         let context = render_recall(&input.memory);
         let mut chain = Chain::default();
         let outcome = Agent {
-            client: &client,
-            tools: &setup.tools,
-            chain: &mut chain,
-            cwd: &scratch.0,
-            template: &template,
             batch_timeout: None,
-            owner_budget: None,
-            empty_guard: true,
             origin: Origin::TopLevelOwner,
-            compaction: None,
             context: context.as_deref(),
-            images: &[],
-            interim: None,
-            trace: None,
-            steers: None,
+            ..agent(&client, &setup.tools, &mut chain, &scratch.0, &template)
         }
         .run(
             &history,

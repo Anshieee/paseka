@@ -1,8 +1,10 @@
 # ADR-0139: One evening summary of the core, with a block from each plugin; labels of enum values
 
-Status: proposed
+Status: accepted
 Date: 2026-11-30
 Affects: crates/core, crates/api, plugins/nutrition, contract:C1, contract:C12
+Amended by: ADR-0177 (section 2: the block is a `[[schedule]]` with `evening = true`, not a table
+`[evening]`), ADR-0143 (the core has quiet hours, used for goal nudges).
 Relates to: ADR-0126 (product plugins, nutrition's evening summary), ADR-0129 (C12 and the host;
 its amendment of 2026-11-30 makes each `[[schedule]]` a hive reminder series), ADR-0130 (paseka-api and the web client), ADR-0036
 (the owner inbox's delivery into the session), ADR-0101 and ADR-0102 (policies of their own per
@@ -47,6 +49,10 @@ setting's labels of values (section 4) are searched as well.
 `engine.timezone` and `engine.day_start` stay in `paseka.toml`.
 
 ### 2. A plugin's block: `[evening]`
+
+Replaced by ADR-0177 section 1: the plugin declares one `[[schedule]]` with `evening = true` and a
+`read` tool; at `summary_time` the host runs the tool, and the run's `notify` is the block.
+Nutrition's tool is `nutrition_evening`. The first form:
 
 A plugin that has something to say in the evening declares one table in its manifest (C12
 `Manifest.evening`, `EveningBlock`): `tool`, one of its own `read` tools, and `text`, a line per
@@ -99,8 +105,8 @@ is shown as itself. Nutrition labels `fixed` "Fixed range" / "Фиксирова
 - The owner gets one evening message whatever the number of plugins, at a time set in one place.
   A second plugin adds its block with an `[evening]` table and nothing else.
 - The summary costs one agent turn a day when at least one plugin with a block is on.
-- Quiet hours are not applied: the core has no quiet-hours setting yet (ADR-0126 section 6, phase
-  2); the owner picks the time.
+- Quiet hours are not applied: the owner picks the time. The core's quiet hours (ADR-0143) are for
+  goal nudges.
 - The time is the owner's local `HH:MM` on the day's offset; on a DST change day the summary may
   come an hour early or late.
 - The agent cannot set the core's `summary_time` yet; the owner sets it in the dashboard.

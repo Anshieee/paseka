@@ -12,12 +12,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use paseka_feedback::upload::quote;
 use ureq::Agent;
 
 /// Most bytes of a document and of an answer.
 const MAX_BYTES: u64 = 64 * 1024;
-/// Most characters of an answer quoted in an error.
-const QUOTE_CHARS: usize = 300;
 
 /// TLS of an agent: rustls with the `ring` provider of ADR-0015, set explicitly because ureq 3.6
 /// falls back to aws-lc-rs. rustls 0.23.48 deprecates ring for its lack of post-quantum key
@@ -27,16 +26,6 @@ fn tls() -> ureq::tls::TlsConfig {
     ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .build()
-}
-
-fn quote(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes).replace(['\n', '\r'], " ");
-    let text = text.trim();
-    let mut out: String = text.chars().take(QUOTE_CHARS).collect();
-    if text.chars().count() > QUOTE_CHARS {
-        out.push('…');
-    }
-    out
 }
 
 /// Whether `url` may be posted to: `https://`, or `http://` on loopback for tests; no user

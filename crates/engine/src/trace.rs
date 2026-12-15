@@ -4,7 +4,7 @@
 //! With `engine.trace_file` set, the engine appends one JSON object per line for each turn, its
 //! turn context, each model request, each tool call, each compaction and each break of the
 //! cache prefix: what the journal does not keep (the turn context sent after the messages of
-//! each request, the garden's `pointers` call, the tool definitions, times) and nothing it keeps
+//! each request, the garden's recall, the tool definitions, times) and nothing it keeps
 //! (no message or result text, and no tool argument but the masked command of a `terminal`
 //! call with its class, ADR-0092's amendment of 2026-12-15; the journal keeps neither).
 //! With `engine.events_file` set, each such line goes through [`events::project`] into that file

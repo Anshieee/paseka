@@ -1,8 +1,12 @@
 # ADR-0080: The places bed: typed places with per-attribute freshness in the garden, and C7 0.9.0 `places_search`
 
-Status: accepted
+Status: accepted, partly built
 Date: 2026-11-26
 Affects: crates/garden, crates/engine, contract:C7
+Amended by: ADR-0156 (section 1: no value of the bed is checked for credentials).
+Not built: section 6's source of rechecks (the groomer runs, but nothing outside the tests
+implements `Recheck`, so `bed_recheck` stays unread); section 7's engine tools `places_search`,
+`places_add_candidate` and `places_verdict` (the C7 methods, the CLI and the import work).
 
 ## Context
 
@@ -33,7 +37,7 @@ C7 on its socket; its worker thread grooms it.
 
 Reasons: the daemon is already the only process that opens the store, with the socket, the peer
 check, a worker that sleeps until its nearest deadline, the edge's name rule (`edge::normalise`,
-`translit::key`), the stemmer `morph` and the secret screen; `model` already has
+`translit::key`) and the stemmer `morph`; `model` already has
 `EntityKind::Place`, `PlaceAttrs` and `VisitAttrs`. A new module would be a new crate, daemon,
 unit, release line and budget rows for about a thousand rows (ADR-0001), and a place known both to
 facts and to the bed would cross a wire.
@@ -57,21 +61,9 @@ Relation to the rest of the garden:
   rating's trend and the audit of a value.
 - Sensitivity. The bed is private as a whole: verdicts and the profile are the owner's. The socket
   answers only the daemon's uid, and the engine, the one caller that reaches a model, is the
-  owner's own runtime (ADR-0077 section 3). No bed value is secret: the write refuses a value of
-  the free forms `list`, `hours`, `url` and `text`, a verdict's note, a profile value of those
-  forms, a place name, `source` and `source_ref` that `secret::may_carry_credential` flags; nothing
-  of the bed reaches the core profile or a C1 event. That screen is the bed's one rule: it flags,
-  outside URLs, a payment card number not written after `+` and an IBAN; a national id after
-  its key, a value after a secret key (`password:`, `token=`, `PIN 4821`; after a bare `code` or
-  `код` only a value with a digit, so `Dress code: smart casual` passes), a private key block,
-  and a word that is
-  a well-known API key prefix, a random token of 32 characters or more, or a run of 16 or more
-  letters and digits mixing both; in a URL it checks only the pieces between `/`, `?`, `&`, `#`,
-  `=`, `;`, `!` and `:`, for a key prefix or a random token. So a map link with a query string,
-  a short id or a long numeric one, an address with a postcode, a phone number and non-ASCII text pass, and a key in a
-  value, a URL's query included, is refused. The closed forms (`number`, `count`, `range`,
-  `status`, `point`, `osm_id`) are not screened: their grammar admits only numbers, signs and
-  fixed words.
+  owner's own runtime (ADR-0077 section 3). Nothing of the bed reaches the core profile or a C1
+  event. No value, name, source, note or `source_ref` is checked for credentials: the owner had
+  that screen removed (ADR-0156 section 0.1).
 
 ### 2. Schema
 
@@ -237,7 +229,7 @@ use limit, and a stale status only demotes and marks a place, never hides it.
 `ulei-garden places import FILE [--dry-run] [--config PATH]` takes the starting file's path. It
 checks the whole file first: every line by the format below, then the writes of the whole file
 rehearsed through the same C7 methods on a scratch in-memory garden, so the bed's own rules
-(keys, value forms, the secret screen) check every value. When any line is refused it writes
+(keys, value forms) check every value. When any line is refused it writes
 nothing and prints one JSON error listing every refused line with its number and rule, in one
 run, with and without `--dry-run`, and exits 1. `--dry-run` otherwise prints the counts of the
 file (places by status, attribute observations, unconfirmed values, verdicts, profile rows)

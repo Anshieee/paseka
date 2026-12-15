@@ -12,7 +12,6 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::Command;
@@ -21,14 +20,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use paseka_garden::api::ApiConfig;
 use paseka_garden::edge::EdgeConfig;
-use paseka_garden::miss::{Inbox, ProducerKey};
+use paseka_garden::miss::Inbox;
 use paseka_garden::model::{FactId, SourceKind, TtlKind, TtlTable};
-use paseka_garden::rerank;
-use paseka_garden::second::{Provider, Source, SourceError};
+use paseka_garden::second::{Source, SourceError};
 use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
-use paseka_garden::store::{Store, starting_domains};
+use paseka_garden::store::Store;
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, Wake, Worker};
 use serde_json::{Value, json};
@@ -103,21 +100,6 @@ impl Scratch {
         self.0.join("inbox.sock")
     }
 
-    fn key(&self) -> ProducerKey {
-        let path = self.0.join("producer.key");
-        if !path.exists() {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .unwrap()
-                .write_all(&[0x5a; 32])
-                .unwrap();
-        }
-        ProducerKey::read(&path, rustix::process::geteuid().as_raw()).unwrap()
-    }
-
     /// The request side of the daemon and its worker asking `source`, both on `clock`.
     fn daemon(&self, clock: &Fake, source: &Scripted) -> (Server<Fake>, Worker<Fake>) {
         self.daemon_with(clock, source, SCHEDULE)
@@ -132,19 +114,8 @@ impl Scratch {
     ) -> (Server<Fake>, Worker<Fake>) {
         let garden = open(
             &Settings {
-                store: self.store(),
-                socket: self.0.join("garden.sock"),
-                producer_key: self.key(),
-                inbox_socket: self.inbox_socket(),
-                domains: starting_domains().unwrap(),
-                ttl: TtlTable::default(),
-                api: ApiConfig::default(),
                 schedule: SCHEDULE,
-                second_level: Provider::None,
-                reranker: rerank::Choice::None,
-                embedder: None,
-                core: None,
-                owner: None,
+                ..self.settings()
             },
             None,
         )
@@ -162,7 +133,7 @@ impl Scratch {
             writer,
             schedule,
             clock.clone(),
-            Inbox::new(self.inbox_socket(), self.key()),
+            Inbox::new(self.inbox_socket(), self.producer_key()),
             Some(Box::new(source.clone())),
             EdgeConfig::default(),
         )

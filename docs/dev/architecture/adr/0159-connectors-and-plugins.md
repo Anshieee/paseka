@@ -4,9 +4,14 @@ Status: accepted
 Date: 2026-12-02
 Affects: crates/stash, crates/channels, crates/core, crates/api, crates/engine, crates/contracts, contract:C12, contract:C9
 Amended by: ADR-0172 (a leftover `engine.web_env_file` or `telegram.stt_env_file` gets the unknown-key line, without its own text); ADR-0177 (section 1: a plugin gets credentials per run through its connector; section 6: a package declares its connector in `[connector]`)
+Amended by: ADR-0160 (section 2: the `source` capability; section 6: the registry; Q7: garmin is a
+package of class `connector`).
 Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
 
 ## Context
+
+The table is the state before this record: the keys of Exa and Groq are in the stash now (section
+4), Garmin is a connector (ADR-0160), and of the remote MCP servers of ADR-0093 nothing is built.
 
 - The owner, 2026-12-02 (msg 15535, 15537): split the extensions into **plugins** and **connectors**. The connectors he sees: Google (mail, calendar, drive and more), Exa, GitHub, Groq (free speech to text for a server too small for a local model), Cloudflare (free backups, maybe a site). Google today takes a developer project and an own OAuth app per user, and no faster way is known.
 - What exists. Every external service has its own path, with its own config keys and its own way to hold the key:
@@ -201,8 +206,8 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   meaning.
 - **A leftover key is refused, never read.** The C9 decoder `paseka_contracts::config`, which
   every binary reads `paseka.toml` with, refuses a file holding `engine.web_env_file` or
-  `telegram.stt_env_file` with one line naming the key, telling to delete the line, and naming
-  the stash entry to send with /secret (`EXA_API_KEY`, `GROQ_API_KEY`). `paseka-engine` and
+  `telegram.stt_env_file` as any unknown key, with one line naming it (ADR-0172; the line no
+  longer names the stash entry to send). `paseka-engine` and
   `paseka-tg` do not start, and `paseka doctor` prints that line in its `FAIL sockets` and exits 1.
 - **Who runs the check.** `paseka-tg connector NAME [--config PATH]` (ADR-0032's binary, which
   already links ureq with rustls and the stash): it reads the stash of the config, prints `not
