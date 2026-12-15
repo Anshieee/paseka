@@ -1177,7 +1177,7 @@ fn list_cuts_each_text_to_its_characters_and_says_when_it_cut() {
 fn sources_name_every_source_and_lengths_weigh_whole_texts() {
     let dir = Scratch::new("sources");
     let mut archive = Archive::open(&dir.file(), own()).unwrap();
-    assert!(archive.sources().unwrap().is_empty());
+    assert_eq!(archive.sources().unwrap(), Vec::new());
     for (source, name, text) in [
         ("notes", "a", "orchard"),
         ("chat", "s-1/m-1", "hello there"),

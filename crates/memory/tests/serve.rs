@@ -391,14 +391,14 @@ fn list_pages_a_source_by_seq_without_a_pull() {
     assert_eq!(whole.entries[0].text_truncated, None);
     let sources: c10::SourcesResponse =
         serde_json::from_slice(&ok(&socket, "sources", &json!({}))).unwrap();
-    let named: Vec<_> = sources
+    let found: Vec<_> = sources
         .sources
         .iter()
         .map(|s| (s.source.as_str(), s.entries))
         .collect();
     assert!(
-        named.contains(&("notes", 5)) && named.contains(&("mail", 1)),
-        "{named:?}"
+        found.contains(&("notes", 5)) && found.contains(&("mail", 1)),
+        "{found:?}"
     );
     assert_eq!(
         health(&socket).last_sync_at,

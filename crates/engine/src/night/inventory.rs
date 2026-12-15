@@ -765,18 +765,17 @@ pub fn spread(at: &[f64], first: &[bool]) -> Vec<usize> {
     order
 }
 
-/// The stock's guard against taking one item twice: the first 64 bits of each kept item's id.
+/// The stock's guard against taking one item twice: a 64-bit hash of each kept item's id.
 #[derive(Debug, Default)]
 pub struct Seen(HashSet<u64>);
 
 impl Seen {
     /// Whether the item `id` (lowercase hex SHA-256) was seen before; marks it seen.
     pub fn again(&mut self, id: &str) -> bool {
-        let short = id
-            .get(..16)
-            .and_then(|h| u64::from_str_radix(h, 16).ok())
-            .unwrap_or_default();
-        !self.0.insert(short)
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut hasher);
+        !self.0.insert(hasher.finish())
     }
 }
 
