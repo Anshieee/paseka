@@ -617,8 +617,11 @@ impl Night<'_> {
         }
         let mut failures = false;
         // A limit of stage a or c ends the extraction, not the judges, which spend from budgets
-        // of their own: a history import cannot starve them (ADR-0096 section 3).
+        // of their own: a history import cannot starve them (ADR-0096 section 3). So does a
+        // failure of stage a or c (a gateway out of quota, say): the facts it proposed before
+        // still get judged, and the run then reports the failure.
         let mut limited = None;
+        let mut failed = None;
         for stage in [
             Stage::Forget,
             Stage::Seedbed,
@@ -650,10 +653,16 @@ impl Night<'_> {
                         limited = Some(stop);
                     }
                 }
-                Err(e) => return Stop::Failed(e),
+                Err(e) if !judge && failed.is_none() => {
+                    limited.get_or_insert(Stop::Failed(e.clone()));
+                    failed = Some(e);
+                }
+                Err(e) => return Stop::Failed(failed.unwrap_or(e)),
             }
         }
-        if let Some(stop) = limited {
+        if let Some(e) = failed {
+            Stop::Failed(e)
+        } else if let Some(stop) = limited {
             stop
         } else if failures {
             Stop::DoneWithFailures

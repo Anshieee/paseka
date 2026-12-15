@@ -79,7 +79,11 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
    next small units of its group of the same source, up to 8,000 estimated tokens and 16 units a
    call, each opened by an unnumbered line `Unit: ...`, so the system prompt is paid once per
    pack rather than per unit; every unit of a pack the transcript holds whole is done, a later
-   one the transcript cut stays in the queue.
+   one the transcript cut stays in the queue. A failure of stage a or c (the gateway out of
+   quota, say) no longer skips the judges: stages d and e still run on their own budgets over
+   what the run proposed before it, and the run then reports the failure. Measured, a night that
+   ran out of the subscription's quota mid-extraction had left every fact it accepted unjudged
+   (`judge_calls` 0 in the garden's health).
 
 ## Consequences
 

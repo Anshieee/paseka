@@ -1828,6 +1828,35 @@ fn two_parallel_callers_stating_one_fact_in_different_words_leave_one_fact() {
     assert_eq!(counts.calls, Some(1), "the judge's calls reach the garden");
 }
 
+/// A failure of stage c (the gateway out of quota) still lets stage d judge what the run
+/// proposed before it, and the run reports the failure.
+#[test]
+fn a_failed_extraction_still_runs_the_judge_and_reports_the_failure() {
+    let quota = fake_gateway::error_event(fake_gateway::gateway_error(
+        paseka_engine::wire::c4g::ErrorClass::QuotaExhausted,
+    ));
+    let rig = Rig::new(
+        vec![
+            turn(&history_answer(1), 100, 10),
+            Answer::Events(vec![route(), quota]),
+            turn(&judge_answer(), 1_200, 90),
+        ],
+        history(),
+    );
+    three_hinted(&rig);
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History, Stage::Judge], None);
+    let Stop::Failed(why) = stop else {
+        panic!("{stop:?}")
+    };
+    assert!(why.contains("quota_exhausted"), "{why}");
+    assert_eq!(totals.sessions, 1);
+    assert_eq!(rig.turns(), 3, "the judge called after the failure");
+    assert_eq!(totals.judged, 3);
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.judged.len(), 1);
+    assert_eq!(state.judged[0].stats.as_ref().unwrap().calls, Some(1));
+}
+
 #[test]
 fn every_source_drops_passing_states_and_marks_retold_facts() {
     let answer = json!({"summary": "A day.", "candidates": [
