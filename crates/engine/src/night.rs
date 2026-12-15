@@ -339,14 +339,7 @@ impl Settings {
         if concurrency > MAX_CONCURRENCY {
             return Err(invalid(CONCURRENCY, "must be 1 to 16"));
         }
-        let person_min_facts = config.positive(
-            PERSON_MIN_FACTS,
-            env(PERSON_MIN_FACTS.env),
-            DEFAULT_PERSON_MIN_FACTS,
-        )?;
-        if person_min_facts > MAX_PERSON_MIN_FACTS {
-            return Err(invalid(PERSON_MIN_FACTS, "must be 1 to 100"));
-        }
+        let person_min_facts = person_min_facts(config, env)?;
         Ok(Self {
             gateway: optional_path(config::QB_SOCKET)?,
             garden: optional_path(config::GARDEN_SOCKET)?,
@@ -385,6 +378,26 @@ impl Settings {
     pub fn every_source(&self) -> bool {
         self.sources.len() == 1 && self.sources[0] == inventory::ALL
     }
+}
+
+/// [`PERSON_MIN_FACTS`] of `config`, 1 to [`MAX_PERSON_MIN_FACTS`].
+fn person_min_facts(
+    config: &Config,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<usize, config::Error> {
+    let n = config.positive(
+        PERSON_MIN_FACTS,
+        env(PERSON_MIN_FACTS.env),
+        DEFAULT_PERSON_MIN_FACTS,
+    )?;
+    if n > MAX_PERSON_MIN_FACTS {
+        return Err(config::Error::Item {
+            key: PERSON_MIN_FACTS.key.to_owned(),
+            env: PERSON_MIN_FACTS.env.to_owned(),
+            fault: Fault::Invalid("must be 1 to 100"),
+        });
+    }
+    Ok(n)
 }
 
 fn wide(n: usize) -> u64 {

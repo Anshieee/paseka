@@ -1074,13 +1074,13 @@ impl<R: Retriever> Garden<R> {
                 .hints
                 .into_iter()
                 .map(|h| {
-                    let score = match (&own, &w.model) {
+                    let cosine = match (&own, &w.model) {
                         (Some(own), Some(model)) => store
                             .vector_of(&h.id, model)?
                             .map_or(0.0, |v| crate::embed::dot(own, &v)),
                         _ => 0.0,
                     };
-                    wire_fact(&store, h, score, conflicts)
+                    wire_fact(&store, h, cosine, conflicts)
                 })
                 .collect::<Result<Vec<_>, ApiError>>()?;
             items.push(c7::ReconcileItem {
