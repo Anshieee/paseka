@@ -611,7 +611,7 @@ impl Night<'_> {
         let reply = match reply {
             Ok(reply) => reply,
             Err(CallError::TooLong(_)) => {
-                return self.leave(stock, job, "too long for the model");
+                return self.leave(stock, &job, "too long for the model");
             }
             Err(CallError::Timeout(e) | CallError::Gateway(e)) => return Err(e),
             Err(CallError::Lost(e)) => return Err(tried(e, tries)),
@@ -629,7 +629,7 @@ impl Night<'_> {
             "the model refused"
         } else {
             match extract::parse_history(&reply.text, job.kept) {
-                Ok(history) => return self.store(garden, archive, stock, dir, job, history),
+                Ok(history) => return self.store(garden, archive, stock, dir, &job, history),
                 Err(e) => {
                     if job.attempt == 1 {
                         job.prompt = extract::retry_prompt(&job.prompt, e);
@@ -640,52 +640,27 @@ impl Night<'_> {
         };
         job.why = why;
         if job.attempt >= 2 {
-            return self.leave(stock, job, why);
+            return self.leave(stock, &job, why);
         }
         job.attempt += 1;
         job.estimate = estimate_tokens(QUEUE_SYSTEM) + estimate_tokens(&job.prompt);
         let cost = self.settings.prices.input_cost(job.estimate);
         if !self.budget.allows(flight.reserved + cost) {
-            return self.leave(stock, job, why);
+            return self.leave(stock, &job, why);
         }
         flight.submit(pool, job, cost)
     }
 
     /// Leaves the units of `job` failed for a later night, with its line.
-    fn leave(&mut self, stock: &mut Stock, job: Job, why: &'static str) -> Result<(), Fail> {
+    fn leave(&mut self, stock: &mut Stock, job: &Job, why: &'static str) -> Result<(), Fail> {
         self.totals.malformed += 1;
         for &u in &job.units {
             stock.units[u].state = State::Failed;
         }
-        let mut line = self.call_line(stock, &job);
+        let mut line = call_line(stock, job);
         line["outcome"] = "left".into();
         line["why"] = why.into();
         self.line(&line)
-    }
-
-    /// The report line of `job`'s call, before its outcome.
-    fn call_line(&self, stock: &Stock, job: &Job) -> Value {
-        let group = &stock.groups.list[job.group as usize];
-        let unit = &stock.units[job.units[0]];
-        let seqs: usize = job.units.iter().map(|&u| stock.units[u].seqs.len()).sum();
-        let mut line = json!({
-            "type": "session",
-            "source": job.source,
-            "session": unit.key,
-            "group": group.key,
-            "rank": group.rank,
-            "messages": job.kept,
-            "seqs": seqs,
-            "from": job.messages.first().and_then(|m| m.at).map(zone::rfc3339_f64),
-            "attempts": job.attempt,
-            "tokens_in": job.usage.0,
-            "tokens_out": job.usage.1,
-            "usd": job.usage.2,
-        });
-        if job.units.len() > 1 {
-            line["units"] = job.units.len().into();
-        }
-        line
     }
 
     /// Proposes the candidates of `job`'s answer, hands the seeded ones to `seedbed_done`, and
@@ -697,7 +672,7 @@ impl Night<'_> {
         archive: &Archive,
         stock: &mut Stock,
         dir: &Path,
-        job: Job,
+        job: &Job,
         history: History,
     ) -> Result<(), Fail> {
         let History {
@@ -705,7 +680,7 @@ impl Night<'_> {
             candidates,
             dropped,
         } = history;
-        let mut line = self.call_line(stock, &job);
+        let mut line = call_line(stock, job);
         let kept = job.kept;
         let messages = &job.messages[..kept];
         let mut seeded: Vec<String> = Vec::new();
@@ -1282,13 +1257,14 @@ struct Flight {
 
 impl Flight {
     fn submit(&mut self, pool: &mut Pool, job: Job, cost: f64) -> Result<(), Fail> {
-        let id = match self.jobs.iter().position(Option::is_none) {
-            Some(id) => id,
-            None => {
+        let id = self
+            .jobs
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or_else(|| {
                 self.jobs.push(None);
                 self.jobs.len() - 1
-            }
-        };
+            });
         pool.send(id, job.prompt.clone())?;
         self.busy.insert(job.group);
         self.reserved += cost;
@@ -1339,6 +1315,31 @@ fn work(
             return;
         }
     }
+}
+
+/// The report line of `job`'s call, before its outcome.
+fn call_line(stock: &Stock, job: &Job) -> Value {
+    let group = &stock.groups.list[job.group as usize];
+    let unit = &stock.units[job.units[0]];
+    let seqs: usize = job.units.iter().map(|&u| stock.units[u].seqs.len()).sum();
+    let mut line = json!({
+        "type": "session",
+        "source": job.source,
+        "session": unit.key,
+        "group": group.key,
+        "rank": group.rank,
+        "messages": job.kept,
+        "seqs": seqs,
+        "from": job.messages.first().and_then(|m| m.at).map(zone::rfc3339_f64),
+        "attempts": job.attempt,
+        "tokens_in": job.usage.0,
+        "tokens_out": job.usage.1,
+        "usd": job.usage.2,
+    });
+    if job.units.len() > 1 {
+        line["units"] = job.units.len().into();
+    }
+    line
 }
 
 /// The group whose spend with its next pending unit is the smallest share of its quota (ties by
