@@ -258,6 +258,10 @@ impl Settings {
     ///
     /// # Errors
     /// [`config::Error`] of the first setting that is set but invalid.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one validated read per key of the [night] table"
+    )]
     pub fn read(
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
@@ -334,12 +338,20 @@ impl Settings {
         if !(low..=high).contains(&message_chars) {
             return Err(invalid(MESSAGE_CHARS, "must be 200 to 16384"));
         }
-        let concurrency =
-            config.positive(CONCURRENCY, env(CONCURRENCY.env), DEFAULT_CONCURRENCY)?;
-        if concurrency > MAX_CONCURRENCY {
-            return Err(invalid(CONCURRENCY, "must be 1 to 16"));
-        }
-        let person_min_facts = person_min_facts(config, env)?;
+        let concurrency = bounded(
+            config,
+            env,
+            CONCURRENCY,
+            DEFAULT_CONCURRENCY,
+            MAX_CONCURRENCY,
+        )?;
+        let person_min_facts = bounded(
+            config,
+            env,
+            PERSON_MIN_FACTS,
+            DEFAULT_PERSON_MIN_FACTS,
+            MAX_PERSON_MIN_FACTS,
+        )?;
         Ok(Self {
             gateway: optional_path(config::QB_SOCKET)?,
             garden: optional_path(config::GARDEN_SOCKET)?,
@@ -380,21 +392,24 @@ impl Settings {
     }
 }
 
-/// [`PERSON_MIN_FACTS`] of `config`, 1 to [`MAX_PERSON_MIN_FACTS`].
-fn person_min_facts(
+/// The positive `setting` of `config`, `default` when unset, at most `most`.
+fn bounded(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
+    setting: Setting,
+    default: usize,
+    most: usize,
 ) -> Result<usize, config::Error> {
-    let n = config.positive(
-        PERSON_MIN_FACTS,
-        env(PERSON_MIN_FACTS.env),
-        DEFAULT_PERSON_MIN_FACTS,
-    )?;
-    if n > MAX_PERSON_MIN_FACTS {
+    let n = config.positive(setting, env(setting.env), default)?;
+    if n > most {
         return Err(config::Error::Item {
-            key: PERSON_MIN_FACTS.key.to_owned(),
-            env: PERSON_MIN_FACTS.env.to_owned(),
-            fault: Fault::Invalid("must be 1 to 100"),
+            key: setting.key.to_owned(),
+            env: setting.env.to_owned(),
+            fault: Fault::Invalid(if most == MAX_CONCURRENCY {
+                "must be 1 to 16"
+            } else {
+                "must be 1 to 100"
+            }),
         });
     }
     Ok(n)
