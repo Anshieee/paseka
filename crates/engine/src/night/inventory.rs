@@ -429,7 +429,7 @@ pub fn owner_share_of_export(head: &str) -> Option<f64> {
 pub struct Label {
     /// What the group is, in a few words.
     pub what: String,
-    /// What kind of group it is: chat, mail, document, notes, bot_dialogue, code, log or other.
+    /// What kind of group it is: chat, mail, document, notes, `bot_dialogue`, code, log or other.
     pub kind: String,
     /// How personal it is to the owner, 0 to 3.
     pub personal: u8,
@@ -833,10 +833,10 @@ mod tests {
                 Shape::Message
             )
         );
-        let k = key("hermes", "20260923_185456_8c24e6/2");
+        let k = key("runtime", "20260923_185456_8c24e6/2");
         assert_eq!(
             (k.group.as_str(), k.unit.as_str()),
-            ("chat:hermes", "20260923_185456_8c24e6")
+            ("chat:runtime", "20260923_185456_8c24e6")
         );
         let k = key("legacy-dialogue", "msg:17");
         assert_eq!(
@@ -887,7 +887,7 @@ mod tests {
             screen(&msg, Some("user"), "application/json", 0),
             Verdict::Empty
         );
-        let cron = key("hermes", "cron_3b93_20261106/4");
+        let cron = key("runtime", "cron_3b93_20261106/4");
         assert_eq!(
             screen(&cron, Some("user"), "application/json", 10),
             Verdict::Service
