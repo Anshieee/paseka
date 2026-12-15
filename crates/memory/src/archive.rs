@@ -22,7 +22,7 @@ use miniz_oxide::deflate::compress_to_vec;
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
 use paseka_contracts::generated::c10::{
     Deletion, Entry, ErrorCode, Hit, ListRequest, ListResponse, Listed, PutResponse, PutStatus,
-    SearchRequest, Skipped,
+    SearchRequest, Skipped, SourceStats,
 };
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
@@ -711,7 +711,7 @@ impl Archive {
         }
         let mut st = self.conn.prepare(
             "SELECT s.seq, e.id, e.external_id, e.who, e.at, e.kind, e.put_at, \
-                    coalesce(substr(f.text, 1, ?3), ''), coalesce(length(f.text) > ?3, 0) \
+                    coalesce(substr(f.text, 1, ?3), ''), coalesce(length(f.text), 0) \
              FROM entry_seq s \
              JOIN entries e ON e.source = s.source AND e.external_id = s.external_id \
              JOIN blobs b ON b.id = e.id \
@@ -736,7 +736,8 @@ impl Archive {
                 page.more = true;
                 break;
             }
-            let truncated: bool = r.get(8)?;
+            let len = get_u64(r, 8)?;
+            let truncated = len > text_chars;
             let listed = Listed {
                 seq: get_u64(r, 0)?,
                 id: r.get(1)?,
@@ -747,6 +748,7 @@ impl Archive {
                 put_at: r.get(6)?,
                 text: r.get(7)?,
                 text_truncated: truncated.then_some(true),
+                text_len: (request.lengths == Some(true)).then_some(len),
             };
             // A comma before every entry but the first.
             let grown =
@@ -759,6 +761,25 @@ impl Archive {
             page.entries.push(listed);
         }
         Ok(page)
+    }
+
+    /// Every source that holds an entry, ascending by name, with its entries and greatest `seq`.
+    /// Reads only.
+    ///
+    /// # Errors
+    /// [`Error::Sqlite`].
+    pub fn sources(&self) -> Result<Vec<SourceStats>, Error> {
+        let mut st = self.conn.prepare(
+            "SELECT source, count(*), max(seq) FROM entry_seq GROUP BY source ORDER BY source",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(SourceStats {
+                source: r.get(0)?,
+                entries: get_u64(r, 1)?,
+                last_seq: get_u64(r, 2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The original of the item `id`, inflated and checked against `id`, with its entries.

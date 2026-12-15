@@ -7,6 +7,7 @@
 
 pub mod client;
 pub mod extract;
+pub mod inventory;
 pub mod judge;
 pub mod merge_judge;
 pub mod render;
@@ -257,7 +258,8 @@ impl Settings {
             return Err(invalid(JUDGE_BATCH, "must be 1 to 100"));
         }
         let sources = config.names(SOURCES, env(SOURCES.env));
-        if sources.iter().any(|s| !is_source(s)) {
+        let every = sources.len() == 1 && sources[0] == inventory::ALL;
+        if !every && sources.iter().any(|s| !is_source(s)) {
             return Err(invalid(SOURCES, "must list archive source names"));
         }
         let separator = config
@@ -294,6 +296,15 @@ impl Settings {
             retry_base: DEFAULT_RETRY_BASE,
             hint_wait: DEFAULT_HINT_WAIT,
         })
+    }
+}
+
+impl Settings {
+    /// Whether stage c walks every source of the archive through the queue
+    /// ([`inventory::ALL`]) rather than the configured sources in order.
+    #[must_use]
+    pub fn every_source(&self) -> bool {
+        self.sources.len() == 1 && self.sources[0] == inventory::ALL
     }
 }
 

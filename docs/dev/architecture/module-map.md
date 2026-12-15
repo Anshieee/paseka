@@ -124,7 +124,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C7 | 0.22.0 | draft | json-schema | `contracts/c7-garden.schema.json` | Garden | `paseka-engine`, `paseka-garden`, `paseka-glue` |
 | C8 | 0.13.0 | draft | json-schema | `contracts/c8-session-journal.schema.json` | Session journal | `paseka-engine` |
 | C9 | 0.33.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-feedback`, `paseka-garden`, `paseka-hive-mcp` |
-| C10 | 0.7.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
+| C10 | 0.8.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
 | C11 | 0.3.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core`, `paseka-plugin-garmin` |
 | C12 | 1.1.0 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-api`, `paseka-core`, `paseka-engine`, `paseka-plugin-activity`, `paseka-plugin-finances`, `paseka-plugin-garmin`, `paseka-plugin-nutrition` |
 | C13 | 0.1.0 | draft | json-schema | `contracts/c13-feedback-batch.schema.json` | Feedback batch | `paseka-feedback`, `paseka-intake` |

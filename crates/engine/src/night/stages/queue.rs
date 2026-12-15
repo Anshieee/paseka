@@ -1,0 +1,1182 @@
+//! Stage c over the whole archive (ADR-0185): with `night.sources`
+//! set to `*` the night takes stock of every source the archive names, screens duplicates and
+//! machine output without the model, has the model label samples of each group within a share
+//! of the budget, ranks the groups, spends the rest of the budget across them by rank and
+//! writes the queue of what is left to the state directory: `queue.json` (the groups by rank),
+//! `queue-units.tsv` (the units left, in the order a later night takes them), `entries.tsv`
+//! (what became of each entry) and `queue-done.txt` (the units done, read by the next night).
+
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "token counts, shares and scores are estimates"
+)]
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::{Extracted, Fail, Night, Repeat, STATE, Stop, history_proposal, need, tally};
+use crate::night::client::{Archive, Garden};
+use crate::night::extract::{self, History, QUEUE_SYSTEM};
+use crate::night::inventory::{
+    self, DOC_CHARS, Group, Groups, HEAD_CHARS, LABEL_BATCH, LABEL_MIN_TOKENS, LABEL_SHARE,
+    LABEL_SYSTEM, PART_BYTES, Seen, Shape, UNIT_TOKENS, Verdict,
+};
+use crate::night::render::{self, Message};
+use crate::night::spend::estimate_tokens;
+use crate::wire::c7::{ProposalStatus, SeedbedDoneItem, SourceKind};
+use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Producer, ReadRequest};
+use crate::zone;
+
+/// Entries per stock page.
+const STOCK_PAGE: u64 = 500;
+/// The file of the units done, one `source<TAB>unit` per line.
+const DONE: &str = "queue-done.txt";
+/// Characters of one line of a document's text.
+const LINE_CHARS: usize = 600;
+
+/// What became of a unit in this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Pending,
+    Done,
+    Failed,
+}
+
+/// One unit of the queue: a run of a session's or dialogue's messages, a whole document, a
+/// part of a longer document, or a run of a file's slices.
+#[derive(Debug, Clone)]
+struct Unit {
+    group: u32,
+    source: u16,
+    key: String,
+    shape: Shape,
+    seqs: Vec<u64>,
+    /// The item of a document part, read by range.
+    id: String,
+    /// The part of a document read by range, from 1; 0 for any other unit.
+    part: u32,
+    tokens: u64,
+    at: f64,
+    remember: bool,
+    state: State,
+}
+
+/// One entry of the stock.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    seq: u64,
+    source: u16,
+    group: u32,
+    /// Its first unit; `u32::MAX` for none.
+    unit: u32,
+    /// The units of a document read in parts.
+    parts: u32,
+    verdict: Verdict,
+}
+
+/// A kept slice, resolved once every whole file is known.
+struct SliceRow {
+    row: usize,
+    file: String,
+    number: u64,
+    head: u64,
+    tokens: u64,
+    at: f64,
+}
+
+/// The stock of the archive.
+#[derive(Default)]
+struct Stock {
+    sources: Vec<String>,
+    groups: Groups,
+    units: Vec<Unit>,
+    rows: Vec<Row>,
+    /// The open message unit of each session or dialogue.
+    open: HashMap<String, u32>,
+    /// The head of each kept whole file.
+    files: HashMap<String, u64>,
+    slices: Vec<SliceRow>,
+}
+
+impl Stock {
+    fn unit(&mut self, unit: Unit) -> u32 {
+        self.units.push(unit);
+        (self.units.len() - 1) as u32
+    }
+
+    /// Adds `seq` of `tokens` to the open unit of `session`, or to a new one when it would pass
+    /// [`UNIT_TOKENS`]; the unit's index.
+    fn message(&mut self, open: &str, base: Unit, seq: u64, tokens: u64) -> u32 {
+        if let Some(&at) = self.open.get(open) {
+            let unit = &mut self.units[at as usize];
+            if unit.tokens + tokens <= UNIT_TOKENS || unit.seqs.is_empty() {
+                unit.seqs.push(seq);
+                unit.tokens += tokens;
+                unit.remember |= base.remember;
+                return at;
+            }
+        }
+        let n = self
+            .open
+            .get(open)
+            .map_or(1, |&at| self.units[at as usize].part + 1);
+        let key = if n == 1 {
+            base.key.clone()
+        } else {
+            format!("{}#{n}", base.key)
+        };
+        let at = self.unit(Unit {
+            key,
+            part: n,
+            seqs: vec![seq],
+            tokens,
+            ..base
+        });
+        self.open.insert(open.to_owned(), at);
+        at
+    }
+}
+
+impl Night<'_> {
+    /// Stage c over the whole archive.
+    pub(super) fn queue(&mut self) -> Result<Stop, Fail> {
+        let garden = self.garden()?;
+        let archive = self.archive()?;
+        let dir = need(self.state.as_ref(), STATE)?;
+        self.pull(&archive);
+        let done = read_done(&dir).map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
+        let mut stock = self.stock(&archive, &done)?;
+        self.totals.stock_entries = stock.rows.len() as u64;
+        self.totals.stock_groups = stock.groups.list.len() as u64;
+        self.label(&mut stock)?;
+        let order = self.rank(&mut stock);
+        let stop = self.spend(&garden, &archive, &mut stock, &order, &dir);
+        write_queue(&stock, &order, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        self.count_sources(&stock);
+        let stop = stop?;
+        let waiting = stock
+            .units
+            .iter()
+            .filter(|u| u.state == State::Failed)
+            .count() as u64;
+        self.totals.waiting = waiting;
+        match stop {
+            Stop::Done if waiting > 0 => Ok(Stop::DoneWithFailures),
+            stop => Ok(stop),
+        }
+    }
+
+    /// Takes stock of every source the archive names, page by page with the head of each text.
+    fn stock(&mut self, archive: &Archive, done: &HashSet<String>) -> Result<Stock, Fail> {
+        let sources = self.send(Repeat::Always, || archive.sources())?;
+        let mut stock = Stock::default();
+        let mut seen = Seen::default();
+        let message_chars = self.settings.message_chars as u64;
+        for (s, source) in sources.sources.iter().enumerate() {
+            let s = s as u16;
+            stock.sources.push(source.source.clone());
+            let mut after = 0;
+            loop {
+                let page = self.send(Repeat::Always, || {
+                    archive.list(&ListRequest {
+                        source: source.source.clone(),
+                        after: Some(after),
+                        limit: Some(STOCK_PAGE),
+                        text_chars: Some(HEAD_CHARS),
+                        lengths: Some(true),
+                    })
+                })?;
+                for entry in &page.entries {
+                    after = entry.seq;
+                    take(
+                        &mut stock,
+                        &mut seen,
+                        s,
+                        &source.source,
+                        entry,
+                        message_chars,
+                    );
+                }
+                if !page.more || page.entries.is_empty() {
+                    break;
+                }
+            }
+        }
+        resolve_slices(&mut stock);
+        for unit in &mut stock.units {
+            if done.contains(&done_key(&stock.sources[unit.source as usize], &unit.key)) {
+                unit.state = State::Done;
+            }
+        }
+        let line = json!({
+            "type": "stock",
+            "sources": stock.sources,
+            "entries": stock.rows.len(),
+            "groups": stock.groups.list.len(),
+            "units": stock.units.len(),
+            "done_before": stock.units.iter().filter(|u| u.state == State::Done).count(),
+        });
+        self.line(&line)?;
+        Ok(stock)
+    }
+
+    /// Labels the groups with kept text, the likeliest first, in calls of [`LABEL_BATCH`]
+    /// groups, until the label calls spent [`LABEL_SHARE`] of the extraction budget.
+    fn label(&mut self, stock: &mut Stock) -> Result<(), Fail> {
+        let now = crate::journal::unix_now() as f64;
+        let mut todo: Vec<usize> = (0..stock.groups.list.len())
+            .filter(|&g| stock.groups.list[g].kept() >= LABEL_MIN_TOKENS)
+            .collect();
+        let prior: Vec<f64> = stock
+            .groups
+            .list
+            .iter()
+            .map(|g| inventory::score(g, now) * (g.kept() as f64).ln_1p())
+            .collect();
+        crate::sort::sort_by(&mut todo, |&a, &b| prior[b].total_cmp(&prior[a]));
+        let cap = self.budget.limit * LABEL_SHARE;
+        let start = self.budget.spent;
+        for batch in todo.chunks(LABEL_BATCH) {
+            if self.budget.spent - start >= cap {
+                break;
+            }
+            let prompt: String = batch
+                .iter()
+                .enumerate()
+                .map(|(n, &g)| stock.groups.list[g].card(n + 1) + "\n")
+                .collect();
+            let count = batch.len();
+            let (answer, attempts, usage) = self.extract(LABEL_SYSTEM, &prompt, false, |t| {
+                inventory::parse_labels(t, count)
+            })?;
+            let labels = match answer {
+                Extracted::Answer(labels) => labels,
+                Extracted::OverBudget => break,
+                Extracted::Failed(why) => {
+                    self.line(&json!({"type": "label", "groups": count, "outcome": "left",
+                        "why": why, "attempts": attempts, "tokens_in": usage.0,
+                        "tokens_out": usage.1, "usd": usage.2}))?;
+                    continue;
+                }
+            };
+            let labelled = labels.len();
+            for (n, label) in labels {
+                stock.groups.list[batch[n - 1]].label = Some(label);
+            }
+            self.totals.labelled_groups += labelled as u64;
+            self.line(
+                &json!({"type": "label", "groups": count, "labelled": labelled,
+                "outcome": "done", "attempts": attempts, "tokens_in": usage.0,
+                "tokens_out": usage.1, "usd": usage.2}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Scores and ranks the groups and gives each its quota of the budget left; the groups by
+    /// rank.
+    fn rank(&mut self, stock: &mut Stock) -> Vec<usize> {
+        let now = crate::journal::unix_now() as f64;
+        let groups = &mut stock.groups.list;
+        for group in groups.iter_mut() {
+            group.score = inventory::score(group, now);
+        }
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        crate::sort::sort_by(&mut order, |&a, &b| {
+            groups[b]
+                .score
+                .total_cmp(&groups[a].score)
+                .then(groups[b].kept().cmp(&groups[a].kept()))
+        });
+        for (rank, &g) in order.iter().enumerate() {
+            groups[g].rank = rank as u32 + 1;
+        }
+        let mut left = vec![0u64; groups.len()];
+        for unit in stock.units.iter().filter(|u| u.state == State::Pending) {
+            left[unit.group as usize] += unit.tokens;
+        }
+        let price = self.settings.prices.input.max(f64::MIN_POSITIVE);
+        let budget = ((self.budget.limit - self.budget.spent).max(0.0) / price * 1e6) as u64;
+        let scores: Vec<f64> = groups.iter().map(|g| g.score).collect();
+        let quotas = inventory::quotas(&scores, &left, budget);
+        for (group, quota) in groups.iter_mut().zip(quotas) {
+            group.quota = quota;
+        }
+        order
+    }
+
+    /// Sends the units: first those that ask to remember, then the groups by rank in turns,
+    /// each group its next unit while its spend is under its quota, until the budget ends.
+    fn spend(
+        &mut self,
+        garden: &Garden,
+        archive: &Archive,
+        stock: &mut Stock,
+        order: &[usize],
+        dir: &Path,
+    ) -> Result<Stop, Fail> {
+        let queues = unit_order(stock);
+        let mut first: Vec<usize> = queues
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&u| stock.units[u].remember)
+            .collect();
+        crate::sort::sort_by(&mut first, |&a, &b| {
+            let (a, b) = (&stock.units[a], &stock.units[b]);
+            stock.groups.list[a.group as usize]
+                .rank
+                .cmp(&stock.groups.list[b.group as usize].rank)
+        });
+        for u in first {
+            if let Some(stop) = self.send_unit(garden, archive, stock, u, dir)? {
+                return Ok(stop);
+            }
+        }
+        let mut next = vec![0usize; queues.len()];
+        loop {
+            let mut sent = false;
+            for &g in order {
+                let group = &stock.groups.list[g];
+                if group.score <= 0.0 || group.spent >= group.quota {
+                    continue;
+                }
+                let queue = &queues[g];
+                while next[g] < queue.len() && stock.units[queue[next[g]]].state != State::Pending {
+                    next[g] += 1;
+                }
+                let Some(&u) = queue.get(next[g]) else {
+                    continue;
+                };
+                next[g] += 1;
+                sent = true;
+                if let Some(stop) = self.send_unit(garden, archive, stock, u, dir)? {
+                    return Ok(stop);
+                }
+            }
+            if !sent {
+                return Ok(Stop::Done);
+            }
+        }
+    }
+
+    /// Reads, sends and stores one unit; `Some` stops the run.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one unit's walk, read to answer, in order"
+    )]
+    fn send_unit(
+        &mut self,
+        garden: &Garden,
+        archive: &Archive,
+        stock: &mut Stock,
+        u: usize,
+        dir: &Path,
+    ) -> Result<Option<Stop>, Fail> {
+        if self.budget.exhausted() {
+            return Ok(Some(Stop::SpendLimit));
+        }
+        if self.options.limit_sessions.is_some_and(|n| self.tried >= n) {
+            return Ok(Some(Stop::SessionLimit));
+        }
+        let unit = stock.units[u].clone();
+        let source = stock.sources[unit.source as usize].clone();
+        let group = &stock.groups.list[unit.group as usize];
+        let retelling = group.label.as_ref().is_some_and(|l| l.primary <= 1);
+        let header = header(&source, group, &unit, retelling);
+        let messages = self.read_unit(archive, &source, &unit)?;
+        if messages.is_empty() {
+            stock.units[u].state = State::Done;
+            return Ok(None);
+        }
+        let budget = self
+            .settings
+            .max_prompt_tokens
+            .saturating_sub(estimate_tokens(QUEUE_SYSTEM));
+        let (transcript, kept) = transcript(&header, &messages, budget);
+        self.tried += 1;
+        let count = kept;
+        let (answer, attempts, usage) = self.extract(QUEUE_SYSTEM, &transcript, false, |t| {
+            extract::parse_history(t, count)
+        })?;
+        stock.groups.list[unit.group as usize].spent += usage.0;
+        let rank = stock.groups.list[unit.group as usize].rank;
+        let time = zone::rfc3339_f64;
+        let mut line = json!({
+            "type": "session",
+            "source": source,
+            "session": unit.key,
+            "group": stock.groups.list[unit.group as usize].key,
+            "rank": rank,
+            "messages": kept,
+            "seqs": unit.seqs.len(),
+            "from": messages.first().and_then(|m| m.at).map(time),
+            "attempts": attempts,
+            "tokens_in": usage.0,
+            "tokens_out": usage.1,
+            "usd": usage.2,
+        });
+        let History {
+            summary,
+            candidates,
+            dropped,
+        } = match answer {
+            Extracted::OverBudget => return Ok(Some(Stop::SpendLimit)),
+            Extracted::Failed(why) => {
+                self.totals.malformed += 1;
+                stock.units[u].state = State::Failed;
+                line["outcome"] = "left".into();
+                line["why"] = why.into();
+                self.line(&line)?;
+                return Ok(None);
+            }
+            Extracted::Answer(history) => history,
+        };
+        self.totals.sessions += 1;
+        self.totals.messages += kept as u64;
+        let mut seeded: Vec<String> = Vec::new();
+        let mut refused = 0u64;
+        for candidate in &candidates {
+            let Some(message) = candidate.message.and_then(|n| messages.get(n - 1)) else {
+                continue;
+            };
+            let mut proposal = history_proposal(candidate, &message.id, message.at);
+            if let Ok(request) = proposal.as_mut()
+                && (candidate.retold || retelling)
+            {
+                request.source_kind = Some(SourceKind::Agent);
+                self.totals.retold += 1;
+            }
+            let Some(request) = self.totals.screen(proposal) else {
+                continue;
+            };
+            let answer = self.send(Repeat::Busy, || garden.propose(&request))?;
+            if answer.status == ProposalStatus::Seeded {
+                if !seeded.contains(&answer.proposal_id) {
+                    seeded.push(answer.proposal_id);
+                }
+            } else {
+                self.totals.proposed += 1;
+                self.totals.count(&answer);
+                refused += 1;
+            }
+        }
+        let items: Vec<SeedbedDoneItem> = seeded
+            .iter()
+            .map(|r| SeedbedDoneItem {
+                r#ref: r.clone(),
+                candidates: None,
+            })
+            .collect();
+        let stats = if items.is_empty() {
+            json!({})
+        } else {
+            self.done(garden, &items)?
+        };
+        let record = self.unit_record(&source, &unit, &messages[..kept], summary);
+        let forest = self.send(Repeat::Always, || archive.forest_put(&record))?;
+        stock.units[u].state = State::Done;
+        append_done(dir, &done_key(&source, &unit.key))
+            .map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
+        line["outcome"] = "done".into();
+        line["forest"] = forest.id.into();
+        line["candidates"] = candidates.len().into();
+        line["refused_at_propose"] = refused.into();
+        line["outcomes"] = stats;
+        self.drops(&mut line, &dropped);
+        self.line(&line)?;
+        Ok(None)
+    }
+
+    /// The messages of `unit`: its entries' texts, a document's lines, or a part's lines.
+    fn read_unit(
+        &mut self,
+        archive: &Archive,
+        source: &str,
+        unit: &Unit,
+    ) -> Result<Vec<Message>, Fail> {
+        if unit.part > 0 && unit.shape == Shape::Document {
+            let offset = u64::from(unit.part - 1) * PART_BYTES;
+            let request = ReadRequest {
+                id: unit.id.clone(),
+                offset: Some(offset),
+                length: Some(PART_BYTES),
+            };
+            let answer = match self.send(Repeat::Always, || archive.read(&request)) {
+                Ok(answer) => answer,
+                // A part past the end of a text shorter than the stock guessed holds nothing.
+                Err(e) if e.contains("invalid") || e.contains("offset") => return Ok(Vec::new()),
+                Err(e) => return Err(e),
+            };
+            let bytes = crate::tools::archive::decode(&answer.bytes_b64)
+                .ok_or("archive: bytes_b64 is not base64")?;
+            let text = String::from_utf8_lossy(&bytes);
+            let seq = unit.seqs.first().copied().unwrap_or_default();
+            return Ok(lines_of(&text, seq, &unit.id, Some(unit.at), &unit.key));
+        }
+        let entries = self.entries(archive, source, &unit.seqs, unit.shape)?;
+        let chars = self.settings.message_chars;
+        let mut messages = Vec::new();
+        for entry in entries {
+            match unit.shape {
+                Shape::Message => messages.push(Message {
+                    seq: entry.seq,
+                    id: entry.id.clone(),
+                    who: entry.who.clone().unwrap_or_default(),
+                    at: entry.at,
+                    text: render::cut(&entry.text, chars, entry.text_truncated == Some(true)),
+                }),
+                Shape::Document | Shape::Slice => messages.extend(lines_of(
+                    &entry.text,
+                    entry.seq,
+                    &entry.id,
+                    entry.at,
+                    &entry.external_id,
+                )),
+            }
+        }
+        Ok(messages)
+    }
+
+    /// The entries of `seqs` of `source`, read from the first to the last in pages.
+    fn entries(
+        &mut self,
+        archive: &Archive,
+        source: &str,
+        seqs: &[u64],
+        shape: Shape,
+    ) -> Result<Vec<Listed>, Fail> {
+        let (Some(&first), Some(&last)) = (seqs.first(), seqs.last()) else {
+            return Ok(Vec::new());
+        };
+        let text_chars = if shape == Shape::Message {
+            self.settings.message_chars as u64
+        } else {
+            DOC_CHARS
+        };
+        let mut out = Vec::new();
+        let mut after = first - 1;
+        loop {
+            let page = self.send(Repeat::Always, || {
+                archive.list(&ListRequest {
+                    source: source.to_owned(),
+                    after: Some(after),
+                    limit: Some(STOCK_PAGE.min(last - after)),
+                    text_chars: Some(text_chars),
+                    lengths: None,
+                })
+            })?;
+            for entry in page.entries {
+                after = entry.seq;
+                if entry.seq > last {
+                    return Ok(out);
+                }
+                if seqs.binary_search(&entry.seq).is_ok() {
+                    out.push(entry);
+                }
+            }
+            if !page.more || after >= last {
+                return Ok(out);
+            }
+        }
+    }
+
+    /// The forest record of `unit`: its summary and each linked entry once.
+    fn unit_record(
+        &self,
+        source: &str,
+        unit: &Unit,
+        messages: &[Message],
+        summary: String,
+    ) -> ForestPutRequest {
+        let mut links: Vec<ForestLink> = Vec::new();
+        for m in messages {
+            if !links.iter().any(|l| l.seq == m.seq) {
+                links.push(ForestLink {
+                    seq: m.seq,
+                    id: m.id.clone(),
+                });
+            }
+        }
+        let times: Vec<f64> = messages.iter().filter_map(|m| m.at).collect();
+        let from = times.iter().copied().reduce(f64::min);
+        let to = times.iter().copied().reduce(f64::max);
+        let run = self
+            .report
+            .as_ref()
+            .and_then(|r| r.path().file_stem())
+            .and_then(|stem| stem.to_str())
+            .map_or_else(
+                || format!("{}-{}", self.started, std::process::id()),
+                str::to_owned,
+            );
+        ForestPutRequest {
+            source: source.to_owned(),
+            session: unit.key.clone(),
+            text: summary,
+            from,
+            to: from.and(to),
+            links,
+            producer: Producer {
+                run,
+                route: self.settings.route.clone(),
+            },
+        }
+    }
+}
+
+/// Writes the queue: the groups by rank, the units left in order, and each entry's fate.
+fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()> {
+    let queues = unit_order(stock);
+    let mut units_of = vec![(0usize, 0usize); stock.groups.list.len()];
+    for unit in &stock.units {
+        let at = &mut units_of[unit.group as usize];
+        at.0 += 1;
+        at.1 += usize::from(unit.state == State::Done);
+    }
+    let groups: Vec<Value> = order
+        .iter()
+        .map(|&g| stock.groups.list[g].json(units_of[g].0, units_of[g].1))
+        .collect();
+    let queue = json!({
+        "version": 1,
+        "sources": stock.sources,
+        "entries": stock.rows.len(),
+        "units": stock.units.len(),
+        "units_done": stock.units.iter().filter(|u| u.state == State::Done).count(),
+        "groups": groups,
+    });
+    write_file(dir, "queue.json", &serde_json::to_vec_pretty(&queue)?)?;
+    let mut text = String::from("place\trank\tsource\tunit\ttokens\n");
+    let mut place = 0u64;
+    for &g in order {
+        for &u in &queues[g] {
+            let unit = &stock.units[u];
+            if unit.state == State::Done {
+                continue;
+            }
+            place += 1;
+            let _ = writeln!(
+                text,
+                "{place}\t{}\t{}\t{}\t{}",
+                stock.groups.list[g].rank,
+                stock.sources[unit.source as usize],
+                unit.key.replace(['\t', '\n'], " "),
+                unit.tokens
+            );
+        }
+    }
+    write_file(dir, "queue-units.tsv", text.as_bytes())?;
+    let mut text = String::from("source\tseq\tstate\trank\n");
+    for row in &stock.rows {
+        let state = if row.verdict == Verdict::Kept && row.unit < u32::MAX {
+            let first = row.unit as usize;
+            let parts = &stock.units[first..first + row.parts.max(1) as usize];
+            let done = parts.iter().filter(|u| u.state == State::Done).count();
+            if done == parts.len() {
+                "sent"
+            } else if done > 0 {
+                "partial"
+            } else if parts.iter().any(|u| u.state == State::Failed) {
+                "failed"
+            } else {
+                "pending"
+            }
+        } else if row.verdict == Verdict::Kept {
+            "pending"
+        } else {
+            row.verdict.word()
+        };
+        let _ = writeln!(
+            text,
+            "{}\t{}\t{state}\t{}",
+            stock.sources[row.source as usize], row.seq, stock.groups.list[row.group as usize].rank
+        );
+    }
+    write_file(dir, "entries.tsv", text.as_bytes())
+}
+
+impl Night<'_> {
+    /// The counts of each source for the summary line: entries sent and entries screened.
+    fn count_sources(&mut self, stock: &Stock) {
+        let mut counts: Vec<tally::SourceCounts> = stock
+            .sources
+            .iter()
+            .map(String::as_str)
+            .map(tally::SourceCounts::new)
+            .collect();
+        for row in &stock.rows {
+            let c = &mut counts[row.source as usize];
+            let sent = row.unit != u32::MAX
+                && stock.units[row.unit as usize].state == State::Done
+                && row.verdict == Verdict::Kept;
+            if sent {
+                c.taken += 1;
+            } else if row.verdict == Verdict::Kept {
+                c.skip(tally::Skip::NotReached, 1);
+            } else {
+                c.skip(tally::Skip::Role, 1);
+            }
+        }
+        for c in &mut counts {
+            c.reach = if c.count(tally::Skip::NotReached) == 0 {
+                tally::Reach::Walked
+            } else {
+                tally::Reach::Stopped
+            };
+        }
+        self.totals.sources = counts;
+    }
+}
+
+/// Takes one entry into the stock.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one entry's stock by its shape, in order"
+)]
+fn take(
+    stock: &mut Stock,
+    seen: &mut Seen,
+    s: u16,
+    source: &str,
+    entry: &Listed,
+    message_chars: u64,
+) {
+    let key = inventory::key(source, &entry.external_id);
+    let len = entry
+        .text_len
+        .unwrap_or_else(|| entry.text.chars().count() as u64);
+    let tokens = inventory::tokens_of(&entry.text, len);
+    let mut verdict = inventory::screen(&key, entry.who.as_deref(), &entry.kind, len);
+    if verdict == Verdict::Kept && seen.again(&entry.id) {
+        verdict = Verdict::Duplicate;
+    }
+    let g = stock.groups.of(&key.group);
+    let at = entry.at.unwrap_or(entry.put_at);
+    stock.groups.list[g].count(source, verdict, tokens, entry.at);
+    let row = stock.rows.len();
+    stock.rows.push(Row {
+        seq: entry.seq,
+        source: s,
+        group: g as u32,
+        unit: u32::MAX,
+        parts: 1,
+        verdict,
+    });
+    if verdict != Verdict::Kept {
+        return;
+    }
+    let owner = inventory::owner_role(entry.who.as_deref());
+    let remember = owner && key.shape == Shape::Message && inventory::asks_to_remember(&entry.text);
+    {
+        let group = &mut stock.groups.list[g];
+        group.sample(&entry.text, entry.who.as_deref());
+        group.remember |= remember;
+        if key.shape == Shape::Message {
+            group.firsthand_tokens += tokens;
+            if owner {
+                group.owner_tokens += tokens as f64;
+            }
+        } else if let Some(share) = inventory::owner_share_of_export(&entry.text) {
+            group.firsthand_tokens += tokens;
+            group.owner_tokens += share * tokens as f64;
+        }
+    }
+    let base = Unit {
+        group: g as u32,
+        source: s,
+        key: key.unit.clone(),
+        shape: key.shape,
+        seqs: Vec::new(),
+        id: String::new(),
+        part: 0,
+        tokens: 0,
+        at,
+        remember,
+        state: State::Pending,
+    };
+    match key.shape {
+        Shape::Message => {
+            let unit_tokens = inventory::tokens_of(&entry.text, len.min(message_chars));
+            let base = Unit {
+                key: if key.unit.is_empty() {
+                    source.to_owned()
+                } else {
+                    key.unit.clone()
+                },
+                ..base
+            };
+            let open = format!("{s}\u{1f}{}", base.key);
+            let u = stock.message(&open, base, entry.seq, unit_tokens);
+            stock.rows[row].unit = u;
+        }
+        Shape::Document => {
+            let texty = inventory::texty(&entry.kind, &key.unit);
+            stock
+                .files
+                .insert(key.unit.clone(), inventory::head_hash(&entry.text));
+            if texty && len > DOC_CHARS {
+                let head_chars = entry.text.chars().count().max(1) as f64;
+                let per_char = entry.text.len() as f64 / head_chars;
+                let bytes = (len as f64 * per_char) as u64;
+                let parts = bytes.div_ceil(PART_BYTES).max(1) as u32;
+                let first = stock.units.len() as u32;
+                for part in 1..=parts {
+                    stock.unit(Unit {
+                        key: format!("{}#p{part}", key.unit),
+                        seqs: vec![entry.seq],
+                        id: entry.id.clone(),
+                        part,
+                        tokens: tokens / u64::from(parts),
+                        ..base.clone()
+                    });
+                }
+                stock.rows[row].unit = first;
+                stock.rows[row].parts = parts;
+            } else {
+                let u = stock.unit(Unit {
+                    seqs: vec![entry.seq],
+                    tokens: inventory::tokens_of(&entry.text, len.min(DOC_CHARS)),
+                    ..base
+                });
+                stock.rows[row].unit = u;
+            }
+        }
+        Shape::Slice => {
+            let number = entry
+                .external_id
+                .rsplit('/')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            stock.slices.push(SliceRow {
+                row,
+                file: key.unit,
+                number,
+                head: inventory::head_hash(&entry.text),
+                tokens,
+                at,
+            });
+        }
+    }
+}
+
+/// Screens the slices of a file whose whole text the stock holds with the same head as the
+/// file's first slice; puts the others into units of slices.
+fn resolve_slices(stock: &mut Stock) {
+    let mut first: HashMap<String, (u64, u64)> = HashMap::new();
+    for slice in &stock.slices {
+        let entry = first.entry(slice.file.clone()).or_insert((u64::MAX, 0));
+        if slice.number < entry.0 {
+            *entry = (slice.number, slice.head);
+        }
+    }
+    let slices = std::mem::take(&mut stock.slices);
+    for slice in slices {
+        let whole = stock.files.get(&slice.file).copied();
+        let row = stock.rows[slice.row];
+        let same = whole.is_some_and(|h| first.get(&slice.file).is_some_and(|f| f.1 == h));
+        if same {
+            stock.rows[slice.row].verdict = Verdict::Slice;
+            stock.groups.list[row.group as usize].recount(
+                Verdict::Kept,
+                Verdict::Slice,
+                slice.tokens,
+            );
+            continue;
+        }
+        let base = Unit {
+            group: row.group,
+            source: row.source,
+            key: slice.file.clone(),
+            shape: Shape::Slice,
+            seqs: Vec::new(),
+            id: String::new(),
+            part: 0,
+            tokens: 0,
+            at: slice.at,
+            remember: false,
+            state: State::Pending,
+        };
+        let open = format!("{}\u{1f}{}", row.source, slice.file);
+        let u = stock.message(&open, base, row.seq, slice.tokens);
+        stock.rows[slice.row].unit = u;
+    }
+    for unit in &mut stock.units {
+        if unit.shape == Shape::Slice {
+            crate::sort::sort(&mut unit.seqs);
+        }
+    }
+}
+
+/// The units of each group in the order it sends them.
+fn unit_order(stock: &Stock) -> Vec<Vec<usize>> {
+    let mut of: Vec<Vec<usize>> = vec![Vec::new(); stock.groups.list.len()];
+    for (u, unit) in stock.units.iter().enumerate() {
+        of[unit.group as usize].push(u);
+    }
+    of.into_iter()
+        .map(|units| {
+            let at: Vec<f64> = units.iter().map(|&u| stock.units[u].at).collect();
+            let first: Vec<bool> = units.iter().map(|&u| stock.units[u].remember).collect();
+            inventory::spread(&at, &first)
+                .into_iter()
+                .map(|i| units[i])
+                .collect()
+        })
+        .collect()
+}
+
+/// The header of a unit's transcript: source, group, what the stock says of it, the unit.
+fn header(source: &str, group: &Group, unit: &Unit, retelling: bool) -> String {
+    let mut text = format!("Source: {source}\nGroup: {}\n", group.key);
+    if let Some(label) = &group.label {
+        let _ = writeln!(text, "The stock says: {} ({})", label.what, label.kind);
+    }
+    let _ = writeln!(
+        text,
+        "First-hand: {}",
+        if retelling { "no, a retelling" } else { "yes" }
+    );
+    let _ = writeln!(text, "Unit: {}", unit.key);
+    text
+}
+
+/// The transcript of `messages` under `header`, as many as fit `budget` estimated tokens (at
+/// least one), and how many it holds.
+fn transcript(header: &str, messages: &[Message], budget: u64) -> (String, usize) {
+    let mut text = format!("{header}\n");
+    let mut used = estimate_tokens(&text);
+    let mut kept = 0;
+    for (n, m) in messages.iter().enumerate() {
+        let when = m.at.map_or_else(String::new, |at| {
+            let stamp = zone::rfc3339_f64(at);
+            format!(" {} {}", &stamp[..10], &stamp[11..16])
+        });
+        let who = if m.who.is_empty() {
+            String::new()
+        } else {
+            format!(" {}:", m.who)
+        };
+        let line = format!("[{}]{when}{who} {}\n", n + 1, m.text);
+        let cost = estimate_tokens(&line);
+        if kept > 0 && used + cost > budget {
+            break;
+        }
+        used += cost;
+        kept += 1;
+        text.push_str(&line);
+    }
+    (text, kept)
+}
+
+/// The lines of a document's text as messages of its item: a chat export one line per message,
+/// any other text in blocks of at most [`LINE_CHARS`] characters at line ends.
+fn lines_of(text: &str, seq: u64, id: &str, at: Option<f64>, name: &str) -> Vec<Message> {
+    let compact = inventory::compact_chat(text);
+    let body = compact.as_deref().unwrap_or(text);
+    let who = name.rsplit('/').next().unwrap_or(name).to_owned();
+    let mut out: Vec<Message> = Vec::new();
+    let mut block = String::new();
+    let mut flush = |block: &mut String| {
+        if !block.trim().is_empty() {
+            out.push(Message {
+                seq,
+                id: id.to_owned(),
+                who: if compact.is_some() {
+                    String::new()
+                } else {
+                    who.clone()
+                },
+                at,
+                text: block.trim().to_owned(),
+            });
+        }
+        block.clear();
+    };
+    for line in body.lines() {
+        if compact.is_some() {
+            block.push_str(line);
+            flush(&mut block);
+            continue;
+        }
+        if !block.is_empty() && block.chars().count() + line.chars().count() > LINE_CHARS {
+            flush(&mut block);
+        }
+        block.push_str(line);
+        block.push('\n');
+    }
+    flush(&mut block);
+    out
+}
+
+fn done_key(source: &str, unit: &str) -> String {
+    format!("{source}\t{unit}")
+}
+
+fn read_done(dir: &Path) -> std::io::Result<HashSet<String>> {
+    match std::fs::read_to_string(dir.join(DONE)) {
+        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn append_done(dir: &Path, key: &str) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(DONE))?;
+    writeln!(file, "{}", key.replace('\n', " "))
+}
+
+fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = dir.join(format!("{name}.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, dir.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(seq: u64, source_id: &str, who: Option<&str>, kind: &str, text: &str) -> Listed {
+        Listed {
+            seq,
+            id: format!("{seq:064x}"),
+            external_id: source_id.to_owned(),
+            who: who.map(str::to_owned),
+            at: Some(1_700_000_000.0 + seq as f64),
+            kind: kind.to_owned(),
+            put_at: 1.0,
+            text: text.to_owned(),
+            text_truncated: None,
+            text_len: Some(text.chars().count() as u64),
+        }
+    }
+
+    #[test]
+    fn the_stock_groups_screens_and_makes_units() {
+        let mut stock = Stock::default();
+        let mut seen = Seen::default();
+        stock.sources = vec!["dialogue".to_owned(), "notes".to_owned()];
+        let entries = [
+            listed(
+                1,
+                "chat:1/s1/1",
+                Some("user"),
+                "application/json",
+                "Please remember that I moved",
+            ),
+            listed(2, "chat:1/s1/2", Some("tool"), "application/json", "exit 0"),
+            listed(
+                3,
+                "chat:1/s1/3",
+                Some("assistant"),
+                "application/json",
+                "Noted",
+            ),
+        ];
+        for e in &entries {
+            take(&mut stock, &mut seen, 0, "dialogue", e, 3000);
+        }
+        let notes = [
+            listed(
+                4,
+                "life/a.md",
+                None,
+                "text/markdown",
+                "Ada lives in Sample Town.",
+            ),
+            listed(
+                5,
+                "life/a.md/0001",
+                Some("user"),
+                "text/markdown",
+                "Ada lives in Sample Town.",
+            ),
+            listed(
+                6,
+                "life/b.md/0001",
+                Some("user"),
+                "text/markdown",
+                "Bob likes tea.",
+            ),
+        ];
+        for e in &notes {
+            take(&mut stock, &mut seen, 1, "notes", e, 3000);
+        }
+        resolve_slices(&mut stock);
+        let verdicts: Vec<Verdict> = stock.rows.iter().map(|r| r.verdict).collect();
+        assert_eq!(
+            verdicts,
+            [
+                Verdict::Kept,
+                Verdict::Service,
+                Verdict::Kept,
+                Verdict::Kept,
+                Verdict::Slice,
+                Verdict::Kept
+            ]
+        );
+        assert_eq!(stock.groups.list.len(), 2, "the chat and the folder life");
+        let chat = &stock.units[stock.rows[0].unit as usize];
+        assert_eq!(
+            (chat.key.as_str(), chat.seqs.as_slice()),
+            ("chat:1/s1", &[1, 3][..])
+        );
+        assert!(chat.remember);
+        let slice = &stock.units[stock.rows[5].unit as usize];
+        assert_eq!(
+            (slice.key.as_str(), slice.shape),
+            ("life/b.md", Shape::Slice)
+        );
+    }
+
+    #[test]
+    fn a_long_session_is_cut_into_units() {
+        let mut stock = Stock::default();
+        let mut seen = Seen::default();
+        stock.sources = vec!["d".to_owned()];
+        let text = "a".repeat(3000);
+        for seq in 1..=60 {
+            let e = listed(
+                seq,
+                &format!("s/{seq}"),
+                Some("user"),
+                "application/json",
+                &text,
+            );
+            take(&mut stock, &mut seen, 0, "d", &e, 3000);
+        }
+        let keys: Vec<&str> = stock.units.iter().map(|u| u.key.as_str()).collect();
+        assert!(keys.len() >= 5, "{keys:?}");
+        assert_eq!(keys[0], "s");
+        assert_eq!(keys[1], "s#2");
+        assert!(stock.units.iter().all(|u| u.tokens <= UNIT_TOKENS));
+    }
+
+    #[test]
+    fn transcripts_number_lines_and_stop_at_the_budget() {
+        let m = |n: u64, text: &str| Message {
+            seq: n,
+            id: "i".to_owned(),
+            who: "user".to_owned(),
+            at: None,
+            text: text.to_owned(),
+        };
+        let messages = [m(1, "one"), m(2, &"x".repeat(4000)), m(3, "three")];
+        let (text, kept) = transcript("Source: s\n", &messages, 200);
+        assert_eq!(kept, 1);
+        assert!(text.contains("[1] user: one"));
+        let docs = lines_of("# Title\nline\n\nmore", 7, "id", None, "notes/a.md");
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].who, "a.md");
+    }
+}

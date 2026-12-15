@@ -254,6 +254,7 @@ mod tests {
             put_at: 1.0,
             text: text.to_owned(),
             text_truncated: None,
+            text_len: None,
         }
     }
 

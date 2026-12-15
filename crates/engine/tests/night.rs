@@ -419,6 +419,30 @@ fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGate
             json_bytes(200, &serde_json::to_vec(&answer).unwrap())
         }),
     );
+    let named = Arc::clone(&entries);
+    fake.respond(
+        "POST /v1/sources",
+        Box::new(move |_| {
+            let entries = named.lock().unwrap();
+            let mut sources: Vec<c10::SourceStats> = Vec::new();
+            for (source, e) in entries.iter() {
+                match sources.iter_mut().find(|s| s.source == *source) {
+                    Some(s) => {
+                        s.entries += 1;
+                        s.last_seq = s.last_seq.max(e.seq);
+                    }
+                    None => sources.push(c10::SourceStats {
+                        source: (*source).to_owned(),
+                        entries: 1,
+                        last_seq: e.seq,
+                    }),
+                }
+            }
+            sources.sort_by(|a, b| a.source.cmp(&b.source));
+            let answer = c10::SourcesResponse { sources };
+            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
+        }),
+    );
     fake.respond(
         "POST /v1/list",
         Box::new(move |request| {
@@ -450,6 +474,7 @@ fn entry(seq: u64, external_id: &str, who: &str, at: f64, text: &str) -> c10::Li
         put_at: 1.0,
         text: text.to_owned(),
         text_truncated: None,
+        text_len: None,
     }
 }
 
@@ -1495,6 +1520,74 @@ fn three_sessions_become_candidates_and_summaries_and_a_rerun_sends_nothing() {
     assert_eq!(stop, Stop::Done);
     assert_eq!(rig.turns(), 3, "a rerun sends nothing new");
     assert_eq!(totals.sessions, 0);
+}
+
+#[test]
+fn every_source_takes_stock_screens_service_rows_and_keeps_its_queue() {
+    let rig = Rig::new(
+        (1..=3).map(|n| turn(&history_answer(n), 500, 80)).collect(),
+        history(),
+    );
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    assert!(settings.every_source());
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        rig.turns(),
+        3,
+        "three sessions, no label call for a group this small"
+    );
+    assert_eq!((totals.sessions, totals.messages), (3, 6));
+    assert_eq!((totals.stock_entries, totals.stock_groups), (12, 1));
+    let requests = rig.gateway.requests();
+    let first: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let transcript = first["messages"][0]["content"][0]["text"].as_str().unwrap();
+    assert!(transcript.contains("Group: chat:old-runtime"));
+    assert!(transcript.contains("user: session 1 message 1"));
+    assert!(!transcript.contains("message 2"), "tool output is screened");
+    assert_eq!(rig.state.lock().unwrap().proposed.len(), 3);
+    let dir = rig.dir.path("night");
+    let entries = std::fs::read_to_string(dir.join("entries.tsv")).unwrap();
+    assert_eq!(entries.matches("\tservice\t").count(), 6, "{entries}");
+    assert_eq!(entries.matches("\tsent\t").count(), 6, "{entries}");
+    let queue: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("queue.json")).unwrap()).unwrap();
+    assert_eq!(queue["groups"][0]["group"], "chat:old-runtime");
+    assert_eq!(queue["units_done"], 3);
+    let lines = report(path.as_ref().unwrap());
+    assert!(
+        lines
+            .iter()
+            .any(|l| l["type"] == "stock" && l["entries"] == 12)
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (rig.turns(), totals.sessions),
+        (3, 0),
+        "a rerun sends nothing"
+    );
+}
+
+#[test]
+fn every_source_drops_passing_states_and_marks_retold_facts() {
+    let answer = json!({"summary": "A day.", "candidates": [
+        {"entity": "Ada Example", "kind": "person", "fact": "Ada Example did 40 push-ups today.",
+         "message": 1, "confidence": 0.9, "about": "moment"},
+        {"entity": "Ada Example", "kind": "person", "fact": "Ada Example lives in Town 1.",
+         "message": 1, "confidence": 0.9, "about": "person", "retold": true}]})
+    .to_string();
+    let entries: Vec<c10::Listed> = history().into_iter().take(4).collect();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.screened_moment, totals.retold), (1, 1));
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.proposed.len(), 1);
+    assert_eq!(state.proposed[0].source_kind, Some(c7::SourceKind::Agent));
 }
 
 #[test]

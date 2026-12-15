@@ -300,6 +300,26 @@ impl Archive {
         serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a ListResponse"))
     }
 
+    /// C10 `read`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn read(&self, request: &c10::ReadRequest) -> Result<c10::ReadResponse, Error> {
+        let answer = self.0.call("read", serde_json::to_vec(request))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a ReadResponse"))
+    }
+
+    /// C10 `sources`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn sources(&self) -> Result<c10::SourcesResponse, Error> {
+        let answer = self
+            .0
+            .call("sources", serde_json::to_vec(&c10::SourcesRequest {}))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a SourcesResponse"))
+    }
+
     /// C10 `forest_put`.
     ///
     /// # Errors

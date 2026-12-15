@@ -1,0 +1,14 @@
+{
+  "sources": [
+    {
+      "source": "dialogue",
+      "entries": 1200,
+      "last_seq": 1450
+    },
+    {
+      "source": "library",
+      "entries": 0,
+      "last_seq": 0
+    }
+  ]
+}

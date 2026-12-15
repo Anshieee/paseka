@@ -609,7 +609,7 @@ fn is_text(kind: &str) -> bool {
 }
 
 /// The bytes of standard base64 with padding (RFC 4648 section 4), the C10 `bytes_b64`.
-fn decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
     if !text.len().is_multiple_of(4) {
         return None;

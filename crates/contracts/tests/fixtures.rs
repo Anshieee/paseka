@@ -553,7 +553,9 @@ fn c10_fixtures_match_the_types() {
     roundtrip::<c::Health>("c10/valid/Health.sync_failed.json");
     roundtrip::<c::HealthRequest>("c10/valid/HealthRequest.empty.json");
     roundtrip::<c::ListRequest>("c10/valid/ListRequest.full.json");
+    roundtrip::<c::ListRequest>("c10/valid/ListRequest.lengths.json");
     roundtrip::<c::ListRequest>("c10/valid/ListRequest.minimal.json");
+    roundtrip::<c::ListResponse>("c10/valid/ListResponse.lengths.json");
     roundtrip::<c::ListResponse>("c10/valid/ListResponse.session.json");
     roundtrip::<c::PutBeginRequest>("c10/valid/PutBeginRequest.library.json");
     roundtrip::<c::PutBeginRequest>("c10/valid/PutBeginRequest.minimal.json");
@@ -578,6 +580,8 @@ fn c10_fixtures_match_the_types() {
     roundtrip::<c::SearchResponse>("c10/valid/SearchResponse.two.json");
     roundtrip::<c::SearchResponse>("c10/valid/SearchResponse.unsynced_miss.json");
     roundtrip::<c::SearchResponse>("c10/valid/SearchResponse.with_text.json");
+    roundtrip::<c::SourcesRequest>("c10/valid/SourcesRequest.empty.json");
+    roundtrip::<c::SourcesResponse>("c10/valid/SourcesResponse.two.json");
     roundtrip::<c::SyncRequest>("c10/valid/SyncRequest.empty.json");
     roundtrip::<c::SyncResponse>("c10/valid/SyncResponse.engine_down.json");
     roundtrip::<c::SyncResponse>("c10/valid/SyncResponse.synced.json");
@@ -586,6 +590,7 @@ fn c10_fixtures_match_the_types() {
     refused::<c::PutBeginRequest>("c10/invalid/PutBeginRequest.extra_bytes_b64.json");
     refused::<c::PutRequest>("c10/invalid/PutRequest.extra_id.json");
     refused::<c::SearchRequest>("c10/invalid/SearchRequest.extra_k.json");
+    refused::<c::SourcesRequest>("c10/invalid/SourcesRequest.extra_source.json");
     refused::<c::SyncRequest>("c10/invalid/SyncRequest.extra_since.json");
 }
 

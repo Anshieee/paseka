@@ -7,6 +7,7 @@
 //! (ADR-0178); or, with `--dry-run`, the same walk read only with estimates. A merge pass runs stage e alone with a report of its own.
 
 mod merge;
+mod queue;
 mod tally;
 
 pub use merge::{Pass, PassTotals, merge_pass};
@@ -163,6 +164,17 @@ pub struct Totals {
     pub screened_assistant: u64,
     /// Candidates about a person outside the owner's life, dropped before the garden.
     pub screened_outsider: u64,
+    /// Candidates that state a passing state, dropped before the garden (stage c over the whole
+    /// archive).
+    pub screened_moment: u64,
+    /// Proposals marked as retold, with the agent as their source kind.
+    pub retold: u64,
+    /// Entries the stock of the whole archive took (stage c over the whole archive).
+    pub stock_entries: u64,
+    /// Groups of the stock.
+    pub stock_groups: u64,
+    /// Groups the model labelled.
+    pub labelled_groups: u64,
     /// Seedbed records left unprocessed for the next night.
     pub left: u64,
     /// Seedbed batches split in two after their answer hit `max_tokens`.
@@ -259,6 +271,10 @@ impl Totals {
             }
             Err(Screened::Outsider) => {
                 self.screened_outsider += 1;
+                None
+            }
+            Err(Screened::Moment) => {
+                self.screened_moment += 1;
                 None
             }
         }
@@ -364,6 +380,11 @@ impl Totals {
         total["hint_wait"] = self.hint_wait.into();
         total["hint_wait_timed_out"] = self.hint_timeout.is_some().into();
         total["hint_waiting"] = self.hint_timeout.unwrap_or(0).into();
+        total["screened_moment"] = self.screened_moment.into();
+        total["retold"] = self.retold.into();
+        total["stock_entries"] = self.stock_entries.into();
+        total["stock_groups"] = self.stock_groups.into();
+        total["labelled_groups"] = self.labelled_groups.into();
         total
     }
 }
@@ -1340,6 +1361,7 @@ impl Night<'_> {
                     after: Some(cursor),
                     limit: Some(LIST_PAGE),
                     text_chars,
+                    lengths: None,
                 })
             })?;
             let more = page.more;
@@ -1374,6 +1396,9 @@ impl Night<'_> {
     fn history(&mut self) -> Result<Stop, Fail> {
         if self.settings.sources.is_empty() {
             return Ok(Stop::Done);
+        }
+        if self.settings.every_source() {
+            return self.queue();
         }
         let garden = self.garden()?;
         let archive = self.archive()?;
@@ -1712,7 +1737,7 @@ impl Night<'_> {
 
     fn dry_history(&mut self) -> Result<Stop, Fail> {
         let mut estimate = Estimate::default();
-        if self.settings.sources.is_empty() {
+        if self.settings.sources.is_empty() || self.settings.every_source() {
             self.print(Stage::History, &estimate)?;
             return Ok(Stop::Done);
         }
@@ -1825,6 +1850,8 @@ pub enum Screened {
     Assistant,
     /// The fact is about a person outside the owner's life.
     Outsider,
+    /// The fact is a passing state, not a lasting fact.
+    Moment,
 }
 
 /// The C7 id of the owner's entity.
@@ -1838,6 +1865,7 @@ fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest,
     let (entity, kind) = match candidate.about {
         About::Assistant => return Err(Screened::Assistant),
         About::Outsider => return Err(Screened::Outsider),
+        About::Moment => return Err(Screened::Moment),
         About::Owner => (OWNER_ENTITY.to_owned(), EntityKind::Person),
         About::Person | About::World => (candidate.entity.clone(), candidate.kind),
     };

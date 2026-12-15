@@ -50,6 +50,7 @@ fn archive(dir: &Scratch) -> (Archive, Vec<(String, u64, String)>) {
                 after: None,
                 limit: None,
                 text_chars: None,
+                lengths: None,
             })
             .unwrap();
         entries.extend(

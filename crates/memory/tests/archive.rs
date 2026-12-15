@@ -54,6 +54,7 @@ fn list(source: &str) -> ListRequest {
         after: None,
         limit: None,
         text_chars: None,
+        lengths: None,
     }
 }
 
@@ -1170,6 +1171,54 @@ fn list_cuts_each_text_to_its_characters_and_says_when_it_cut() {
         .unwrap();
     assert_eq!(page.entries[2].text, "orcha");
     assert_eq!(page.entries[2].text_truncated, Some(true));
+}
+
+#[test]
+fn sources_name_every_source_and_lengths_weigh_whole_texts() {
+    let dir = Scratch::new("sources");
+    let mut archive = Archive::open(&dir.file(), own()).unwrap();
+    assert!(archive.sources().unwrap().is_empty());
+    for (source, name, text) in [
+        ("notes", "a", "orchard"),
+        ("chat", "s-1/m-1", "hello there"),
+        ("notes", "b", "pear tree"),
+    ] {
+        archive
+            .put(&item(
+                source,
+                name,
+                text,
+                format!("{source}{name}").as_bytes(),
+            ))
+            .unwrap();
+    }
+    let sources: Vec<_> = archive
+        .sources()
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.source, s.entries))
+        .collect();
+    assert_eq!(sources, [("chat".to_owned(), 1), ("notes".to_owned(), 2)]);
+    let last = archive.sources().unwrap()[1].last_seq;
+    assert_eq!(last, 3);
+    let page = archive
+        .list(&ListRequest {
+            text_chars: Some(4),
+            lengths: Some(true),
+            ..list("notes")
+        })
+        .unwrap();
+    let lens: Vec<_> = page
+        .entries
+        .iter()
+        .map(|e| (e.text.as_str(), e.text_len, e.text_truncated))
+        .collect();
+    assert_eq!(
+        lens,
+        [("orch", Some(7), Some(true)), ("pear", Some(9), Some(true))]
+    );
+    let plain = archive.list(&list("notes")).unwrap();
+    assert!(plain.entries.iter().all(|e| e.text_len.is_none()));
 }
 
 #[test]

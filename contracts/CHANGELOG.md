@@ -5,6 +5,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C10 0.8.0
+- The archive names its sources and the length of each entry's text (additive, ADR-0185, the
+  night's queue): new operation `sources` (`SourcesRequest`, no
+  arguments, answered by `SourcesResponse` with a `SourceStats` per source: `source`, `entries`,
+  `last_seq`), so the night finds every source of the archive rather than a configured list; and
+  `ListRequest.lengths`, which has each `Listed` of the page carry `text_len`, the characters of
+  its item's whole text, so an inventory weighs an entry without reading it whole. Fixtures
+  `ListRequest.lengths`, `ListResponse.lengths`, `SourcesRequest.empty`,
+  `SourcesResponse.two`, `SourcesRequest.extra_source`, `SourceStats.missing_last_seq`,
+  `Listed.negative_text_len` and `ListRequest.lengths_not_boolean`.
+
 ## C2 0.13.0
 - New tool `hive_turn_ended` (additive, ADR-0140 sections 4 and 5): `HiveTurnEndedInput` (`turn_id`,
   a C6 `TurnId`) answered by `Ack`. It runs `hive.py turn-ended`, the engine's notice that a

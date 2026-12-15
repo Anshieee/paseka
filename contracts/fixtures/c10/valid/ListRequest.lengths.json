@@ -1,0 +1,7 @@
+{
+  "source": "library",
+  "after": 0,
+  "limit": 500,
+  "text_chars": 400,
+  "lengths": true
+}
