@@ -13,22 +13,28 @@
     reason = "token counts, shares and scores are estimates"
 )]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Extracted, Fail, Night, Repeat, STATE, Stop, history_proposal, need, tally};
+use super::{
+    Extracted, Fail, MAX_TOKENS, Night, Repeat, STATE, Stop, TRIES, Usage, history_proposal, need,
+    tally, tried,
+};
 use crate::night::client::{Archive, Garden};
-use crate::night::extract::{self, History, QUEUE_SYSTEM};
+use crate::night::extract::{self, CallError, History, Model, QUEUE_SYSTEM, Reply};
 use crate::night::inventory::{
     self, DOC_CHARS, Group, Groups, HEAD_CHARS, LABEL_BATCH, LABEL_MIN_TOKENS, LABEL_SHARE,
     LABEL_SYSTEM, PART_BYTES, Seen, Shape, UNIT_TOKENS, Verdict,
 };
 use crate::night::render::{self, Message};
-use crate::night::spend::estimate_tokens;
+use crate::night::spend::{Prices, estimate_tokens};
+use crate::wire::c4g::StopReason;
 use crate::wire::c7::{ProposalStatus, SeedbedDoneItem, SourceKind};
 use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Producer, ReadRequest};
 use crate::zone;
@@ -41,11 +47,17 @@ const DONE: &str = "queue-done.txt";
 const REMEMBER_SHARE: f64 = 0.15;
 /// Characters of one line of a document's text.
 const LINE_CHARS: usize = 600;
+/// Estimated tokens under which a unit is sent in a pack with the next small units of its group.
+const PACK_SMALL: u64 = 2_500;
+/// Most units of one pack.
+const PACK_UNITS: usize = 16;
 
 /// What became of a unit in this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Pending,
+    /// In a call in flight.
+    Taken,
     Done,
     Failed,
 }
@@ -316,7 +328,9 @@ impl Night<'_> {
     /// Sends the units: first those that ask to remember, within [`REMEMBER_SHARE`] of the
     /// budget, by rank; then always the next unit of the group whose spend with that unit is
     /// the smallest share of its quota (ties by rank), so that the budget follows the quotas;
-    /// a group whose next unit passes its quota waits until every other group's does too.
+    /// a group whose next unit passes its quota waits until every other group's does too. Up
+    /// to `night.concurrency` calls are in flight, each on a group of its own, when the model
+    /// can be called from several threads; the callers only call the model.
     fn spend(
         &mut self,
         garden: &Garden,
@@ -324,6 +338,53 @@ impl Night<'_> {
         stock: &mut Stock,
         order: &[usize],
         dir: &Path,
+    ) -> Result<Stop, Fail> {
+        let width = self
+            .settings
+            .concurrency
+            .clamp(1, crate::night::MAX_CONCURRENCY);
+        let forks: Vec<Box<dyn Model + Send>> = if width > 1 {
+            (1..=width)
+                .map_while(|n| self.model.as_deref().and_then(|m| m.fork(n)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if forks.len() < 2 {
+            let mut pool = Pool::Inline(VecDeque::new());
+            return self.walk_queue(garden, archive, stock, order, dir, &mut pool, 1);
+        }
+        let width = forks.len();
+        let (jobs, taken) = mpsc::channel::<(usize, String)>();
+        let (answered, answers) = mpsc::channel::<Answered>();
+        let taken = Mutex::new(taken);
+        let retry_base = self.settings.retry_base;
+        std::thread::scope(|scope| {
+            for model in forks {
+                let answered = answered.clone();
+                let taken = &taken;
+                scope.spawn(move || work(model, taken, &answered, retry_base));
+            }
+            drop(answered);
+            let mut pool = Pool::Threads { jobs, answers };
+            self.walk_queue(garden, archive, stock, order, dir, &mut pool, width)
+        })
+    }
+
+    /// The walk of [`Night::spend`] over `pool` with at most `width` calls in flight.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the stage's clients, stock and state with the pool"
+    )]
+    fn walk_queue(
+        &mut self,
+        garden: &Garden,
+        archive: &Archive,
+        stock: &mut Stock,
+        order: &[usize],
+        dir: &Path,
+        pool: &mut Pool,
+        width: usize,
     ) -> Result<Stop, Fail> {
         let queues = unit_order(stock);
         let mut first: Vec<usize> = queues
@@ -339,120 +400,314 @@ impl Night<'_> {
                 .cmp(&stock.groups.list[b.group as usize].rank)
         });
         let cap = self.budget.spent + self.budget.limit * REMEMBER_SHARE;
-        for u in first {
-            if self.budget.spent >= cap {
-                break;
-            }
-            if let Some(stop) = self.send_unit(garden, archive, stock, u, dir)? {
-                return Ok(stop);
-            }
-        }
         let mut next = vec![0usize; queues.len()];
+        let mut flight = Flight::default();
+        let mut stop: Option<Stop> = None;
+        let mut remembering = true;
         loop {
-            let mut best: Option<(f64, usize)> = None;
-            for &g in order {
-                let group = &stock.groups.list[g];
-                if group.score <= 0.0 {
-                    continue;
+            while stop.is_none() && flight.count < width {
+                let units = if remembering {
+                    let open = self.budget.spent + flight.reserved < cap;
+                    let pick = first.iter().copied().find(|&u| {
+                        stock.units[u].state == State::Pending
+                            && !flight.busy.contains(&stock.units[u].group)
+                    });
+                    match pick {
+                        Some(u) if open => vec![u],
+                        None if open
+                            && flight.count > 0
+                            && first
+                                .iter()
+                                .any(|&u| stock.units[u].state == State::Pending) =>
+                        {
+                            // The rest ask in groups of calls in flight: wait for one.
+                            break;
+                        }
+                        _ => {
+                            remembering = false;
+                            continue;
+                        }
+                    }
+                } else {
+                    let Some(g) = next_group(stock, order, &queues, &mut next, &flight.busy) else {
+                        break;
+                    };
+                    self.pack(stock, &queues[g], &mut next[g])
+                };
+                if self.budget.exhausted() {
+                    stop = Some(Stop::SpendLimit);
+                    break;
                 }
-                let queue = &queues[g];
-                while next[g] < queue.len() && stock.units[queue[next[g]]].state != State::Pending {
-                    next[g] += 1;
+                if self.options.limit_sessions.is_some_and(|n| self.tried >= n) {
+                    stop = Some(Stop::SessionLimit);
+                    break;
                 }
-                let Some(&u) = queue.get(next[g]) else {
+                let Some(job) = self.prepare(archive, stock, &units)? else {
                     continue;
                 };
-                let share =
-                    (group.spent + stock.units[u].tokens) as f64 / group.quota.max(1) as f64;
-                if best.is_none_or(|(b, _)| share < b) {
-                    best = Some((share, g));
+                let cost = self.settings.prices.input_cost(job.estimate);
+                if !self.budget.allows(flight.reserved + cost) {
+                    stop = Some(Stop::SpendLimit);
+                    break;
                 }
+                for &u in &job.units {
+                    stock.units[u].state = State::Taken;
+                }
+                flight.submit(pool, job, cost)?;
             }
-            let Some((_, g)) = best else {
-                return Ok(Stop::Done);
-            };
-            let u = queues[g][next[g]];
-            next[g] += 1;
-            if let Some(stop) = self.send_unit(garden, archive, stock, u, dir)? {
-                return Ok(stop);
+            if flight.count == 0 {
+                // Nothing in flight and nothing more to send: a limit, or every group is through.
+                return Ok(stop.unwrap_or(Stop::Done));
+            }
+            let (id, reply, tries) = pool.answer(self)?;
+            if let Err(e) = self.settle(
+                garden,
+                archive,
+                stock,
+                dir,
+                pool,
+                &mut flight,
+                id,
+                reply,
+                tries,
+            ) {
+                // The calls still in flight are charged before the run stops.
+                while flight.count > 0 {
+                    let Ok((id, reply, _)) = pool.answer(self) else {
+                        break;
+                    };
+                    let job = flight.take(id, &self.settings.prices);
+                    if let (Some(job), Ok(reply)) = (job, reply) {
+                        let _ = self.charge(&reply, job.estimate);
+                    }
+                }
+                return Err(e);
             }
         }
     }
 
-    /// Reads, sends and stores one unit; `Some` stops the run.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one unit's walk, read to answer, in order"
-    )]
-    fn send_unit(
+    /// The units of one call from the next unit of a group's `queue`: that unit alone, or with
+    /// the next small units of its group and source as a pack within
+    /// [`Settings::pack_tokens`].
+    fn pack(&self, stock: &Stock, queue: &[usize], next: &mut usize) -> Vec<usize> {
+        let u = queue[*next];
+        *next += 1;
+        let unit = &stock.units[u];
+        let limit = self.settings.pack_tokens;
+        if limit == 0 || unit.tokens >= PACK_SMALL || unit.remember {
+            return vec![u];
+        }
+        let mut units = vec![u];
+        let mut tokens = unit.tokens;
+        while *next < queue.len() && units.len() < PACK_UNITS {
+            let v = queue[*next];
+            let other = &stock.units[v];
+            if other.state != State::Pending {
+                *next += 1;
+                continue;
+            }
+            if other.tokens >= PACK_SMALL
+                || other.remember
+                || other.source != unit.source
+                || tokens + other.tokens > limit
+            {
+                break;
+            }
+            tokens += other.tokens;
+            units.push(v);
+            *next += 1;
+        }
+        units
+    }
+
+    /// Reads `units` and makes their call; `None` when none holds a message (each is done).
+    fn prepare(
         &mut self,
-        garden: &Garden,
         archive: &Archive,
         stock: &mut Stock,
-        u: usize,
-        dir: &Path,
-    ) -> Result<Option<Stop>, Fail> {
-        if self.budget.exhausted() {
-            return Ok(Some(Stop::SpendLimit));
+        units: &[usize],
+    ) -> Result<Option<Job>, Fail> {
+        let first = &stock.units[units[0]];
+        let (group, source) = (first.group, first.source);
+        let source = stock.sources[source as usize].clone();
+        let mut job = Job {
+            units: Vec::new(),
+            group,
+            source,
+            retelling: false,
+            messages: Vec::new(),
+            ends: Vec::new(),
+            prompt: String::new(),
+            kept: 0,
+            attempt: 1,
+            usage: (0, 0, 0.0),
+            estimate: 0,
+            why: "",
+        };
+        for &u in units {
+            let unit = stock.units[u].clone();
+            let messages = self.read_unit(archive, &job.source, &unit)?;
+            if messages.is_empty() {
+                stock.units[u].state = State::Done;
+                continue;
+            }
+            job.units.push(u);
+            job.messages.extend(messages);
+            job.ends.push(job.messages.len());
         }
-        if self.options.limit_sessions.is_some_and(|n| self.tried >= n) {
-            return Ok(Some(Stop::SessionLimit));
-        }
-        let unit = stock.units[u].clone();
-        let source = stock.sources[unit.source as usize].clone();
-        let group = &stock.groups.list[unit.group as usize];
-        let retelling = group.label.as_ref().is_some_and(|l| l.primary <= 1);
-        let header = header(&source, group, &unit, retelling);
-        let messages = self.read_unit(archive, &source, &unit)?;
-        if messages.is_empty() {
-            stock.units[u].state = State::Done;
+        if job.units.is_empty() {
             return Ok(None);
         }
+        let group = &stock.groups.list[group as usize];
+        job.retelling = group.label.as_ref().is_some_and(|l| l.primary <= 1);
+        let keys: Vec<&str> = job
+            .units
+            .iter()
+            .map(|&u| stock.units[u].key.as_str())
+            .collect();
+        let header = header(&job.source, group, &keys, job.retelling);
         let budget = self
             .settings
             .max_prompt_tokens
             .saturating_sub(estimate_tokens(QUEUE_SYSTEM));
-        let (transcript, kept) = transcript(&header, &messages, budget);
+        let marks: Vec<(usize, &str)> = if keys.len() > 1 {
+            std::iter::once(0)
+                .chain(job.ends.iter().copied())
+                .zip(keys.iter().copied())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (prompt, kept) = transcript_marked(&header, &job.messages, &marks, budget);
+        job.prompt = prompt;
+        job.kept = kept;
+        job.estimate = estimate_tokens(QUEUE_SYSTEM) + estimate_tokens(&job.prompt);
         self.tried += 1;
-        let count = kept;
-        let (answer, attempts, usage) = self.extract(QUEUE_SYSTEM, &transcript, false, |t| {
-            extract::parse_history(t, count)
-        })?;
-        stock.groups.list[unit.group as usize].spent += usage.0;
-        let rank = stock.groups.list[unit.group as usize].rank;
-        let time = zone::rfc3339_f64;
+        Ok(Some(job))
+    }
+
+    /// Takes the answer of call `id`: charges it, asks once more after a malformed answer (as
+    /// [`Night::extract`] does), and stores the facts and records of an answer that parses.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the stage's clients, stock and state with the pool and one answer"
+    )]
+    fn settle(
+        &mut self,
+        garden: &Garden,
+        archive: &Archive,
+        stock: &mut Stock,
+        dir: &Path,
+        pool: &mut Pool,
+        flight: &mut Flight,
+        id: usize,
+        reply: Result<Reply, CallError>,
+        tries: u32,
+    ) -> Result<(), Fail> {
+        let Some(mut job) = flight.take(id, &self.settings.prices) else {
+            return Err(format!("night: an answer to no call ({id})"));
+        };
+        self.totals.repeated += u64::from(tries - 1);
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(CallError::TooLong(_)) => {
+                return self.leave(stock, job, "too long for the model");
+            }
+            Err(CallError::Timeout(e) | CallError::Gateway(e)) => return Err(e),
+            Err(CallError::Lost(e)) => return Err(tried(e, tries)),
+        };
+        let (tokens_in, tokens_out, usd) = self.charge(&reply, job.estimate);
+        job.usage = (
+            job.usage.0 + tokens_in,
+            job.usage.1 + tokens_out,
+            job.usage.2 + usd,
+        );
+        stock.groups.list[job.group as usize].spent += tokens_in;
+        let why = if reply.stop == StopReason::MaxTokens {
+            MAX_TOKENS
+        } else if reply.stop == StopReason::Refusal {
+            "the model refused"
+        } else {
+            match extract::parse_history(&reply.text, job.kept) {
+                Ok(history) => return self.store(garden, archive, stock, dir, job, history),
+                Err(e) => {
+                    if job.attempt == 1 {
+                        job.prompt = extract::retry_prompt(&job.prompt, e);
+                    }
+                    e
+                }
+            }
+        };
+        job.why = why;
+        if job.attempt >= 2 {
+            return self.leave(stock, job, why);
+        }
+        job.attempt += 1;
+        job.estimate = estimate_tokens(QUEUE_SYSTEM) + estimate_tokens(&job.prompt);
+        let cost = self.settings.prices.input_cost(job.estimate);
+        if !self.budget.allows(flight.reserved + cost) {
+            return self.leave(stock, job, why);
+        }
+        flight.submit(pool, job, cost)
+    }
+
+    /// Leaves the units of `job` failed for a later night, with its line.
+    fn leave(&mut self, stock: &mut Stock, job: Job, why: &'static str) -> Result<(), Fail> {
+        self.totals.malformed += 1;
+        for &u in &job.units {
+            stock.units[u].state = State::Failed;
+        }
+        let mut line = self.call_line(stock, &job);
+        line["outcome"] = "left".into();
+        line["why"] = why.into();
+        self.line(&line)
+    }
+
+    /// The report line of `job`'s call, before its outcome.
+    fn call_line(&self, stock: &Stock, job: &Job) -> Value {
+        let group = &stock.groups.list[job.group as usize];
+        let unit = &stock.units[job.units[0]];
+        let seqs: usize = job.units.iter().map(|&u| stock.units[u].seqs.len()).sum();
         let mut line = json!({
             "type": "session",
-            "source": source,
+            "source": job.source,
             "session": unit.key,
-            "group": stock.groups.list[unit.group as usize].key,
-            "rank": rank,
-            "messages": kept,
-            "seqs": unit.seqs.len(),
-            "from": messages.first().and_then(|m| m.at).map(time),
-            "attempts": attempts,
-            "tokens_in": usage.0,
-            "tokens_out": usage.1,
-            "usd": usage.2,
+            "group": group.key,
+            "rank": group.rank,
+            "messages": job.kept,
+            "seqs": seqs,
+            "from": job.messages.first().and_then(|m| m.at).map(zone::rfc3339_f64),
+            "attempts": job.attempt,
+            "tokens_in": job.usage.0,
+            "tokens_out": job.usage.1,
+            "usd": job.usage.2,
         });
+        if job.units.len() > 1 {
+            line["units"] = job.units.len().into();
+        }
+        line
+    }
+
+    /// Proposes the candidates of `job`'s answer, hands the seeded ones to `seedbed_done`, and
+    /// writes a forest record of each unit the transcript held whole (the first always), each
+    /// unit then done.
+    fn store(
+        &mut self,
+        garden: &Garden,
+        archive: &Archive,
+        stock: &mut Stock,
+        dir: &Path,
+        job: Job,
+        history: History,
+    ) -> Result<(), Fail> {
         let History {
             summary,
             candidates,
             dropped,
-        } = match answer {
-            Extracted::OverBudget => return Ok(Some(Stop::SpendLimit)),
-            Extracted::Failed(why) => {
-                self.totals.malformed += 1;
-                stock.units[u].state = State::Failed;
-                line["outcome"] = "left".into();
-                line["why"] = why.into();
-                self.line(&line)?;
-                return Ok(None);
-            }
-            Extracted::Answer(history) => history,
-        };
-        self.totals.sessions += 1;
-        self.totals.messages += kept as u64;
+        } = history;
+        let mut line = self.call_line(stock, &job);
+        let kept = job.kept;
+        let messages = &job.messages[..kept];
         let mut seeded: Vec<String> = Vec::new();
         let mut refused = 0u64;
         for candidate in &candidates {
@@ -461,7 +716,7 @@ impl Night<'_> {
             };
             let mut proposal = history_proposal(candidate, &message.id, message.at);
             if let Ok(request) = proposal.as_mut()
-                && (candidate.retold || retelling)
+                && (candidate.retold || job.retelling)
             {
                 request.source_kind = Some(SourceKind::Agent);
                 self.totals.retold += 1;
@@ -492,19 +747,39 @@ impl Night<'_> {
         } else {
             self.done(garden, &items)?
         };
-        let record = self.unit_record(&source, &unit, &messages[..kept], summary);
-        let forest = self.send(Repeat::Always, || archive.forest_put(&record))?;
-        stock.units[u].state = State::Done;
-        append_done(dir, &done_key(&source, &unit.key))
-            .map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
+        let mut forest = None;
+        let mut start = 0;
+        let mut whole = 0u64;
+        for (n, (&u, &end)) in job.units.iter().zip(&job.ends).enumerate() {
+            if n > 0 && end > kept {
+                stock.units[u].state = State::Pending;
+                start = end;
+                continue;
+            }
+            let unit = stock.units[u].clone();
+            let record = self.unit_record(
+                &job.source,
+                &unit,
+                &job.messages[start..end.min(kept)],
+                summary.clone(),
+            );
+            let put = self.send(Repeat::Always, || archive.forest_put(&record))?;
+            forest.get_or_insert(put.id);
+            stock.units[u].state = State::Done;
+            whole += 1;
+            append_done(dir, &done_key(&job.source, &unit.key))
+                .map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
+            start = end;
+        }
+        self.totals.sessions += whole;
+        self.totals.messages += kept as u64;
         line["outcome"] = "done".into();
-        line["forest"] = forest.id.into();
+        line["forest"] = forest.into();
         line["candidates"] = candidates.len().into();
         line["refused_at_propose"] = refused.into();
         line["outcomes"] = stats;
         self.drops(&mut line, &dropped);
-        self.line(&line)?;
-        Ok(None)
+        self.line(&line)
     }
 
     /// The messages of `unit`: its entries' texts, a document's lines, or a part's lines.
@@ -928,6 +1203,174 @@ fn resolve_slices(stock: &mut Stock) {
     }
 }
 
+/// One call of stage c: a unit, or a pack of a group's small units, with its transcript.
+struct Job {
+    units: Vec<usize>,
+    group: u32,
+    source: String,
+    retelling: bool,
+    /// The messages of every unit in turn.
+    messages: Vec<Message>,
+    /// The end of each unit's messages in `messages`.
+    ends: Vec<usize>,
+    prompt: String,
+    /// The messages the transcript holds.
+    kept: usize,
+    attempt: u32,
+    usage: Usage,
+    /// The estimated input of the attempt in flight.
+    estimate: u64,
+    /// Why the last attempt failed.
+    why: &'static str,
+}
+
+/// What a caller hands back: the call's id, the model's reply and the tries a lost connection
+/// took.
+type Answered = (usize, Result<Reply, CallError>, u32);
+
+/// Where the calls of stage c go.
+enum Pool {
+    /// The night's own model, one call at a time, made when its answer is asked for.
+    Inline(VecDeque<(usize, String)>),
+    /// Callers on threads of their own, each with a fork of the model.
+    Threads {
+        jobs: mpsc::Sender<(usize, String)>,
+        answers: mpsc::Receiver<Answered>,
+    },
+}
+
+impl Pool {
+    fn send(&mut self, id: usize, prompt: String) -> Result<(), Fail> {
+        match self {
+            Self::Inline(queue) => {
+                queue.push_back((id, prompt));
+                Ok(())
+            }
+            Self::Threads { jobs, .. } => jobs
+                .send((id, prompt))
+                .map_err(|_| "night: the extraction callers stopped".to_owned()),
+        }
+    }
+
+    /// The next answer: the inline call made now, else the first a caller hands back.
+    fn answer(&mut self, night: &mut Night<'_>) -> Result<Answered, Fail> {
+        match self {
+            Self::Inline(queue) => {
+                let Some((id, prompt)) = queue.pop_front() else {
+                    return Err("night: no call in flight".to_owned());
+                };
+                let (reply, tries) = night.call_model(QUEUE_SYSTEM, &prompt)?;
+                Ok((id, reply, tries))
+            }
+            Self::Threads { answers, .. } => answers
+                .recv()
+                .map_err(|_| "night: the extraction callers stopped".to_owned()),
+        }
+    }
+}
+
+/// The calls in flight.
+#[derive(Default)]
+struct Flight {
+    jobs: Vec<Option<Job>>,
+    count: usize,
+    /// The groups of the calls in flight.
+    busy: HashSet<u32>,
+    /// The estimated input cost of the calls in flight, reserved from the budget.
+    reserved: f64,
+}
+
+impl Flight {
+    fn submit(&mut self, pool: &mut Pool, job: Job, cost: f64) -> Result<(), Fail> {
+        let id = match self.jobs.iter().position(Option::is_none) {
+            Some(id) => id,
+            None => {
+                self.jobs.push(None);
+                self.jobs.len() - 1
+            }
+        };
+        pool.send(id, job.prompt.clone())?;
+        self.busy.insert(job.group);
+        self.reserved += cost;
+        self.count += 1;
+        self.jobs[id] = Some(job);
+        Ok(())
+    }
+
+    fn take(&mut self, id: usize, prices: &Prices) -> Option<Job> {
+        let job = self.jobs.get_mut(id)?.take()?;
+        self.busy.remove(&job.group);
+        self.reserved = (self.reserved - prices.input_cost(job.estimate)).max(0.0);
+        self.count -= 1;
+        Some(job)
+    }
+}
+
+/// A caller: takes calls from `jobs` until it closes, calls `model` (again after a lost
+/// connection, until [`TRIES`] tries, waiting `retry_base` doubled for each), hands the answers
+/// to `answers`.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the caller owns its fork of the model"
+)]
+fn work(
+    mut model: Box<dyn Model + Send>,
+    jobs: &Mutex<mpsc::Receiver<(usize, String)>>,
+    answers: &mpsc::Sender<Answered>,
+    retry_base: Duration,
+) {
+    loop {
+        let job = match jobs.lock() {
+            Ok(jobs) => jobs.recv(),
+            Err(_) => return,
+        };
+        let Ok((id, prompt)) = job else { return };
+        let mut tries = 1;
+        let reply = loop {
+            match model.call(QUEUE_SYSTEM, &prompt) {
+                Err(CallError::Lost(_)) if tries < TRIES => {
+                    std::thread::sleep(retry_base * 2_u32.pow(tries - 1));
+                    tries += 1;
+                }
+                reply => break reply,
+            }
+        };
+        if answers.send((id, reply, tries)).is_err() {
+            return;
+        }
+    }
+}
+
+/// The group whose spend with its next pending unit is the smallest share of its quota (ties by
+/// rank), skipping `busy` groups; `next` moves past the units no longer pending.
+fn next_group(
+    stock: &Stock,
+    order: &[usize],
+    queues: &[Vec<usize>],
+    next: &mut [usize],
+    busy: &HashSet<u32>,
+) -> Option<usize> {
+    let mut best: Option<(f64, usize)> = None;
+    for &g in order {
+        let group = &stock.groups.list[g];
+        if group.score <= 0.0 || busy.contains(&(g as u32)) {
+            continue;
+        }
+        let queue = &queues[g];
+        while next[g] < queue.len() && stock.units[queue[next[g]]].state != State::Pending {
+            next[g] += 1;
+        }
+        let Some(&u) = queue.get(next[g]) else {
+            continue;
+        };
+        let share = (group.spent + stock.units[u].tokens) as f64 / group.quota.max(1) as f64;
+        if best.is_none_or(|(b, _)| share < b) {
+            best = Some((share, g));
+        }
+    }
+    best.map(|(_, g)| g)
+}
+
 /// The units of each group in the order it sends them.
 fn unit_order(stock: &Stock) -> Vec<Vec<usize>> {
     let mut of: Vec<Vec<usize>> = vec![Vec::new(); stock.groups.list.len()];
@@ -946,8 +1389,9 @@ fn unit_order(stock: &Stock) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// The header of a unit's transcript: source, group, what the stock says of it, the unit.
-fn header(source: &str, group: &Group, unit: &Unit, retelling: bool) -> String {
+/// The header of a call's transcript: source, group, what the stock says of it, the unit, or
+/// the count of the units of a pack (each then opened by its own line).
+fn header(source: &str, group: &Group, keys: &[&str], retelling: bool) -> String {
     let mut text = format!("Source: {source}\nGroup: {}\n", group.key);
     if let Some(label) = &group.label {
         let _ = writeln!(text, "The stock says: {} ({})", label.what, label.kind);
@@ -957,17 +1401,41 @@ fn header(source: &str, group: &Group, unit: &Unit, retelling: bool) -> String {
         "First-hand: {}",
         if retelling { "no, a retelling" } else { "yes" }
     );
-    let _ = writeln!(text, "Unit: {}", unit.key);
+    if let [key] = keys {
+        let _ = writeln!(text, "Unit: {key}");
+    } else {
+        let _ = writeln!(
+            text,
+            "Units: {} short units of the group, each opened by its line `Unit: ...`",
+            keys.len()
+        );
+    }
     text
 }
 
 /// The transcript of `messages` under `header`, as many as fit `budget` estimated tokens (at
 /// least one), and how many it holds.
+#[cfg(test)]
 fn transcript(header: &str, messages: &[Message], budget: u64) -> (String, usize) {
+    transcript_marked(header, messages, &[], budget)
+}
+
+/// [`transcript`] with an unnumbered line `Unit: key` before the message of each of `marks`.
+fn transcript_marked(
+    header: &str,
+    messages: &[Message],
+    marks: &[(usize, &str)],
+    budget: u64,
+) -> (String, usize) {
     let mut text = format!("{header}\n");
     let mut used = estimate_tokens(&text);
     let mut kept = 0;
     for (n, m) in messages.iter().enumerate() {
+        let mark = marks
+            .iter()
+            .find(|(at, _)| *at == n)
+            .map(|(_, key)| format!("Unit: {key}\n"))
+            .unwrap_or_default();
         let when = m.at.map_or_else(String::new, |at| {
             let stamp = zone::rfc3339_f64(at);
             format!(" {} {}", &stamp[..10], &stamp[11..16])
@@ -977,7 +1445,7 @@ fn transcript(header: &str, messages: &[Message], budget: u64) -> (String, usize
         } else {
             format!(" {}:", m.who)
         };
-        let line = format!("[{}]{when}{who} {}\n", n + 1, m.text);
+        let line = format!("{mark}[{}]{when}{who} {}\n", n + 1, m.text);
         let cost = estimate_tokens(&line);
         if kept > 0 && used + cost > budget {
             break;

@@ -849,6 +849,10 @@
         "message_chars": {
           "type": "integer",
           "description": "Most characters of one history message in a transcript, 200 to 16,384; default 3000."
+        },
+        "concurrency": {
+          "type": "integer",
+          "description": "Extraction calls stage c keeps in flight at once when `sources` is `*`, each on a group of its own, all spending from the one `max_usd` that stops them together, 1 to 16; default 4 (ADR-0185)."
         }
       }
     },

@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.34.0
+- `[night]` gains the optional integer `concurrency` (additive, ADR-0185 section 7): the
+  extraction calls stage c keeps in flight at once when `sources` is `*`, each on a group of its
+  own, all spending from the one `max_usd`; 1 to 16, default 4. No existing key changes meaning.
+
 ## C10 0.8.0
 - The archive names its sources and the length of each entry's text (additive, ADR-0185, the
   night's queue): new operation `sources` (`SourcesRequest`, no

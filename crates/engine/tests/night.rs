@@ -18,7 +18,10 @@
 //! applies nothing twice; and the archive's pull before stage c, its dialogue read by the walk and
 //! a failed pull named in the summary while the walk goes on; and stage c's counts per source in
 //! the summary line and the `total` line, an empty source and one a session limit left unreached;
-//! and stage d's bounded wait for the hints of the facts the run proposed.
+//! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over the
+//! whole archive with parallel calls on groups of their own under one budget, packs of a
+//! group's small units, and two parallel callers stating one fact in different words leaving
+//! one fact once the judge merged them.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -61,6 +64,10 @@ enum Hinting {
     After(u32),
     /// `ready`, never hinting the facts the edge accepts.
     Never,
+    /// `off`, and the garden keeps the facts the edge accepts: one of an entity that already
+    /// has facts waits for the judge with them as its hints, and a `duplicate` verdict merges it
+    /// away, as the garden's own dense hints and `reconcile_done` do.
+    Entity,
 }
 
 #[derive(Default)]
@@ -91,6 +98,10 @@ struct GardenState {
     incoming: Vec<c7::ReconcileItem>,
     /// The facts the edge accepted that wait for their hints.
     unhinted: Vec<c7::ReconcileItem>,
+    /// Under `Hinting::Entity`, the live facts: id, entity and text.
+    live: Vec<(String, String, String)>,
+    /// Under `Hinting::Entity`, the facts the edge accepted.
+    facts: u64,
 }
 
 fn candidate(fact: &str, source_ref: &str) -> c7::ProposeRequest {
@@ -155,12 +166,41 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
                     .enumerate()
                     .map(|(n, c)| edge(c, n))
                     .collect();
-                seed.done.get_or_insert(candidates);
+                seed.done.get_or_insert(candidates.clone());
+                if matches!(state.hinting, Hinting::Entity) {
+                    for (c, o) in candidates.iter().zip(&outcomes) {
+                        if o["status"] != "accepted" {
+                            continue;
+                        }
+                        state.facts += 1;
+                        let id = format!("f-{}", state.facts);
+                        let entity = c.entity.clone().unwrap_or_default();
+                        let hints: Vec<c7::Fact> = state
+                            .live
+                            .iter()
+                            .filter(|f| f.1 == entity)
+                            .map(|f| garden_fact(&f.0, &f.2))
+                            .collect();
+                        if !hints.is_empty() {
+                            let seq = state.hinted.len() as u64 + 1;
+                            state.hinted.push(c7::ReconcileItem {
+                                seq,
+                                entity: "ada-example".to_owned(),
+                                entity_name: entity.clone(),
+                                fact: garden_fact(&id, &c.fact),
+                                hints,
+                                basis: c7::HintBasis::Dense,
+                                embedder: Some("e5".to_owned()),
+                            });
+                        }
+                        state.live.push((id, entity, c.fact.clone()));
+                    }
+                }
                 if outcomes.iter().any(|o| o["status"] == "accepted") {
                     let arrived = std::mem::take(&mut state.incoming);
                     let hinting = state.hinting;
                     match hinting {
-                        Hinting::Off => state.hinted.extend(arrived),
+                        Hinting::Off | Hinting::Entity => state.hinted.extend(arrived),
                         Hinting::After(_) | Hinting::Never => state.unhinted.extend(arrived),
                     }
                 }
@@ -220,6 +260,13 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
                 state
                     .hinted
                     .retain(|h| h.fact.fact_id.as_deref() != Some(item.fact_id.as_str()));
+                if item
+                    .verdicts
+                    .iter()
+                    .any(|v| v.relation == c7::ReconcileRelation::Duplicate)
+                {
+                    state.live.retain(|f| f.0 != item.fact_id);
+                }
                 let outcomes: Vec<Value> = item
                     .verdicts
                     .iter()
@@ -353,7 +400,7 @@ fn health_responder(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
                 }
             }
             let dense = match state.hinting {
-                Hinting::Off => "off",
+                Hinting::Off | Hinting::Entity => "off",
                 Hinting::After(_) | Hinting::Never => "ready",
             };
             let none = json!({"duplicate": 0, "supersedes": 0, "contradiction": 0});
@@ -558,6 +605,8 @@ impl Rig {
             message_chars: 3_000,
             retry_base: Duration::from_millis(1),
             hint_wait: Duration::from_secs(10),
+            concurrency: 1,
+            pack_tokens: 0,
         }
     }
 
@@ -1568,6 +1617,215 @@ fn every_source_takes_stock_screens_service_rows_and_keeps_its_queue() {
         (3, 0),
         "a rerun sends nothing"
     );
+}
+
+/// `conversations` conversations of `sessions` sessions of one owner's message each, the id of
+/// each `c-<c>/s-<s>/m-1`: a group per conversation, a small unit per session.
+fn conversations(conversations: u32, sessions: u32) -> Vec<c10::Listed> {
+    let mut entries = Vec::new();
+    for c in 1..=conversations {
+        for s in 1..=sessions {
+            let seq = entries.len() as u64 + 1;
+            let at = f64::from(1_700_000_000 + c * 100_000 + s * 1_000);
+            let text = format!("conversation {c} session {s}: Ada Example lives in Town {c}.");
+            entries.push(entry(seq, &format!("c-{c}/s-{s}/m-1"), "user", at, &text));
+        }
+    }
+    entries
+}
+
+/// The text of a model turn's system prompt and first message.
+fn turn_texts(request: &Request) -> (String, String) {
+    let turn: Value = serde_json::from_slice(&request.body).unwrap();
+    let system = turn["system"].as_str().unwrap_or_default().to_owned();
+    let prompt = turn["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (system, prompt)
+}
+
+/// The bytes of a streamed turn answering `answer` with `input` and 50 output tokens.
+fn streamed(answer: &str, input: u64) -> Vec<u8> {
+    let events = [
+        route(),
+        text(answer),
+        usage_of(input, 50),
+        stop(StopReason::End),
+    ];
+    let mut bytes = STREAM_HEAD.to_vec();
+    for event in &events {
+        bytes.extend(chunk(&line(event)));
+    }
+    bytes.extend_from_slice(b"0\r\n\r\n");
+    bytes
+}
+
+/// Calls of stage c in flight now and at most, counted by the fake model.
+#[derive(Default)]
+struct InFlight {
+    now: u32,
+    most: u32,
+}
+
+/// A model answering stage c with `fact(prompt)` on line 1, its first calls waiting up to two
+/// seconds until `wait_for` calls were in flight at once, and the judge of stage d with `duplicate` for
+/// every new fact and its first hint; each turn reports `input` input tokens.
+fn parallel_model(
+    gateway: &FakeGateway,
+    input: u64,
+    wait_for: u32,
+    fact: fn(&str) -> String,
+) -> Arc<(Mutex<InFlight>, std::sync::Condvar)> {
+    let flight = Arc::new((Mutex::new(InFlight::default()), std::sync::Condvar::new()));
+    let seen = Arc::clone(&flight);
+    gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(move |request| {
+            let (system, prompt) = turn_texts(request);
+            if system.starts_with("You check new facts") {
+                let items: Vec<Value> = prompt
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .filter_map(|l| l.get("new").cloned())
+                    .map(|new| {
+                        json!({"ref": new["ref"], "verdicts": [
+                            {"hint": new["hints"][0], "relation": "duplicate"}]})
+                    })
+                    .collect();
+                return streamed(&json!({ "items": items }).to_string(), input);
+            }
+            let (lock, wake) = &*seen;
+            let mut count = lock.lock().unwrap();
+            count.now += 1;
+            count.most = count.most.max(count.now);
+            wake.notify_all();
+            let (mut count, _) = wake
+                .wait_timeout_while(count, Duration::from_secs(2), |c| c.most < wait_for)
+                .unwrap();
+            count.now -= 1;
+            drop(count);
+            let answer = json!({"summary": "A conversation.", "candidates": [
+                {"entity": "Ada Example", "kind": "person", "fact": fact(&prompt),
+                 "message": 1, "confidence": 0.9, "about": "person"}]});
+            streamed(&answer.to_string(), input)
+        }),
+    );
+    flight
+}
+
+fn town_of(prompt: &str) -> String {
+    let town = prompt
+        .split("Town ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .unwrap_or("0");
+    format!("Ada Example lives in Town {town}.")
+}
+
+/// Stage c over the whole archive keeps `night.concurrency` calls in flight, each on a group
+/// of its own, and one budget stops them all: no call starts once the spend and the calls in
+/// flight reach it, every call that started is charged and stored, and the next run sends the
+/// rest.
+#[test]
+fn every_source_sends_groups_in_parallel_and_one_budget_stops_them_all() {
+    let rig = Rig::new(Vec::new(), conversations(4, 3));
+    let flight = parallel_model(&rig.gateway, 100_000, 4, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.concurrency = 4;
+    // One call charges 0.1 USD of input and 0.00025 of output: past 0.35 no call starts.
+    settings.max_usd = 0.35;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert_eq!(flight.0.lock().unwrap().most, 4, "four groups at once");
+    let turns = rig.turns();
+    assert!((4..12).contains(&turns), "{turns} calls");
+    assert_eq!(
+        totals.calls, turns as u64,
+        "every call that started is charged"
+    );
+    assert_eq!(totals.tokens_in, turns as u64 * 100_000);
+    assert_eq!(totals.sessions, turns as u64, "and stored");
+    assert_eq!(forest_puts(&rig.archive).len(), turns);
+    let lines = report(path.as_ref().unwrap());
+    let groups: std::collections::HashSet<&str> = lines
+        .iter()
+        .filter(|l| l["type"] == "session")
+        .map(|l| l["group"].as_str().unwrap())
+        .collect();
+    assert_eq!(groups.len(), 4, "{groups:?}");
+    settings.max_usd = 10.0;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 12, "the next run sends the rest");
+    assert_eq!(totals.sessions, 12 - turns as u64);
+}
+
+/// A group's small units go in one call as a pack, each opened by its own line, and each is
+/// done with a forest record of its own.
+#[test]
+fn every_source_packs_a_groups_small_units_into_one_call() {
+    let rig = Rig::new(Vec::new(), conversations(1, 5));
+    parallel_model(&rig.gateway, 2_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 1, "five small units, one call");
+    let (_, prompt) = turn_texts(&rig.gateway.requests()[0]);
+    assert!(prompt.contains("Units: 5 short units"), "{prompt}");
+    assert_eq!(prompt.matches("\nUnit: c-1/s-").count(), 5, "{prompt}");
+    for n in 1..=5 {
+        assert!(prompt.contains(&format!("[{n}] ")), "{prompt}");
+    }
+    assert_eq!((totals.sessions, totals.messages), (5, 5));
+    let sessions: Vec<String> = forest_puts(&rig.archive)
+        .into_iter()
+        .map(|p| p.session)
+        .collect();
+    assert_eq!(sessions.len(), 5, "{sessions:?}");
+    let line = report(path.as_ref().unwrap())
+        .into_iter()
+        .find(|l| l["type"] == "session")
+        .unwrap();
+    assert_eq!(line["units"], 5);
+    let queue: Value =
+        serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("queue.json")).unwrap())
+            .unwrap();
+    assert_eq!(queue["units_done"], 5);
+}
+
+/// Two parallel callers propose the same fact in different words: the callers only call the
+/// model, both proposals reach the garden through the night's one thread, and the judge of
+/// stage d finds the second a duplicate of the first, so the garden keeps one.
+#[test]
+fn two_parallel_callers_stating_one_fact_in_different_words_leave_one_fact() {
+    let rig = Rig::new(Vec::new(), conversations(2, 1));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    let flight = parallel_model(&rig.gateway, 1_000, 2, |prompt| {
+        if prompt.contains("conversation 1") {
+            "Ada Example lives in Town 1.".to_owned()
+        } else {
+            "Ada Example's home is in Town 1.".to_owned()
+        }
+    });
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.concurrency = 2;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(flight.0.lock().unwrap().most, 2, "both callers at once");
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.proposed.len(), 2, "both proposals reached the garden");
+    assert_eq!(state.facts, 2);
+    assert_eq!(state.judged.len(), 1, "one reconcile_done");
+    assert_eq!(totals.judged, 1);
+    assert_eq!(totals.merged, 1);
+    assert_eq!(state.live.len(), 1, "{:?}", state.live);
+    let counts = state.judged[0].stats.as_ref().unwrap();
+    assert_eq!(counts.calls, Some(1), "the judge's calls reach the garden");
 }
 
 #[test]

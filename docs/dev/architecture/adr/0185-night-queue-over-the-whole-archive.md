@@ -2,7 +2,7 @@
 
 Status: proposed (draft, not for merge)
 Date: 2026-12-15
-Affects: crates/engine, crates/memory, contract:C10
+Affects: crates/engine, crates/memory, contract:C10, contract:C9
 
 ## Context
 
@@ -65,6 +65,21 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
    takes it), `entries.tsv` (what became of every entry: sent, partial, pending, failed or its
    screen) and appends each unit done to `queue-done.txt`, which the next night reads; a group is
    found again by its key, so new entries join their group without cutting the old ones anew.
+
+7. **Parallel calls and packs (v1.1).** Stage c keeps up to `night.concurrency` extraction calls
+   in flight (C9 0.34.0, default 4, 1 to 16), each on a group no other call in flight holds, so
+   a group's units still go one after the other. Every call reserves its estimated input from
+   the one `max_usd` before it starts and gives the reservation back when it answers: no call
+   starts that the budget left after the calls in flight does not allow, and when one does not
+   fit the night lets the calls in flight finish and stops. The parallel callers only call the
+   model; reading the archive, proposing to the garden, `seedbed_done`, `forest_put` and the
+   queue's files stay on the night's one thread, so the garden keeps one writer: an exact
+   duplicate of two callers meets the edge's own check at `propose`, a near one the judge of
+   stage d after the extraction (ADR-0096). A unit under 2,500 estimated tokens is sent with the
+   next small units of its group of the same source, up to 8,000 estimated tokens and 16 units a
+   call, each opened by an unnumbered line `Unit: ...`, so the system prompt is paid once per
+   pack rather than per unit; every unit of a pack the transcript holds whole is done, a later
+   one the transcript cut stays in the queue.
 
 ## Consequences
 

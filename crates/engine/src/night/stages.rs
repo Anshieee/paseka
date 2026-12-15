@@ -1021,19 +1021,7 @@ impl Night<'_> {
                 }
                 return Ok((Extracted::Failed(why), 1, usage));
             }
-            let mut tries = 1;
-            let reply = loop {
-                let Some(model) = self.model.as_deref_mut() else {
-                    return Err("no model".to_owned());
-                };
-                match model.call(system, &prompt) {
-                    Err(CallError::Lost(_)) if tries < TRIES => {
-                        self.back_off(tries);
-                        tries += 1;
-                    }
-                    reply => break reply,
-                }
-            };
+            let (reply, tries) = self.call_model(system, &prompt)?;
             let reply = match reply {
                 Ok(reply) => reply,
                 Err(CallError::TooLong(_)) => {
@@ -1078,6 +1066,28 @@ impl Night<'_> {
             }
         }
         Ok((Extracted::Failed(why), 2, usage))
+    }
+
+    /// One call of `system` and `prompt` on the night's model, sent again after a lost
+    /// connection until [`TRIES`] tries; the reply and the tries it took.
+    fn call_model(
+        &mut self,
+        system: &str,
+        prompt: &str,
+    ) -> Result<(Result<Reply, CallError>, u32), Fail> {
+        let mut tries = 1;
+        loop {
+            let Some(model) = self.model.as_deref_mut() else {
+                return Err("no model".to_owned());
+            };
+            match model.call(system, prompt) {
+                Err(CallError::Lost(_)) if tries < TRIES => {
+                    self.back_off(tries);
+                    tries += 1;
+                }
+                reply => return Ok((reply, tries)),
+            }
+        }
     }
 
     /// The budget of the running stage.

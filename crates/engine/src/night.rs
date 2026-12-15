@@ -113,6 +113,12 @@ pub const MESSAGE_CHARS: Setting = Setting {
     env: "PASEKA_NIGHT_MESSAGE_CHARS",
 };
 
+/// Parallel extraction calls of stage c over the whole archive.
+pub const CONCURRENCY: Setting = Setting {
+    key: "night.concurrency",
+    env: "PASEKA_NIGHT_CONCURRENCY",
+};
+
 /// Defaults of ADR-0078.
 pub const DEFAULT_ROUTE: &str = routes::SMALL;
 /// Default [`MAX_USD`].
@@ -148,6 +154,13 @@ pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(1);
 /// Default [`Settings::hint_wait`]: the slowest embedder of ADR-0091, bge-m3 at about 15 ms per
 /// token, embeds about a thousand facts of 40 tokens in it.
 pub const DEFAULT_HINT_WAIT: Duration = Duration::from_secs(600);
+
+/// Stage c's parallel extraction calls by default, and the most (ADR-0185).
+pub const DEFAULT_CONCURRENCY: usize = 4;
+/// See [`DEFAULT_CONCURRENCY`].
+pub const MAX_CONCURRENCY: usize = 16;
+/// Most estimated tokens of a pack of a group's small units sent in one call (ADR-0185).
+pub const DEFAULT_PACK_TOKENS: u64 = 8_000;
 
 /// The settings of a run.
 #[derive(Debug, Clone)]
@@ -190,6 +203,12 @@ pub struct Settings {
     pub retry_base: Duration,
     /// Longest wait before stage d for the hints of the facts this run proposed.
     pub hint_wait: Duration,
+    /// Stage c's extraction calls in flight at once over the whole archive, each on a group of
+    /// its own, all spending from the one budget.
+    pub concurrency: usize,
+    /// Most estimated tokens of a pack of a group's small units sent in one call; 0 sends each
+    /// unit alone. Not a key: [`DEFAULT_PACK_TOKENS`].
+    pub pack_tokens: u64,
 }
 
 impl Settings {
@@ -275,6 +294,11 @@ impl Settings {
         if !(low..=high).contains(&message_chars) {
             return Err(invalid(MESSAGE_CHARS, "must be 200 to 16384"));
         }
+        let concurrency =
+            config.positive(CONCURRENCY, env(CONCURRENCY.env), DEFAULT_CONCURRENCY)?;
+        if concurrency > MAX_CONCURRENCY {
+            return Err(invalid(CONCURRENCY, "must be 1 to 16"));
+        }
         Ok(Self {
             gateway: optional_path(config::QB_SOCKET)?,
             garden: optional_path(config::GARDEN_SOCKET)?,
@@ -295,6 +319,8 @@ impl Settings {
             message_chars,
             retry_base: DEFAULT_RETRY_BASE,
             hint_wait: DEFAULT_HINT_WAIT,
+            concurrency,
+            pack_tokens: DEFAULT_PACK_TOKENS,
         })
     }
 }

@@ -99,7 +99,8 @@ struct Shared {
     /// Verbatim answers, each to the next turn request after reading only its head.
     early: Mutex<VecDeque<Vec<u8>>>,
     /// The answer of every request of its `METHOD /path` that no verbatim answer takes.
-    responders: Mutex<Vec<(String, Responder)>>,
+    /// Called without the lock held, so that requests of several connections answer at once.
+    responders: Mutex<Vec<(String, Arc<Responder>)>>,
     cancels_freed: Condvar,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -213,7 +214,7 @@ impl FakeGateway {
             .responders
             .lock()
             .expect("responders")
-            .push((target.to_owned(), respond));
+            .push((target.to_owned(), Arc::new(respond)));
     }
 
     /// Answers the next turn request with `bytes` verbatim once its head is read, then closes
@@ -358,13 +359,14 @@ fn serve(mut stream: UnixStream, shared: &Shared) {
         let _ = stream.write_all(&bytes);
         return;
     }
-    let responded = {
+    let responder = {
         let responders = shared.responders.lock().expect("responders");
         responders
             .iter()
             .find(|(t, _)| *t == target)
-            .map(|(_, respond)| respond(&request))
+            .map(|(_, respond)| Arc::clone(respond))
     };
+    let responded = responder.map(|respond| respond(&request));
     if let Some(bytes) = responded {
         let _ = stream.write_all(&bytes);
         return;

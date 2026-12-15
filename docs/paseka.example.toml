@@ -272,6 +272,8 @@ sources = "dialogue,old-runtime"
 separator = "/"
 roles = "user,assistant"
 message_chars = 3000
+# With sources = "*" (ADR-0185): extraction calls in flight at once, one budget for all.
+concurrency = 4
 
 # paseka-memory serve: the archive and, in the same file, the forest of session summaries the night
 # writes (ADR-0079); it also reads `engine.c6_socket` to pull the dialogue. paseka-engine reads
