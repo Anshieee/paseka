@@ -116,7 +116,7 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   whole entities up to `night.judge_batch` new facts (default 25, 1 to 100), cut earlier at
   `night.max_prompt_tokens`; an entity with more is cut into parts of `judge_batch`. A call is
   one C4G turn on `night.route` with no tools: the system prompt `night/judge.txt` (version
-  `judge-v4`) and JSON lines, per entity one `entity` line, the union of its items' hints once
+  `judge-v5`) and JSON lines, per entity one `entity` line, the union of its items' hints once
   as `earlier` lines and its items as `new` lines with the refs of their own hints. The strict
   answer names every new fact once with verdicts only for hints that are not compatible
   (unknown keys, refs, hints of another item or relations are malformed). A malformed answer is

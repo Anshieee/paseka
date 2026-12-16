@@ -81,7 +81,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SET = ROOT / "ci" / "reconcile_eval" / "judge-eval.jsonl"
 SYSTEM = ROOT / "crates" / "engine" / "src" / "night" / "judge.txt"
 GOLDEN = ROOT / "crates" / "engine" / "tests" / "fixtures" / "judge-prompt.txt"
-PROMPT_VERSION = "judge-v4"
+PROMPT_VERSION = "judge-v5"
 RELATIONS = ("duplicate", "supersedes", "contradiction")
 # Provisional thresholds of `--gate`, set from the first three-model run (report E19):
 # (metric, at least or at most, bound).
@@ -785,7 +785,7 @@ def self_test() -> int:
             check(False, "a refused CLI call did not stop the run")
         except Refused as e:
             check("Not logged in" in str(e), f"the refusal's reason: {e}")
-    table = summary_md({"judge": "scripted judge-v4", "usage": {"calls": 1, "failed_calls": 0},
+    table = summary_md({"judge": "scripted judge-v5", "usage": {"calls": 1, "failed_calls": 0},
                         "scores": perfect})
     check("| recall_in_hints.supersedes | n/a | ≥ 0.75 | **FAIL** |" in table
           and "| duplicate | 1.000 | 1.000 |" in table, f"the summary table:\n{table}")
