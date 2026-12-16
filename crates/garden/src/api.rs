@@ -609,7 +609,7 @@ impl<R: Retriever> Garden<R> {
     /// Active tier: full facts for `q` with their proof counts, best first, as the garden knew
     /// them at `as_of` (else `now`): the facts that hold then, and after them the history of
     /// the owner's life that ended by then (with its `valid_to`) when it ranks among the best
-    /// `k` of every fact that started by then, at most half of `k` ([`with_history`]); a
+    /// `k` of every fact that started by then, at most half of `k`; a
     /// question only history answers is a miss too. A pinned fact and a fact of a kind with
     /// `recheck_before_acting` carry the flag. A seedbed record is a fact `seed:<seq>` marked
     /// `unprocessed`, and `disputed` with `conflicts_with` when it disputes a current fact; once

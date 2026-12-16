@@ -463,7 +463,7 @@ fn is_event(topic: Option<&str>) -> bool {
 
 /// The slot of a fact about the owner or a person: by its `attribute` when that names one, else,
 /// for a state, work, place or relation without an attribute, by its words; `None` for a
-/// milestone or an event ([`is_event`]) and for any other fact.
+/// milestone or an event and for any other fact.
 #[must_use]
 pub fn slot(attribute: Option<&str>, topic: Option<&str>, fact: &str) -> Option<&'static str> {
     if is_event(topic) {
@@ -494,7 +494,7 @@ pub fn slot(attribute: Option<&str>, topic: Option<&str>, fact: &str) -> Option<
 }
 
 /// The attribute a fact about the owner or a person is proposed with: its [`slot`], else the
-/// model's attribute; a milestone or an event ([`is_event`]) drops an attribute that names a
+/// model's attribute; a milestone or an event drops an attribute that names a
 /// slot, so a move ("moved to Bishkek in March 2022") stays a milestone and closes no residence.
 #[must_use]
 pub fn attribute(attribute: Option<&str>, topic: Option<&str>, fact: &str) -> Option<String> {
