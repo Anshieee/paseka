@@ -180,7 +180,9 @@ owner: family, a partner, a close friend, a colleague or boss the owner works wi
 residence (the city or country where they live now), study (where and what they study), work \
 (their employer or job), relationship (their partner or whether they are married or single). A \
 newer state of the same slot closes the older one, so give a slot only to where someone lives, \
-not to a trip, visit or stay. Any other single-valued property in snake_case (address, phone, \
+not to a trip, visit or stay. A move, a wedding or a new job (moved to Riga in March 2022) is a \
+milestone of its day: type milestone, no slot; the state it starts (lives in Riga) may have \
+one. Any other single-valued property in snake_case (address, phone, \
 birthday) only when a newer value replaces the old one; else leave attribute out.
 - valid_from, valid_to (optional): YYYY-MM-DD when the unit says when the fact starts or ends; a \
 relative date counts from the line's time. A day without its year is no date: leave them out.

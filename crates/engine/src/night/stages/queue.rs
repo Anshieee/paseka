@@ -48,6 +48,10 @@ const STOCK_PAGE: u64 = 500;
 const DONE: &str = "queue-done.txt";
 /// Most share of the extraction budget the units that ask to remember take before the rest.
 const REMEMBER_SHARE: f64 = 0.15;
+/// Share of the extraction budget kept for the curated retellings ([`curated`]) after the units
+/// that ask to remember: a breadth-first walk of their own over them, so the circle of the
+/// first-hand groups does not crowd them out (v1.3 sent 7 units of them where v1.2 sent 121).
+const CURATED_SHARE: f64 = 0.25;
 /// Characters of one line of a document's text.
 const LINE_CHARS: usize = 600;
 /// Estimated tokens under which a unit is sent in a pack with the next small units of its group.
@@ -551,39 +555,76 @@ impl Night<'_> {
         let reach = ((self.budget.limit - self.budget.spent).max(0.0) / price * 1e6) as u64;
         let mut ring = Ring::new(stock, order, &queues, reach);
         self.totals.ring_groups = self.totals.ring_groups.max(ring.members.len() as u64);
+        let shelf_order: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|&g| curated(&stock.groups.list[g]))
+            .collect();
+        let shelf_share = self.budget.limit * CURATED_SHARE;
+        let mut shelf = Ring::new(
+            stock,
+            &shelf_order,
+            &queues,
+            (shelf_share / price * 1e6) as u64,
+        );
+        let mut shelf_cap = None;
         let mut next = vec![0usize; queues.len()];
         let mut flight = Flight::default();
         let mut stop: Option<Stop> = None;
-        let mut remembering = true;
+        let mut phase = Phase::Remember;
         loop {
             while stop.is_none() && flight.count < width {
-                let units = if remembering {
-                    let open = self.budget.spent + flight.reserved < cap;
-                    let pick = first.iter().copied().find(|&u| {
-                        stock.units[u].state == State::Pending
-                            && !flight.busy.contains(&stock.units[u].group)
-                    });
-                    match pick {
-                        Some(u) if open => vec![u],
-                        None if open
-                            && flight.count > 0
-                            && first
-                                .iter()
-                                .any(|&u| stock.units[u].state == State::Pending) =>
-                        {
-                            // The rest ask in groups of calls in flight: wait for one.
-                            break;
-                        }
-                        _ => {
-                            remembering = false;
-                            continue;
+                let units = match phase {
+                    Phase::Remember => {
+                        let open = self.budget.spent + flight.reserved < cap;
+                        let pick = first.iter().copied().find(|&u| {
+                            stock.units[u].state == State::Pending
+                                && !flight.busy.contains(&stock.units[u].group)
+                        });
+                        match pick {
+                            Some(u) if open => vec![u],
+                            None if open
+                                && flight.count > 0
+                                && first
+                                    .iter()
+                                    .any(|&u| stock.units[u].state == State::Pending) =>
+                            {
+                                // The rest ask in groups of calls in flight: wait for one.
+                                break;
+                            }
+                            _ => {
+                                phase = Phase::Curated;
+                                continue;
+                            }
                         }
                     }
-                } else {
-                    let Some(g) = ring.next(stock, order, &queues, &mut next, &flight.busy) else {
-                        break;
-                    };
-                    self.pack(stock, &queues[g], &mut next[g])
+                    Phase::Curated => {
+                        let cap = *shelf_cap.get_or_insert(self.budget.spent + shelf_share);
+                        if self.budget.spent + flight.reserved >= cap {
+                            phase = Phase::Ring;
+                            continue;
+                        }
+                        match shelf.next(stock, &shelf_order, &queues, &mut next, &flight.busy) {
+                            Some(g) => {
+                                let units = self.pack(stock, &queues[g], &mut next[g]);
+                                self.totals.curated_units += units.len() as u64;
+                                units
+                            }
+                            // The curated groups left are in calls in flight: wait for one.
+                            None if !shelf.members.is_empty() && flight.count > 0 => break,
+                            None => {
+                                phase = Phase::Ring;
+                                continue;
+                            }
+                        }
+                    }
+                    Phase::Ring => {
+                        let Some(g) = ring.next(stock, order, &queues, &mut next, &flight.busy)
+                        else {
+                            break;
+                        };
+                        self.pack(stock, &queues[g], &mut next[g])
+                    }
                 };
                 if self.budget.exhausted() {
                     stop = Some(Stop::SpendLimit);
@@ -1745,6 +1786,31 @@ impl Ring {
         }
         None
     }
+}
+
+/// The steps of the walk of [`Night::walk_queue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// The units that ask to remember, within [`REMEMBER_SHARE`].
+    Remember,
+    /// The curated retellings, within [`CURATED_SHARE`].
+    Curated,
+    /// The circle of every group by rank.
+    Ring,
+}
+
+/// Whether `group` is a curated retelling of the owner's life: by its label, notes, a document
+/// or a digest someone wrote over the originals (first-hand at most 1) that is personal and
+/// holds lasting knowledge (2 or more each), not a log or code. Such a group answers many
+/// questions per token, yet one unit of it rarely outweighs a chat's burst month, so it walks
+/// within a share of its own ([`CURATED_SHARE`]).
+fn curated(group: &Group) -> bool {
+    group.label.as_ref().is_some_and(|l| {
+        l.primary <= 1
+            && l.personal >= 2
+            && l.lasting >= 2
+            && !matches!(l.kind.as_str(), "log" | "code" | "bot_dialogue")
+    })
 }
 
 /// Whether group `g` scores and has a pending unit in `queue`.

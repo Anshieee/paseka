@@ -284,6 +284,9 @@ pub struct Totals {
     pub copy_tokens: u64,
     /// Groups of the circle of the breadth-first walk (stage c over the whole archive).
     pub ring_groups: u64,
+    /// Units of the curated retellings sent within their own share of the budget (stage c
+    /// over the whole archive).
+    pub curated_units: u64,
     /// USD the merge judge left unspent, given back to the extraction's tail.
     pub tail_usd: f64,
     /// Units sent in that tail.
@@ -461,6 +464,7 @@ impl Totals {
         total["copies"] = self.copies.into();
         total["copy_tokens"] = self.copy_tokens.into();
         total["ring_groups"] = self.ring_groups.into();
+        total["curated_units"] = self.curated_units.into();
         total["tail_usd"] = self.tail_usd.into();
         total["tail_units"] = self.tail_units.into();
         total["slotted"] = self.slotted.into();
@@ -2111,13 +2115,12 @@ fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest,
         domain: None,
         attribute: match candidate.about {
             // A state of a slot closes the older state of the same slot (ADR-0186 section 8).
-            About::Owner | About::Person => crate::night::people::slot(
+            // A move or another milestone takes no slot.
+            About::Owner | About::Person => crate::night::people::attribute(
                 candidate.attribute.as_deref(),
                 candidate.topic,
                 &candidate.fact,
-            )
-            .map(str::to_owned)
-            .or_else(|| candidate.attribute.clone()),
+            ),
             _ => candidate.attribute.clone(),
         },
         valid_to: candidate.valid_to,

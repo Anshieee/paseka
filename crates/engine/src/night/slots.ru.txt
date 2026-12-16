@@ -1,9 +1,6 @@
 residence	живёт в
 residence	живет в
 residence	проживает в
-residence	переехал в
-residence	переехала в
-residence	переехали в
 study	учится в
 study	учится на
 study	поступил в

@@ -164,6 +164,28 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
        or the one sent before; the others are duplicates in the stock. The merge judge's unspent
        share goes back to the extraction once stage e is through: stage c walks on over the stock
        kept from its first walk (a `tail` line), and stage d judges what it accepted.
+   - *Gardener v1.4 (card h_6b5c1709).* Measured on v1.3, gold fell on both archives (0.38 to
+     0.28 and 0.68 to 0.57); of the questions that fell, 9 of 18 asked for a state the slots
+     had closed (a past home, a school, a partner), which the search never returned, and the
+     curated retellings of one archive's notes (`life/work`) got 7 units where v1.2 sent 121.
+     - *History in the answer.* The garden's `search` reads the facts that hold at its time
+       first, as before, then a second pass over every fact that started by then, ended or not:
+       the facts of that pass's best `k` that ended by then take the places of the last current
+       hits, after them, at most half of `k` (one of three, five of ten), with their `valid_to`.
+       A question no ended fact answers among the best `k` gets the current facts alone. The
+       engine's recall shows such a fact `from <date> to <date>`; `garden_search` already shows
+       its `valid_to`. `as_of` still moves both axes to a time in the past.
+     - *A move is a milestone.* A move, a wedding or a new job is an event of its day: a fact
+       of type `milestone` or `event` takes no slot, even when the model named one, and "moved
+       to" and its Russian forms no longer put a state in a slot. The prompt says so; the state a
+       move starts ("lives in Riga") may still have one. One night had closed 52 of the owner's
+       residence states, most of them moves.
+     - *A share for the curated retellings.* After the units that ask to remember, the groups
+       whose label calls them a personal, lasting retelling (first-hand at most 1, personal and
+       lasting 2 or more; not a log, code or bot dialogue) are walked within 25% of the
+       extraction budget, breadth-first by rank as the circle is (`curated_units` counts them);
+       then the circle of every group by rank takes the rest. One unit of such notes rarely
+       outweighs a chat's burst month, yet it holds many lasting facts per token.
 
 ## Consequences
 

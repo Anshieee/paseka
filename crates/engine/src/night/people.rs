@@ -438,9 +438,9 @@ const SLOT_ATTRIBUTES: [&[&str]; 4] = [
 
 /// The English words of a state's text that put it in a slot when the model gave no attribute,
 /// lower case, in the order of [`SLOTS`]; the Russian ones are in `slots.ru.txt`, a slot and its
-/// words a line.
+/// words a line. A move is an event, not a state: its words put nothing in a slot.
 const SLOT_WORDS_EN: [&[&str]; 4] = [
-    &["lives in", "moved to", "living in"],
+    &["lives in", "living in"],
     &["studies at", "studying at", "is a student at"],
     &["works at", "works for", "started working at"],
     &["is dating", "married to", "broke up with"],
@@ -454,11 +454,21 @@ fn says(text: &str, phrase: &str) -> bool {
     !phrase.is_empty() && text.contains(&format!(" {phrase} "))
 }
 
+/// Whether a fact of `topic` is an event of a life, a milestone or an event (a move, a wedding,
+/// a new job): it happened on its day and stays true, so it takes no slot and closes no state
+/// (ADR-0186 section 8).
+fn is_event(topic: Option<&str>) -> bool {
+    topic.is_some_and(|t| matches!(t, "milestone" | "event"))
+}
+
 /// The slot of a fact about the owner or a person: by its `attribute` when that names one, else,
-/// for a state, milestone, work, place or relation without an attribute, by its words; `None`
-/// for any other fact.
+/// for a state, work, place or relation without an attribute, by its words; `None` for a
+/// milestone or an event ([`is_event`]) and for any other fact.
 #[must_use]
 pub fn slot(attribute: Option<&str>, topic: Option<&str>, fact: &str) -> Option<&'static str> {
+    if is_event(topic) {
+        return None;
+    }
     if let Some(attribute) = attribute {
         let attribute = attribute.trim().to_lowercase();
         return SLOT_ATTRIBUTES
@@ -466,7 +476,7 @@ pub fn slot(attribute: Option<&str>, topic: Option<&str>, fact: &str) -> Option<
             .position(|names| names.contains(&attribute.as_str()))
             .map(|n| SLOTS[n]);
     }
-    if !topic.is_some_and(|t| matches!(t, "state" | "milestone" | "work" | "place" | "relation")) {
+    if !topic.is_some_and(|t| matches!(t, "state" | "work" | "place" | "relation")) {
         return None;
     }
     let text = format!(" {} ", words(fact));
@@ -481,6 +491,21 @@ pub fn slot(attribute: Option<&str>, topic: Option<&str>, fact: &str) -> Option<
         let slot = SLOTS.iter().find(|s| **s == slot.trim())?;
         says(&text, phrase).then_some(*slot)
     })
+}
+
+/// The attribute a fact about the owner or a person is proposed with: its [`slot`], else the
+/// model's attribute; a milestone or an event ([`is_event`]) drops an attribute that names a
+/// slot, so a move ("moved to Bishkek in March 2022") stays a milestone and closes no residence.
+#[must_use]
+pub fn attribute(attribute: Option<&str>, topic: Option<&str>, fact: &str) -> Option<String> {
+    if let Some(slot) = slot(attribute, topic, fact) {
+        return Some(slot.to_owned());
+    }
+    let attribute = attribute?;
+    let names_slot = SLOT_ATTRIBUTES
+        .iter()
+        .any(|names| names.contains(&attribute.trim().to_lowercase().as_str()));
+    (!(names_slot && is_event(topic))).then(|| attribute.to_owned())
 }
 
 /// Ages `request`, a person's preference or state stated at `stated` (its `valid_from`, else the
@@ -616,6 +641,35 @@ mod tests {
         );
         assert_eq!(slot(None, Some("event"), "Ada moved to Riga."), None);
         assert_eq!(slot(None, None, "Ada lives in Riga."), None);
+    }
+
+    /// A move is a milestone of its day: it takes no slot, by its words or by the attribute the
+    /// model gave it, so it closes no residence and stays in search as it was told.
+    #[test]
+    fn a_move_is_a_milestone_without_a_slot() {
+        let moved = "Ada moved to Bishkek in March 2022.";
+        assert_eq!(slot(None, Some("milestone"), moved), None);
+        assert_eq!(slot(None, Some("state"), moved), None, "a move is no state");
+        assert_eq!(slot(Some("residence"), Some("milestone"), moved), None);
+        assert_eq!(attribute(Some("residence"), Some("milestone"), moved), None);
+        assert_eq!(attribute(Some("home_city"), Some("event"), moved), None);
+        assert_eq!(
+            attribute(
+                Some("birthday"),
+                Some("milestone"),
+                "Ada was born on 1 May 1990."
+            ),
+            Some("birthday".to_owned()),
+            "an attribute of no slot stays"
+        );
+        assert_eq!(
+            attribute(Some("city"), Some("state"), "Ada lives in Bishkek."),
+            Some("residence".to_owned())
+        );
+        assert_eq!(
+            attribute(None, Some("state"), "Ada lives in Bishkek."),
+            Some("residence".to_owned())
+        );
     }
 
     #[test]

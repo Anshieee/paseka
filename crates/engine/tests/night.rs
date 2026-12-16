@@ -3752,7 +3752,9 @@ fn a_pull_busy_on_every_try_is_named_with_its_tries_and_the_history_goes_on() {
 /// slots (where they live, study, work, whom they are with) is proposed on that slot as its
 /// single-valued attribute, whatever name the model gave it or from its words when it gave
 /// none, so the garden closes the older state of the slot with the newer one. A retelling's
-/// state without a date of its own takes no slot: it is dated by when it was retold.
+/// state without a date of its own takes no slot: it is dated by when it was retold. A move is
+/// a milestone of its day (v1.4, card `h_6b5c1709`): no slot, even when the model named one, so
+/// it closes no residence.
 #[test]
 fn the_states_of_a_slot_are_proposed_on_that_slot() {
     let fact = |about: &str, entity: &str, fact: &str, kind: &str| {
@@ -3781,9 +3783,17 @@ fn the_states_of_a_slot_are_proposed_on_that_slot() {
     let mut retold = fact("owner", "Owner", "The owner lives in Town 9.", "state");
     retold["attribute"] = "home_city".into();
     retold["retold"] = true.into();
+    let mut moved = fact(
+        "owner",
+        "Owner",
+        "The owner moved to Bishkek in March 2022.",
+        "milestone",
+    );
+    moved["attribute"] = "residence".into();
     let answer = json!({"summary": "States.", "candidates": [
         turin,
         fact("owner", "Owner", "The owner moved to Berlin in April 2026.", "milestone"),
+        moved,
         job,
         partner,
         fact("owner", "Owner", "The owner likes green tea.", "preference"),
@@ -3796,7 +3806,7 @@ fn the_states_of_a_slot_are_proposed_on_that_slot() {
     settings.sources = vec!["*".to_owned()];
     let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
-    assert_eq!(totals.slotted, 4);
+    assert_eq!(totals.slotted, 3);
     let state = rig.state.lock().unwrap();
     let slots: Vec<(&str, Option<&str>)> = state
         .proposed
@@ -3810,10 +3820,8 @@ fn the_states_of_a_slot_are_proposed_on_that_slot() {
                 "The owner lives in Turin and writes a diploma.",
                 Some("residence")
             ),
-            (
-                "The owner moved to Berlin in April 2026.",
-                Some("residence")
-            ),
+            ("The owner moved to Berlin in April 2026.", None),
+            ("The owner moved to Bishkek in March 2022.", None),
             ("Bo Example joined Acme.", Some("work")),
             ("Bo Example is with Cy.", Some("relationship")),
             ("The owner likes green tea.", None),
@@ -3824,6 +3832,7 @@ fn the_states_of_a_slot_are_proposed_on_that_slot() {
     let (system, _) = turn_texts(&rig.gateway.requests()[0]);
     assert!(system.contains("residence (the city or country where they live now)"));
     assert!(system.contains("not to a trip, visit or stay"));
+    assert!(system.contains("type milestone, no slot"));
 }
 
 /// Item 2: a fact about a person with a card that the card already states in nearly the same
@@ -3948,6 +3957,94 @@ fn a_breadth_first_night_sends_the_best_units_of_the_groups_in_turn() {
     assert!(totals.ring_groups >= 2);
 }
 
+/// v1.4 (card `h_6b5c1709`), item 2: the curated retellings of the owner's life (notes a person
+/// wrote over the originals, labelled first-hand 1, personal and lasting) walk within a share of
+/// the budget of their own. Ten owner chats outrank them and fill the circle the budget reaches,
+/// so without that share no unit of the notes is sent (v1.3 sent 7 where v1.2 sent 121).
+#[test]
+fn curated_retellings_walk_within_a_share_of_their_own() {
+    let mut entries = Vec::new();
+    for chat in 1..=10 {
+        entries.extend(chat_months(
+            chat,
+            6,
+            &[1, 2, 3, 4, 5, 6],
+            u64::from(chat) * 100,
+        ));
+    }
+    for year in 1..=6u32 {
+        let text = format!("Year 201{year}: Ada Example lives in Town {year}. ").repeat(40);
+        entries.push(entry(
+            5_000 + u64::from(year),
+            &format!("notes/years/201{year}.md"),
+            "user",
+            f64::from(1_500_000_000 + year * 1_000),
+            &text,
+        ));
+    }
+    let rig = Rig::new(Vec::new(), entries);
+    rig.gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(move |request| {
+            let (system, prompt) = turn_texts(request);
+            if system.starts_with("You take stock") {
+                let groups: Vec<Value> = prompt
+                    .lines()
+                    .filter_map(|l| l.strip_prefix('#'))
+                    .filter_map(|l| {
+                        let mut words = l.split(' ');
+                        let g = words.next()?.parse::<u64>().ok()?;
+                        Some(if words.next()?.contains("notes") {
+                            json!({"g": g, "what": "notes on years", "kind": "notes",
+                                "personal": 3, "primary": 1, "owner": 0, "lasting": 3})
+                        } else {
+                            json!({"g": g, "what": "a chat", "kind": "chat", "personal": 3,
+                                "primary": 3, "owner": 3, "lasting": 3})
+                        })
+                    })
+                    .collect();
+                return streamed(&json!({ "groups": groups }).to_string(), 1_000);
+            }
+            let answer = json!({"summary": "Notes.", "candidates": [
+                {"entity": "Ada Example", "kind": "person", "fact": town_of(&prompt),
+                 "message": 1, "confidence": 0.9, "about": "person"}]});
+            streamed(&answer.to_string(), 1_000)
+        }),
+    );
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.max_usd = 0.03;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    let queue: Value =
+        serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("queue.json")).unwrap())
+            .unwrap();
+    let ranks: Vec<(String, u64)> = queue["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["group"].as_str().unwrap().to_owned(),
+                g["rank"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ranks.iter().find(|(g, _)| g.contains("notes")).map(|r| r.1),
+        Some(11),
+        "the notes rank below the ten chats: {ranks:?}"
+    );
+    let sent = units_sent(path.as_ref().unwrap());
+    let notes = sent.iter().filter(|u| u.starts_with("notes/")).count();
+    assert!(notes >= 2, "the notes' own share sends them: {sent:?}");
+    assert_eq!(totals.curated_units, notes as u64);
+    assert!(
+        sent.len() - notes > 2 * notes,
+        "the chats keep most of the budget: {sent:?}"
+    );
+}
+
 /// Item 3: a document two sources hold under the same path (a chat-month in `brain` and in
 /// `legacy-library`) is sent once; the other copy is a duplicate in the stock and costs nothing.
 #[test]
@@ -3997,8 +4094,8 @@ fn the_merge_judges_unspent_share_goes_back_to_the_extraction() {
 }
 
 /// The Russian words of the slots and of the milestones come from their word lists: Katya's
-/// stale "lives in Turin, writes a diploma" of v1.2 is a residence, a move is one too, a diploma
-/// alone is a study.
+/// stale "lives in Turin, writes a diploma" of v1.2 is a residence, a move is a milestone of no
+/// slot, a diploma alone is a study.
 #[test]
 fn russian_states_and_milestones_are_read_from_their_word_lists() {
     use paseka_engine::night::{inventory, people};
@@ -4008,11 +4105,8 @@ fn russian_states_and_milestones_are_read_from_their_word_lists() {
             "Катя живёт в Турине и пишет диплом.",
             Some("residence"),
         ),
-        (
-            "milestone",
-            "Катя переехала в Берлин в апреле 2026.",
-            Some("residence"),
-        ),
+        ("milestone", "Катя переехала в Берлин в апреле 2026.", None),
+        ("state", "Катя переехала в Берлин в апреле 2026.", None),
         ("state", "Катя пишет диплом в Турине.", Some("study")),
         ("work", "Катя работает в посольстве.", Some("work")),
         (
