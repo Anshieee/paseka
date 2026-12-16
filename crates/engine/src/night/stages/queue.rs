@@ -537,94 +537,13 @@ impl Night<'_> {
         pool: &mut Pool,
         width: usize,
     ) -> Result<Stop, Fail> {
-        let queues = unit_order(stock);
-        let mut first: Vec<usize> = queues
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|&u| stock.units[u].remember)
-            .collect();
-        crate::sort::sort_by(&mut first, |&a, &b| {
-            let (a, b) = (&stock.units[a], &stock.units[b]);
-            stock.groups.list[a.group as usize]
-                .rank
-                .cmp(&stock.groups.list[b.group as usize].rank)
-        });
-        let cap = self.budget.spent + self.budget.limit * REMEMBER_SHARE;
-        let price = self.settings.prices.input.max(f64::MIN_POSITIVE);
-        let reach = ((self.budget.limit - self.budget.spent).max(0.0) / price * 1e6) as u64;
-        let mut ring = Ring::new(stock, order, &queues, reach);
-        self.totals.ring_groups = self.totals.ring_groups.max(ring.members.len() as u64);
-        let shelf_order: Vec<usize> = order
-            .iter()
-            .copied()
-            .filter(|&g| curated(&stock.groups.list[g]))
-            .collect();
-        let shelf_share = self.budget.limit * CURATED_SHARE;
-        let mut shelf = Ring::new(
-            stock,
-            &shelf_order,
-            &queues,
-            (shelf_share / price * 1e6) as u64,
-        );
-        let mut shelf_cap = None;
-        let mut next = vec![0usize; queues.len()];
+        let mut walk = self.walk_of(stock, order);
         let mut flight = Flight::default();
         let mut stop: Option<Stop> = None;
-        let mut phase = Phase::Remember;
         loop {
             while stop.is_none() && flight.count < width {
-                let units = match phase {
-                    Phase::Remember => {
-                        let open = self.budget.spent + flight.reserved < cap;
-                        let pick = first.iter().copied().find(|&u| {
-                            stock.units[u].state == State::Pending
-                                && !flight.busy.contains(&stock.units[u].group)
-                        });
-                        match pick {
-                            Some(u) if open => vec![u],
-                            None if open
-                                && flight.count > 0
-                                && first
-                                    .iter()
-                                    .any(|&u| stock.units[u].state == State::Pending) =>
-                            {
-                                // The rest ask in groups of calls in flight: wait for one.
-                                break;
-                            }
-                            _ => {
-                                phase = Phase::Curated;
-                                continue;
-                            }
-                        }
-                    }
-                    Phase::Curated => {
-                        let cap = *shelf_cap.get_or_insert(self.budget.spent + shelf_share);
-                        if self.budget.spent + flight.reserved >= cap {
-                            phase = Phase::Ring;
-                            continue;
-                        }
-                        match shelf.next(stock, &shelf_order, &queues, &mut next, &flight.busy) {
-                            Some(g) => {
-                                let units = self.pack(stock, &queues[g], &mut next[g]);
-                                self.totals.curated_units += units.len() as u64;
-                                units
-                            }
-                            // The curated groups left are in calls in flight: wait for one.
-                            None if !shelf.members.is_empty() && flight.count > 0 => break,
-                            None => {
-                                phase = Phase::Ring;
-                                continue;
-                            }
-                        }
-                    }
-                    Phase::Ring => {
-                        let Some(g) = ring.next(stock, order, &queues, &mut next, &flight.busy)
-                        else {
-                            break;
-                        };
-                        self.pack(stock, &queues[g], &mut next[g])
-                    }
+                let Some(units) = self.next_units(&mut walk, stock, order, &flight) else {
+                    break;
                 };
                 if self.budget.exhausted() {
                     stop = Some(Stop::SpendLimit);
@@ -674,6 +593,123 @@ impl Night<'_> {
                     }
                 }
                 return Err(e);
+            }
+        }
+    }
+
+    /// The state of a walk of [`Night::walk_queue`] over `stock` with its groups by rank in
+    /// `order`: the units that ask to remember, the circle of the curated retellings and the
+    /// circle of every group.
+    fn walk_of(&self, stock: &Stock, order: &[usize]) -> Walk {
+        let queues = unit_order(stock);
+        let mut first: Vec<usize> = queues
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&u| stock.units[u].remember)
+            .collect();
+        crate::sort::sort_by(&mut first, |&a, &b| {
+            let (a, b) = (&stock.units[a], &stock.units[b]);
+            stock.groups.list[a.group as usize]
+                .rank
+                .cmp(&stock.groups.list[b.group as usize].rank)
+        });
+        let price = self.settings.prices.input.max(f64::MIN_POSITIVE);
+        let reach = ((self.budget.limit - self.budget.spent).max(0.0) / price * 1e6) as u64;
+        let ring = Ring::new(stock, order, &queues, reach);
+        let curated_order: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|&g| curated(&stock.groups.list[g]))
+            .collect();
+        let curated_share = self.budget.limit * CURATED_SHARE;
+        let curated_ring = Ring::new(
+            stock,
+            &curated_order,
+            &queues,
+            (curated_share / price * 1e6) as u64,
+        );
+        Walk {
+            next: vec![0usize; queues.len()],
+            queues,
+            first,
+            remember_cap: self.budget.spent + self.budget.limit * REMEMBER_SHARE,
+            ring,
+            curated_ring,
+            curated_order,
+            curated_share,
+            curated_cap: None,
+            phase: Phase::Remember,
+        }
+    }
+
+    /// The units of the next call of `walk`, moving it on through its phases; `None` when the
+    /// walk must wait for a call in flight or has nothing more to send.
+    fn next_units(
+        &mut self,
+        walk: &mut Walk,
+        stock: &Stock,
+        order: &[usize],
+        flight: &Flight,
+    ) -> Option<Vec<usize>> {
+        self.totals.ring_groups = self.totals.ring_groups.max(walk.ring.members.len() as u64);
+        loop {
+            match walk.phase {
+                Phase::Remember => {
+                    let open = self.budget.spent + flight.reserved < walk.remember_cap;
+                    let pick = walk.first.iter().copied().find(|&u| {
+                        stock.units[u].state == State::Pending
+                            && !flight.busy.contains(&stock.units[u].group)
+                    });
+                    match pick {
+                        Some(u) if open => return Some(vec![u]),
+                        None if open
+                            && flight.count > 0
+                            && walk
+                                .first
+                                .iter()
+                                .any(|&u| stock.units[u].state == State::Pending) =>
+                        {
+                            // The rest ask in groups of calls in flight: wait for one.
+                            return None;
+                        }
+                        _ => walk.phase = Phase::Curated,
+                    }
+                }
+                Phase::Curated => {
+                    let cap = *walk
+                        .curated_cap
+                        .get_or_insert(self.budget.spent + walk.curated_share);
+                    if self.budget.spent + flight.reserved >= cap {
+                        walk.phase = Phase::Ring;
+                        continue;
+                    }
+                    let found = walk.curated_ring.next(
+                        stock,
+                        &walk.curated_order,
+                        &walk.queues,
+                        &mut walk.next,
+                        &flight.busy,
+                    );
+                    match found {
+                        Some(g) => {
+                            let units = self.pack(stock, &walk.queues[g], &mut walk.next[g]);
+                            self.totals.curated_units += units.len() as u64;
+                            return Some(units);
+                        }
+                        // The curated groups left are in calls in flight: wait for one.
+                        None if !walk.curated_ring.members.is_empty() && flight.count > 0 => {
+                            return None;
+                        }
+                        None => walk.phase = Phase::Ring,
+                    }
+                }
+                Phase::Ring => {
+                    let g =
+                        walk.ring
+                            .next(stock, order, &walk.queues, &mut walk.next, &flight.busy)?;
+                    return Some(self.pack(stock, &walk.queues[g], &mut walk.next[g]));
+                }
             }
         }
     }
@@ -1786,6 +1822,30 @@ impl Ring {
         }
         None
     }
+}
+
+/// A walk of [`Night::walk_queue`] ([`Night::walk_of`]).
+struct Walk {
+    /// Each group's units in the order it sends them ([`unit_order`]).
+    queues: Vec<Vec<usize>>,
+    /// The place in each group's queue of its next unit.
+    next: Vec<usize>,
+    /// The units that ask to remember, by their group's rank.
+    first: Vec<usize>,
+    /// The spend up to which they go first ([`REMEMBER_SHARE`]).
+    remember_cap: f64,
+    /// The circle of every group by rank.
+    ring: Ring,
+    /// The circle of the curated retellings ([`curated`]) by rank.
+    curated_ring: Ring,
+    /// The curated retellings by rank.
+    curated_order: Vec<usize>,
+    /// Their share of the budget ([`CURATED_SHARE`]).
+    curated_share: f64,
+    /// The spend up to which they go, set when their phase starts.
+    curated_cap: Option<f64>,
+    /// Where the walk is.
+    phase: Phase,
 }
 
 /// The steps of the walk of [`Night::walk_queue`].
