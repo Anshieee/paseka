@@ -168,13 +168,15 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
      0.28 and 0.68 to 0.57); of the questions that fell, 9 of 18 asked for a state the slots
      had closed (a past home, a school, a partner), which the search never returned, and the
      curated retellings of one archive's notes (`life/work`) got 7 units where v1.2 sent 121.
-     - *History in the answer.* The garden's `search` reads the facts that hold at its time
-       first, as before, then a second pass over every fact that started by then, ended or not:
-       the facts of that pass's best `k` that ended by then take the places of the last current
-       hits, after them, at most half of `k` (one of three, five of ten), with their `valid_to`.
-       A question no ended fact answers among the best `k` gets the current facts alone. The
-       engine's recall shows such a fact `from <date> to <date>`; `garden_search` already shows
-       its `valid_to`. `as_of` still moves both axes to a time in the past.
+     - *History in the answer.* The garden's `search` ranks every fact that started by its
+       time, ended or not, in one pass four times `k` deep. The history among the best `k` (a
+       fact that ended by then, of personal or general lifetime: not stale opening hours, a
+       price or an expired copy) takes the places of the last current hits, after them, at most
+       half of `k` (one of three, five of ten), with its `valid_to`; the current hits keep their
+       order. A question no history answers among the best `k` gets the current facts alone, and
+       one only history answers is still a miss. The engine's recall shows such a fact
+       `from <date> to <date>`; `garden_search` already shows its `valid_to`. `as_of` still moves
+       both axes to a time in the past.
      - *A move is a milestone.* A move, a wedding or a new job is an event of its day: a fact
        of type `milestone` or `event` takes no slot, even when the model named one, and "moved
        to" and its Russian forms no longer put a state in a slot. The prompt says so; the state a

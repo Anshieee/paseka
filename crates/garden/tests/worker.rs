@@ -1299,7 +1299,13 @@ fn accept_retracts_the_rival_in_favour_of_the_new_fact() {
     assert_eq!(rival.superseded_by, Some(FactId(c.vegetarian.clone())));
     assert!(current(&scratch.store(), &c.vegetarian));
     let now = search(&mut c.server, "Ada vegetarian meat");
-    assert_eq!(texts(&now), ["Ada is vegetarian."]);
+    assert_eq!(
+        texts(&now),
+        ["Ada is vegetarian.", "Ada eats meat."],
+        "the rival only as history, before the new fact started"
+    );
+    assert_eq!(now.facts[0].valid_to, None);
+    assert!(now.facts[1].valid_to.is_some_and(|t| t <= 1_800_000_010.0));
 }
 
 #[test]

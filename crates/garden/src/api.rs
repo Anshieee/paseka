@@ -23,7 +23,7 @@ use crate::embed::supervisor::Supervisor;
 use crate::judge::{self, Refused};
 use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
-use crate::model::{EntityId, Fact, Sensitivity, SourceKind, Span, UnixTime, Viewer};
+use crate::model::{EntityId, Fact, Sensitivity, SourceKind, Span, TtlKind, UnixTime, Viewer};
 use crate::places::{
     Bed, BedError, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal, Said,
     Status, VerdictWrite,
@@ -607,9 +607,10 @@ impl<R: Retriever> Garden<R> {
     }
 
     /// Active tier: full facts for `q` with their proof counts, best first, as the garden knew
-    /// them at `as_of` (else `now`): the facts that hold then, and after them the facts that
-    /// ended by then (with their `valid_to`) that rank among the best `k` of a second pass over
-    /// every fact that started by then, at most half of `k` ([`with_history`]); a pinned fact and a fact of a kind with
+    /// them at `as_of` (else `now`): the facts that hold then, and after them the history of
+    /// the owner's life that ended by then (with its `valid_to`) when it ranks among the best
+    /// `k` of every fact that started by then, at most half of `k` ([`with_history`]); a
+    /// question only history answers is a miss too. A pinned fact and a fact of a kind with
     /// `recheck_before_acting` carry the flag. A seedbed record is a fact `seed:<seq>` marked
     /// `unprocessed`, and `disputed` with `conflicts_with` when it disputes a current fact; once
     /// processed, a record of a curated document is one marked `passage`.
@@ -639,13 +640,15 @@ impl<R: Retriever> Garden<R> {
             req.private.unwrap_or(false),
             viewer(req.view.as_ref()),
         );
-        let mut found = self.hits(&req.q, &p)?;
+        // One pass over every fact that started by then, ended or not, deep enough to leave `k`
+        // current hits when the history is many.
         let ever = SearchParams {
+            k: k.saturating_mul(HISTORY_DEPTH),
             span: Span::Ever,
             ..p
         };
-        let past = self.hits(&req.q, &ever)?;
-        with_history(&mut found.hits, past.hits, k, at);
+        let mut found = self.hits(&req.q, &ever)?;
+        let current = with_history(&mut found.hits, k, at);
         let mut facts = Vec::with_capacity(found.hits.len());
         let store = self.conn.read();
         let conflicts = judge::any_open_conflict(store)?;
@@ -660,7 +663,7 @@ impl<R: Retriever> Garden<R> {
             };
             facts.push(wire_fact(store, fact, score, conflicts)?);
         }
-        let miss = if facts.is_empty() && req.no_miss != Some(true) && !is_trivial_prompt(&req.q) {
+        let miss = if current == 0 && req.no_miss != Some(true) && !is_trivial_prompt(&req.q) {
             Some(miss::queue(
                 &mut self.conn.write(),
                 &self.miss_key,
@@ -1744,28 +1747,54 @@ fn is_provenance(p: &str) -> bool {
         && parts.next().is_none()
 }
 
+/// How many times `k` hits the pass of a search over every fact takes, so that `k` current
+/// facts are left among them when history outranks them.
+const HISTORY_DEPTH: usize = 4;
+
 /// Most of `k` facts of a search that may be history: facts that ended by the time it asks about
 /// (a closed state of a slot, an earlier home or job).
 fn history_share(k: usize) -> usize {
     (k / 2).max(1)
 }
 
-/// Puts the history into the `current` hits of a search for `k` facts at `at`: the facts of the
-/// best `k` of the search over every fact that started by then (`ever`) that ended by `at`, at
-/// most [`history_share`] of them, take the places of the last current hits, after them. When
-/// no ended fact ranks among the best `k`, the current hits stay as they are.
-fn with_history(current: &mut Vec<(Hit, f32)>, ever: Vec<(Hit, f32)>, k: usize, at: UnixTime) {
-    let ended: Vec<(Hit, f32)> = ever
-        .into_iter()
+/// Whether `fact`, which ended by `at`, is history of the owner's life a search returns: a state
+/// or a fact of a person, of general or personal lifetime. A world fact that went stale (opening
+/// hours, a price, a timetable) or expired stays out, as before.
+fn is_history(fact: &Fact, at: UnixTime) -> bool {
+    fact.times().ended(at)
+        && matches!(fact.ttl, TtlKind::Personal | TtlKind::General)
+        && fact.expires_at.is_none_or(|t| t > at)
+}
+
+/// The best `k` of `ranked`, the hits of a search over every fact that started by `at`, best
+/// first: the current ones first, then the history ([`is_history`]) that ranks among the best
+/// `k` of them, at most [`history_share`] of it, in the places of the last current hits. Other
+/// ended facts are dropped. When no history ranks among the best `k`, these are the best `k`
+/// current hits. Returns the count of current hits kept.
+fn with_history(ranked: &mut Vec<(Hit, f32)>, k: usize, at: UnixTime) -> usize {
+    let ended = |hit: &Hit| matches!(hit, Hit::Fact(fact) if fact.times().ended(at));
+    ranked.retain(|(hit, _)| !ended(hit) || matches!(hit, Hit::Fact(f) if is_history(f, at)));
+    let share = ranked
+        .iter()
         .take(k)
-        .filter(|(hit, _)| matches!(hit, Hit::Fact(fact) if fact.times().ended(at)))
-        .take(history_share(k))
-        .collect();
-    if ended.is_empty() {
-        return;
+        .filter(|(hit, _)| ended(hit))
+        .count()
+        .min(history_share(k));
+    let mut history = Vec::with_capacity(share);
+    let mut current = Vec::with_capacity(k);
+    for (hit, score) in ranked.drain(..) {
+        if ended(&hit) {
+            if history.len() < share {
+                history.push((hit, score));
+            }
+        } else if current.len() < k - share {
+            current.push((hit, score));
+        }
     }
-    current.truncate(k.saturating_sub(ended.len()));
-    current.extend(ended);
+    let kept = current.len();
+    ranked.extend(current);
+    ranked.extend(history);
+    kept
 }
 
 /// The time a request asks about: `as_of`, else `now`.

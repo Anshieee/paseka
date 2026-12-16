@@ -180,15 +180,12 @@ fn a_search_adds_the_closed_states_that_answer_it_after_the_current_facts() {
     residence(&mut g, "Ada lives in Bishkek.", 1000);
     residence(&mut g, "Ada lives in Belgrade.", 2000);
     residence(&mut g, "Ada lives in Limassol.", 3000);
-    for (n, fact) in [
-        "Ada plays the cello.",
-        "Ada drinks green tea.",
-        "Ada keeps a dog.",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        propose(&mut g, "Ada Example", fact, 100 + n as i64);
+    for (at, fact) in [
+        (100, "Ada plays the cello."),
+        (101, "Ada drinks green tea."),
+        (102, "Ada keeps a dog."),
+    ] {
+        propose(&mut g, "Ada Example", fact, at);
     }
     let found = |g: &mut Garden, q: &str, k: u64| {
         let req = c7::SearchRequest {
