@@ -1,4 +1,4 @@
-//! The night's ledger of people (ADR-0185 section 8): stage c over the whole archive gives a
+//! The night's ledger of people (ADR-0186 section 8): stage c over the whole archive gives a
 //! person a card in the garden only when a fact plainly shows the person matters to the owner or
 //! when enough facts about the person gathered; until then their facts wait here, in
 //! `people.json` of the state directory, without a card, and every run counts them again at its
@@ -56,7 +56,7 @@ pub struct Person {
     /// Facts waiting for the card.
     pub held: Vec<Held>,
     /// The texts of the facts proposed to the person's card: a new fact these state in nearly
-    /// the same words is a repeat within the dossier, never proposed (ADR-0185 section 8).
+    /// the same words is a repeat within the dossier, never proposed (ADR-0186 section 8).
     pub said: Vec<String>,
 }
 
@@ -326,7 +326,7 @@ pub fn is_entity_of(id: &str, name: &str) -> bool {
     words(id) == key(name)
 }
 
-/// The slots of a person's or the owner's state (ADR-0185 section 8): where they live, study and
+/// The slots of a person's or the owner's state (ADR-0186 section 8): where they live, study and
 /// work, and whom they are with. A fact of a slot is proposed as that single-valued attribute,
 /// so the garden closes the older state of the same slot with the newer one (the older gets a
 /// `valid_to` and goes to history) instead of keeping both current.

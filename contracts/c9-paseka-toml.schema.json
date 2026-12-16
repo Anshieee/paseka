@@ -852,11 +852,11 @@
         },
         "concurrency": {
           "type": "integer",
-          "description": "Extraction calls stage c keeps in flight at once when `sources` is `*`, each on a group of its own, all spending from the one `max_usd` that stops them together, 1 to 16; default 4 (ADR-0185)."
+          "description": "Extraction calls stage c keeps in flight at once when `sources` is `*`, each on a group of its own, all spending from the one `max_usd` that stops them together, 1 to 16; default 4 (ADR-0186)."
         },
         "person_min_facts": {
           "type": "integer",
-          "description": "Facts about a person stage c holds in the night's ledger of people when `sources` is `*` before the person gets a card in the garden, unless a fact marks the person close to the owner; 1 proposes every fact at once, 1 to 100; default 3 (ADR-0185 section 8)."
+          "description": "Facts about a person stage c holds in the night's ledger of people when `sources` is `*` before the person gets a card in the garden, unless a fact marks the person close to the owner; 1 proposes every fact at once, 1 to 100; default 3 (ADR-0186 section 8)."
         }
       }
     },

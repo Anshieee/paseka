@@ -1,4 +1,4 @@
-# ADR-0185: The night's queue over the whole archive: stock, screen, labels, six criteria, quotas
+# ADR-0186: The night's queue over the whole archive: stock, screen, labels, six criteria, quotas
 
 Status: proposed (draft, not for merge)
 Date: 2026-12-15

@@ -157,30 +157,30 @@ pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(1);
 pub const DEFAULT_HINT_WAIT: Duration = Duration::from_secs(600);
 
 /// The facts about a person stage c over the whole archive holds before the person gets a card
-/// in the garden, unless a fact marks the person close to the owner (ADR-0185 section 8).
+/// in the garden, unless a fact marks the person close to the owner (ADR-0186 section 8).
 pub const PERSON_MIN_FACTS: Setting = Setting {
     key: "night.person_min_facts",
     env: "PASEKA_NIGHT_PERSON_MIN_FACTS",
 };
 
-/// Stage c's parallel extraction calls by default, and the most (ADR-0185).
+/// Stage c's parallel extraction calls by default, and the most (ADR-0186).
 pub const DEFAULT_CONCURRENCY: usize = 4;
 /// See [`DEFAULT_CONCURRENCY`].
 pub const MAX_CONCURRENCY: usize = 16;
-/// Most estimated tokens of a pack of a group's small units sent in one call (ADR-0185).
+/// Most estimated tokens of a pack of a group's small units sent in one call (ADR-0186).
 pub const DEFAULT_PACK_TOKENS: u64 = 8_000;
 /// Default [`PERSON_MIN_FACTS`], and the most.
 pub const DEFAULT_PERSON_MIN_FACTS: usize = 3;
 /// See [`DEFAULT_PERSON_MIN_FACTS`].
 pub const MAX_PERSON_MIN_FACTS: usize = 100;
 /// Estimated judge input tokens the extraction sets aside from its budget for each fact the
-/// garden accepts, moved to the judge's budget (ADR-0185 section 8). Measured on one archive: a
+/// garden accepts, moved to the judge's budget (ADR-0186 section 8). Measured on one archive: a
 /// fact the judge was asked about cost 470 to 600 input tokens, and about two in three accepted
 /// facts got a hint the vector screen kept.
 pub const DEFAULT_JUDGE_RESERVE_TOKENS: u64 = 450;
 /// The least cosine of a dense hint the judge of stage d is asked about; a new fact with no
 /// hint as close is compatible with all of them without a call. Measured on the e5 encoder
-/// (ADR-0185 section 8): the near-duplicates of two archives were 0.92 and over, the facts of one
+/// (ADR-0186 section 8): the near-duplicates of two archives were 0.92 and over, the facts of one
 /// entity it called different from 0.84 up.
 pub const DEFAULT_JUDGE_MIN_COSINE: f64 = 0.9;
 /// [`DEFAULT_JUDGE_MIN_COSINE`] for a fact about a person other than the owner. Measured on the

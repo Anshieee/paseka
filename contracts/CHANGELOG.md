@@ -6,18 +6,18 @@ enum value or operation; a field becoming required; a type or validation keyword
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
 ## C9 0.35.0
-- `[night]` gains the optional integer `person_min_facts` (additive, ADR-0185 section 8): the
+- `[night]` gains the optional integer `person_min_facts` (additive, ADR-0186 section 8): the
   facts about a person stage c holds when `sources` is `*` before the person gets a card in the
   garden, unless a fact marks the person close to the owner; 1 to 100, default 3. No existing
   key changes meaning.
 
 ## C9 0.34.0
-- `[night]` gains the optional integer `concurrency` (additive, ADR-0185 section 7): the
+- `[night]` gains the optional integer `concurrency` (additive, ADR-0186 section 7): the
   extraction calls stage c keeps in flight at once when `sources` is `*`, each on a group of its
   own, all spending from the one `max_usd`; 1 to 16, default 4. No existing key changes meaning.
 
 ## C10 0.8.0
-- The archive names its sources and the length of each entry's text (additive, ADR-0185, the
+- The archive names its sources and the length of each entry's text (additive, ADR-0186, the
   night's queue): new operation `sources` (`SourcesRequest`, no
   arguments, answered by `SourcesResponse` with a `SourceStats` per source: `source`, `entries`,
   `last_seq`), so the night finds every source of the archive rather than a configured list; and

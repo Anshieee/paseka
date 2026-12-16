@@ -599,7 +599,7 @@ struct Night<'a> {
     /// The garden's facts waiting for hints before this run proposed any; `None` when stage d
     /// does not wait for hints.
     hint_baseline: Option<u64>,
-    /// The ledger of people of stage c over the whole archive (ADR-0185 section 8).
+    /// The ledger of people of stage c over the whole archive (ADR-0186 section 8).
     people: crate::night::people::Ledger,
     /// The facts this run accepted, counted against the judge's reserve.
     reserved_facts: u64,
@@ -753,7 +753,7 @@ impl Night<'_> {
                 Err(e) => return Stop::Failed(failed.unwrap_or(e)),
             }
         }
-        // The merge judge's unspent share goes back to the extraction (ADR-0185 section 8): stage
+        // The merge judge's unspent share goes back to the extraction (ADR-0186 section 8): stage
         // c walks on over its stock, and stage d judges what that tail accepted.
         if failed.is_none()
             && self.options.stages.contains(&Stage::Merge)
@@ -1275,7 +1275,7 @@ impl Night<'_> {
     /// each: once the reserve of every fact this run accepted passes the judge's budget, the
     /// excess moves from the extraction's budget to the judge's, as far as the extraction has
     /// budget left, so the extraction stops sooner rather than leave its facts unjudged and a
-    /// light night keeps its whole budget (ADR-0185 section 8). Nothing when stage d does not
+    /// light night keeps its whole budget (ADR-0186 section 8). Nothing when stage d does not
     /// run.
     fn reserve_judge(&mut self, accepted: u64) {
         let tokens = self.settings.judge_reserve_tokens;
@@ -1300,7 +1300,7 @@ impl Night<'_> {
     // Stage d.
 
     /// Stage d over the facts an earlier run left hinted, before any extraction of this run:
-    /// the tail the judge's budget did not reach is judged first (ADR-0185 section 8).
+    /// the tail the judge's budget did not reach is judged first (ADR-0186 section 8).
     fn judge_backlog(&mut self) -> Result<(), Fail> {
         let garden = self.garden()?;
         let before = self.totals.judged + self.totals.judge_screened;
@@ -2106,7 +2106,7 @@ fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest,
         kind: Some(kind),
         domain: None,
         attribute: match candidate.about {
-            // A state of a slot closes the older state of the same slot (ADR-0185 section 8).
+            // A state of a slot closes the older state of the same slot (ADR-0186 section 8).
             About::Owner | About::Person => crate::night::people::slot(
                 candidate.attribute.as_deref(),
                 candidate.topic,

@@ -1,4 +1,4 @@
-//! The night's queue over the whole archive (ADR-0185): with
+//! The night's queue over the whole archive (ADR-0186): with
 //! `night.sources = "*"` stage c finds every source of the archive itself, takes stock of every
 //! entry, groups the entries by the shape of their key (a chat or a session family, a folder of
 //! files, the slices of one file), screens duplicates and machine output without the model, has
@@ -43,7 +43,7 @@ pub const LABEL_BATCH: usize = 40;
 /// one gets a short card.
 pub const LABEL_MIN_TOKENS: u64 = 300;
 /// Share of the extraction budget the label calls of full cards may spend; the rest of
-/// [`LABEL_SHARE`] labels every group left from a short card (ADR-0185 section 8).
+/// [`LABEL_SHARE`] labels every group left from a short card (ADR-0186 section 8).
 pub const LABEL_FULL_SHARE: f64 = 0.08;
 /// Groups per label call of short cards.
 pub const SHORT_BATCH: usize = 80;
@@ -862,7 +862,7 @@ pub const MILESTONE_EN: [&str; 10] = [
 /// The Russian stems of [`MILESTONE_EN`], one a line.
 const MILESTONE_RU: &str = include_str!("milestones.ru.txt");
 
-/// Weights of a unit's value in its group (ADR-0185 section 8): a burst of volume, the owner's
+/// Weights of a unit's value in its group (ADR-0186 section 8): a burst of volume, the owner's
 /// share of its lines, freshness and a milestone in its head.
 pub const VALUE_WEIGHTS: [f64; 4] = [0.4, 0.25, 0.2, 0.15];
 

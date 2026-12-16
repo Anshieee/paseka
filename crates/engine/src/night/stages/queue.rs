@@ -1,4 +1,4 @@
-//! Stage c over the whole archive (ADR-0185): with `night.sources`
+//! Stage c over the whole archive (ADR-0186): with `night.sources`
 //! set to `*` the night takes stock of every source the archive names, screens duplicates and
 //! machine output without the model, has the model label samples of each group within a share
 //! of the budget, ranks the groups, spends the rest of the budget across them by rank and
@@ -211,7 +211,7 @@ impl Night<'_> {
         stop
     }
 
-    /// The tail of stage c over the whole archive (ADR-0185 section 8): once stage e is through,
+    /// The tail of stage c over the whole archive (ADR-0186 section 8): once stage e is through,
     /// the share of the merge judge it left unspent goes back to the extraction, which walks
     /// on over the stock kept from the first walk; `None` when nothing is kept (the first walk
     /// did not stop at its budget) or the share left is too small for a call.
@@ -333,7 +333,7 @@ impl Night<'_> {
         Ok(stock)
     }
 
-    /// Labels every group with kept text, the likeliest first (ADR-0185 section 8): full cards
+    /// Labels every group with kept text, the likeliest first (ADR-0186 section 8): full cards
     /// of the groups of [`LABEL_MIN_TOKENS`] or more in calls of [`LABEL_BATCH`] until the label
     /// calls spent [`LABEL_FULL_SHARE`] of the extraction budget, then short cards of one sample
     /// of every group left in calls of [`SHORT_BATCH`] until they spent [`LABEL_SHARE`], then
@@ -1142,7 +1142,7 @@ impl Night<'_> {
     }
 }
 
-/// The screen of stage c over the whole archive on the model's own marks (ADR-0185 section 8):
+/// The screen of stage c over the whole archive on the model's own marks (ADR-0186 section 8):
 /// a fact the model says concerns neither the owner nor a close person, or that will matter in a
 /// month less than `least` (the second of it for a retold fact), never reaches the garden.
 fn weigh(
@@ -1165,7 +1165,7 @@ fn weigh(
 const DOSSIER_HITS: u64 = 8;
 
 /// Whether a live fact of the garden about the person `name` states `fact` in nearly the same
-/// words (ADR-0185 section 8): the garden's search for the fact's words, its hits on that
+/// words (ADR-0186 section 8): the garden's search for the fact's words, its hits on that
 /// person's entity, and the stem rule of the ledger ([`people::restates`]). A search that fails
 /// finds nothing: the check only spares the judge a repeat.
 fn restated_in_garden(garden: &Garden, name: &str, fact: &str) -> bool {
@@ -1650,7 +1650,7 @@ fn call_line(stock: &Stock, job: &Job) -> Value {
     line
 }
 
-/// The circle of a breadth-first night (ADR-0185 section 8): the groups by rank, as many as the
+/// The circle of a breadth-first night (ADR-0186 section 8): the groups by rank, as many as the
 /// budget reaches with [`RING_DEPTH`] units each (at least [`RING_LEAST`]), visited in turn, each
 /// visit taking its group's most valuable unit left; a group that runs out leaves the circle
 /// and the next group by rank joins it. So the budget goes to the groups that matter most and,

@@ -114,13 +114,13 @@ pub fn render(batch: &[&ReconcileItem]) -> String {
     out
 }
 
-/// The vector screen of one page of items (ADR-0185 section 8): an item with dense hints the
+/// The vector screen of one page of items (ADR-0186 section 8): an item with dense hints the
 /// garden scored keeps only those at `min_cosine` or closer, and an item none of whose hints is
 /// that close is compatible with all of them, judged without a call. Items with lexical hints,
 /// or hints the garden did not score (all 0), keep every hint; a `min_cosine` of 0 or less
 /// keeps every item whole. A fact about a person other than the owner is screened at
 /// `person_cosine` instead: one story of a person told in several sources scores lower than a
-/// rewording of a fact (ADR-0185 section 8). The items to ask the model about, and the verdicts
+/// rewording of a fact (ADR-0186 section 8). The items to ask the model about, and the verdicts
 /// of the others.
 #[must_use]
 pub fn screen(

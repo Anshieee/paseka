@@ -274,9 +274,9 @@ sources = "dialogue,old-runtime"
 separator = "/"
 roles = "user,assistant"
 message_chars = 3000
-# With sources = "*" (ADR-0185): extraction calls in flight at once, one budget for all.
+# With sources = "*" (ADR-0186): extraction calls in flight at once, one budget for all.
 concurrency = 4
-# With sources = "*": facts about a person held before the person gets a card (ADR-0185 section 8).
+# With sources = "*": facts about a person held before the person gets a card (ADR-0186 section 8).
 person_min_facts = 3
 
 # paseka-memory serve: the archive and, in the same file, the forest of session summaries the night

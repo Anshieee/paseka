@@ -1065,7 +1065,7 @@ impl<R: Retriever> Garden<R> {
         let conflicts = judge::any_open_conflict(&store)?;
         for w in judge::waiting(&store, after, limit)? {
             // A dense hint carries its cosine to the new fact, so the night may ask its judge
-            // about the close ones only (ADR-0185 section 8); a lexical one stays 0.
+            // about the close ones only (ADR-0186 section 8); a lexical one stays 0.
             let own = match (&w.basis, &w.model) {
                 (search::Basis::Dense, Some(model)) => store.vector_of(&w.fact.id, model)?,
                 _ => None,
