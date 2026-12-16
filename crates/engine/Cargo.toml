@@ -41,7 +41,8 @@ name = "budget"
 required-features = ["web-loopback-http"]
 
 [features]
-# Builds `paseka-web` with ureq, rustls, ring and webpki-roots.
+# Builds `paseka-web` with ureq, rustls (aws-lc-rs, ADR-0185) and webpki-roots; ring gives the
+# SHA-256 of a stored page's name, as it is linked for the stash already.
 web = ["dep:ureq", "dep:rustls", "dep:ring"]
 # Test switch: `paseka-web` also takes an `http://` Exa base URL on a loopback address.
 web-loopback-http = ["web"]
@@ -61,7 +62,7 @@ sha2.workspace = true
 rusqlite.workspace = true
 signal-hook.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 ring = { version = "0.17", default-features = false, optional = true }
 
 [lints]

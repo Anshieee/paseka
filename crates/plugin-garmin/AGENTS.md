@@ -7,8 +7,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - Speak only C12 and, for the network, C11's broker lines: the program has no TCP connect of its
   own (Landlock). It connects to `Request.broker`, asks for `personal.connectapi.garmin.com:443`
-  (the manifest's one `rights.network` host) and does TLS itself with rustls (ring, bundled web
-  roots). Add no HTTP client crate, no other host, and no model call.
+  (the manifest's one `rights.network` host) and does TLS itself with rustls (aws-lc-rs,
+  ADR-0185, bundled web roots). Add no HTTP client crate, no other host, and no model call.
 - The broker hands out at most 32 connections a run (ADR-0056 section 5.3), and one sync can make
   more requests than that (a history of nights is one request per date). `net::Client` keeps its
   connection open (HTTP/1.1 keep-alive, no `Connection: close`) and sends the run's next request on

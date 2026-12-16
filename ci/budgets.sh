@@ -44,12 +44,14 @@
 #   PASEKA_ENGINE_MAX_SESSION_SEARCH_P50_US p50 session_search latency      (default 20000 us)
 # The `paseka-web` section follows ADR-0015 section 2; ci/web_rss.py runs one `web_extract` on a
 # build with the `web-loopback-http` test switch against a loopback fake Exa:
-#   PASEKA_WEB_MAX_BINARY_BYTES     static release binary size               (default 2048 KiB)
+#   PASEKA_WEB_MAX_BINARY_BYTES     static release binary size               (default 2752512 B,
+#                                 aws-lc-rs, ADR-0185)
 #   PASEKA_WEB_MAX_RSS_KB           peak RSS of a web_extract whose Exa reply
 #                                 is near the 16 MiB cap                   (default 81920 kB)
 # The `paseka-tg` section follows ADR-0017 section 4; ci/tg_idle.py holds the channel blocked in
 # `getUpdates` on a loopback fake Bot API that never answers, on the same runner disk:
-#   PASEKA_TG_MAX_BINARY_BYTES      static release binary size               (default 2764800 B)
+#   PASEKA_TG_MAX_BINARY_BYTES      static release binary size               (default 3670016 B,
+#                                 aws-lc-rs, ADR-0185)
 #   PASEKA_TG_MAX_RSS_KB            VmHWM blocked in getUpdates              (default 4096 kB)
 #   PASEKA_TG_MAX_IDLE_WAKEUPS      voluntary context switches of all threads
 #                                 in 10 s idle                             (default 0)
@@ -144,8 +146,8 @@
 #   PASEKA_FEEDBACK_MAX_BINARY_BYTES static release binary size              (default 2048 KiB;
 #                                    measured 1,926,832 B on the first build, ADR-0131)
 #   PASEKA_FEEDBACK_UPLOAD_MAX_BINARY_BYTES static size of its uploader paseka-feedback-upload,
-#                                    the only one with TLS, its first budget (default 2048 KiB;
-#                                    measured 1,696,688 B, the ureq/rustls/ring/webpki floor, ADR-0137)
+#                                    the only one with TLS (default 2490368 B, aws-lc-rs, ADR-0185;
+#                                    first measured 1,696,688 B with ring, ADR-0137)
 # The `paseka-intake` section follows ADR-0137 (the project's intake, not on owners' hosts):
 #   PASEKA_INTAKE_MAX_BINARY_BYTES   static release binary size              (default 2048 KiB)
 # The plugins' sections follow ADR-0133 and ADR-0133 (sizes only in phase 1; no plugin process
@@ -383,7 +385,7 @@ fi
 if selected paseka-web; then
   web="${4:-$(dirname "$bin")/paseka-web}"
   web_loopback="${5:-target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web}"
-  web_max_bytes="${PASEKA_WEB_MAX_BINARY_BYTES:-2097152}"
+  web_max_bytes="${PASEKA_WEB_MAX_BINARY_BYTES:-2752512}"
   web_max_rss_kb="${PASEKA_WEB_MAX_RSS_KB:-81920}"
 
   size=$(stat -c %s "$web")
@@ -403,7 +405,7 @@ fi
 
 if selected paseka-tg; then
   tg="${6:-$(dirname "$bin")/paseka-tg}"
-  tg_max_bytes="${PASEKA_TG_MAX_BINARY_BYTES:-2764800}"
+  tg_max_bytes="${PASEKA_TG_MAX_BINARY_BYTES:-3670016}"
   tg_max_rss_kb="${PASEKA_TG_MAX_RSS_KB:-4096}"
   tg_max_idle_wakeups="${PASEKA_TG_MAX_IDLE_WAKEUPS:-0}"
 
@@ -696,7 +698,7 @@ if selected paseka-feedback; then
   if file "$feedback" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback is dynamically linked, expected static"; fail=1; fi
   feedback_size=$size
   uploader="$(dirname "$feedback")/paseka-feedback-upload"
-  uploader_max_bytes="${PASEKA_FEEDBACK_UPLOAD_MAX_BINARY_BYTES:-2097152}"
+  uploader_max_bytes="${PASEKA_FEEDBACK_UPLOAD_MAX_BINARY_BYTES:-2490368}"
   size=$(stat -c %s "$uploader")
   echo "binary: $uploader $size bytes (budget $uploader_max_bytes)"
   if [ "$size" -gt "$uploader_max_bytes" ]; then echo "::error::paseka-feedback-upload binary size $size > $uploader_max_bytes"; fail=1; fi
@@ -740,7 +742,7 @@ if selected paseka-plugins; then
   if file "$activity" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-activity is dynamically linked, expected static"; fail=1; fi
   activity_size=$size
 
-  # The garmin source plugin's program (ADR-0151) beside it: rustls with ring and the bundled roots
+  # The garmin source plugin's program (ADR-0151) beside it: rustls with aws-lc-rs (ADR-0185) and the bundled roots
   # add about 1 MiB to a plugin program's SQLite and JSON.
   garmin="$(dirname "$nutrition")/paseka-plugin-garmin"
   garmin_max_bytes="${PASEKA_PLUGIN_GARMIN_MAX_BINARY_BYTES:-3670016}"

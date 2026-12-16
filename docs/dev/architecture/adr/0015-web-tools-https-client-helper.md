@@ -4,8 +4,9 @@ Status: accepted
 Date: 2026-11-17
 Affects: crates/engine, dep:ureq, dep:rustls, dep:ring, dep:webpki-roots
 Amended by: ADR-0183 (section 1: `ureq` comes with `rustls-no-provider` and `rustls-webpki-roots`,
-and every agent names the `ring` provider itself).
-Takes over: ADR-0021, ADR-0183 (the last section).
+and every agent names the `ring` provider itself), ADR-0185 (section 1: the provider is
+`aws-lc-rs` with the hybrid X25519MLKEM768 first; the `paseka-web` size limit).
+Takes over: ADR-0021 (the last section).
 
 ## Context
 
@@ -37,9 +38,9 @@ HTTPS and takes the TLS stack fixed here.
 
 | Crate | Features | Why |
 |---|---|---|
-| `ureq` 3 | `default-features = false`, `rustls-no-provider`, `rustls-webpki-roots` | Blocking HTTP/1.1 client without an async runtime, with rustls for TLS 1.2 and 1.3 and the `webpki-roots` store. The feature `rustls` is not used: it picks a provider by itself (ADR-0183). |
-| `rustls` 0.23 | `ring` | TLS in Rust; no OpenSSL. |
-| `ring` 0.17 | via `rustls` | Crypto provider. 778,112 B smaller than `aws-lc-rs` (section 4). Its C and assembly build with the `cc` toolchain that the musl build already needs for bundled SQLite. |
+| `ureq` 3 | `default-features = false`, `rustls-no-provider`, `rustls-webpki-roots` | Blocking HTTP/1.1 client without an async runtime, with rustls for TLS 1.2 and 1.3 and the `webpki-roots` store. The feature `rustls` is not used: it picks a provider by itself; each agent names it (ADR-0185). |
+| `rustls` 0.23 | `aws_lc_rs`, `std`, `tls12` | TLS in Rust; no OpenSSL. |
+| `aws-lc-rs` 1 | via `rustls` | Crypto provider since ADR-0185 (was `ring` 0.17, 778,112 B smaller in section 4, without post-quantum key exchange). Offers the hybrid X25519MLKEM768 first. Its C and assembly (`aws-lc-sys`) build with the `cc` toolchain that the musl build already needs for bundled SQLite. |
 | `webpki-roots` 1 | via `ureq` | Mozilla roots compiled in. No file read at run time, the same trust on every host and in a static musl binary, pinned by `Cargo.lock`. |
 
 Not enabled: `gzip` (+45,184 B measured), `brotli`, `charset`, `json`, `cookies`,
@@ -49,7 +50,8 @@ of `crates/engine`.
 
 The implementing change adds these licences to `[licenses].allow` in `deny.toml`:
 
-- ISC (`ring`, `rustls-webpki`, `untrusted`);
+- ISC (`ring`, `rustls-webpki`, `untrusted`; since ADR-0185 also `aws-lc-rs` and `aws-lc-sys`, whose
+  other terms, Apache-2.0, MIT and BSD-3-Clause, are allowed already);
 - BSD-3-Clause (`subtle`);
 - CDLA-Permissive-2.0 (`webpki-roots`).
 
@@ -124,7 +126,7 @@ Budget row of `ulei-web`, added to `ci/budgets.sh` by the implementing change:
 
 | Measure | Limit | Environment variable |
 |---|---|---|
-| Static size | ≤ 2,097,152 B (2 MiB), statically linked | `ULEI_WEB_MAX_BINARY_BYTES` |
+| Static size | ≤ 2,752,512 B since ADR-0185 (aws-lc-rs); 2,097,152 B (2 MiB) before, statically linked | `ULEI_WEB_MAX_BINARY_BYTES` |
 | Peak RSS of one `web_extract` whose Exa reply is at the 16 MiB cap | ≤ 81,920 kB | `ULEI_WEB_MAX_RSS_KB` |
 
 The helper has no idle state: it exists only during a call.
@@ -337,21 +339,3 @@ The sections named below are those of the retired record, so an old reference st
   is linted, compiled at the MSRV and tested; a plain `cargo test` skips it. The budgets job builds
   it twice: the shipped `web` build for the size row, the loopback build in its own target
   directory for the RSS row (`ci/web_rss.py`).
-
-### From ADR-0183: ring stays the TLS provider under ureq 3.6, set explicitly per agent
-
-The record itself is in `archive/`, where the ADR gate still finds its `Affects:` for a comparison
-with a release older than it.
-- Decision 1: `crates/channels`, `crates/engine` (feature `web`) and `crates/feedback` take `ureq`
-  with `default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"]`, and
-  `rustls` 0.23 directly with `default-features = false, features = ["ring", "std", "tls12"]`, as
-  `crates/plugin-garmin` does. The feature `rustls` of `ureq` 3.6 would link aws-lc-rs and its C
-  build.
-- Decision 2: every `ureq` agent sets
-  `TlsConfig::builder().unversioned_rustls_crypto_provider(ring::default_provider())`. Without it
-  `ureq` panics at the first TLS connection, so no agent silently gets another provider.
-- Decision 3: each call of the deprecated `rustls::crypto::ring::default_provider` carries
-  `#[allow(deprecated)]` and a note pointing to pasekahq/paseka#826; no workspace-wide allow.
-- The owner keeps `ring` for now (2026-12-15). The move to aws-lc-rs, which brings the hybrid
-  post-quantum key exchange X25519MLKEM768, is pasekahq/paseka#826; until then the key exchange is
-  X25519, SECP256R1 and SECP384R1.

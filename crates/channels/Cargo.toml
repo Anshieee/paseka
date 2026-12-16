@@ -38,10 +38,10 @@ serde.workspace = true
 serde_json.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true
-# ADR-0015 stack: blocking HTTP/1.1, rustls with ring and bundled webpki roots. ureq 3.6 picks
-# aws-lc-rs under its `rustls` feature, so ring comes through `rustls` and is set per agent.
+# ADR-0015 stack: blocking HTTP/1.1, rustls with aws-lc-rs (hybrid X25519MLKEM768 first) and
+# bundled webpki roots; the provider comes through `rustls` and is set per agent (ADR-0185).
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 
 [lints]
 workspace = true

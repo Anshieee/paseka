@@ -7,8 +7,8 @@
 | `paseka-inbox` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, publish p99 ≤ 50 ms (the lowest p99 of 3 rounds of 10,000 publishes, each on a fresh daemon), ≤ 128 KiB written per event |
 | `paseka status` run | 1 file opened (`paseka.toml`), ≤ 4 MiB peak RSS |
 | `paseka-engine` (static) | ≤ 4 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while `run` waits for the gateway and while `serve` is idle, `session_search` p50 ≤ 20 ms over 100 sessions of 100 messages |
-| `paseka-web` helper (static) | ≤ 2 MiB binary, ≤ 80 MiB peak RSS for a `web_extract` reply near the 16 MiB cap |
-| `paseka-tg` channel (static) | ≤ 2,764,800 B binary, ≤ 4 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
+| `paseka-web` helper (static) | ≤ 2,752,512 B binary (ADR-0185), ≤ 80 MiB peak RSS for a `web_extract` reply near the 16 MiB cap |
+| `paseka-tg` channel (static) | ≤ 3,670,016 B binary (ADR-0185), ≤ 4 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
 | `paseka-garden` daemon (static) | ≤ 2.75 MiB binary (ADR-0178), ≤ 4.25 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `pointers` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 2,000 facts, `places_search` p95 ≤ 100 ms on 1,000 places, ≤ 128 KiB written per seedbed write and per processed record |
 | `paseka-garden-embed` helper (static, released; its glibc build with `onnx` is not released) | ≤ 2 MiB binary; the glibc build linked only to glibc's own libraries |
 | `paseka-backup` (static) | ≤ 2 MiB binary, its own peak RSS ≤ 24 MiB in a run that copies a 64 MiB WAL database |
@@ -19,7 +19,7 @@
 | `paseka-plugins` host (static) | ≤ 2.5 MiB binary |
 | `paseka-plugin-nutrition`, `paseka-plugin-finances`, `paseka-plugin-activity` (static) | ≤ 2 MiB binary each |
 | `paseka-plugin-garmin` (static) | ≤ 3.5 MiB binary |
-| `paseka-feedback` and `paseka-feedback-upload` (static) | ≤ 2 MiB binary each |
+| `paseka-feedback` and `paseka-feedback-upload` (static) | ≤ 2 MiB `paseka-feedback`, ≤ 2,490,368 B `paseka-feedback-upload` (ADR-0185) |
 | `paseka-priv` root helper (static) | ≤ 768 KiB binary, ≤ 1 MiB peak RSS, 0 wake-ups when idle |
 | `paseka-intake` (static; the developers' side of the feedback, not installed on an owner's host) | ≤ 2 MiB binary |
 | each future daemon | ≤ 2.5 MiB binary, ≤ 4 MiB RSS, 0 wake-ups when idle |

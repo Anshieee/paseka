@@ -525,13 +525,12 @@ impl Client {
     }
 }
 
-/// TLS of an agent: rustls with the `ring` provider of ADR-0015, set explicitly because ureq 3.6
-/// falls back to aws-lc-rs. rustls 0.23.48 deprecates ring for its lack of post-quantum key
-/// exchange; the move to aws-lc-rs is pasekahq/paseka#826.
-#[allow(deprecated)]
+/// TLS of an agent: rustls with the aws-lc-rs provider (ADR-0185), set explicitly so that no
+/// agent depends on ureq's own choice. Its key exchange offers the hybrid post-quantum
+/// X25519MLKEM768 first.
 pub(crate) fn tls() -> ureq::tls::TlsConfig {
     ureq::tls::TlsConfig::builder()
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .build()
 }
 
@@ -569,4 +568,24 @@ fn description(map: &Map<String, Value>) -> Option<&str> {
 fn shown_name(path: &Path) -> String {
     path.file_name()
         .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tls_tests {
+    /// The agents offer the hybrid post-quantum group first (ADR-0185); ring has none.
+    #[test]
+    fn the_agent_tls_offers_x25519mlkem768_first() {
+        let config = super::tls();
+        let provider = config
+            .unversioned_rustls_crypto_provider()
+            .as_ref()
+            .unwrap();
+        let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            groups.first(),
+            Some(&rustls::NamedGroup::X25519MLKEM768),
+            "{groups:?}"
+        );
+        assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
+    }
 }

@@ -1,6 +1,6 @@
 # ADR-0183: ring stays the TLS provider under ureq 3.6, set explicitly per agent
 
-Status: accepted, archived: ADR-0015, "From ADR-0183"
+Status: accepted, archived: ADR-0185
 Date: 2026-12-15
 Affects: crates/channels, crates/engine, crates/feedback, crates/plugin-garmin, dep:ureq, dep:rustls, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md
 Relates to: ADR-0015 (the ureq, rustls and ring stack), ADR-0137 (paseka-feedback-upload), ADR-0151 (plugin-garmin's TLS), ADR-0164 (size budgets)
