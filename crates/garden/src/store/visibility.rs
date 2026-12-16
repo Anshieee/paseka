@@ -6,11 +6,11 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::entities::live_entity;
-use super::rows::{HOLDS, exists};
+use super::rows::{exists, holds_over};
 use super::unit::Unit;
 use super::{Store, StoreError, invalid};
 use crate::model::{
-    EntityId, EntityKind, FactId, GrantTarget, Posted, Source, Space, UnixTime, Viewer,
+    EntityId, EntityKind, FactId, GrantTarget, Posted, Source, Space, Span, UnixTime, Viewer,
 };
 
 /// A public fact over alias `f` that the person `:viewer` may see: every one of its sources
@@ -292,7 +292,7 @@ impl Store {
             .query_row(&sql, params![id.0, view.param], |r| r.get(0))?)
     }
 
-    /// The facts that hold at (`valid_at`, `known_at`) that `viewer` sees ([`Store::visible`]),
+    /// The facts of `span` at (`valid_at`, `known_at`) that `viewer` sees ([`Store::visible`]),
     /// in one query.
     ///
     /// # Errors
@@ -303,9 +303,14 @@ impl Store {
         viewer: &Viewer,
         valid_at: UnixTime,
         known_at: UnixTime,
+        span: Span,
     ) -> Result<HashSet<FactId>, StoreError> {
         let view = view(viewer, 3);
-        let sql = format!("SELECT f.id FROM facts f WHERE {HOLDS} AND {}", view.facts);
+        let sql = format!(
+            "SELECT f.id FROM facts f WHERE {} AND {}",
+            holds_over(span),
+            view.facts
+        );
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(params![valid_at, known_at, view.param], |r| {
             r.get::<_, String>(0).map(FactId)

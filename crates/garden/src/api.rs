@@ -23,7 +23,7 @@ use crate::embed::supervisor::Supervisor;
 use crate::judge::{self, Refused};
 use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
-use crate::model::{EntityId, Fact, Sensitivity, SourceKind, UnixTime, Viewer};
+use crate::model::{EntityId, Fact, Sensitivity, SourceKind, Span, UnixTime, Viewer};
 use crate::places::{
     Bed, BedError, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal, Said,
     Status, VerdictWrite,
@@ -607,7 +607,9 @@ impl<R: Retriever> Garden<R> {
     }
 
     /// Active tier: full facts for `q` with their proof counts, best first, as the garden knew
-    /// them at `as_of` (else `now`); a pinned fact and a fact of a kind with
+    /// them at `as_of` (else `now`): the facts that hold then, and after them the facts that
+    /// ended by then (with their `valid_to`) that rank among the best `k` of a second pass over
+    /// every fact that started by then, at most half of `k` ([`with_history`]); a pinned fact and a fact of a kind with
     /// `recheck_before_acting` carry the flag. A seedbed record is a fact `seed:<seq>` marked
     /// `unprocessed`, and `disputed` with `conflicts_with` when it disputes a current fact; once
     /// processed, a record of a curated document is one marked `passage`.
@@ -637,7 +639,13 @@ impl<R: Retriever> Garden<R> {
             req.private.unwrap_or(false),
             viewer(req.view.as_ref()),
         );
-        let found = self.hits(&req.q, &p)?;
+        let mut found = self.hits(&req.q, &p)?;
+        let ever = SearchParams {
+            span: Span::Ever,
+            ..p
+        };
+        let past = self.hits(&req.q, &ever)?;
+        with_history(&mut found.hits, past.hits, k, at);
         let mut facts = Vec::with_capacity(found.hits.len());
         let store = self.conn.read();
         let conflicts = judge::any_open_conflict(store)?;
@@ -1516,7 +1524,7 @@ impl<R: Retriever> Garden<R> {
                 Sensitivity::Public => true,
                 Sensitivity::Private | Sensitivity::Secret { .. } => p.include_private,
             };
-            if visible && fact.holds(p.valid_at, p.known_at) {
+            if visible && fact.times().within(p.span, p.valid_at, p.known_at) {
                 out.push((Hit::Fact(fact), score));
             }
         }
@@ -1734,6 +1742,30 @@ fn is_provenance(p: &str) -> bool {
         && number(parts.next().and_then(|s| s.strip_prefix('t')))
         && parts.next().is_none_or(|n| number(n.strip_prefix('n')))
         && parts.next().is_none()
+}
+
+/// Most of `k` facts of a search that may be history: facts that ended by the time it asks about
+/// (a closed state of a slot, an earlier home or job).
+fn history_share(k: usize) -> usize {
+    (k / 2).max(1)
+}
+
+/// Puts the history into the `current` hits of a search for `k` facts at `at`: the facts of the
+/// best `k` of the search over every fact that started by then (`ever`) that ended by `at`, at
+/// most [`history_share`] of them, take the places of the last current hits, after them. When
+/// no ended fact ranks among the best `k`, the current hits stay as they are.
+fn with_history(current: &mut Vec<(Hit, f32)>, ever: Vec<(Hit, f32)>, k: usize, at: UnixTime) {
+    let ended: Vec<(Hit, f32)> = ever
+        .into_iter()
+        .take(k)
+        .filter(|(hit, _)| matches!(hit, Hit::Fact(fact) if fact.times().ended(at)))
+        .take(history_share(k))
+        .collect();
+    if ended.is_empty() {
+        return;
+    }
+    current.truncate(k.saturating_sub(ended.len()));
+    current.extend(ended);
 }
 
 /// The time a request asks about: `as_of`, else `now`.

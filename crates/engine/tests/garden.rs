@@ -398,10 +398,14 @@ fn recall_puts_the_fact_text_in_fenced_lines_within_the_caps_and_none_on_a_miss(
     disputed.disputed = Some(true);
     let long = fact(&"x".repeat(301));
     let repeated = fact("Anna's birthday is on 3 May.");
+    // A closed state the search adds as history reads as one: from its start to its end.
+    let mut ended = fact("Boris lives in Riga.");
+    ended.fact_id = Some("f:5".into());
+    ended.valid_to = Some(1_704_067_200.0);
     let fake = garden_answering(
         "POST /v1/search",
         200,
-        &json!({"facts": [unprocessed, long, disputed, repeated]}),
+        &json!({"facts": [unprocessed, long, disputed, repeated, ended]}),
     );
     let client = garden::Client::new(fake.socket());
 
@@ -416,7 +420,8 @@ fn recall_puts_the_fact_text_in_fenced_lines_within_the_caps_and_none_on_a_miss(
              garden that may bear on this message, best match first. Use them directly; \
              garden_search finds more.\n- Anna's birthday is on 3 May. [seed:7, from \
              2023-11-14] (unprocessed)\n- Boris lives in Limassol. [f:9, from 2023-11-14] \
-             (disputed)\n</memory-context>"
+             (disputed)\n- Boris lives in Riga. [f:5, from 2023-11-14 to 2024-01-01]\n\
+             </memory-context>"
         )
     );
     assert_eq!(

@@ -642,6 +642,18 @@ pub struct Fact {
     pub confidence: f32,
 }
 
+/// Which versions of the world axis a search reads: those that hold at its `valid_at`, or also
+/// those that held before it and ended (a closed state of a slot, an earlier home or job), for
+/// the questions about the past.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Span {
+    /// The versions that hold at `valid_at`.
+    #[default]
+    Current,
+    /// The versions that started by `valid_at`, ended or not.
+    Ever,
+}
+
 /// The times of a version on both axes and its expiry, as [`Fact`] names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Times {
@@ -661,11 +673,29 @@ impl Times {
     /// Whether the garden, as it was at `known_at`, held the version as true at `valid_at` and
     /// not yet expired at `known_at`.
     pub fn holds(&self, valid_at: UnixTime, known_at: UnixTime) -> bool {
+        self.valid_to.is_none_or(|t| valid_at < t) && self.held(valid_at, known_at)
+    }
+
+    /// Whether the version started by `valid_at`, ended or not, as the garden knew it at
+    /// `known_at` and not yet expired then: [`Times::holds`] without the end of the world axis.
+    pub fn held(&self, valid_at: UnixTime, known_at: UnixTime) -> bool {
         self.valid_from <= valid_at
-            && self.valid_to.is_none_or(|t| valid_at < t)
             && self.recorded_at <= known_at
             && self.superseded_at.is_none_or(|t| known_at < t)
             && self.expires_at.is_none_or(|t| known_at < t)
+    }
+
+    /// [`Times::holds`] for [`Span::Current`], [`Times::held`] for [`Span::Ever`].
+    pub fn within(&self, span: Span, valid_at: UnixTime, known_at: UnixTime) -> bool {
+        match span {
+            Span::Current => self.holds(valid_at, known_at),
+            Span::Ever => self.held(valid_at, known_at),
+        }
+    }
+
+    /// Whether the version ended in the world by `valid_at`.
+    pub fn ended(&self, valid_at: UnixTime) -> bool {
+        self.valid_to.is_some_and(|t| t <= valid_at)
     }
 }
 

@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use super::StoreError;
 use super::seedbed::{ForgetQueued, SeedRecord};
 use crate::model::{
-    EntityId, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind, UnixTime,
+    EntityId, Fact, FactId, Provenance, Sensitivity, SourceKind, Span, TtlKind, UnixTime,
 };
 use crate::wire::c7;
 
@@ -29,6 +29,20 @@ macro_rules! holds {
     };
 }
 
+/// SQL form of [`Times::held`] over alias `$a`, as [`holds!`] without the end of the world
+/// axis.
+#[rustfmt::skip]
+macro_rules! held {
+    ($a:literal, $recorded:literal, $superseded:literal) => {
+        concat!(
+            $a, ".valid_from <= ?1",
+            " AND ", $a, ".", $recorded, " <= ?2",
+            " AND (", $a, ".", $superseded, " IS NULL OR ?2 < ", $a, ".", $superseded, ")",
+            " AND (", $a, ".expires_at IS NULL OR ?2 < ", $a, ".expires_at)"
+        )
+    };
+}
+
 /// Visibility filter over alias `$a` with `?3` = `include_private`; secrets never pass.
 #[rustfmt::skip]
 macro_rules! visible {
@@ -39,6 +53,17 @@ macro_rules! visible {
 
 /// [`Fact::holds`] over alias `f`.
 pub(super) const HOLDS: &str = holds!("f", "recorded_at", "superseded_at");
+
+/// [`Fact::held`](crate::model::Times::held) over alias `f`.
+pub(super) const HELD: &str = held!("f", "recorded_at", "superseded_at");
+
+/// [`HOLDS`] for [`Span::Current`], [`HELD`] for [`Span::Ever`].
+pub(super) fn holds_over(span: Span) -> &'static str {
+    match span {
+        Span::Current => HOLDS,
+        Span::Ever => HELD,
+    }
+}
 
 /// A seedbed record over alias `s` holds from its writing to its processing.
 pub(super) const SEED_HOLDS: &str = holds!("s", "written_at", "processed_at");

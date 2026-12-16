@@ -142,12 +142,99 @@ fn as_of_answers_what_the_garden_knew_then() {
     let now = g
         .garden_search(&search("Ada lives", None, false), 3000)
         .unwrap();
-    assert_eq!(texts(&now.response), ["Ada lives at 7 Sample Lane."]);
+    assert_eq!(
+        texts(&now.response),
+        ["Ada lives at 7 Sample Lane.", "Ada lives at 3 Old Road."],
+        "the current address first, then the closed one as history"
+    );
+    assert_eq!(now.response.facts[0].valid_to, None);
+    assert_eq!(now.response.facts[1].valid_to, Some(2000.0));
     let before = g
         .garden_search(&search("Ada lives", Some(10.0), false), 3000)
         .unwrap();
     assert_eq!(before.response.facts.len(), 0);
     assert_eq!(before.miss, Some(Queued::Added));
+}
+
+/// A state of a slot proposed at `at` on the night path: a newer one closes it.
+fn residence(g: &mut Garden, fact: &str, at: i64) {
+    let req = c7::ProposeRequest {
+        attribute: Some("residence".into()),
+        ..fixed_request("Ada Example", fact)
+    };
+    let req = c7::ProposeRequest {
+        valid_from: Some(at as f64),
+        source_ref: format!("msg:{at}"),
+        ..req
+    };
+    assert_eq!(decided(g, &req, at).status, c7::ProposalStatus::Accepted);
+}
+
+/// Gardener v1.4 (card `h_6b5c1709`), item 1: a search answers with the facts that hold now
+/// and then, in the places of its last current hits, the facts that ended (a home the owner left)
+/// that rank among its best `k` over every fact, at most half of `k`, with their `valid_to`; a
+/// question no ended fact answers gets the current facts alone, as before.
+#[test]
+fn a_search_adds_the_closed_states_that_answer_it_after_the_current_facts() {
+    let mut g = garden(ApiConfig::default());
+    residence(&mut g, "Ada lives in Bishkek.", 1000);
+    residence(&mut g, "Ada lives in Belgrade.", 2000);
+    residence(&mut g, "Ada lives in Limassol.", 3000);
+    for (n, fact) in [
+        "Ada plays the cello.",
+        "Ada drinks green tea.",
+        "Ada keeps a dog.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        propose(&mut g, "Ada Example", fact, 100 + n as i64);
+    }
+    let found = |g: &mut Garden, q: &str, k: u64| {
+        let req = c7::SearchRequest {
+            k: Some(k),
+            ..search(q, None, false)
+        };
+        g.garden_search(&req, 4000)
+            .unwrap()
+            .response
+            .facts
+            .into_iter()
+            .map(|f| (f.fact, f.valid_to))
+            .collect::<Vec<_>>()
+    };
+    let bishkek = found(&mut g, "When did Ada live in Bishkek?", 3);
+    assert_eq!(bishkek.len(), 3, "{bishkek:?}");
+    assert_eq!(
+        bishkek.last(),
+        Some(&("Ada lives in Bishkek.".to_owned(), Some(2000.0))),
+        "the closed home that answers comes after the current facts: {bishkek:?}"
+    );
+    assert_eq!(
+        bishkek.iter().filter(|(_, to)| to.is_some()).count(),
+        1,
+        "at most half of k is history: {bishkek:?}"
+    );
+    assert_eq!(bishkek[0], ("Ada lives in Limassol.".to_owned(), None));
+    let homes = found(&mut g, "Where did Ada live?", 10);
+    let ended: Vec<&str> = homes
+        .iter()
+        .filter(|(_, to)| to.is_some())
+        .map(|(f, _)| f.as_str())
+        .collect();
+    assert_eq!(ended.len(), 2, "{homes:?}");
+    assert!(
+        homes
+            .iter()
+            .skip_while(|(_, to)| to.is_none())
+            .all(|(_, to)| to.is_some()),
+        "current first: {homes:?}"
+    );
+    assert_eq!(
+        found(&mut g, "cello", 3),
+        [("Ada plays the cello.".to_owned(), None)],
+        "no history answers it: the current facts alone"
+    );
 }
 
 #[test]

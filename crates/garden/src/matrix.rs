@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::{PoisonError, RwLock};
 
 use crate::embed::dot;
-use crate::model::{FactId, UnixTime};
+use crate::model::{FactId, Span, UnixTime};
 use crate::store::{ResidentVector, Store, StoreError};
 
 /// The matrix, empty until the worker builds it for a model.
@@ -164,13 +164,35 @@ impl Matrix {
         private: bool,
         k: usize,
     ) -> Option<Vec<(FactId, f32)>> {
+        self.nearest_over(model, q, valid_at, known_at, private, k, Span::Current)
+    }
+
+    /// [`Matrix::nearest`] over the rows of `span` on the world axis.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the query, its times and its reader"
+    )]
+    pub fn nearest_over(
+        &self,
+        model: &str,
+        q: &[f32],
+        valid_at: UnixTime,
+        known_at: UnixTime,
+        private: bool,
+        k: usize,
+        span: Span,
+    ) -> Option<Vec<(FactId, f32)>> {
         self.top(model, q, known_at, k, |m| {
-            (private || !m.private) && m.times.holds(valid_at, known_at)
+            (private || !m.private) && m.times.within(span, valid_at, known_at)
         })
     }
 
-    /// [`Matrix::nearest`] over the rows of the facts in `among` alone: no other row is scored,
-    /// so the top `k` are taken among them.
+    /// [`Matrix::nearest_over`] over the rows of the facts in `among` alone: no other row is
+    /// scored, so the top `k` are taken among them.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the query, its times and its reader"
+    )]
     pub fn nearest_among(
         &self,
         model: &str,
@@ -179,9 +201,10 @@ impl Matrix {
         known_at: UnixTime,
         among: &HashSet<FactId>,
         k: usize,
+        span: Span,
     ) -> Option<Vec<(FactId, f32)>> {
         self.top(model, q, known_at, k, |m| {
-            among.contains(&m.fact) && m.times.holds(valid_at, known_at)
+            among.contains(&m.fact) && m.times.within(span, valid_at, known_at)
         })
     }
 

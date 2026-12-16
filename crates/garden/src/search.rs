@@ -18,7 +18,7 @@ use std::thread;
 use crate::edge::{entity_kind, normalise, seed_ref};
 use crate::embed::{EmbedError, Embedder, dot};
 use crate::matrix::Matrix;
-use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, UnixTime, Viewer};
+use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, Span, UnixTime, Viewer};
 use crate::rerank::Reranker;
 use crate::store::{Indexed, SeedRecord, Store, StoreError};
 
@@ -51,6 +51,9 @@ pub struct SearchParams {
     /// Whose view the candidates are read for (ADR-0181 section 7): a person's reads only the
     /// facts they see and no seedbed record, inside the store's queries.
     pub viewer: Viewer,
+    /// The facts read on the world axis: those that hold at `valid_at`, or also those that
+    /// ended by then ([`Span::Ever`], the history pass of a search).
+    pub span: Span,
 }
 
 /// Default of [`SearchParams::rrf_k`] (ADR-0045, amended 2026-12-03 and 2026-12-09). Measured on
@@ -113,6 +116,7 @@ impl SearchParams {
             include_private: false,
             history_weight: HISTORY_WEIGHT,
             viewer: Viewer::Owner,
+            span: Span::Current,
         }
     }
 }
@@ -557,6 +561,7 @@ impl<'a> Searcher<'a> {
                 p.known_at,
                 p.include_private,
                 &p.viewer,
+                p.span,
             )
         };
         let Some(e) = self.embedder.filter(|_| p.dense_weight > 0.0) else {
@@ -589,19 +594,28 @@ impl<'a> Searcher<'a> {
             return Ok(None);
         };
         Ok(match &p.viewer {
-            Viewer::Owner => m.nearest(
+            Viewer::Owner => m.nearest_over(
                 model,
                 q,
                 p.valid_at,
                 p.known_at,
                 p.include_private,
                 p.candidates,
+                p.span,
             ),
             Viewer::Person(_) => {
                 let seen = self
                     .store
-                    .visible_facts(&p.viewer, p.valid_at, p.known_at)?;
-                m.nearest_among(model, q, p.valid_at, p.known_at, &seen, p.candidates)
+                    .visible_facts(&p.viewer, p.valid_at, p.known_at, p.span)?;
+                m.nearest_among(
+                    model,
+                    q,
+                    p.valid_at,
+                    p.known_at,
+                    &seen,
+                    p.candidates,
+                    p.span,
+                )
             }
         })
     }
@@ -701,7 +715,14 @@ fn stored_nearest(
     p: &SearchParams,
 ) -> Result<Vec<(FactId, f32)>, StoreError> {
     let mut scored: Vec<(FactId, f32)> = store
-        .vectors_for(model, p.valid_at, p.known_at, p.include_private, &p.viewer)?
+        .vectors_for(
+            model,
+            p.valid_at,
+            p.known_at,
+            p.include_private,
+            &p.viewer,
+            p.span,
+        )?
         .into_iter()
         .map(|(id, v)| {
             let s = dot(q, &v);
@@ -978,7 +999,10 @@ pub fn pointers(
         }
         let (about, entity, kind, line) = match &hit.id {
             Indexed::Fact(id) => {
-                let Some(fact) = store.fact(id)?.filter(|f| f.holds(p.valid_at, p.known_at)) else {
+                let Some(fact) = store
+                    .fact(id)?
+                    .filter(|f| f.times().within(p.span, p.valid_at, p.known_at))
+                else {
                     continue;
                 };
                 let entity = store.entity(&fact.entity)?.ok_or_else(|| {

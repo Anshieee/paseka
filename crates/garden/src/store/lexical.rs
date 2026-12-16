@@ -3,12 +3,13 @@
 use rusqlite::{Connection, params};
 
 use super::rows::{
-    HOLDS, SEED_COLS, SEED_HOLDS, SEED_KEPT, SEED_PROCESSED, SEED_VISIBLE, VISIBLE, query_seeds,
+    SEED_COLS, SEED_HOLDS, SEED_KEPT, SEED_PROCESSED, SEED_VISIBLE, VISIBLE, holds_over,
+    query_seeds,
 };
 use super::seedbed::{Indexed, document_record};
 use super::visibility::Over;
 use super::{Store, StoreError};
-use crate::model::{EntityId, FactId, UnixTime, Viewer};
+use crate::model::{EntityId, FactId, Span, UnixTime, Viewer};
 use crate::wire::c7;
 use crate::{morph, translit};
 
@@ -36,15 +37,28 @@ impl Store {
         known_at: UnixTime,
         include_private: bool,
     ) -> Result<Vec<(Indexed, f32)>, StoreError> {
-        self.lexical_for(q, k, valid_at, known_at, include_private, &Viewer::Owner)
+        self.lexical_for(
+            q,
+            k,
+            valid_at,
+            known_at,
+            include_private,
+            &Viewer::Owner,
+            Span::Current,
+        )
     }
 
     /// [`Store::lexical`] made for `viewer`: for a person, only the facts they see
-    /// ([`Store::visible`]) and no seedbed record, filtered in the query before the best `k`.
+    /// ([`Store::visible`]) and no seedbed record, filtered in the query before the best `k`;
+    /// over the facts of `span` on the world axis.
     ///
     /// # Errors
     ///
     /// SQLite errors.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the query, its times and its reader"
+    )]
     pub fn lexical_for(
         &self,
         q: &str,
@@ -53,12 +67,13 @@ impl Store {
         known_at: UnixTime,
         include_private: bool,
         viewer: &Viewer,
+        span: Span,
     ) -> Result<Vec<(Indexed, f32)>, StoreError> {
         let over = Over::All {
             viewer,
             private: include_private,
         };
-        self.lexical_where(q, k, valid_at, known_at, &over)
+        self.lexical_where(q, k, valid_at, known_at, &over, span)
     }
 
     /// [`Store::lexical`] over the facts about `e` only, private ones included; no records.
@@ -74,7 +89,7 @@ impl Store {
         valid_at: UnixTime,
         known_at: UnixTime,
     ) -> Result<Vec<(FactId, f32)>, StoreError> {
-        let hits = self.lexical_where(q, k, valid_at, known_at, &Over::Entity(e))?;
+        let hits = self.lexical_where(q, k, valid_at, known_at, &Over::Entity(e), Span::Current)?;
         hits.into_iter()
             .map(|(hit, score)| match hit {
                 Indexed::Fact(id) => Ok((id, score)),
@@ -93,6 +108,7 @@ impl Store {
         valid_at: UnixTime,
         known_at: UnixTime,
         over: &Over<'_>,
+        span: Span,
     ) -> Result<Vec<(Indexed, f32)>, StoreError> {
         let Some(expr) = match_expression(q) else {
             return Ok(Vec::new());
@@ -104,11 +120,12 @@ impl Store {
              LEFT JOIN facts f ON f.seq = fact_fts.rowid
              LEFT JOIN seedbed s ON s.seq = -fact_fts.rowid
              WHERE fact_fts MATCH ?4
-               AND ((f.seq IS NOT NULL AND {HOLDS} AND {VISIBLE} AND (?6 IS NULL OR f.entity = ?6)
+               AND ((f.seq IS NOT NULL AND {holds} AND {VISIBLE} AND (?6 IS NULL OR f.entity = ?6)
                      AND {facts})
                  OR (?6 IS NULL AND {owner} AND s.seq IS NOT NULL AND {SEED_VISIBLE}
                      AND {SEED_KEPT} AND ({SEED_HOLDS} OR ({SEED_PROCESSED} AND {document}))))
              ORDER BY rank, fact_fts.rowid LIMIT ?5",
+            holds = holds_over(span),
             facts = view.facts,
             owner = view.owner,
             document = document_record(),

@@ -171,7 +171,8 @@ fn quote_end(body: &str) -> Option<usize> {
 }
 
 /// The header and one line per fact of `facts` that fits the caps in the fenced memory-context
-/// block: `- <text> [<fact id>, from <date>]`, with `(unprocessed)` or `(disputed)` after it;
+/// block: `- <text> [<fact id>, from <date>]`, `from <date> to <date>` for a fact that ended (a
+/// closed state the search adds as history), with `(unprocessed)` or `(disputed)` after it;
 /// `None` when no fact fits. A fact whose text repeats an earlier one is left out.
 pub fn render_recall(facts: &[Fact]) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -197,6 +198,10 @@ pub fn render_recall(facts: &[Fact]) -> Option<String> {
         }
         line.push_str("from ");
         line.push_str(&date(fact.valid_from));
+        if let Some(to) = fact.valid_to {
+            line.push_str(" to ");
+            line.push_str(&date(to));
+        }
         line.push(']');
         if fact.unprocessed == Some(true) {
             line.push_str(" (unprocessed)");
