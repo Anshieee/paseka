@@ -3733,7 +3733,7 @@ fn a_pull_busy_on_every_try_is_named_with_its_tries_and_the_history_goes_on() {
     );
 }
 
-/// Gardener v1.3 (card h_fe89537b), item 1: a state of the owner or of a person in one of the
+/// Gardener v1.3 (card `h_fe89537b`), item 1: a state of the owner or of a person in one of the
 /// slots (where they live, study, work, whom they are with) is proposed on that slot as its
 /// single-valued attribute, whatever name the model gave it or from its words when it gave
 /// none, so the garden closes the older state of the slot with the newer one. A retelling's

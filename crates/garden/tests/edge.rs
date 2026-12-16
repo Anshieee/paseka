@@ -251,7 +251,7 @@ fn dated_values_of_one_attribute_decided_in_one_night_leave_the_later_one_curren
     );
 }
 
-/// A state of Ada's slot `slot` as the night proposes it (gardener v1.3, card h_fe89537b): raw
+/// A state of Ada's slot `slot` as the night proposes it (gardener v1.3, card `h_fe89537b`): raw
 /// material observed at `at`.
 fn slot_state(slot: &str, fact: &str, at: i64) -> c7::ProposeRequest {
     observed(
