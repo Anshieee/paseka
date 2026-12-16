@@ -15,22 +15,30 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `POST /v1/<method>` through `FakeGateway::respond`.
 - The garden reaches the model in three ways, all only with `garden.socket` or `garden.core_file`
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
-  stored only when it changed; C7 `pointers` at the start of an owner turn into its ephemeral
-  context, within `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 750 ms, when
-  unset; ADR-0107), a failure one stderr line and never a failed or delayed turn; and the tools
+  stored only when it changed; the recall of an owner turn, the text of the facts C7 `search` finds
+  for its message (`prompt::garden::recall`, ADR-0156), into its ephemeral context, within
+  `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 750 ms, when unset;
+  ADR-0107), a failure one stderr line and never a failed or delayed turn; and the tools
   `garden_search` and `garden_propose`, registered only when the socket is set, with
   `garden_review` (C7 `reconcile_review`, what the night's judge changed on its own, and with
   `list: merges` C7 `merge_review`, the entities the garden merged; it never reports them
   unasked). `tests/garden.rs` runs them on the fake and once on a real `paseka-garden serve`.
-- The one test of a real gateway is `tests/qb_contract.rs`: qb built at the pin, on fake vendors,
+- The one test of a real gateway is `tests/qb_contract.rs`: qb's binary at the pin, on fake vendors,
   ignored in the ordinary run and run by the CI job `qb-contract` (ADR-0038 section 6).
 - MCP servers are reached only on loopback over the `gateway.rs` reader (ADR-0015, ADR-0026);
   tests use the fake Streamable HTTP server `tests/fake_mcp/` with `mod fake_gateway; mod fake_mcp;`.
+- The owner's images (`src/images.rs`, ADR-0085, ADR-0184): only the turn's own images reach a
+  request as pixels; every image the history points to is labelled `[Image imgN: …]` in the
+  request's copy only, and `view_image(id)` (`src/tools/view_image.rs`, registered for the owner's
+  turns) shows an earlier one, its image block sent after the step's results for that turn only and
+  never kept in the journal.
 - The policy `owner-urgent` (`src/policy/owner_urgent.rs`, ADR-0103), always in the chain, is the
   one place that decides who may ask for urgent work: a tool call whose arguments set `urgent` to
   `true`, such as `hive_create`'s, is refused unless the turn is `Origin::TopLevelOwner`. An
   owner-designed addition, not a port.
-- Synchronous: no async runtime, no background threads or timers when idle.
+- Synchronous: no async runtime, no background threads or timers when idle, except a lane's idle
+  compaction in `serve` (ADR-0025 section 4), whose thread waits only after a turn left its
+  session at the compaction threshold and ends with that compaction or the next turn's start.
 - `paseka-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
 - The owner's stash (`src/tools/stash.rs`, ADR-0128) is an owner-designed addition, not a
   port: `secrets_list` lists names and comments, never values; `Registry::execute` and
@@ -41,12 +49,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`paseka-stash`, `stash.dir`); `paseka-tg` writes it. Tests: `tests/stash.rs`.
 - Sort through `crate::sort`, not the slice sorts or a collected `BTreeSet` or JSON `Map`:
   each such call site links its own copy of the sort (ADR-0027).
-- TLS lives only in the `paseka-web` helper (ADR-0015, ADR-0021); `ring` reaches `paseka-engine`
-  only through `paseka-stash` for AES-256-GCM (ADR-0128): `ureq` is used only in
-  `src/bin/paseka-web.rs`, and the helper's logic in `src/web*` compiles only with the `web`
-  feature. `paseka-engine` never gets the feature. The helper's tests in `tests/web.rs` and the
-  end-to-end run of `serve` in `tests/e2e.rs` need `--all-features` and use the fake Exa
-  `tests/fake_exa/` on loopback, never the network.
+- TLS (aws-lc-rs, ADR-0185) lives only in the `paseka-web` helper (ADR-0015, ADR-0021); `ring`
+  reaches `paseka-engine` only through `paseka-stash` for AES-256-GCM (ADR-0128): `ureq` is
+  used only in `src/bin/paseka-web.rs`, and the helper's logic in `src/web*` compiles only with
+  the `web` feature. `paseka-engine` never gets the feature. The helper's tests in
+  `tests/web.rs` and the end-to-end run of `serve` in `tests/e2e.rs` need `--all-features` and
+  use the fake Exa `tests/fake_exa/` on loopback, never the network.
 - Tests that drive `paseka-engine serve` over its C6 socket start it and call it through
   `tests/c6_wire/` (`mod fake_gateway; mod c6_wire;`).
 - Settings: `src/config.rs` reads `paseka.toml` only through `paseka_contracts::config` (ADR-0040):
@@ -66,7 +74,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   instead, down to one record. A seed line carries the record's `source_ref` and, from a
   `#YYYY-MM-DD...` fragment of it, its `section_date`; an undated candidate starts on that date and
   the file's later date never reaches the model, and both extraction prompts keep the subject of a
-  clause (ADR-0161). A model call starts only under `night.max_usd`. Stage d, the judge (ADR-0096,
+  clause (ADR-0161). Every candidate carries `about`; one about the assistant's own operation or an
+  outsider is dropped before `propose` and counted, and one about the owner is proposed on entity
+  `owner` as a person (ADR-0078 section 3). A model call starts only under `night.max_usd`. Stage d, the judge (ADR-0096,
   `night/judge.rs`, its prompt `night/judge.txt`, `judge::PROMPT_VERSION`), takes the facts the
   garden hinted with `reconcile_take`, sends whole entities per call up to `night.judge_batch` new
   facts, reads the answer per new fact (a fact left out or named by a defective item waits, none of
@@ -126,8 +136,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `tests/plugins.rs` (`serve` with a fake host and its MCP server) and the unit tests of
   `prompt::plugins`.
 - The debug trace (`src/trace.rs`, ADR-0092) is an owner-designed addition, not a port: with
-  `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call and
-  compaction, never a message or tool text; unset, nothing is written. A trace failure is one
+  `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call,
+  compaction and `prefix_break` (a request whose messages before the turn context's tail do not
+  start with the session's previous request's, with its `cause` and `expected`, ADR-0022), never
+  a message or tool text; unset, nothing is written and no prefix is hashed. A trace failure is one
   stderr line per process and never fails a turn; the model never sees the file.
 - The event journal (`src/events.rs`, ADR-0116) is an owner-designed addition, not a port: with
   `engine.events_file` set, each trace line projected through the one allowlist in
@@ -149,17 +161,24 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   while there is work. `interrupt` leaves jobs alone; a start ends the jobs the journal still
   holds running `lost`. Its tests are `tests/budget.rs` (half a second budget, a fake inbox).
 - The detach (`src/serve.rs` `detach_at`, ADR-0140 sections 1 to 3) is an owner-designed addition,
-  not a port: in `serve`, a top-level owner turn still running `engine.detach_after` (30 s, 0 off)
-  after its start, whose runner still holds its seat (`Detach::seat`, held until the runner
-  returns) and that no `interrupt` claimed, goes on without being stopped. Under the lanes lock
-  `journal::Home::detach` moves its writes to a background child session and appends the request
-  and the fixed hand-off (`serve::hand_off`, by `engine.language`) to the owner session in one
-  transaction; its events end with `detached`; its later interims, reactions and answer reach no
-  stream, its ending only its `serve::DetachedTurn` record; the session's next queued turn starts
-  at once. Its hive card (ADR-0140 section 4) is registered before the detach commits through
-  `Runner::register_card` (in `paseka-engine`, `src/hive.rs` on the MCP server `hive`); a refused
-  registration leaves the turn attached and a lost race withdraws the card
-  (`Runner::withdraw_card`); then `Runner::title_card` (route `small`) retitles it. C6
+  not a port: in `serve`, a top-level owner turn still running `engine.detach_after` (90 s, 0 off)
+  after its start, once its runner seats it (`Detach::seat`, held until the runner returns; a
+  runner that seats later detaches then) and when no `interrupt` claimed it, goes on without
+  being stopped. Under the lanes lock `journal::Home::detach` moves its writes to a background
+  child session and appends the request and the fixed hand-off (`serve::hand_off`, by
+  `engine.language`) to the owner session in one transaction; its events end with `detached`;
+  its later interims, reactions and answer reach no stream, its ending only its
+  `serve::DetachedTurn` record; the session's next queued turn starts at once. A run of it that
+  ends `completed` without an answer runs once more on the owner's message, once per turn as its
+  journal record's `unanswered_rerun` grants (`serve::end_detached_run`); a second such run ends
+  it `failed` (`serve::NO_ANSWER_TWICE`), which `turn get` marks `failed`. Its hive card
+  (ADR-0140 section 4) is registered before the detach commits through `Runner::register_card`
+  (in `paseka-engine`, `src/hive.rs` on the MCP server `hive`); a refused registration leaves the
+  turn attached and a lost race withdraws the card (`Runner::withdraw_card`); then
+  `Runner::title_card` (route `small`) retitles it. Each end of a detached turn, `lost` at the
+  start included, tells the hive once through `Runner::turn_ended` (`hive::turn_ended`, C2
+  `hive_turn_ended`) after the end is recorded and outside the lanes lock, each wait bounded by
+  `hive::TURN_ENDED_TIMEOUT`; a refused or failed call is one stderr line. C6
   `detached_turn`, `interrupt` with `turn`, `rerun_detached` and `answer_detached` (one more turn
   of an ended, not `lost`, detached turn with the owner's answer as its input, ADR-0140 section
   11) reach a detached turn by its id;
@@ -202,5 +221,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`serve::DRAINING`) and the text v0.1.0-alpha.9's channel matches, not yet the C6 code
   `stopping`, which an alpha.9 client does not parse (ADR-0170, amendment of 2026-12-06). The
   units' `KillMode=mixed` and `TimeoutStopSec=` cover the drain. Tests: `tests/drain.rs`.
+- The provider signals (`src/provider_signals.rs`, C6 `ProviderSignals`, ADR-0031 section 3) are
+  an owner-designed addition, not a port: `serve` puts on a turn's `TurnReport` and `end` event a
+  `refusal` when its last step stopped with reason `refusal`, with the `refusal_category` of that
+  C4G `stop` as its `category`, and a `model_switch` when the model that answered its last routed
+  step (the `stop` event's `model`, else its `route` event's) differs from the one the gateway
+  lists for its route alias (`window::pinned_model`), both taken without a trailing `-YYYYMMDD`.
+  The engine writes no owner text for them. Tests: `tests/serve.rs`.
 - Talk to other modules only through `paseka-contracts` and the wire.
 - Check: `python3 -m ci.broad_check` from the repository root.

@@ -157,7 +157,7 @@ def test_full_report_identity_and_tail_through_runner(env, identical):
                               VALUES(?,?,'worker','codex','fake','low',1,'','starting',?,?)""",
                            (cid, rnd, time.time(), str(run_dir))).lastrowid
         job = dict(cwd=str(workspace), report_file='REPORT.md', vendor='codex', role='worker',
-                   env=dict(os.environ), prompt='', timeout=10,
+                   env=dict(os.environ), prompt='', timeout=10, isolation=None, privileged=False,
                    argv=[sys.executable, '-c', "from pathlib import Path; Path('REPORT.md').write_text("
                          + repr(report) + ", encoding='utf-8')"])
         (run_dir / 'job.json').write_text(json.dumps(job))

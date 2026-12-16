@@ -129,7 +129,8 @@ CONNECTOR = "test"
 CONNECTOR_FILES = {"connector.json": 0o644, "paseka-connector-test": 0o755}
 TIMEOUT = 60.0
 SYSTEM_DIR = ROOT / "deploy/systemd/system"
-SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service")
+SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service",
+                "paseka-system-alert@.service")
 DROPIN_DIR = "etc/systemd/system/paseka-engine.service.d"
 DROPINS = ("05-sandbox.conf", "10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf")
 FULL_ACCESS = "40-owner-full-access.conf"

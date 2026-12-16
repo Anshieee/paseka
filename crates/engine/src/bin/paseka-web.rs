@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use paseka_engine::web::{Call, ExaError, serve};
@@ -45,9 +46,19 @@ fn main() -> ExitCode {
     }
 }
 
+/// TLS of an agent: rustls with the aws-lc-rs provider (ADR-0185), set explicitly so that no
+/// agent depends on ureq's own choice. Its key exchange offers the hybrid post-quantum
+/// X25519MLKEM768 first.
+fn tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .build()
+}
+
 /// One POST without redirects, proxy or compression, bounded in time and reply size.
 fn post(call: &Call<'_>) -> Result<Value, ExaError> {
     let agent = ureq::Agent::config_builder()
+        .tls_config(tls())
         .https_only(!cfg!(feature = "web-loopback-http"))
         .max_redirects(0)
         .http_status_as_error(false)
@@ -91,4 +102,24 @@ fn post(call: &Call<'_>) -> Result<Value, ExaError> {
         )));
     }
     serde_json::from_slice(&body).map_err(|e| ExaError::Value(e.to_string()))
+}
+
+#[cfg(test)]
+mod tls_tests {
+    /// The agents offer the hybrid post-quantum group first (ADR-0185); ring has none.
+    #[test]
+    fn the_agent_tls_offers_x25519mlkem768_first() {
+        let config = super::tls();
+        let provider = config
+            .unversioned_rustls_crypto_provider()
+            .as_ref()
+            .unwrap();
+        let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            groups.first(),
+            Some(&rustls::NamedGroup::X25519MLKEM768),
+            "{groups:?}"
+        );
+        assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
+    }
 }

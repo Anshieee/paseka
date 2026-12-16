@@ -237,6 +237,10 @@ def empty_acceptance(command):
                      ['[', '-s', 'REPORT.md', ']'], ['[', '-s', './REPORT.md', ']'])
 
 
+# The creators besides the owner (config owner_actor) that may create a privileged card.
+PRIVILEGED_CREATORS = ('secretary',)
+
+
 def owner_card(card):
     return card['card_class'] == 'owner_task'
 
@@ -392,12 +396,14 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
            assignee=None, on_unavailable='wait', executors=(), every=None, max_runs=None, until=None,
            overlap=None, model=None, effort=None, cfg=None, panel=None, executor=None,
            cron=None, tz=None, misfire=None, start_window=None, script=None, script_timeout=None, deliver=None, gate_timeout=None,
-           card_class=None, owner_visible=None, followup_of=None, tag=None, reminder=None, urgent=False, via=None):
+           card_class=None, owner_visible=None, followup_of=None, tag=None, reminder=None, urgent=False, via=None,
+           privileged=False):
     """Return (card_id, created), inserting a validated card and its initial dependency or schedule waits atomically.
     A model pin resolves vendor and effort from cfg (or the loaded config); assignee alone uses executors.
     An external executor must be configured under [executors.*] in cfg and excludes every head pin.
     A `reminder` text makes a reminder: no head, due at not_before or each period of its schedule.
     `urgent` admits a one-off owner_task head card on the urgent lane; whoever may set it is decided before the hive.
+    `privileged` runs the card's heads without head isolation (hive/isolate.py); only the owner or the secretary sets it.
     Idempotency is decided by the UNIQUE key inside the transaction."""
     if isinstance(blocked_by, str) or not isinstance(blocked_by, (list, tuple)):
         raise CardError('blocked_by must be a list or tuple of card ids')
@@ -509,6 +515,15 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
                    or executor is not None):
         raise CardError('urgent applies only to an owner_task card run by a head: no epic, series, script, reminder '
                         'or external executor')
+    if not isinstance(privileged, bool):
+        raise CardError('privileged must be a boolean')
+    if privileged:
+        cfg = store.load_config() if cfg is None else cfg
+        if created_by.strip() not in PRIVILEGED_CREATORS + (cfg['owner_actor'],):
+            raise CardError(f"privileged is set only by the secretary or {cfg['owner_actor']}, not {created_by.strip()!r}")
+        if kind == 'epic' or script is not None or reminder is not None or executor is not None:
+            raise CardError('privileged applies only to a card run by heads: no epic, script, reminder or external '
+                            'executor')
     if owner_visible is None:
         owner_visible = card_class == 'owner_task'
     if not isinstance(owner_visible, bool):
@@ -532,7 +547,8 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
                   idem_key=idem_key, priority=int(priority) if priority is not None else (100 if card_class == 'owner_task' and kind == 'task' else 0), assignee=assignee, on_unavailable=on_unavailable,
                   model=model, effort=effort, panel=json.dumps(members) if members is not None else None,
                   executor=executor, script=script, script_timeout=script_timeout, gate_timeout=gate_timeout,
-                  deliver=deliver or 'owner-inbox', tag=tag, reminder=reminder, urgent=int(urgent), via=via)
+                  deliver=deliver or 'owner-inbox', tag=tag, reminder=reminder, urgent=int(urgent), via=via,
+                  privileged=int(privileged))
     with store.tx(conn):
         cid, created = insert_card(conn, card_id or 'h_' + secrets.token_hex(4), fields, blocked_by, parent, optional, now)
         if created and followup_of is not None:
@@ -577,6 +593,41 @@ def describe_turn(conn, card, title, description, actor):
     store.event(conn, card['id'], 'turn_described', {'title': title.strip(), 'description': description.strip()},
                 actor=actor)
     return True
+
+
+class TurnOver(CardError):
+    """The run a turn's end notice names has already ended: nothing is left to poll."""
+
+
+# runs.end_notice: NULL before the engine's end notice, END_DUE until the next poll, END_TAKEN once polled.
+END_DUE, END_TAKEN = 1, 0
+
+
+def note_turn_end(conn, job):
+    """Mark the active run of the turn card whose job is `job` due for the dispatcher's next poll, once per run (event
+    `turn_end_notice`). Returns (card_id, run_id, notice): `noted`, or `pending` and `taken` for a repeat that changes
+    nothing. CardError for a job of no turn card, TurnOver when its latest run has ended."""
+    with store.tx(conn):
+        r = conn.execute("""SELECT r.id, r.status, r.end_notice, c.id AS card_id, c.card_class FROM runs r
+                            JOIN cards c ON c.id=r.card_id WHERE r.job=? AND r.vendor=c.executor
+                            ORDER BY c.card_class=? DESC, r.id DESC LIMIT 1""", (job, TURN)).fetchone()
+        if r is None:
+            raise CardError(f'no card has a run whose job is {job}')
+        if r['card_class'] != TURN:
+            raise CardError(f"job {job} is a run of card {r['card_id']} of class {r['card_class']}, not a turn card")
+        if r['status'] not in ('starting', 'running'):
+            raise TurnOver(f"run {r['id']} of turn card {r['card_id']} has already ended ({r['status']})")
+        if r['end_notice'] is not None:
+            return r['card_id'], r['id'], 'pending' if r['end_notice'] == END_DUE else 'taken'
+        conn.execute('UPDATE runs SET end_notice=? WHERE id=?', (END_DUE, r['id']))
+        store.event(conn, r['card_id'], 'turn_end_notice', {'run': r['id'], 'job': job})
+        return r['card_id'], r['id'], 'noted'
+
+
+def turn_end_due(conn):
+    """True while an active run holds an end notice no poll has taken."""
+    return conn.execute("SELECT 1 FROM runs WHERE status IN ('starting','running') AND end_notice=? LIMIT 1",
+                        (END_DUE,)).fetchone() is not None
 
 
 def accept_review(conn, card_id, criteria, actor='secretary'):
@@ -911,9 +962,19 @@ def steer_event(conn, card_id, text, actor):
     return conn.execute('SELECT last_insert_rowid()').fetchone()[0]
 
 
+QUOTE_MARKERS_RE = re.compile(r'^\s*(?:>\s*)*')
+
+
+def quote_form(text):
+    """`text` without each line's leading whitespace and blockquote markers, every whitespace run one space."""
+    return ' '.join(' '.join(QUOTE_MARKERS_RE.sub('', line) for line in text.splitlines()).split())
+
+
 def quotes(report, text):
-    """A head acknowledges a steer by quoting its text verbatim in its report."""
-    return text.strip() in (report or '')
+    """A head acknowledges a steer by quoting its text in its report; blockquote markers, indentation and line
+    wrapping do not count, any other difference does. An empty or absent report quotes nothing."""
+    form = quote_form(report or '')
+    return bool(form) and quote_form(text) in form
 
 
 def fresh_report(conn, run_id):
@@ -930,7 +991,7 @@ def steer_deliveries(conn, card_id):
     into the live head CLI's input queue; the head reads it when its tool call returns), delivered-live
     (vendor acknowledged input), stopping (fallback stop), restarted (new head's prompt), handed_off
     (in an active worker's initial prompt), acknowledged (a worker report quotes
-    it verbatim in a report it wrote itself), unacknowledged (the last worker that had it ended without quoting it) or undelivered
+    it (`quotes`) in a report it wrote itself), unacknowledged (the last worker that had it ended without quoting it) or undelivered
     (the card closed before any worker got it). `method` retains delivered-live/restarted after the
     report acknowledges it; `reason` explains a fallback. A `turn` card's run takes its
     steers through the engine client: queued-live once the engine accepted one, and that run got it once it ended."""
@@ -1052,7 +1113,7 @@ def listing(conn, states=None, limit=200):
 DONE_WINDOW_S = 2 * 86400
 BOARD_COLUMNS = ('in_progress', 'waiting', 'done')
 BOARD_FIELDS = ('id', 'title', 'kind', 'card_class', 'state', 'step', 'round', 'priority', 'tag', 'parent',
-                'followup_of', 'created_at', 'updated_at')
+                'followup_of', 'created_at', 'updated_at', 'privileged')
 
 
 # The cards on the board or in the archive, parent and followup_of with them, in queue order. The ids come from the

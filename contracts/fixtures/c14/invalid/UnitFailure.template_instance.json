@@ -1,0 +1,6 @@
+{
+  "unit": "paseka-alert@example.service",
+  "result": "exit-code",
+  "class": "database_locked",
+  "signature": "586e84dbf42d10b3"
+}

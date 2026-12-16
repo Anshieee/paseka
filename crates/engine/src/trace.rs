@@ -2,9 +2,11 @@
 //! (ADR-0116).
 //!
 //! With `engine.trace_file` set, the engine appends one JSON object per line for each turn, its
-//! turn context, each model request, each tool call and each compaction: what the journal does
-//! not keep (the text appended to the sent copy of the input, the garden's `pointers` call, the
-//! tool definitions, times) and nothing it keeps (no message, tool argument or result text).
+//! turn context, each model request, each tool call, each compaction and each break of the
+//! cache prefix: what the journal does not keep (the turn context sent after the messages of
+//! each request, the garden's recall, the tool definitions, times) and nothing it keeps
+//! (no message or result text, and no tool argument but the masked command of a `terminal`
+//! call with its class, ADR-0092's amendment of 2026-12-15; the journal keeps neither).
 //! With `engine.events_file` set, each such line goes through [`events::project`] into that file
 //! with the build version. The model never sees either file. Unset, nothing is written; tool
 //! calls are timed either way (two clock reads each). A write that fails is one stderr line per
@@ -23,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use paseka_contracts::generated::c4g::Tool;
+use paseka_contracts::generated::c4g::{Message, Tool, TurnRequest};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -46,6 +48,53 @@ static TOOL_SETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static TRACE_WARNED: AtomicBool = AtomicBool::new(false);
 /// Set once a failure of the journal file has been reported.
 static EVENTS_WARNED: AtomicBool = AtomicBool::new(false);
+/// The last request of each traced session of this process, oldest first.
+static PREFIXES: Mutex<Vec<Prefix>> = Mutex::new(Vec::new());
+/// Most sessions whose last request the prefix check keeps.
+const MAX_PREFIXES: usize = 64;
+
+/// Why the messages of a request do not start with those of the session's previous request,
+/// the `cause` of a `prefix_break` line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Break {
+    /// A compaction replaced the history since the previous request.
+    Compaction,
+    /// A proactive prune replaced the history since the previous request.
+    Prune,
+    /// The previous request was of an earlier turn whose input carried images the journal
+    /// does not keep.
+    Context,
+    /// The route changed.
+    ModelSwitch,
+    /// Anything else, such as a history changed outside the loop or a nudge dropped.
+    Other,
+}
+
+impl Break {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Compaction => "compaction",
+            Self::Prune => "prune",
+            Self::Context => "context",
+            Self::ModelSwitch => "model_switch",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The trace files and the session a request's prefix is compared within.
+type PrefixKey = (Option<PathBuf>, Option<PathBuf>, u64);
+
+/// What the prefix check keeps of the last request of one session.
+struct Prefix {
+    key: PrefixKey,
+    messages: usize,
+    hash: Vec<u8>,
+    route: String,
+    turn: u64,
+    images: bool,
+    rewrite: Option<Break>,
+}
 
 /// The lines of one turn: the files they go to and the turn's numbers every line carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +194,76 @@ impl Trace {
         Some(hash)
     }
 
+    /// Labels the next break of this session's prefix with `cause`, a compaction or a prune
+    /// that replaced its history.
+    pub(crate) fn rewrote(&self, cause: Break) {
+        let key = self.prefix_key();
+        let mut prefixes = PREFIXES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(prefix) = prefixes.iter_mut().find(|p| p.key == key) {
+            prefix.rewrite = Some(cause);
+        }
+    }
+
+    /// The prefix check of `request`, whose messages end before its turn context: keeps their
+    /// hash for the session's next request and, when they do not start with the messages of its
+    /// previous request, writes a `prefix_break` line with the cause. `images`: the turn's input
+    /// carries images the journal does not keep.
+    pub(crate) fn prefix(&self, request: &TurnRequest, images: bool) {
+        let key = self.prefix_key();
+        let mut prefixes = PREFIXES.lock().unwrap_or_else(PoisonError::into_inner);
+        let previous = prefixes
+            .iter()
+            .position(|p| p.key == key)
+            .map(|at| prefixes.remove(at));
+        let Some((hash, head)) = digests(&request.messages, previous.as_ref().map(|p| p.messages))
+        else {
+            return;
+        };
+        if prefixes.len() >= MAX_PREFIXES {
+            prefixes.remove(0);
+        }
+        prefixes.push(Prefix {
+            key,
+            messages: request.messages.len(),
+            hash,
+            route: request.route.clone(),
+            turn: self.turn,
+            images,
+            rewrite: None,
+        });
+        drop(prefixes);
+        let Some(previous) = previous else {
+            return;
+        };
+        if head.as_ref() == Some(&previous.hash) {
+            return;
+        }
+        let cause = match previous.rewrite {
+            Some(rewrite) => rewrite,
+            None if previous.route != request.route => Break::ModelSwitch,
+            None if previous.images && previous.turn != self.turn => Break::Context,
+            None => Break::Other,
+        };
+        self.record(
+            "prefix_break",
+            json!({
+                "request_id": request.request_id,
+                "cause": cause.as_str(),
+                "expected": matches!(cause, Break::Compaction | Break::Prune),
+                "messages": request.messages.len(),
+                "previous_messages": previous.messages,
+            }),
+        );
+    }
+
+    fn prefix_key(&self) -> PrefixKey {
+        (
+            self.debug_file.clone(),
+            self.events_file.clone(),
+            self.session,
+        )
+    }
+
     /// The `turn_end` line: how many steps sent a request and how the loop ended, its debug
     /// text cut to `ENDED_CHARS` characters; the journal gets the end's class instead.
     pub fn turn_end(&self, steps: usize, ended: &Ended) {
@@ -187,6 +306,41 @@ pub fn rotated(path: &Path) -> PathBuf {
     let mut rotated = path.as_os_str().to_owned();
     rotated.push(".1");
     PathBuf::from(rotated)
+}
+
+/// The hash of all the messages of a request, and of its first ones when there are enough.
+type Digests = (Vec<u8>, Option<Vec<u8>>);
+
+/// The SHA-256 of `messages` as JSON, and of their first `head` when there are that many;
+/// `None` when a message does not serialize.
+fn digests(messages: &[Message], head: Option<usize>) -> Option<Digests> {
+    let mut hasher = Sha256::new();
+    let mut prefix = None;
+    for (at, message) in messages.iter().enumerate() {
+        if head == Some(at) {
+            prefix = Some(hasher.clone().finalize().to_vec());
+        }
+        serde_json::to_writer(Hashing(&mut hasher), message).ok()?;
+    }
+    let all = hasher.finalize().to_vec();
+    if head == Some(messages.len()) {
+        prefix = Some(all.clone());
+    }
+    Some((all, prefix))
+}
+
+/// Feeds what is written to a hash.
+struct Hashing<'h>(&'h mut Sha256);
+
+impl io::Write for Hashing<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The first 16 hex digits of the SHA-256 of a tool set's JSON.

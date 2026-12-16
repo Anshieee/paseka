@@ -194,7 +194,8 @@ fn parsed<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<Opt
 fn search_request(flags: &mut Flags) -> Result<c7::PlacesSearchRequest, CliError> {
     if let Some(json) = flags.one("--request")? {
         flags.done(0)?;
-        return serde_json::from_str(&json).map_err(|e| CliError::Usage(format!("--request: {e}")));
+        return serde_json::from_slice(json.as_bytes())
+            .map_err(|e| CliError::Usage(format!("--request: {e}")));
     }
     let cuisine = flags.all("--cuisine");
     let status = flags

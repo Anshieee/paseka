@@ -1,0 +1,6 @@
+{
+  "fact": "The owner runs every Sunday morning.",
+  "entity": "owner",
+  "source_ref": "seed:1",
+  "kind": "person"
+}

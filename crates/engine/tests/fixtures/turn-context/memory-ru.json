@@ -1,0 +1,9 @@
+{
+  "message": "Что купить коту, корм почти закончился?",
+  "history": [],
+  "memory": [
+    {"fact": "Кот Барсик ест только сухой корм для стерилизованных кошек.", "entity": "Барсик", "valid_from": 1764547200, "source_ref": "chat:synthetic-17", "score": 0.91, "fact_id": "fact-101"},
+    {"fact": "Корм для кота владелец покупает в зоомагазине у дома, пачками по два килограмма.", "entity": "Барсик", "valid_from": 1765152000, "source_ref": "chat:synthetic-23", "score": 0.84, "fact_id": "fact-102"},
+    {"fact": "У Барсика аллергия на курицу.", "entity": "Барсик", "valid_from": 1765756800, "source_ref": "chat:synthetic-31", "score": 0.77, "fact_id": "fact-103"}
+  ]
+}

@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, IoSlice, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,13 +21,27 @@ fn uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
-/// A fresh directory 0700 under the temp dir, removed on drop.
+/// The longest base a `Dir` is made under: with its name and a socket file name the path stays
+/// within the 107 bytes a Unix socket path may have.
+const MAX_BASE: usize = 48;
+
+/// A fresh directory 0700, removed on drop.
 struct Dir(PathBuf);
 
 impl Dir {
     fn new() -> Self {
+        Self::under(&std::env::temp_dir())
+    }
+
+    /// Under `base`, or under `/tmp` when `base` is longer than `MAX_BASE`.
+    fn under(base: &Path) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let base = if base.as_os_str().len() <= MAX_BASE {
+            base
+        } else {
+            Path::new("/tmp")
+        };
+        let path = base.join(format!(
             "paseka-priv-test-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
@@ -237,6 +251,17 @@ fn assert_refused(out: &Output, reason: &str) {
     assert_eq!(out.status.code(), Some(77), "{}", stderr(out));
     assert_eq!(stderr(out), format!("paseka-priv: refused: {reason}\n"));
     assert_eq!(out.stdout.len(), 0);
+}
+
+#[test]
+fn a_dir_under_a_long_temp_dir_still_holds_a_socket() {
+    let long = PathBuf::from(format!("/{}", "t".repeat(199)));
+    let dir = Dir::under(&long);
+    let socket = dir.0.join("priv.sock");
+    assert!(socket.as_os_str().len() < 107, "{}", socket.display());
+    let mode = fs::metadata(&dir.0).expect("dir").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    UnixListener::bind(&socket).expect("bind the socket");
 }
 
 #[test]

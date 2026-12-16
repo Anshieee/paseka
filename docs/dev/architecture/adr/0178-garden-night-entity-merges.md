@@ -42,24 +42,30 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    - every other verdict is a row of `merge_verdicts` with the judge, the reason and the prompt
      version, the last word of the judge's label;
    - `different` and `unsure` are `recorded`;
-   - `same` merges into the entity with more current facts, on a tie the smaller id, with the
-     origin `night`, the judge and the reason, and is `merged` with the journal row and the
-     survivor;
+   - `same` merges into the owner's entity when one side is it, else into the entity with more
+     current facts, on a tie the smaller id, with the origin `night`, the judge and the reason,
+     and is `merged` with the journal row and the survivor;
+   - a pair of current facts of one attribute over overlapping validity with different
+     visibility (ADR-0181 section 6) does not refuse the merge: both stay current, linked;
    - a merge the store refuses because both entities hold current facts of one attribute over
-     overlapping validity resolves each such pair first by the supersede rule of the judge of new
-     facts (ADR-0096 section 2): the higher source rank wins, then the later `valid_from`, then the
-     later recording, then the survivor's fact. Stage d and this path call one function for the
-     rule. The loser is retracted as stage d retracts it, kept outside the winner's valid interval,
-     with a `reconcile_judgement` row (relation and outcome `supersedes`, basis `lexical`, a note
-     naming the merge), so `reconcile_review` lists it and `reconcile_undo` reverses it; an undo
-     writes the fact back on the entity its own entity was merged into. The merge is then retried
-     once. A second refusal is `refused` with the store's message, and the retractions stay.
+     overlapping validity with the same visibility resolves each such pair first by the rank
+     order of the supersede rule of the judge of new facts (ADR-0096 section 2,
+     `judge::outranks`): the higher source rank wins, then the later `valid_from`, then the later
+     recording, then the survivor's fact. The dated supersede of an open-ended fact needs a
+     judge's verdict and does not apply here. The loser is retracted as stage d retracts it,
+     kept outside the winner's valid interval, with a `reconcile_judgement` row (relation and
+     outcome `supersedes`, basis `lexical`, a note naming the merge), so `reconcile_review`
+     lists it and `reconcile_undo` reverses it; an undo writes the fact back on the entity its
+     own entity was merged into. The merge is then retried once. A second refusal is `refused`
+     with the store's message, and the retractions stay.
    A `merge_done` that merged or retracted renders the core profile and wakes the worker. The
    daemon's binary budget is 2,883,584 B, since these methods link the merge code into it.
 
 4. **The journal and unmerge** (built, schema 18). Every merge is a journal row with what an
    unmerge needs; an unmerge makes `from` live again with its names, facts and references and
    records the verdict `different` of the judge `owner` on the pair, so it is not offered again.
+   The owner's entity (`[garden.owner]`) is never merged away: a merge asked with it as `from`
+   merges the other entity into it.
 
 5. **The owner's review** (built). C7 `merge_review` lists the merges, newest first, in pages of
    at most 50 (`before`, `next`), each a `MergeChange` with both entities' ids and stored names,
@@ -87,10 +93,67 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    after the module map, and a push that changes an ADR triggers it, so a worker never writes the
    ADR index by hand.
 
+10. The owner's decision journal (built, schema 20; amendment of 2026-12-13). The owner's
+    manual decisions live only as changes of the store, so a garden rebuilt from the archive
+    loses them; the journal keeps them for a rebuild to apply again.
+    - Table `decision_journal`: `id` (monotonic), `at`, `by`, `kind` and `payload`, a JSON
+      object of stable keys. `kind` is `merge`, `unmerge`, `place_verdict`, `forget` or
+      `answer`; `answer`, an answer to a question of the gardener, is reserved. Triggers refuse
+      every update and delete. A store of version 17, 18 or 19 takes the table empty at open.
+    - Owner decisions only, each written in its own unit of work: `Store::merge_entities` when
+      `asked_by` or `judge` is `owner` (the night judge's merges are left out, a rebuild derives
+      them again); every `Store::unmerge`, `by` as asked; `places::Bed::verdict` for a new
+      verdict, `by` `owner` (a repeated `source_ref` writes nothing); `Store::forget` and its
+      undo `Store::unforget`, `by` the owner's command (`provenance`).
+    - Stable keys, never a row id or an entity id. An entity is `kind`, `name` as stored and
+      `aliases` after the store's `norm`, sorted, each once. A merge and its unmerge carry
+      `from` and `into`, each entity's names before the merge. A place verdict carries `place`
+      and `better_than`, each the entity key with the place's current `osm_id` and `location`:
+      the inputs of the dedup rule of ADR-0080 section 6, by which an import finds a place again
+      (one `osm_id` is one place whatever its name, else a similar name near its point, else its
+      one equal name); and `verdict`, `note`, `said_at` and `source_ref`. A forget carries
+      `refs`, `reason` (none for an undo) and `undo`. A `c8:`, `archive:` or file ref is stable
+      as given; a `seed:<seq>` ref also carries its record's `source_ref` and text, since a
+      rebuild numbers records anew. A decision whose key cannot be built (an entity without a
+      name, a record without a `source_ref` or text) is refused and writes nothing.
+    - The export, `Store::export_decisions` and `paseka-garden decisions export STORE`, migrates
+      an existing store: in one unit of work, in the order decided, it writes an entry for each
+      owner merge of `merge_journal`, each unmerge (`by` as the owner's verdict `different` on
+      the pair names it), each live row of `seed_marks`, each ref of `forget_queue` other than
+      `seed:` (one per ref, mark time and reason, `by` `owner`) and each row of `bed_verdict`. A
+      decision an entry of the journal already covers is counted as present, so a second run
+      writes nothing, and so is a decision journaled live: a merge or unmerge of the same two
+      keys either way round, a verdict of the same `source_ref`, `said_at` and `verdict` about a
+      place of the same kind and name whatever its `osm_id`, `location` and aliases, a forget of
+      the same reason and `undo` holding the ref among its refs. A decision without a buildable
+      key is counted and listed, never dropped. `Store::decisions` lists the journal in order.
+    - The apply, `Store::apply_decisions` and `paseka-garden decisions apply --from OLD NEW`,
+      ends a rebuild from the archive: it runs the export on `OLD`, then performs each entry of
+      `OLD`'s journal again in `NEW`, in journal order, at the time of the run, through the owner
+      function that recorded it, so `NEW` gets the same effects and its own entries. Each entry
+      is one unit of work and ends `applied`, `present` (its effect already holds; nothing is
+      written), `pending` (what it names is not in `NEW` yet; a later run applies it) or
+      `refused` (the store refused it, or a key names more than one; the other entries go on).
+      An entity key resolves to the one live entity of its kind whose name or an alias equals
+      the key's name after `norm`. A place key resolves by the dedup rule it was built for: its
+      `osm_id`, else a similar name within the same-place radius of its `location`, else its one
+      equal name. A `c8:`, `archive:` or file ref is used as given, a `seed:` ref resolves to the
+      one record of its `source_ref` and text. A merge is present when both keys resolve to one
+      entity or `NEW` already holds as many owner merges between their names as `OLD`'s journal
+      holds up to it; an unmerge likewise counts undone merges, and is pending while `NEW` holds
+      no merge of the pair to undo; a verdict is present when its place has a verdict of its
+      `source_ref`; a forget or its undo is present when `NEW`'s journal holds as many entries
+      covering it, and an undo is pending until `NEW`'s journal holds a forget of each of its
+      refs. A second run therefore applies nothing. The command prints
+      `applied <n> present <n> pending <n> refused <n>` and one line per pending or refused
+      entry with its id, kind and reason, no fact text: exit 0; a store failure exits 1, bad
+      arguments or a missing store 2. Answers are not applied.
+    - Not built: the `answer` entries. C7 is unchanged.
+
 ## Consequences
 
 - The garden decides nothing about names by itself: every merge follows a judge's `same`, and
   every merge and retraction it makes is listed and reversible.
 - A merge refused twice leaves its retractions in place, each reversible on its own; the pair is
   not offered again, as every judged pair.
-- C7 0.15.0 gains the two methods, an additive change. No schema change of the store.
+- C7 0.15.0 gains the two methods, an additive change. Schema 20 adds the decision journal.

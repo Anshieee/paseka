@@ -354,8 +354,8 @@ class Watchdog:
                  f'{minutes(window)} min.')]
 
     def waits(self, now):
-        """({card: [wait]}, [error]) of the pull requests and workflow runs the active worker heads of running cards (or
-        the units they name) wait on, read once per run through `inspect.head_waits` with gh_command, at most
+        """({card: [wait]}, [error]) of the pull requests and workflow runs the heads of `wait_nudge.NUDGE_RUNS` (or the
+        units they name) wait on, read once per run through `inspect.head_waits` with gh_command, at most
         inspect.MAX_PULLS lookups per card. A wait: {kind pr|run, id, repo, unit, command, waiting_s, pending,
         finished_at, outcome}; `pending` while the PR is open with a check not completed (or none yet) or the run is
         not completed, `finished_at` (unix seconds) when it was merged, closed, its last check completed or the run
@@ -365,7 +365,7 @@ class Watchdog:
         probe = inspect.Probe(cgroup_root=self.cgroup_root, proc_root=self.proc_root,
                               gh=tuple(self.section['gh_command']))
         by_card, errors, looked = {}, [], {}
-        for r in self.conn.execute(wait_nudge.ACTIVE_WORKERS + ' ORDER BY r.card_id, r.id', (now,)).fetchall():
+        for r in self.conn.execute(wait_nudge.NUDGE_RUNS + ' ORDER BY r.card_id, r.id', (now,)).fetchall():
             workdir = self.conn.execute('SELECT workdir FROM cards WHERE id=?', (r['card_id'],)).fetchone()['workdir']
             entry, looked[r['card_id']] = inspect.head_waits(probe, r, None, looked.get(r['card_id'], 0), workdir)
             found = by_card.setdefault(r['card_id'], [])
@@ -411,13 +411,13 @@ class Watchdog:
         return out
 
     def wait_nudge_repeat(self, now):
-        """A running card got nudge_repeats or more wait_nudge events in a row on one command (the same pid), unless its
-        head waits on a pull request or workflow run that is still pending: a legitimate wait (a finished one is
-        wait_on_finished's)."""
+        """A running or review card got nudge_repeats or more wait_nudge events in a row on one command (the same pid),
+        unless its head waits on a pull request or workflow run that is still pending: a legitimate wait (a finished
+        one is wait_on_finished's)."""
         n = self.section['nudge_repeats']
         out = []
         legit = {card for card, waits in self.waits(now)[0].items() if any(w['pending'] for w in waits)}
-        for c in self.conn.execute("SELECT id FROM cards WHERE state='running' ORDER BY id").fetchall():
+        for c in self.conn.execute("SELECT id FROM cards WHERE state IN ('running', 'review') ORDER BY id").fetchall():
             if c['id'] in legit:
                 continue
             streaks, pid, count = {}, None, 0

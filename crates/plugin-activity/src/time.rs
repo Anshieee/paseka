@@ -193,17 +193,6 @@ pub fn days_between(from: i64, to: i64) -> Vec<String> {
     (from..=to).map(date).collect()
 }
 
-/// A day as the owner reads it in a label: `30.11` or `11/30`.
-pub fn short_day(days: i64, ru: bool) -> String {
-    let text = date(days);
-    let (m, d) = (&text[5..7], &text[8..10]);
-    if ru {
-        format!("{d}.{m}")
-    } else {
-        format!("{m}/{d}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,7 +248,5 @@ mod tests {
         assert_eq!(weekday(parse_date("1970-01-01").unwrap()), 3);
         assert_eq!(days_between(monday, monday + 2).len(), 3);
         assert_eq!(days_between(monday, monday - 1), Vec::<String>::new());
-        assert_eq!(short_day(monday, true), "30.11");
-        assert_eq!(short_day(monday, false), "11/30");
     }
 }

@@ -1,6 +1,7 @@
 //! The records of detached turns (C8 `Detached`, ADR-0140 section 3): a row per detached turn from
 //! its detach on, with the end of its last run; a row without an outcome runs, and one the engine
-//! finds so at its start was stopped with the engine and ends `lost`.
+//! finds so at its start was stopped with the engine and ends `lost`. Column `unanswered_rerun`,
+//! beside the C8 fields, marks the turn's one run again after a run without an answer.
 
 use paseka_contracts::generated::c4g::{BlockType, Message, Role};
 use paseka_contracts::generated::c6::TurnOutcome;
@@ -19,8 +20,15 @@ pub(super) const SCHEMA: &str = "CREATE TABLE detached (
     'context_exhausted', 'quota_exhausted', 'failed', 'lost')),
   answer TEXT, line TEXT, step INTEGER, last_tool TEXT) WITHOUT ROWID;";
 
+/// The column of [`Journal::rerun_unanswered`], added to a table created without it; an engine
+/// that does not know it reads and writes the table as before.
+const UNANSWERED_RERUN: &str =
+    "ALTER TABLE detached ADD COLUMN unanswered_rerun INTEGER NOT NULL DEFAULT 0";
+
 const COLUMNS: &str = "SELECT turn, session, parent_turn, card, since, ended, outcome, answer, \
     line, step, last_tool FROM detached";
+/// The assignments that clear the end of a run.
+const CLEARED: &str = "ended=NULL, outcome=NULL, answer=NULL, line=NULL, step=NULL, last_tool=NULL";
 
 /// A turn being detached: its id, its hive card and the Unix time it started.
 #[derive(Debug, Clone, Copy)]
@@ -84,6 +92,20 @@ pub(super) fn end_run(
             last_tool
         ],
     )?;
+    Ok(())
+}
+
+/// Adds column `unanswered_rerun` to the table when it lacks it.
+pub(super) fn add_unanswered_rerun(conn: &Connection) -> Result<(), Error> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('detached') \
+         WHERE name='unanswered_rerun')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !present {
+        conn.execute_batch(UNANSWERED_RERUN)?;
+    }
     Ok(())
 }
 
@@ -157,8 +179,24 @@ impl Journal {
     /// [`Error::Sqlite`].
     pub fn rerun_detached(&mut self, turn: &str) -> Result<bool, Error> {
         let updated = self.conn.execute(
-            "UPDATE detached SET ended=NULL, outcome=NULL, answer=NULL, line=NULL, step=NULL, \
-             last_tool=NULL WHERE turn=?1",
+            &format!("UPDATE detached SET {CLEARED} WHERE turn=?1"),
+            [turn],
+        )?;
+        Ok(updated == 1)
+    }
+
+    /// Clears the end of the last run of detached turn `turn`, which gave no answer, for its one
+    /// run again on that account, and marks that run taken; false when the journal holds no
+    /// record of it or the turn had that run already.
+    ///
+    /// # Errors
+    /// [`Error::Sqlite`].
+    pub fn rerun_unanswered(&mut self, turn: &str) -> Result<bool, Error> {
+        let updated = self.conn.execute(
+            &format!(
+                "UPDATE detached SET {CLEARED}, unanswered_rerun=1 \
+                 WHERE turn=?1 AND unanswered_rerun=0"
+            ),
             [turn],
         )?;
         Ok(updated == 1)

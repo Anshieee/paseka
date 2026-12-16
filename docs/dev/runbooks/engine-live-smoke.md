@@ -490,9 +490,8 @@ qb --socket <QBD_SOCKET> state          # as <QB_USER>
 
 Expected:
 
-- Telegram: typing while the turn runs, interim messages without a reply target when the model
-  writes text between tool calls, then the reply `Linux` to the owner's message (ADR-0034
-  section 2).
+- Telegram: typing while the turn runs, no message for the model's text between tool calls,
+  then the reply `Linux` to the owner's message (ADR-0034 section 2).
 - `paseka status`: `session: ... idle since <time>, queue 0, route <ROUTE_MAIN>` and `last turn:
   <turn> completed at <time>`.
 - Journal: at least two steps of the turn, each with `<QB_LOGIN_SUB>`, `<VENDOR_SUB>` and
@@ -918,31 +917,31 @@ context_length = 200000
 ```
 
 With these settings the threshold is `<threshold>`: the share of the window,
-(200000 - 16384) * 0.75 = 137712 tokens, is above it. Then run four filler turns of 1000
-tokens or more each (every number is at least one token) and a last turn:
+(200000 - 16384) * 0.75 = 137712 tokens, is above it. A turn of `run` compacts before a step
+only from the emergency limit, `<emergency>` = `<threshold>` + (200000 - `<threshold>`) / 2
+(ADR-0025 section 4). Run filler turns of about 10000 tokens each until one compacts, at most
+20, and a last turn:
 
 ```sh
-for n in 1 2 3 4; do
+for n in $(seq 1 20); do
   paseka-engine run --session compact --route <ROUTE_MAIN> \
-    --prompt "Filler $n: $(seq -s ' ' 1 1000). Reply with the word: noted"
+    --prompt "Filler $n: $(seq -s ' ' 1 6000). Reply with the word: noted" || break
+  [ "$(sqlite3 <SMOKE_DIR>/a/journal.sqlite3 "SELECT count(*) FROM messages WHERE compacted = 1
+     AND session = (SELECT max(id) FROM sessions WHERE key = 'compact')")" -gt 0 ] && break
 done
 paseka-engine run --session compact --route <ROUTE_MAIN> --prompt 'Reply with the word: done'
+sqlite3 <SMOKE_DIR>/a/journal.sqlite3 \
+  "SELECT request_id, json_extract(usage, '$.input') + json_extract(usage, '$.cache_read')
+     + json_extract(usage, '$.cache_write')
+   FROM steps WHERE session = (SELECT max(id) FROM sessions WHERE key = 'compact') ORDER BY turn"
 ```
 
-Expected: every run exits 0 and the last one prints `done`. A turn compacts before its first
-step when the last step's prompt size reached `<threshold>`; a first compaction also needs
-more than 7 messages, the 3 kept at the head, at least 3 kept at the tail and one between.
-
-- The step of the third or the fourth turn reaches `<threshold>`. The fourth turn starts with 7
-  messages and does not compact.
-- The fifth turn (filler 4) compacts: it keeps `start`, its reply and filler 1 at the head,
-  at least filler 3, its reply and filler 4 at the tail, and replaces the messages between
-  with one summary message. Its step's prompt size stays above `<threshold>`, since the kept
-  head and tail alone hold three fillers.
-- So the last turn compacts again. A summary now opens the history, so nothing is kept at the
-  head: the earlier summary, `start` and the messages up to the last 3 or more go into one new
-  summary, which updates the earlier one. That summary may open the first kept message rather
-  than stand in a message of its own.
+Expected: every run exits 0, the loop stops before its twentieth turn and the last run prints
+`done`. The steps' prompt sizes pass `<threshold>` with the first filler, and no turn compacts
+while the last step's size stays under `<emergency>`; the turn after the first step at or above
+`<emergency>` compacts before its first step: it keeps `start`, its reply and filler 1 at the
+head, at least the last 3 messages at the tail, and replaces the messages between with one
+summary message.
 
 ```sh
 sqlite3 <SMOKE_DIR>/a/journal.sqlite3 \
@@ -951,13 +950,12 @@ sqlite3 <SMOKE_DIR>/a/journal.sqlite3 \
    FROM messages WHERE session = (SELECT max(id) FROM sessions WHERE key = 'compact') ORDER BY seq"
 ```
 
-Each compaction archives the live rows (`active` 0, `compacted` 1), and the rows a turn
-writes live carry that turn's number. After the last turn:
+The compaction archives the live rows (`active` 0, `compacted` 1), and the rows a turn writes
+live carry that turn's number. After the last turn:
 
-- one archived row of turn 5 reads 1 in the fifth column: the first summary;
-- every live row (`active` 1, `compacted` 0) is of turn 6, exactly one of them reads 1 in the
-  fifth column, and the last one is the reply `done`;
-- both summary rows read 0 in the sixth column: the summary turns answered on `<ROUTE_KEY>`.
+- every live row (`active` 1, `compacted` 0) is of the compacting turn or the last one, exactly
+  one of them reads 1 in the fifth column, and the last one is the reply `done`;
+- the summary row reads 0 in the sixth column: the summary turn answered on `<ROUTE_KEY>`.
 
 In qb, each summary turn picks with its own `run_id` `compact-<16 hex>` (it has no
 `session_key`), while the session's steps pick with `run_id` `compact`. A sixth column of 1
@@ -1124,8 +1122,9 @@ sqlite3 -readonly "$J" "SELECT json_extract(usage, '$.input') + json_extract(usa
 ```
 
 Set `threshold_tokens = <that size minus 1000>` under `[engine.compression]` of `paseka.toml`
-(the cap applies only to a route with a window, so a compaction proves the window), restart the
-engine, and in Telegram send:
+(the cap applies only to a route with a window, so a compaction proves the window) and
+`prompt_cache = "off"` under `[engine]`, so the session compacts as soon as it is idle (ADR-0025
+section 4), restart the engine, and in Telegram send:
 
 ```text
 /model <ALIAS>
@@ -1137,17 +1136,18 @@ Then, as `<PASEKA_USER>`:
 ```sh
 T=<STATE_HOME>/paseka/engine/trace.ndjson
 grep '"kind":"turn"' "$T" | tail -1
-grep '"kind":"compaction"' "$T" | tail -1
+journalctl --user -u paseka-engine -n 50 | grep 'idle compaction of session'
 ```
 
-Expected: the last `turn` line holds `"route":"<ALIAS>"`, and the last `compaction` line has the
-same `"session"` and `"turn"` with `"ok":true`. Afterwards remove the `threshold_tokens` line,
-restart the engine and send `/model` with the alias the owner uses.
+Expected: the last `turn` line holds `"route":"<ALIAS>"`, and the journal holds
+`paseka-engine: idle compaction of session $S stored: <N> live messages` after it. Afterwards
+remove the `threshold_tokens` and `prompt_cache` lines, restart the engine and send `/model` with
+the alias the owner uses.
 
-Pass: every alias in the windows line with a window and a `compaction` line on each. Fail: an
-alias `none` after the edit (its key is missing or misspelt: the section name is the alias), or
-no `compaction` line on a turn of that route (the windows line of the last start names the
-route's window).
+Pass: every alias in the windows line with a window and a stored idle compaction after a turn of
+each. Fail: an alias `none` after the edit (its key is missing or misspelt: the section name is
+the alias), or no `stored` line after a turn of that route (the windows line of the last start
+names the route's window).
 
 Roll back:
 
@@ -1264,7 +1264,7 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 | `engine.spill_preview_chars` | `PASEKA_ENGINE_SPILL_PREVIEW_CHARS` | Most characters of the preview of a saved result, cut after its last newline when that keeps more than half; a positive integer. Default 1500. |
 | `engine.concurrent_tool_timeout` | `PASEKA_ENGINE_CONCURRENT_TOOL_TIMEOUT` | Seconds a parallel batch of tool calls may run; a call still running after that is answered with a timeout error. `0` or less means no deadline. Default 420. |
 | `engine.max_steps` | `PASEKA_ENGINE_MAX_STEPS` | Steps of one turn before the summary request. `0` or less, `none`, `null`, `unlimited`, `infinite`, `infinity`, `inf` or `∞` means no limit. Default 200. |
-| `engine.prompt_cache` | `PASEKA_ENGINE_PROMPT_CACHE` | C4G cache mode of every turn, compaction and `no-ask-guard` classifier request: `auto_1h` (qb places its breakpoints with the one-hour lifetime), `auto`, or `off`, which sends no cache field. Any other value, or an empty one, refuses the start naming the key. Default `auto_1h`. |
+| `engine.prompt_cache` | `PASEKA_ENGINE_PROMPT_CACHE` | C4G cache mode of every turn, compaction and `no-ask-guard` classifier request: `auto_1h` (qb places its breakpoints with the one-hour lifetime), `auto`, or `off`, which sends no cache field. In `serve` it also sets when an idle session over the compaction threshold compacts: 90 s before the cache's lifetime ends (5 minutes for `auto`, 1 hour for `auto_1h`), at once with `off`. Any other value, or an empty one, refuses the start naming the key. Default `auto_1h`. |
 | `engine.hardline_malformed_mode` | `PASEKA_ENGINE_HARDLINE_MALFORMED_MODE` | What the hardline floor of `terminal` does with a command whose grep pattern operands do not parse: `warn` writes `paseka-engine: Hardline downgraded to warning: ...` to stderr, with secrets masked as `security.redact_secrets` says, and runs it unless a hardline pattern or a command substitution in command position refuses it, `block` refuses it (ADR-0016 section 14). Any other value, or an empty one, fails the turn naming the key. Default `warn`. |
 | `engine.empty_response_guard.enabled` | `PASEKA_ENGINE_EMPTY_RESPONSE_GUARD_ENABLED` | Two empty replies in a row with zero output tokens from one route end the empty-reply retries early; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
 | `engine.service_unit` | `PASEKA_ENGINE_SERVICE_UNIT` | The systemd service unit running the engine, with or without `.service`; `terminal` refuses a command that would restart, stop or kill it. Unset: under systemd (`INVOCATION_ID` set) the unit is the last `.service` component of the engine's cgroup path, and the engine refuses to start when there is none; outside systemd the guard is off. |
@@ -1276,7 +1276,7 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 | `engine.skills_dir` | `PASEKA_ENGINE_SKILLS_DIR` | Absolute path of the skills directory: one directory per skill with its `SKILL.md`, under category directories. `skills_list` and `skill_view` read it, the skills index lists it, and C6 `skills_dir` names it. Absent means no index; `skills_list` creates it. |
 | `engine.disabled_skills` | `PASEKA_ENGINE_DISABLED_SKILLS` | Comma-separated names (frontmatter `name` or directory name) of the skills the index, `skills_list` and `skill_view` leave out. Unset: none. |
 | `engine.skills_index` | `PASEKA_ENGINE_SKILLS_INDEX` | Puts the skills index (`## Skills (mandatory)`) into the system prompt of new sessions; off unless set to `1`, `true`, `yes` or `on` (any case). Default off: the search meta-skill of the core sends the agent to `skills_list` and `skill_view` (ADR-0054). |
-| `engine.task_board_file` | `PASEKA_ENGINE_TASK_BOARD_FILE` | Absolute path of the file telling how to reach the task board: its address and commands. The task-delegation meta-skill of the core names it and the engine does not read it. Unset: the meta-skill says that no task board is configured. |
+| `engine.task_board_file` | `PASEKA_ENGINE_TASK_BOARD_FILE` | Absolute path of the file telling how to reach the task board: its address and commands. The task-delegation meta-skill of the core names it and the engine does not read it. Unset: the meta-skill points to the hive's tools when the hive is connected (an MCP server named `hive` in `engine.mcp_servers`), else says that no task board is configured. |
 | `engine.core.<id>.file` | `PASEKA_ENGINE_CORE_<ID>_FILE` | Absolute path of the UTF-8 file whose stripped text replaces the shipped text of the safeguard or meta-skill `<id>` (`no_unasked_messages`, `no_unfiled_promises`, `no_irreversible_deletion`, `search`, `terminal_and_files`, `task_delegation`; ADR-0054 section 3). A missing, unreadable or blank file fails the turn, and refuses the start of `serve`, naming the key. An id that is not shipped does the same naming its key. |
 | `engine.core.<id>.enabled` | `PASEKA_ENGINE_CORE_<ID>_ENABLED` | Keeps the safeguard or meta-skill `<id>` in the system prompt; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
 | `engine.timezone` | `PASEKA_ENGINE_TIMEZONE` | IANA zone of the `Conversation started` line, read from the system zone database. Unset: the host's local time from `/etc/localtime`, UTC without that file. |
@@ -1293,7 +1293,7 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 | `engine.mcp.<server>.tools.resources` | `PASEKA_ENGINE_MCP_<SERVER>_TOOLS_RESOURCES` | Offers `list_resources` and `read_resource` of a server that advertises resources; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
 | `engine.mcp.<server>.tools.prompts` | `PASEKA_ENGINE_MCP_<SERVER>_TOOLS_PROMPTS` | Offers `list_prompts` and `get_prompt` of a server that advertises prompts; read as `tools.resources`. Default on. |
 | `engine.main_channel` | `PASEKA_ENGINE_MAIN_CHANNEL` | The channel whose owner prompts (`--channel` equal to it, no `--event`) are top-level owner turns. Unset: no turn is one. |
-| `engine.turn_reminder_file` | `PASEKA_ENGINE_TURN_REMINDER_FILE` | Absolute path of the UTF-8 file whose bytes, unchanged, are appended after a blank line to every request copy of the prompt of a top-level owner turn; the journal and the system prompt never carry them. Read when each turn starts; a missing or unreadable file fails that turn, an empty one is off. Unset: off. |
+| `engine.turn_reminder_file` | `PASEKA_ENGINE_TURN_REMINDER_FILE` | Absolute path of the UTF-8 file whose bytes, unchanged, are part of the turn context that ends every request of a top-level owner turn as its own message; the journal and the system prompt never carry them. Read when each turn starts; a missing or unreadable file fails that turn, an empty one is off. Unset: off. |
 | `engine.no_ask_guard.route` | `PASEKA_ENGINE_NO_ASK_GUARD_ROUTE` | Route alias in qb of the no-ask-guard classifier. Set: on a top-level owner turn, a final reply whose last two non-blank lines (code blocks and URLs left out) hold a `?` goes to one tool-less request on this route per part of the reply; on an `extra` verdict the reply does not end the turn, which continues with the note, at most 2 times per turn; a `legit` verdict, a failure, a timeout or a quota answer delivers the reply as it is (ADR-0023). Unset: off, and no other `engine.no_ask_guard.*` setting is read. |
 | `engine.no_ask_guard.note_file` | `PASEKA_ENGINE_NO_ASK_GUARD_NOTE_FILE` | Absolute path of the UTF-8 continuation note: the whole user message sent after a held-back reply, with one or more `{chain}` placeholders for the 16-hex chain id; `{{` and `}}` stand for braces. Read when each turn starts; unset, missing, unreadable or without `{chain}` fails that turn. |
 | `engine.no_ask_guard.instructions_file` | `PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE` | Absolute path of the UTF-8 classifier instructions with the placeholders `{tag}` (a one-time `⟦DATA-<12 hex>⟧` marker), `{owner}` (the end of the owner's prompt) and `{reply}` (a part of the reply), braces as in the note. The classifier answers with a JSON object whose `verdict` is `extra` or `legit`. Read when each turn starts; unset, missing, unreadable or without one of the placeholders fails that turn. |
@@ -1313,12 +1313,12 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 | `engine.compression.timeout` | `PASEKA_ENGINE_COMPRESSION_TIMEOUT` | Seconds the summary turn may take before it is cancelled. `0` or less means no deadline. Default 450. |
 | `engine.compression.protect_last_n` | `PASEKA_ENGINE_COMPRESSION_PROTECT_LAST_N` | Recent messages a compaction keeps verbatim at least, read as 3 to 8; a non-negative integer. Default 20. |
 | `engine.compression.target_ratio` | `PASEKA_ENGINE_COMPRESSION_TARGET_RATIO` | Share of the threshold kept as the verbatim tail, clamped to 0.10-0.80; a decimal number, in the file a string such as `"0.2"` or an integer. Default 0.20. |
-| `engine.compression.threshold` | `PASEKA_ENGINE_COMPRESSION_THRESHOLD` | Share of the route's input budget (`context_length` less the step's `max_tokens`) at which a step compacts first, raised to 0.75 for a window under 512000 tokens and floored at 64000 tokens unless that leaves no room; a decimal number as `target_ratio`. Default 0.3. |
-| `engine.compression.threshold_tokens` | `PASEKA_ENGINE_COMPRESSION_THRESHOLD_TOKENS` | Prompt tokens at which a step compacts first at the latest, whatever the share gives; a non-negative integer, `0` sets no cap. Default 300000. |
+| `engine.compression.threshold` | `PASEKA_ENGINE_COMPRESSION_THRESHOLD` | Share of the route's input budget (`context_length` less the step's `max_tokens`) at which the session is due for compaction (`serve` compacts it once idle, a detached turn between its steps), raised to 0.75 for a window under 512000 tokens and floored at 64000 tokens unless that leaves no room; a decimal number as `target_ratio`. Default 0.3. |
+| `engine.compression.threshold_tokens` | `PASEKA_ENGINE_COMPRESSION_THRESHOLD_TOKENS` | Prompt tokens at which the session is due for compaction at the latest, whatever the share gives; a non-negative integer, `0` sets no cap. Default 300000. |
 | `engine.compression.proactive_prune_tokens` | `PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_TOKENS` | Prompt tokens, read as the compaction reads them, from which a step after tool calls that did not compact prunes old tool results without a model turn, with or without a window (ADR-0098); a non-negative integer, `0` never prunes. Default 120000. |
 | `engine.compression.proactive_prune_min_result_chars` | `PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RESULT_CHARS` | Characters above which such a prune replaces a tool result outside the last `protect_last_n` messages with its one-line description; a non-negative integer, at least 200, `0` is the default. Default 8000. |
 | `engine.compression.proactive_prune_min_reclaim_tokens` | `PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS` | Rough tokens such a prune must reclaim to be kept; a kept prune waits for the session to regrow by at least `proactive_prune_tokens` before the next. A non-negative integer, `0` keeps any prune. Default 4096. |
-| `engine.routes.<alias>.context_length` | `PASEKA_ENGINE_ROUTES_<ALIAS>_CONTEXT_LENGTH` | Context length in tokens of the model behind the route alias, a positive integer. The window of a route is this setting; unset, the default of the model qb pins to the alias in `GET /v1/model/routes`, from the per-model table below; with no pinned model (a ladder route), no table entry or the gateway unreachable, no window (ADR-0110). With a window, a step whose prompt, as the last step's usage reports it (`input` + `cache_read` + `cache_write`), reaches the threshold compacts the session first. Without one, only a `context_too_long` answer compacts, sized for a 256000-token window. |
+| `engine.routes.<alias>.context_length` | `PASEKA_ENGINE_ROUTES_<ALIAS>_CONTEXT_LENGTH` | Context length in tokens of the model behind the route alias, a positive integer. The window of a route is this setting; unset, the default of the model qb pins to the alias in `GET /v1/model/routes`, from the per-model table below; with no pinned model (a ladder route), no table entry or the gateway unreachable, no window (ADR-0110). With a window, a session whose last step's prompt (`input` + `cache_read` + `cache_write` of its usage) reached the threshold is compacted while idle in `serve`, shortly before the prompt cache of `engine.prompt_cache` ends, and a turn compacts before a step only when that prompt reached the emergency limit, halfway from the threshold to `context_length` (a detached turn from the threshold; ADR-0025 section 4). Without one, only a `context_too_long` answer compacts, sized for a 256000-token window. |
 | `engine.routes.<alias>.max_tokens` | `PASEKA_ENGINE_ROUTES_<ALIAS>_MAX_TOKENS` | `max_tokens` of every step on the route alias, which the window reserves for output; a positive integer. Default 16384. A compaction summary turn always reserves 16384. |
 | `security.redact_secrets` | `PASEKA_SECURITY_REDACT_SECRETS` | Masks secrets in the output of `terminal`, `read_file` and `search_files`; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
 

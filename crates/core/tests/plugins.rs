@@ -28,6 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::inbox::{inbox_event, serve_inbox};
+use common::packages::{settings_in, write_package};
 use paseka_contracts::generated::c12::{DataType, Face, RefusalCode, SettingType, ViewKind};
 use paseka_contracts::plugin_client::{
     ClientOp, ClientRequest, GoalsNone, GoalsNudgedOutcome, PluginEntry,
@@ -136,30 +137,13 @@ fn install(tag: &str) -> (Scratch, Settings) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/nutrition"),
         &plugins.join("nutrition"),
     );
-    fs::create_dir_all(plugins.join("fake/schema")).unwrap();
-    fs::write(plugins.join("fake/plugin.toml"), FAKE_TOML).unwrap();
-    fs::write(
-        plugins.join("fake/schema/tools.json"),
-        r#"{"any": {"type": "object"}}"#,
-    )
-    .unwrap();
-    let launcher = PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugins"));
+    write_package(&plugins, "fake", FAKE_TOML);
     let settings = Settings {
-        dir: plugins,
-        state: root.join("state"),
         socket: root.join("run/plugins.sock"),
-        listen: "127.0.0.1:0".parse().unwrap(),
-        env_file: root.join("state/mcp.env"),
         skills_dir: Some(root.join("skills")),
-        timezone: None,
         day_start: 120,
-        lang: "en",
-        launcher,
-        config: root.join("paseka.toml"),
         bin_dir: bin_dir(),
-        hive: None,
-        inbox: None,
-        stash: None,
+        ..settings_in(&root)
     };
     (scratch, settings)
 }

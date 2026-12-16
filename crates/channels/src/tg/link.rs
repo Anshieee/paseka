@@ -660,7 +660,7 @@ fn failed(chat_id: i64, message: &str, failure: Option<&c6::Error>) {
 }
 
 fn deliver(outbox: &Outbox, chat_id: i64, reply_to: Option<i64>, text: impl Into<String>) {
-    if let Err(e) = outbox.deliver(chat_id, reply_to, text, true) {
+    if let Err(e) = outbox.deliver(chat_id, reply_to, text) {
         eprintln!("paseka-tg: reply to chat {chat_id} dropped: {e}");
     }
 }

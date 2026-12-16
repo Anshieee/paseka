@@ -6,6 +6,7 @@
 # WAL) names it in a drop-in ReadWritePaths=, as paseka-hive-mcp.service does.
 [Unit]
 Description=paseka dashboard and clients' API
+OnFailure=paseka-alert@%N.service
 StartLimitIntervalSec=0
 
 [Service]

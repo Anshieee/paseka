@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-11-20
 Affects: deploy/systemd, deploy/install.sh, deploy/install-alpha9.manifest, ci/units_run.py, ci/release.sh, ci/install_run.py, .github/workflows/ci.yml, crates/engine, crates/channels
 Amended by: ADR-0170 (sections 6 and 7: the engine drains at SIGTERM, `KillMode=mixed` and `TimeoutStopSec=180s`).
+Amended by: ADR-0117 (section 8: the engine has no sandbox unless the owner installs one with
+`--sandbox`), ADR-0103 (section 11: the class slices and their caps), ADR-0109 (section 10: every
+binary carries its git build identity), ADR-0112 (section 10: the release is published from a tag).
 
 ## Context
 
@@ -122,6 +125,10 @@ MemoryMax is a failure and restarts the unit (section 6).
 | `ulei-tg` | startup failure (settings, attachments directory, `getMe`, the first `deleteWebhook`) and a fatal polling error: an invalid token, or a conflict or network failure that outlived its retries, after flushing the ingress (ADR-0032 section 3) | exit 0 after SIGTERM or SIGINT; exit 2, usage |
 
 ### 8. Hardening
+
+Amended by ADR-0117: the engine's unit carries none of this by default, because an agent that works
+for its owner needs `sudo`, the home and other programs; the options below reach it only as
+drop-ins through `install.sh --sandbox`. The other units keep them.
 
 Every unit carries the options of the deployment goal: `NoNewPrivileges=yes`,
 `ProtectSystem=strict`, `ProtectHome=read-only` with the ReadWritePaths of section 3,

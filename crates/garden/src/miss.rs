@@ -20,7 +20,7 @@ use crate::api::as_f64;
 use crate::client::{PostError, post};
 use crate::edge::normalise;
 use crate::model::UnixTime;
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, Writer};
 use crate::wire::c1;
 
 /// A query with a row younger than this many seconds gets no second row.
@@ -178,12 +178,18 @@ pub(crate) fn asked(store: &mut Store, seq: i64, answered: bool) -> Result<(), S
 /// Publishes the rows due at `now`, oldest first. A row gets its event id at its first attempt
 /// and keeps it, so a retry sends the same packet; that attempt drops the row's query. After
 /// the first failure the pass stops sending, and every due row it did not publish is retried
-/// after 1, 2, 4 and up to 60 minutes counted by its own failed attempts.
+/// after 1, 2, 4 and up to 60 minutes counted by its own failed attempts. The rows are read
+/// from `store`; each write holds `writer` for itself alone, never while the inbox is called.
 ///
 /// # Errors
 ///
 /// SQLite errors.
-pub fn publish_due(store: &mut Store, inbox: &Inbox, now: UnixTime) -> Result<(), StoreError> {
+pub fn publish_due(
+    store: &Store,
+    writer: &Writer,
+    inbox: &Inbox,
+    now: UnixTime,
+) -> Result<(), StoreError> {
     let due: Vec<Row> = store
         .conn()
         .prepare(
@@ -208,7 +214,7 @@ pub fn publish_due(store: &mut Store, inbox: &Inbox, now: UnixTime) -> Result<()
                 id.clone()
             } else {
                 let id = format!("garden:miss:{now}:{}", row.hash);
-                store.atomically(|s| {
+                writer.lock().atomically(|s| {
                     s.conn().execute(
                         "UPDATE miss_outbox SET event_id = ?2, query = NULL WHERE seq = ?1",
                         params![row.seq, id],
@@ -219,7 +225,7 @@ pub fn publish_due(store: &mut Store, inbox: &Inbox, now: UnixTime) -> Result<()
             };
             let event = inbox.key.sign(id, row.payload, as_f64(row.missed_at));
             if inbox.publish(&event).is_ok() {
-                store.atomically(|s| {
+                writer.lock().atomically(|s| {
                     s.conn().execute(
                         "UPDATE miss_outbox SET published_at = ?2, next_attempt = NULL
                          WHERE seq = ?1",
@@ -232,7 +238,7 @@ pub fn publish_due(store: &mut Store, inbox: &Inbox, now: UnixTime) -> Result<()
             down = true;
         }
         let attempts = row.attempts.saturating_add(1);
-        store.atomically(|s| {
+        writer.lock().atomically(|s| {
             s.conn().execute(
                 "UPDATE miss_outbox SET attempts = ?2, next_attempt = ?3 WHERE seq = ?1",
                 params![row.seq, attempts, now.saturating_add(retry_after(attempts))],

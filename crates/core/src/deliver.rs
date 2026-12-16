@@ -25,10 +25,12 @@ use paseka_contracts::generated::c6::{
     TurnState,
 };
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::c6::{self, Client};
-use crate::inbox::{self, DB_FILE, EventRow, Inbox, LEASE_TTL, RETRY_DELAY, lower_hex};
+use crate::inbox::{
+    self, DB_FILE, EventRow, Inbox, LEASE_TTL, RETRY_DELAY, UNCERTAIN_EVENT_PREFIX,
+    uncertain_event_id,
+};
 use crate::prompt::model_text;
 use crate::serve::now;
 
@@ -50,16 +52,11 @@ pub const ENGINE_REACHABLE: &str = "paseka-inbox: engine reachable again";
 pub const JOB_RESULTS_LIMIT: u64 = 16;
 /// The prefix of the event id of a job's result, before the job id.
 pub const JOB_EVENT_PREFIX: &str = "engine:job:";
-/// The prefix of the id of the event that hands an `uncertain` event to the agent, before the
-/// uncertain event's id (ADR-0135). An `uncertain` event with this prefix is never handed on.
-pub const UNCERTAIN_EVENT_PREFIX: &str = "inbox:uncertain:";
 /// Uncertain events read at once for the handoff: C1's largest `uncertain` limit.
 pub const HANDOFF_LIMIT: u32 = 100;
 /// The stderr line written once when handing the uncertain events to the agent starts failing.
 pub const HANDOFF_FAILED: &str =
-    "paseka-inbox: uncertain events not handed to the agent; the alerter still names them";
-/// Most bytes of a C1 event id (`EventId`).
-const MAX_EVENT_ID: usize = 96;
+    "paseka-inbox: uncertain events not handed to the agent; the alerter still counts them";
 /// Period of the loop's fallback poll when the root's database cannot be watched (ADR-0084):
 /// rows other writers commit without a C1 publish are taken within it.
 pub const POLL: Duration = Duration::from_secs(5);
@@ -345,7 +342,7 @@ impl Consumer {
 
     /// Hands each `uncertain` event to the agent once ([`Consumer::hand_off_all`]); writes
     /// [`HANDOFF_FAILED`] once when that starts failing. A failure never stops the step: the
-    /// alerter's direct path still names the events (ADR-0097 section 5, ADR-0135).
+    /// alerter's direct path still counts the events (ADR-0097 section 5, ADR-0135).
     fn hand_off(&mut self) {
         let failed = self.hand_off_all().is_err();
         if failed && !self.handoff_failed {
@@ -594,18 +591,6 @@ fn job_packet(result: &JobResult) -> Map<String, Value> {
         Value::from(EventTrust::UntrustedSourceData.as_str()),
     );
     packet
-}
-
-/// The id of the event that hands the `uncertain` event `id` to the agent:
-/// [`UNCERTAIN_EVENT_PREFIX`] and `id`, or the lowercase hex SHA-256 of `id` when that would
-/// pass C1's 96 bytes.
-#[must_use]
-pub fn uncertain_event_id(id: &str) -> String {
-    if UNCERTAIN_EVENT_PREFIX.len() + id.len() <= MAX_EVENT_ID {
-        return format!("{UNCERTAIN_EVENT_PREFIX}{id}");
-    }
-    let digest = Sha256::digest(id.as_bytes());
-    format!("{UNCERTAIN_EVENT_PREFIX}{}", lower_hex(&digest))
 }
 
 /// The unsigned packet that hands the `uncertain` event `event` to the agent: id `id`, kind

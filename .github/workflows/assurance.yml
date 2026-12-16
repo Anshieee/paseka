@@ -3,15 +3,21 @@ name: Assurance
 # ADR-0087 E12a: the heavy checks of the encoder engine and the garden's embedder path, on demand and
 # on each pull request into a release branch release/* (the Thursday cut and each backport;
 # ADR-0153, amendment of 2026-12-08: fuzzing, mutants and sanitizers run in CI only there); never
-# on main or a pull request into it, and never a required check. A pull request, not the push
+# on a push to main or a pull request into it, and never a required check. A pull request, not the push
 # to the branch, so the caches below are never restored by a run of a release branch. Mutation testing (cargo-mutants,
 # sharded) of all of `paseka-infer` and of the garden lines the encoder work changed; coverage-
 # guided fuzzing of the parsers that read untrusted bytes (fuzz/, cargo-fuzz); AddressSanitizer,
 # ThreadSanitizer and Miri; the garden's end-to-end scenarios on the static musl binaries (kills,
 # corrupted, truncated and replaced weight files, upgrade of a v0.1.0-alpha.9 store, disk full,
-# memory limit); and, on request only, bge-m3. Nightly Rust (NIGHTLY below, pinned) is used only
-# by the fuzz, sanitizer and Miri jobs; the product and every test in the workspace build on
-# stable and the MSRV.
+# memory limit); the eval profile `long` (job `evals-long`: garden-eval with the real e5 helper
+# on MIRACL ru and the synthetic corpus at 10^4 and 10^5 records, one report of the paseka-evals
+# runner, informational; ADR-0125, amendment of 2026-12-11); the snapshot evals (jobs
+# `evals-snapshot` and `night-replay`, ADR-0180 section 5: the S3 rerun and the night replay of
+# the snapshot set of ci/paseka-evals-snapshots.pin by the paseka-evals workflows at
+# ci/paseka-evals.pin, informational, no model call); and, on request only, bge-m3. The weekly
+# schedule runs on main and starts only the snapshot evals and their binaries job.
+# Nightly Rust (NIGHTLY below, pinned) is used only by the fuzz, sanitizer and Miri jobs; the
+# product and every test in the workspace build on stable and the MSRV.
 
 on:
   workflow_dispatch:
@@ -32,12 +38,23 @@ on:
         description: Garden end-to-end scenarios
         type: boolean
         default: true
+      evals_long:
+        description: Eval profile long (e5 on MIRACL ru and the synthetic corpus, up to 10^5 records)
+        type: boolean
+        default: true
+      evals_snapshot:
+        description: Snapshot evals (S3 rerun and night replay of the pinned snapshot set)
+        type: boolean
+        default: true
       bge:
         description: bge-m3 (2.3 GB download, torch, about 1.5 h)
         type: boolean
         default: false
   pull_request:
     branches: ["release/**"]
+  # GitHub may fire a cron hours late; the scheduled run holds three short jobs only.
+  schedule:
+    - cron: "17 3 * * 0"
 
 permissions:
   contents: read
@@ -57,9 +74,13 @@ env:
   # The garden before the encoder work (the main it is based on): its diff to HEAD under
   # crates/garden/src is what the garden's mutants mutate.
   GARDEN_BASE: 4b195c889a93c42a803f8b81b8a1425906810530
+  # The MIRACL ru slice of the eval profile long: questions sampled, records kept.
+  MIRACL_QUESTIONS: "300"
+  MIRACL_RECORDS: "100000"
 
 jobs:
   model:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -71,7 +92,7 @@ jobs:
         with:
           path: encoder-e5
           key: encoder-e5-${{ hashFiles('ci/encoder_model.py', 'ci/encoder_golden.py', 'ci/requirements-encoder-ref.txt', 'ci/encoder-ref/**', 'crates/infer/src/bert/convert.rs', 'crates/infer/src/weights/file.rs', 'crates/infer/src/text/convert.rs') }}
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: steps.cache.outputs.cache-hit != 'true'
         with:
           toolchain: stable
@@ -102,17 +123,17 @@ jobs:
   # ------------------------------------------------------------------ mutation testing
 
   mutants-infer:
-    if: (github.event_name != 'workflow_dispatch' || inputs.mutants)
+    if: (github.event_name == 'pull_request' || inputs.mutants)
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      # Runner budget: the account runs 20 jobs at once, shared with CI. The weekly scheduled run
-      # of before 2026-12-08 landed in the working day (GitHub fired its cron hours late), and with 27 jobs at once it
-      # queued a pull request's CI for over 10 minutes on 2026-12-05. The max-parallel of all
-      # matrices here sum to 10 (mutants-infer 2, mutants-garden 1, mutants-neon 1, fuzz 3,
-      # sanitizer 1, miri 1, e2e 1), so CI always keeps 10 runners. Every job still runs. A run
-      # by hand without mutants and sanitizers gives the e2e what they leave: 10, or 7 beside fuzz.
+      # Runner budget: the account runs 20 jobs at once, shared with CI, and 27 jobs at once
+      # queued a pull request's CI for over 10 minutes. The max-parallel of all matrices here sum
+      # to 11 (mutants-infer 2, mutants-garden 1, mutants-neon 1, fuzz 3, sanitizer 1, miri 1,
+      # e2e 1, evals-long 1), and evals-snapshot and night-replay add 2, so CI always keeps 7
+      # runners. Every job still runs. A run by hand without mutants and sanitizers gives the e2e what they leave: 10, or 7
+      # beside fuzz; one without mutants, sanitizers and e2e runs the 6 evals-long jobs at once.
       max-parallel: 2
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
@@ -131,7 +152,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -155,7 +176,7 @@ jobs:
           retention-days: 30
 
   mutants-garden:
-    if: (github.event_name != 'workflow_dispatch' || inputs.mutants)
+    if: (github.event_name == 'pull_request' || inputs.mutants)
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     strategy:
@@ -176,7 +197,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -216,7 +237,7 @@ jobs:
   # The NEON kernel and its dispatch arms are compiled only on aarch64, so their mutants are
   # tested there (on x86_64 they are compiled out and survive untested).
   mutants-neon:
-    if: (github.event_name != 'workflow_dispatch' || inputs.mutants)
+    if: (github.event_name == 'pull_request' || inputs.mutants)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 330
     env:
@@ -226,7 +247,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -256,7 +277,7 @@ jobs:
   # tokenizer parity cases at opt-level 3 for paseka-infer, the whole garden suite for the garden.
   # What survives that is listed for triage (equivalent, or a test gap to close).
   mutants-survivors:
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.mutants) }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || inputs.mutants) }}
     needs: [model, mutants-infer, mutants-garden]
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -264,7 +285,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -331,7 +352,7 @@ jobs:
   # ------------------------------------------------------------------ fuzzing
 
   fuzz:
-    if: (github.event_name != 'workflow_dispatch' || inputs.fuzz_minutes > 0)
+    if: (github.event_name == 'pull_request' || inputs.fuzz_minutes > 0)
     needs: model
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -353,7 +374,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.NIGHTLY }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -413,7 +434,7 @@ jobs:
   # ------------------------------------------------------------------ sanitizers and Miri
 
   sanitizer:
-    if: (github.event_name != 'workflow_dispatch' || inputs.sanitizers)
+    if: (github.event_name == 'pull_request' || inputs.sanitizers)
     needs: model
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -446,7 +467,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.NIGHTLY }}
           components: rust-src
@@ -489,7 +510,7 @@ jobs:
   # One test per process (ci/miri_tests.py): what Miri cannot execute (file mmap, mprotect,
   # inline asm, aarch64 on x86) is listed as unsupported, not hidden; UB or a failure fails.
   miri:
-    if: (github.event_name != 'workflow_dispatch' || inputs.sanitizers)
+    if: (github.event_name == 'pull_request' || inputs.sanitizers)
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
@@ -515,7 +536,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.NIGHTLY }}
           components: miri, rust-src
@@ -536,7 +557,7 @@ jobs:
   # The static musl daemon and helper (also the binaries of the 1 GB machine runs, ADR-0087 E12a),
   # the CI tiny encoder model as the "other" model of replace_model, and the store of upgrade.
   e2e-build:
-    if: (github.event_name != 'workflow_dispatch' || inputs.e2e)
+    if: (github.event_name == 'pull_request' || inputs.e2e)
     needs: model
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -544,7 +565,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -600,7 +621,7 @@ jobs:
           if-no-files-found: error
 
   e2e:
-    if: (github.event_name != 'workflow_dispatch' || inputs.e2e)
+    if: (github.event_name == 'pull_request' || inputs.e2e)
     needs: [model, e2e-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -646,6 +667,270 @@ jobs:
           path: results/
           retention-days: 30
 
+  # ------------------------------------------------------------------ eval profile long
+
+  # ADR-0125, amendment of 2026-12-11: garden-eval with the real e5 helper, started as the daemon
+  # starts it, at k 3 and k 10 on MIRACL ru (10^4 and 10^5 records) and on the synthetic corpus
+  # (10^5 records), turned into one `long` report by the paseka-evals runner at the pin of
+  # ci/paseka-evals.pin. Informational: no threshold here fails a job. The prepared MIRACL corpus
+  # is cached by the pin and the prep arguments, so a run streams MIRACL only when they change.
+  evals-long-prep:
+    if: (github.event_name == 'pull_request' || inputs.evals_long)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      pin: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          read -r sha < ci/paseka-evals.pin
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=evals-long::ci/paseka-evals.pin holds no 40-character commit SHA"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pasekahq/paseka-evals
+          ref: ${{ steps.pin.outputs.sha }}
+          path: paseka-evals
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: garden-eval and the helper
+        run: |
+          cargo build --release --locked -p paseka-garden --bin garden-eval
+          cargo build --release --locked -p paseka-garden-embed --features native
+          mkdir -p out/bin && cp target/release/garden-eval target/release/paseka-garden-embed out/bin/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-long-bin
+          path: out/bin/
+          retention-days: 3
+          if-no-files-found: error
+      - id: miracl
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: evals-data/miracl
+          key: evals-miracl-ru-${{ steps.pin.outputs.sha }}-${{ env.MIRACL_QUESTIONS }}-${{ env.MIRACL_RECORDS }}
+      - name: MIRACL ru dev, streamed from Hugging Face
+        if: steps.miracl.outputs.cache-hit != 'true'
+        run: python3 -I paseka-evals/lexical-and-dense/prep_miracl.py ru evals-data/miracl "$MIRACL_QUESTIONS" "$MIRACL_RECORDS"
+      - if: steps.miracl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: evals-data/miracl
+          key: ${{ steps.miracl.outputs.cache-primary-key }}
+
+  # One job per dataset and k. garden-eval ingests the corpus into its `--db` store on every run,
+  # and a store that already holds the corpus refuses each passage as present, so a k 10 run
+  # cannot reuse the vectors of the k 3 run: it embeds the corpus again, beside it.
+  evals-long:
+    name: evals-long ${{ matrix.dataset.label }} k ${{ matrix.k }}
+    if: (github.event_name == 'pull_request' || inputs.evals_long)
+    needs: [model, evals-long-prep]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      # Runner budget, see mutants-infer: one at a time on a release pull request and in a full
+      # run by hand; all 6 in a run by hand without mutants, sanitizers and e2e.
+      max-parallel: ${{ (github.event_name == 'workflow_dispatch' && !inputs.mutants && !inputs.sanitizers && !inputs.e2e) && 6 || 1 }}
+      matrix:
+        k: [3, 10]
+        dataset:
+          - { label: miracl-ru-10k, source: miracl, dir: evals-data/miracl/ru, corpus: evals-data/miracl/ru/corpus, files: files-10000.txt }
+          - { label: miracl-ru-100k, source: miracl, dir: evals-data/miracl/ru, corpus: evals-data/miracl/ru/corpus, files: files-100000.txt }
+          - { label: synthetic-100k, source: synthetic, dir: evals-data/synth/ru, corpus: evals-data/synth/corpus, files: files-100000.txt }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: encoder-e5
+          path: encoder-e5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evals-long-bin
+          path: bin
+      - if: matrix.dataset.source == 'miracl'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: evals-data/miracl
+          key: evals-miracl-ru-${{ needs.evals-long-prep.outputs.pin }}-${{ env.MIRACL_QUESTIONS }}-${{ env.MIRACL_RECORDS }}
+          fail-on-cache-miss: true
+      - if: matrix.dataset.source == 'synthetic'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pasekahq/paseka-evals
+          ref: ${{ needs.evals-long-prep.outputs.pin }}
+          path: paseka-evals
+          persist-credentials: false
+      - name: The synthetic corpus with 10^5 filler records
+        if: matrix.dataset.source == 'synthetic'
+        run: |
+          python3 -I paseka-evals/synth/filler.py paseka-evals/synth/world.json 100000 paseka-evals/synth/filler.jsonl 7
+          python3 -I paseka-evals/synth/build.py paseka-evals/synth evals-data/synth
+      # The helper's arguments are the daemon's for the e5 engine (ci/garden_e2e_lib.py,
+      # embedder_keys): the model directory, an ONNX Runtime path the engine never opens, and
+      # the daemon's default of 2 threads, so search p50/p95 are those of an owner's host.
+      - name: garden-eval ${{ matrix.dataset.label }} at k ${{ matrix.k }}
+        env:
+          LABEL: ${{ matrix.dataset.label }}
+          K: ${{ matrix.k }}
+          DIR: ${{ matrix.dataset.dir }}
+          CORPUS: ${{ matrix.dataset.corpus }}
+          FILES: ${{ matrix.dataset.files }}
+        run: |
+          chmod +x bin/*
+          mkdir -p reports
+          bin/garden-eval --gold "$DIR/gold.jsonl" --corpus "$CORPUS" --files "$DIR/$FILES" --k "$K" \
+            --embedder helper --helper bin/paseka-garden-embed --model-dir encoder-e5/model \
+            --ort-lib encoder-e5/model/no-onnxruntime.so --threads 2 --out "reports/$LABEL.k$K.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-long-raw-${{ matrix.dataset.label }}-k${{ matrix.k }}
+          path: reports/${{ matrix.dataset.label }}.k${{ matrix.k }}.json
+          retention-days: 3
+          if-no-files-found: error
+
+  # Runs over the reports that exist, so one failed dataset still leaves the others' figures.
+  evals-long-report:
+    if: ${{ !cancelled() && needs.evals-long-prep.result == 'success' && (github.event_name == 'pull_request' || inputs.evals_long) }}
+    needs: [evals-long-prep, evals-long]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pasekahq/paseka-evals
+          ref: ${{ needs.evals-long-prep.outputs.pin }}
+          path: paseka-evals
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: evals-long-raw-*
+          path: evals-long/raw
+          merge-multiple: true
+      # Exit 1 is a failed `gate` entry of the pinned thresholds.toml: the report is written and
+      # this job gates nothing, so it is a warning. Exit 2 writes no report.
+      - name: Profile long
+        run: |
+          inputs=()
+          for f in evals-long/raw/*.json; do
+            name=$(basename "$f" .json)
+            inputs+=(--input "${name%.k*}=$f")
+          done
+          rc=0
+          paseka-evals/paseka-evals profile long "${inputs[@]}" --thresholds paseka-evals/thresholds.toml \
+            --out evals-long/report.json || rc=$?
+          case "$rc" in
+            0) ;;
+            1) echo "::warning title=evals-long::a gate entry of the pinned thresholds.toml failed; see report.json" ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Figures per dataset
+        run: |
+          figures=$(python3 -I - evals-long/report.json <<'PY'
+          import json
+          import sys
+
+          metrics = json.load(open(sys.argv[1], encoding="utf-8"))["metrics"]
+          retrieval = metrics["retrieval"]["value"]["datasets"]
+          speed = metrics["speed"]["value"]["datasets"]
+
+
+          def shown(row, key, fmt):
+              return format(row[key], fmt) if key in row else "missing"
+
+
+          lines = []
+          for label, row in retrieval.items():
+              ms = speed[label]
+              lines.append(
+                  f"{label}: recall@3 {shown(row, 'recall@3', '.3f')}, recall@10 {shown(row, 'recall@10', '.3f')}, "
+                  f"MRR {row['mrr']:.3f}, p50 {ms['search_p50_ms']:.1f} ms, p95 {ms['search_p95_ms']:.1f} ms"
+              )
+          print("; ".join(lines))
+          PY
+          )
+          echo "::notice title=evals-long::$figures"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: evals-long
+          path: evals-long/
+          retention-days: 90
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------ snapshot evals
+
+  # ADR-0180 section 5 items 1 and 2, as in ci.yml: the four binaries, one build each so that no
+  # feature unification changes them, and the pin line of ci/paseka-evals-snapshots.pin.
+  evals-snapshot-bin:
+    if: (github.event_name != 'workflow_dispatch' || inputs.evals_snapshot)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      pin-line: ${{ steps.pin.outputs.line }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          read -r line < ci/paseka-evals-snapshots.pin
+          shape='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+ [0-9a-f]{64}$'
+          if ! [[ "$line" =~ $shape ]]; then
+            echo "::error title=evals-snapshot::ci/paseka-evals-snapshots.pin holds no '<owner>/<repo> <tag> <sha256>' line"
+            exit 1
+          fi
+          echo "line=$line" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: paseka-garden, paseka-garden-embed, paseka-engine and paseka-memory
+        run: |
+          mkdir -p out/bin
+          cargo build --release --locked -p paseka-garden --bin paseka-garden
+          cp target/release/paseka-garden out/bin/
+          cargo build --release --locked -p paseka-garden-embed --features native
+          cp target/release/paseka-garden-embed out/bin/
+          cargo build --release --locked -p paseka-engine --bin paseka-engine
+          cp target/release/paseka-engine out/bin/
+          cargo build --release --locked -p paseka-memory --bin paseka-memory
+          cp target/release/paseka-memory out/bin/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-snapshot-bin
+          path: out/bin/
+          retention-days: 3
+          if-no-files-found: error
+
+  # The S3 rerun: artifact `metrics-evals-snapshot` and a notice per subset.
+  evals-snapshot:
+    needs: evals-snapshot-bin
+    permissions:
+      contents: read # the called workflow checks out paseka-evals
+    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    with:
+      binaries-artifact: evals-snapshot-bin
+      pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
+
+  # The night replay: artifact `metrics-night-replay`, or a `model-stage needed` notice.
+  night-replay:
+    needs: evals-snapshot-bin
+    permissions:
+      contents: read # the called workflow checks out paseka-evals
+    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    with:
+      binaries-artifact: evals-snapshot-bin
+      pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
+
   # ------------------------------------------------------------------ bge-m3, on request
 
   bge:
@@ -658,7 +943,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

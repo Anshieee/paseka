@@ -29,17 +29,20 @@ def probe(tmp_path, gh=None):
     return p
 
 
-def proc(tmp_path, pid, ppid, argv, age):
-    """A fake /proc entry: its command line, a stat whose start time is `age` seconds before the fake uptime."""
+def proc(tmp_path, pid, ppid, argv, age, cpu=0, io=0):
+    """A fake /proc entry: its command line, a stat whose start time is `age` seconds before the fake uptime and whose
+    utime is `cpu` ticks, and an io file whose rchar is `io` bytes. Called again for a pid, it rewrites the entry."""
     root = tmp_path / 'proc'
     root.mkdir(exist_ok=True)
     (root / 'uptime').write_text(f'{UPTIME} 0\n')
     d = root / str(pid)
-    d.mkdir()
+    d.mkdir(exist_ok=True)
     (d / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
     start = int((UPTIME - age) * HZ)
-    fields = ['S', str(ppid)] + ['0'] * 17 + [str(start)] + ['0'] * 5
+    fields = ['S', str(ppid)] + ['0'] * 9 + [str(cpu)] + ['0'] * 7 + [str(start)] + ['0'] * 5
     (d / 'stat').write_text(f'{pid} (x) ' + ' '.join(fields) + '\n')
+    (d / 'io').write_text(f'rchar: {io}\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\n'
+                          'cancelled_write_bytes: 0\n')
 
 
 def unit(tmp_path, name, pids):

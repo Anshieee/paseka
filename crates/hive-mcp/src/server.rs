@@ -249,7 +249,7 @@ impl Server {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "paseka-hive-mcp", "version": BUILD_VERSION},
-            "instructions": "The hive's tools: delegate work as a card (hive_create), follow it (hive_list, hive_show), steer it (hive_steer), cancel it (hive_cancel) or decide its dispute (hive_resolve), claim, send or withdraw a due reminder or watchdog alert (hive_reminder), lift a vendor's or executor's cooldown once its cause is fixed (hive_cooldown_clear), assign a judge to a card after its creation (hive_accept_review), ask the owner a question on the card your head works on (hive_ask) and bring the owner's answer back to a card that waits for it (hive_answer); hive_register_turn is the engine's own call for a turn it moved to the background.",
+            "instructions": "The hive's tools: delegate work as a card (hive_create), follow it (hive_list, hive_show), steer it (hive_steer), cancel it (hive_cancel) or decide its dispute (hive_resolve), claim, send or withdraw a due reminder or watchdog alert (hive_reminder), lift a vendor's or executor's cooldown once its cause is fixed (hive_cooldown_clear), assign a judge to a card after its creation (hive_accept_review), ask the owner a question on the card your head works on (hive_ask) and bring the owner's answer back to a card that waits for it (hive_answer); hive_register_turn and hive_turn_ended are the engine's own calls for a turn it moved to the background and for its end.",
         });
         Response::json(200, &rpc_result(id, &result)).with("Mcp-Session-Id", session)
     }

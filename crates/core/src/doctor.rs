@@ -8,14 +8,17 @@
 //! asks the gateway's `health` and the state of the routes the config's turns run on, then
 //! checks that a login of the gateway config `deploy/bootstrap.sh` writes has its credential
 //! file (ADR-0121); the hive check compares the build identity of the hive release
-//! `deploy/install.sh` made current with these binaries' own (ADR-0158); each connector of the
+//! `deploy/install.sh` made current with these binaries' own (ADR-0158), and an `ok rollout` line
+//! warns of each of the hive's dispatcher and tools units whose process still runs another
+//! release than the installed one, naming the restart; each connector of the
 //! registry gets the line of its live check by `paseka-tg connector NAME` (ADR-0159), and one
 //! that is not connected also what it adds and how the owner connects it. The update check asks
 //! the release API with `curl` for the newest release of the channel `deploy/bootstrap.sh`
 //! recorded beside the config (ADR-0153, amended 2026-12-08) and says when it is newer than these
 //! binaries; it is always `ok`, so neither an update nor an offline host fails doctor. Each
 //! package of `plugins.dir` that fails to load gets an `ok plugins` line with its refusal: the
-//! plugin host keeps it off and runs the others.
+//! plugin host keeps it off and runs the others. A config without `engine.web_helper` gets an
+//! `ok web` line naming the setting: the engine then offers no web tools.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -87,8 +90,9 @@ impl Line {
 }
 
 /// The checks against the config `flag` names, else the one [`Config::read`] finds: kernel,
-/// systemd, units, sockets, qb, hive, bot and update, one per refused plugin package, then one
-/// per connector of the registry, in that order.
+/// systemd, units, sockets, qb, hive, one per hive unit still running another release, bot and
+/// update, one per refused plugin package, web when it warns, then one per connector of the
+/// registry, in that order.
 #[must_use]
 pub fn run(flag: Option<&Path>) -> Vec<Line> {
     let config = Config::read(flag).map_err(|e| e.to_string());
@@ -128,14 +132,16 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
             Err(reason) => Line::fail("qb", reason, "fix paseka.toml or pass --config"),
         },
         hive_check(),
-        bot(tg_config),
-        update_check(tg_config),
     ];
+    lines.extend(rollout_check());
+    lines.push(bot(tg_config));
+    lines.push(update_check(tg_config));
     if let Ok(config) = &config {
         match packages_dir(config, &|name| std::env::var_os(name)) {
             Ok(dir) => lines.extend(plugins(&dir)),
             Err(reason) => lines.push(Line::fail("plugins", &reason, "fix paseka.toml")),
         }
+        lines.extend(web(config));
     }
     lines.extend(
         CONNECTORS
@@ -154,6 +160,20 @@ pub fn plugins(dir: &Path) -> Vec<Line> {
         .into_iter()
         .map(|(name, line)| Line::ok("plugins", &format!("{name} is off, refused: {line}")))
         .collect()
+}
+
+/// An `ok web` warning when `config` has no `engine.web_helper`, without which the engine offers
+/// no `web_search` and `web_extract`; none when it is set.
+#[must_use]
+pub fn web(config: &Config) -> Option<Line> {
+    config.get("engine.web_helper").is_none().then(|| {
+        Line::ok(
+            "web",
+            "engine.web_helper is unset, so the agent has no web_search and web_extract; run \
+             deploy/bootstrap.sh again, which sets it, or set engine.web_helper to the installed \
+             paseka-web",
+        )
+    })
 }
 
 /// Where `deploy/install.sh` keeps the hive's releases under the data directory (ADR-0158).
@@ -227,6 +247,171 @@ fn hive_check() -> Line {
             config,
         ),
     }
+}
+
+/// The hive's dispatcher, which runs from a hive release directory.
+const HIVE_UNIT: &str = "paseka-hive.service";
+/// The hive's tools, which run the installed `paseka-hive-mcp`.
+const HIVE_MCP_UNIT: &str = "paseka-hive-mcp.service";
+/// What the kernel appends to the executable link of a process whose binary was replaced.
+const DELETED: &str = " (deleted)";
+
+/// One `ok rollout` line per hive unit of the account `uid` that still runs another release, read
+/// from the process tree `proc` laid out as `/proc`: `paseka-hive.service` with a process whose
+/// executable or command line names a directory under `<hive>/releases` other than the one
+/// `<hive>/current` points at, and `paseka-hive-mcp.service` with a process whose executable is
+/// no longer installed; `own` is the installed release. A warning: the line is always `ok`.
+#[must_use]
+pub fn rollout(proc: &Path, uid: u32, hive: &Path, own: &str) -> Vec<Line> {
+    rollout_of(proc, uid, hive, own)
+        .unwrap_or_else(|reason| vec![Line::ok("rollout", &format!("not checked: {reason}"))])
+}
+
+fn rollout_of(proc: &Path, uid: u32, hive: &Path, own: &str) -> Result<Vec<Line>, String> {
+    let shown = |path: &Path, e: &io::Error| format!("{}: {}", path.display(), io_text(e));
+    let current_link = hive.join("current");
+    let current = match fs::canonicalize(&current_link) {
+        Ok(path) => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(shown(current_link.as_path(), &e)),
+    };
+    let mut releases = vec![hive.join("releases")];
+    if let Ok(real) = fs::canonicalize(hive) {
+        releases.push(real.join("releases"));
+    }
+    let release_of = |path: &str| {
+        releases.iter().find_map(|dir| {
+            Path::new(path)
+                .strip_prefix(dir)
+                .ok()
+                .and_then(|rest| rest.iter().next())
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+    };
+    let mut dispatcher = None;
+    let mut tools = None;
+    let entries = fs::read_dir(proc).map_err(|e| shown(proc, &e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| shown(proc, &e))?;
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().filter(|n| all_digits(n)) else {
+            continue;
+        };
+        let dir = entry.path();
+        let Some(seen) = hive_process(&dir, uid).map_err(|e| shown(dir.as_path(), &e))? else {
+            continue;
+        };
+        if seen.unit == HIVE_UNIT && dispatcher.is_none() {
+            let Some(current) = &current else {
+                continue;
+            };
+            dispatcher = seen
+                .paths
+                .iter()
+                .map(String::as_str)
+                .filter_map(&release_of)
+                .find(|release| release != current)
+                .map(|release| {
+                    format!(
+                        "{HIVE_UNIT} runs the hive release {release} (pid {pid}), but current is \
+                         {current}; restart it: systemctl --user restart {HIVE_UNIT}"
+                    )
+                });
+        } else if seen.unit == HIVE_MCP_UNIT && tools.is_none() {
+            tools = seen
+                .paths
+                .first()
+                .filter(|exe| exe.ends_with(DELETED))
+                .map(|exe| {
+                    format!(
+                        "{HIVE_MCP_UNIT} runs {exe} (pid {pid}), a binary no longer installed, \
+                         but the installed release is {own}; restart it: systemctl --user \
+                         restart {HIVE_MCP_UNIT}"
+                    )
+                });
+        }
+    }
+    Ok([dispatcher, tools]
+        .into_iter()
+        .flatten()
+        .map(|text| Line::ok("rollout", &text))
+        .collect())
+}
+
+/// A process of one of the hive's units: the unit, then its executable link and its arguments.
+struct Seen {
+    unit: &'static str,
+    paths: Vec<String>,
+}
+
+/// The process of the directory `dir` of the process tree when `uid` owns it and it runs in the
+/// cgroup of one of the hive's units; `None` for another owner, another cgroup, or an ended one.
+fn hive_process(dir: &Path, uid: u32) -> io::Result<Option<Seen>> {
+    let ended = |e: &io::Error| {
+        e.kind() == io::ErrorKind::NotFound
+            || e.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())
+    };
+    let read = |result: io::Result<Vec<u8>>| match result {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if ended(&e) => Ok(None),
+        Err(e) => Err(e),
+    };
+    match fs::metadata(dir) {
+        Ok(meta) if meta.uid() == uid => {}
+        Ok(_) => return Ok(None),
+        Err(e) if ended(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let Some(cgroup) = read(fs::read(dir.join("cgroup")))? else {
+        return Ok(None);
+    };
+    let cgroup = String::from_utf8_lossy(&cgroup);
+    let Some(unit) = cgroup
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .and_then(|path| path.rsplit('/').next())
+        .and_then(|unit| {
+            [HIVE_UNIT, HIVE_MCP_UNIT]
+                .into_iter()
+                .find(|hive| *hive == unit)
+        })
+    else {
+        return Ok(None);
+    };
+    let exe = match fs::read_link(dir.join("exe")) {
+        Ok(target) => target.to_string_lossy().into_owned(),
+        Err(e) if ended(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(cmdline) = read(fs::read(dir.join("cmdline")))? else {
+        return Ok(None);
+    };
+    let mut paths = vec![exe];
+    paths.extend(
+        cmdline
+            .split(|b| *b == 0)
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| String::from_utf8_lossy(arg).into_owned()),
+    );
+    Ok(Some(Seen { unit, paths }))
+}
+
+/// The rollout lines of this account's hive units, from `/proc` and the hive's releases.
+fn rollout_check() -> Vec<Line> {
+    let Some(data) = xdg_dir("XDG_DATA_HOME", ".local/share") else {
+        return vec![Line::ok(
+            "rollout",
+            "not checked: HOME is not an absolute path",
+        )];
+    };
+    rollout(
+        Path::new("/proc"),
+        rustix::process::getuid().as_raw(),
+        &data.join(HIVE_DIR),
+        paseka_contracts::BUILD_VERSION,
+    )
 }
 
 /// The kernel check of a `uname -r` release: at least [`MIN_KERNEL`]; a release without a
@@ -1624,14 +1809,14 @@ fn connector_run(
 }
 
 /// What a finished command left.
-struct Done {
+pub(crate) struct Done {
     status: ExitStatus,
     stdout: String,
     stderr: String,
 }
 
 /// The stdout of a command that exited 0; else its [`failure`].
-fn success(done: Done) -> Result<String, String> {
+pub(crate) fn success(done: Done) -> Result<String, String> {
     if done.status.success() {
         Ok(done.stdout)
     } else {
@@ -1655,7 +1840,7 @@ fn failure(done: &Done) -> String {
 
 /// Runs `program args` with `input` on its stdin, else without stdin, with `XDG_RUNTIME_DIR` set
 /// to `runtime` when given, killing it at `timeout`; the failure is its reason.
-fn command<S: AsRef<OsStr>>(
+pub(crate) fn command<S: AsRef<OsStr>>(
     program: &Path,
     args: &[S],
     runtime: Option<&Path>,

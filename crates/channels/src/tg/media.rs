@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::bot_api::{self, Album, MediaKind, Sender, Upload};
 use crate::render::media::{AUDIO_EXTS, expand_user, normalize};
 use crate::render::pytext::path_suffix;
-use crate::render::{MediaReply, extract_media, strip_media_for_display};
+use crate::render::{MediaReply, extract_media};
 
 /// Largest photo `sendPhoto` takes ("10 MB", read as decimal so either reading holds); a
 /// larger image goes as a document.
@@ -111,11 +111,6 @@ impl Media {
         self.resolve(path)
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
-    }
-
-    /// `text` of an interim message with its `MEDIA:` tags hidden; no file is sent for it.
-    pub(super) fn display(&self, text: &str) -> String {
-        strip_media_for_display(text, &|path| self.deliverable(path))
     }
 
     /// The sends of `reply`'s files: photos in albums of up to ten (one alone as a photo), then

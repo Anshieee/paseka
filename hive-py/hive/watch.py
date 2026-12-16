@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import time as clock
 from pathlib import Path
 
-from . import api, heads, script, store
+from . import api, head_liveness, heads, script, store
 from . import watch_gate as wg
 
 REPO = Path(__file__).resolve().parents[1]
@@ -330,7 +330,8 @@ def _reclaim(conn, idem_key):
 
 
 def _outcome(conn, child, expired):
-    """delivered, delivering (done, outbox not yet published), failed (final), abandoned (to cancel) or active."""
+    """delivered, delivering (done, outbox not yet published), failed (final), abandoned (to cancel) or active. Past
+    the lease a child stays active while its worker run is running and its head is not quiet by `head_liveness`."""
     if child['state'] == 'done':
         gate = conn.execute('SELECT passed FROM gates WHERE card_id=? ORDER BY id DESC LIMIT 1',
                             (child['id'],)).fetchone()
@@ -346,7 +347,11 @@ def _outcome(conn, child, expired):
     broken = conn.execute("""SELECT 1 FROM runs WHERE card_id=? AND role='worker' AND status IN ('timeout','crashed')
                              UNION ALL SELECT 1 FROM gates WHERE card_id=? AND passed=0""",
                           (child['id'], child['id'])).fetchone()
-    return 'abandoned' if broken or expired else 'active'
+    if broken:
+        return 'abandoned'
+    working = conn.execute("SELECT id FROM runs WHERE card_id=? AND role='worker' AND status='running'",
+                           (child['id'],)).fetchall()
+    return 'abandoned' if expired and all(head_liveness.quiet(conn, r['id']) for r in working) else 'active'
 
 
 def _hand_off(job, cfg, conn, card_id, handoff):

@@ -90,8 +90,8 @@ pub struct SendPlan {
     /// `sendMessage` calls in order; empty for a blank reply.
     pub messages: Vec<OutgoingText>,
     /// Send a `typing` chat action after the last message: Telegram clears the indicator on
-    /// delivery, and an intermediate reply means the agent is still working. Skip it while
-    /// [`super::TypingRefresh::in_cooldown`] and report its outcome with
+    /// delivery, and a silent message goes out while the agent may still be working. Skip it
+    /// while [`super::TypingRefresh::in_cooldown`] and report its outcome with
     /// [`super::TypingRefresh::record`].
     pub retrigger_typing: bool,
 }

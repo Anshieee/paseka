@@ -3,33 +3,19 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod support;
+
 use paseka_garden::model::{Attrs, Entity, EntityId, EntityKind, PlaceAttrs};
 use paseka_garden::places::{
     Bed, BedError, Form, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal,
     Said, Status, VerdictWrite,
 };
 use paseka_garden::store::Store;
+use support::place;
 
 const DAY: i64 = 86_400;
 const T0: i64 = 1_900_000_000;
 const NOW: i64 = T0 + 30 * DAY;
-
-fn place(s: &mut Store, name: &str) -> EntityId {
-    Bed::new(s)
-        .place(
-            &PlaceWrite {
-                place: PlaceRef::Name(name),
-                status: Status::Active,
-                source: "import:places.md",
-                osm_id: None,
-                location: None,
-            },
-            NOW,
-        )
-        .unwrap()
-        .id()
-        .clone()
-}
 
 fn obs<'a>(key: &'a str, value: &'a str, checked_at: i64, source: &'a str) -> Observation<'a> {
     Observation {
@@ -259,7 +245,7 @@ fn status(s: &Store, id: &EntityId) -> (String, i64) {
 #[test]
 fn a_found_place_keeps_its_status_on_a_candidate_write_and_only_gone_makes_it_gone() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
     let write = |s: &mut Store, place: PlaceRef<'_>, st: Status, at: i64| {
         Bed::new(s)
             .place(
@@ -292,7 +278,7 @@ fn a_found_place_keeps_its_status_on_a_candidate_write_and_only_gone_makes_it_go
 #[test]
 fn ordinary_place_values_are_stored() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Чайхана «Тёплый двор»");
+    let id = place(&mut s, "Чайхана «Тёплый двор»", NOW);
     let values = [
         (
             "maps_url",
@@ -334,7 +320,7 @@ fn ordinary_place_values_are_stored() {
 fn a_key_shaped_token_in_a_place_value_is_stored() {
     // The bed screens no text for secrets (ADR-0156 section 0.1).
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
     // Assembled at run time so no key-shaped literal exists in the repository.
     let google = ["AI", "za", "Sy", &"Q7x".repeat(11), "Zz"].concat();
     let github = ["gh", "p_", &"a1B2c3".repeat(6)].concat();
@@ -371,7 +357,7 @@ fn a_key_shaped_token_in_a_place_value_is_stored() {
 #[test]
 fn every_attribute_keeps_its_check_source_number_and_due_time() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
     let writes = [
         ("rating", "4.5", "fixture-maps"),
         ("review_count", "412", "fixture-maps"),
@@ -429,7 +415,7 @@ fn every_attribute_keeps_its_check_source_number_and_due_time() {
 #[test]
 fn a_newer_observation_replaces_and_an_older_one_goes_into_history_only() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
     let first = obs("rating", "4.4", T0, "fixture-maps");
     assert_eq!(observe(&mut s, &id, &first).unwrap(), Observed::Written);
     assert_eq!(observe(&mut s, &id, &first).unwrap(), Observed::Unchanged);
@@ -471,7 +457,7 @@ fn a_newer_observation_replaces_and_an_older_one_goes_into_history_only() {
 #[test]
 fn location_and_osm_id_keep_the_place_coordinates_and_entity_attrs_in_step() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
     let coords = |s: &Store| -> (Option<f64>, Option<f64>) {
         s.conn()
             .query_row(
@@ -520,8 +506,8 @@ fn location_and_osm_id_keep_the_place_coordinates_and_entity_attrs_in_step() {
 #[test]
 fn verdicts_append_once_per_source_ref_and_the_latest_is_by_said_at_then_seq() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
-    let rival = place(&mut s, "Tidepool Kitchen");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
+    let rival = place(&mut s, "Tidepool Kitchen", NOW);
     let mut bed = Bed::new(&mut s);
     let liked = VerdictWrite {
         note: Some("broth was excellent"),
@@ -608,7 +594,7 @@ fn the_profile_keeps_one_row_per_key_except_ban() {
 #[test]
 fn hours_outside_the_subset_are_stored_as_written() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
     let o = obs(
         "hours",
         "sunrise to sunset, ask the owner",
@@ -622,7 +608,7 @@ fn hours_outside_the_subset_are_stored_as_written() {
 #[test]
 fn values_that_do_not_fit_their_form_are_refused_and_write_nothing() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
     let before = rows(&s);
     let cases = [
         ("rating", "great", Form::Number),
@@ -671,7 +657,7 @@ fn values_that_do_not_fit_their_form_are_refused_and_write_nothing() {
 #[test]
 fn observations_without_a_key_or_provenance_are_refused_and_write_nothing() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
     let stranger = EntityId("pl-nowhere".into());
     let before = rows(&s);
     let cases: [(Observation<'_>, Refusal); 5] = [
@@ -713,7 +699,7 @@ fn observations_without_a_key_or_provenance_are_refused_and_write_nothing() {
 #[test]
 fn verdicts_profiles_and_places_without_provenance_are_refused_and_write_nothing() {
     let mut s = Store::open_in_memory().unwrap();
-    let id = place(&mut s, "Lantern Noodle Bar");
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
     let stranger = EntityId("pl-nowhere".into());
     let before = rows(&s);
     let mut bed = Bed::new(&mut s);

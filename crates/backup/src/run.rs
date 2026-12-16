@@ -2,8 +2,8 @@
 //! the `[[pre]]` commands, the plan, the database copies and the command states, `manifest.json`
 //! and the stale spool files, the two lists, then per repository its init when it is a new local
 //! one or an `s3:` one its probe does not find, a `restic copy` of its source's new snapshot or a
-//! direct `restic backup`, and after its snapshot `forget` and `check`; then the night against its
-//! `[budget]` (ADR-0176).
+//! direct `restic backup`, and after its snapshot `unlock`, `forget` and `check`; then the night
+//! against its `[budget]` (ADR-0176).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -822,9 +822,10 @@ fn init(
     }
 }
 
-/// Retention and check of a repository that got a snapshot (section 9): `forget` of this host's
-/// nightly snapshots, then `check`; on the prune day `forget --prune` and a second `check` reading
-/// the week's part of the data. A failed call skips the rest.
+/// Retention and check of a repository that got a snapshot (section 9): `unlock` of its stale
+/// locks, `forget` of this host's nightly snapshots, then `check`; on the prune day `forget --prune`
+/// and a second `check` reading the week's part of the data. A failed `unlock` is one warning line;
+/// any other failed call skips the rest.
 fn retain(
     restic: &Restic,
     config: &Config,
@@ -835,6 +836,7 @@ fn retain(
     let name = &repository.name;
     let kept = &config.retention;
     let prune = today.weekday() == kept.prune_weekday;
+    unlock(restic, repository, report);
     let mut forget = restic.command(Some(repository));
     forget
         .args(["forget", "--tag", NIGHTLY_TAG, "--host", &config.host])
@@ -873,6 +875,34 @@ fn retain(
         sampled,
         report,
     );
+}
+
+/// `restic unlock` of `repository` without `--remove-all`: it removes only stale locks, those of a
+/// dead process of this host or not refreshed within restic's stale timeout, such as the lock of a
+/// killed restic. Its failure is one warning line and fails nothing.
+fn unlock(restic: &Restic, repository: &Repository, report: &mut Report<impl Write>) {
+    let name = &repository.name;
+    let started = Instant::now();
+    let label = format!("unlock {name}");
+    let mut command = restic.command(Some(repository));
+    command.arg("unlock");
+    let problem = match restic.run(command) {
+        Ok(out) => {
+            report.restic(&label, &out);
+            report.line(format_args!(
+                "phase {label} {} ms",
+                started.elapsed().as_millis()
+            ));
+            if out.status.success() {
+                return;
+            }
+            format!("restic {}", ended(out.status))
+        }
+        Err(problem) => problem,
+    };
+    report.line(format_args!(
+        "warning: {label}: {problem}; forget runs anyway"
+    ));
 }
 
 /// One restic call of [`retain`]: its lines and phase under `<verb> <what>`, a failure line when

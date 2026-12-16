@@ -8,13 +8,14 @@
 //! publishes the misses it does not answer to the owner inbox, [`profile`] renders the pinned
 //! core profile to its file, [`places`] writes the places bed, [`places_search`] answers it,
 //! [`places_import`] reads a places file into it and [`places_cli`] runs the secretary's commands
-//! on it, both over C7 through [`places_wire`]. [`merge`] lists pairs of entities that may be one. [`translit`] spells a name in ASCII so that its Latin and Cyrillic spellings meet, and [`morph`] stems Russian words so
+//! on it, both over C7 through [`places_wire`]. [`merge`] lists pairs of entities that may be one and [`namesakes`] the owner's namesakes. [`translit`] spells a name in ASCII so that its Latin and Cyrillic spellings meet, and [`morph`] stems Russian words so
 //! that their forms meet.
 
 #![forbid(unsafe_code)]
 
 pub mod api;
 pub mod client;
+pub mod decisions;
 pub mod edge;
 pub mod embed;
 pub mod eval;
@@ -24,6 +25,7 @@ pub mod merge;
 pub mod miss;
 pub mod model;
 pub mod morph;
+pub mod namesakes;
 pub mod places;
 pub mod places_cli;
 pub mod places_import;
@@ -34,6 +36,7 @@ pub mod rerank;
 pub mod search;
 pub mod second;
 pub mod serve;
+mod sort;
 pub mod store;
 pub mod translit;
 pub mod worker;

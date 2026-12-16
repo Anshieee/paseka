@@ -39,6 +39,8 @@ const T0: u64 = 1_800_000_000;
 const BLOCKED: &str = "hive:card-7:blocked";
 const MISS: &str = "garden:miss-1";
 const WEEKLY: &str = "weekly-3";
+const TWO: &str = "The assistant did not settle 2 background events whose delivery is unconfirmed.";
+const ONE: &str = "The assistant did not settle 1 background event whose delivery is unconfirmed.";
 
 /// The C1 `UncertainEvent` of `id` with the source C1 derives from it.
 fn event(id: &str, kind: &str, reason: &str, time: f64) -> Value {
@@ -129,21 +131,14 @@ fn sent_one(run: &Run) -> bool {
 }
 
 #[test]
-fn new_uncertain_events_give_one_notice_naming_each_and_only_c1_uncertain_is_called() {
+fn new_uncertain_events_give_one_notice_counting_them_and_only_c1_uncertain_is_called() {
     let bed = Bed::new("alert-new");
 
     let run = bed.run(T0, listed(&[blocked(), miss()]), 7).expect("run");
 
     assert!(sent_one(&run), "{run:?}");
     assert_eq!(run.inbox_error, None);
-    assert_eq!(
-        bed.notices(),
-        [format!(
-            "paseka inbox: 2 uncertain events, 2 new. The agent did not settle them.\n\n\
-             {BLOCKED} | task_blocked | from hive | expired-processing | 2027-01-15 01:00 UTC | new\n\
-             {MISS} | garden_miss | from garden | uncertain | 2027-01-15 01:59 UTC | new"
-        )]
-    );
+    assert_eq!(bed.notices(), [TWO]);
     assert_eq!(
         bed.inbox.calls(),
         [("uncertain".to_owned(), json!({ "limit": 100 }))]
@@ -171,14 +166,7 @@ fn the_same_events_are_told_again_only_once_24_h_have_passed() {
     assert_eq!(within.receipt, None);
     assert!(sent_one(&after), "{after:?}");
     assert_eq!(soon.receipt, None);
-    let notices = bed.notices();
-    assert_eq!(notices.len(), 2, "{notices:?}");
-    assert!(
-        notices[1].starts_with("paseka inbox: 2 uncertain events, 0 new."),
-        "{}",
-        notices[1]
-    );
-    assert!(!notices[1].contains("| new"), "{}", notices[1]);
+    assert_eq!(bed.notices(), [TWO, TWO]);
 }
 
 #[test]
@@ -195,17 +183,11 @@ fn no_uncertain_event_gives_no_notice_and_clears_the_repeat() {
 
     assert_eq!(cleared.receipt, None);
     assert!(sent_one(&again), "{again:?}");
-    let notices = bed.notices();
-    assert_eq!(notices.len(), 2, "{notices:?}");
-    assert!(
-        notices[1].starts_with("paseka inbox: 1 uncertain event, 1 new."),
-        "{}",
-        notices[1]
-    );
+    assert_eq!(bed.notices(), [ONE, ONE]);
 }
 
 #[test]
-fn an_event_that_left_uncertain_is_not_named_again() {
+fn an_event_that_left_uncertain_is_not_counted_again() {
     let bed = Bed::new("alert-left");
     bed.run(T0, listed(&[blocked(), miss()]), 1).expect("both");
 
@@ -219,14 +201,7 @@ fn an_event_that_left_uncertain_is_not_named_again() {
 
     assert_eq!(left.receipt, None);
     assert!(sent_one(&added) && sent_one(&repeat));
-    let notices = bed.notices();
-    assert_eq!(notices.len(), 3, "{notices:?}");
-    for later in &notices[1..] {
-        assert!(!later.contains(BLOCKED), "{later}");
-        assert!(later.contains(MISS) && later.contains(WEEKLY), "{later}");
-    }
-    assert!(notices[1].contains(&format!("{WEEKLY} | weekly | from weekly-3")));
-    assert!(notices[1].ends_with("| new") && !notices[1].contains("UTC | new\n"));
+    assert_eq!(bed.notices(), [TWO, TWO, TWO]);
 }
 
 #[test]
@@ -254,13 +229,7 @@ fn a_failed_send_leaves_the_state_so_the_next_run_tells_again() {
         .expect("retried");
 
     assert!(sent_one(&retried), "{retried:?}");
-    let notices = bed.notices();
-    let last = notices.last().expect("a notice");
-    assert!(
-        last.starts_with("paseka inbox: 2 uncertain events, 1 new."),
-        "{last}"
-    );
-    assert!(last.contains(&format!("{MISS} | garden_miss")), "{last}");
+    assert_eq!(bed.notices().last().map(String::as_str), Some(TWO));
 }
 
 #[test]
@@ -283,6 +252,7 @@ fn an_unreadable_inbox_sends_one_notice_repeated_every_24_h() {
         bed.run(T0, listed(&[blocked()]), 1).expect("first");
 
         let fault = bed.run(T0 + 60, answer.clone(), 2).expect("fault");
+        let kept = bed.run(T0 + 90, listed(&[blocked()]), 6).expect("kept");
         let quiet = bed.run(T0 + 120, answer.clone(), 3).expect("quiet");
         let repeat = bed
             .run(T0 + 60 + REPEAT_SECS, answer.clone(), 4)
@@ -293,17 +263,17 @@ fn an_unreadable_inbox_sends_one_notice_repeated_every_24_h() {
 
         assert!(sent_one(&fault) && sent_one(&repeat), "{tag}");
         assert_eq!(quiet.receipt, None, "{tag}");
+        assert_eq!(
+            kept.receipt, None,
+            "{tag}: the reported events survive the fault"
+        );
         let error = fault.inbox_error.expect("inbox error");
         assert!(error.starts_with(reason), "{tag}: {error}");
         assert_eq!(quiet.inbox_error, Some(error.clone()), "{tag}");
         assert!(sent_one(&back), "{tag}: {back:?}");
         let notices = bed.notices();
         assert_eq!(notices.len(), 4, "{tag}: {notices:?}");
-        assert!(
-            notices[3].starts_with("paseka inbox: 1 uncertain event, 0 new."),
-            "{tag}: the reported events survive the fault: {}",
-            notices[3]
-        );
+        assert_eq!(notices[3], ONE, "{tag}");
         for notice in &notices[1..3] {
             assert!(
                 notice.starts_with(&format!(
@@ -460,14 +430,9 @@ fn a_full_page_of_events_is_told_as_at_least_the_limit() {
     let run = bed.run_scripted(T0).expect("run");
 
     assert!(run.receipt.is_some(), "{run:?}");
-    let text = bed.notices().concat();
-    assert!(
-        text.starts_with(
-            "paseka inbox: at least 100 uncertain events, the oldest listed, 100 new."
-        ),
-        "{text}"
-    );
-    assert!(text.contains("hive:card-0:blocked") && text.contains("hive:card-99:blocked"));
+    let full = "The assistant did not settle at least 100 background events whose delivery is \
+                unconfirmed.";
+    assert_eq!(bed.notices(), [full]);
 }
 
 #[test]
@@ -496,16 +461,7 @@ fn an_uncertain_event_the_agent_has_is_told_only_once_it_stays_unsettled_6_h() {
     let stale = bed.run(stored + AGENT_SECS, fresh(), 3).expect("stale");
 
     assert!(sent_one(&stale), "{stale:?}");
-    let notices = bed.notices();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(
-        notices[0].starts_with(
-            "paseka inbox: 1 uncertain event, 1 new. The agent did not settle them.\n"
-        ),
-        "{}",
-        notices[0]
-    );
-    assert!(notices[0].contains(BLOCKED), "{}", notices[0]);
+    assert_eq!(bed.notices(), [ONE]);
 }
 
 #[test]
@@ -521,13 +477,51 @@ fn a_handoff_that_ended_uncertain_is_told_at_once_and_the_event_it_hands_on_is_n
     let run = bed.run(T0, events, 1).expect("run");
 
     assert!(sent_one(&run), "{run:?}");
-    assert_eq!(
-        bed.notices(),
-        [format!(
-            "paseka inbox: 1 uncertain event, 1 new. The agent did not settle them.\n\n\
-             {handoff} | watchdog_alert | from inbox | uncertain | 2027-01-15 07:59 UTC | new"
-        )]
-    );
+    assert_eq!(bed.notices(), [ONE]);
+}
+
+/// The notice counts the events in one sentence; the agent reads their details in the inbox.
+#[test]
+fn the_notice_gives_no_event_id_kind_source_or_utc_time() {
+    let handoff = format!("inbox:uncertain:{BLOCKED}");
+    let events = [
+        blocked(),
+        miss(),
+        weekly(),
+        event(&handoff, "watchdog_alert", "uncertain", 1_799_999_940.0),
+    ];
+    let expected = [
+        (
+            Language::En,
+            "The assistant did not settle 4 background events whose delivery is unconfirmed.",
+        ),
+        (
+            Language::Ru,
+            "Ассистент не закрыл фоновые события с неподтверждённой доставкой: 4.",
+        ),
+    ];
+    for (language, sentence) in expected {
+        let bed = Bed::new(&format!("alert-plain-{language:?}"));
+        bed.inbox.script("uncertain", listed(&events));
+        bed.bot.script("sendMessage", sent(1));
+        Alerter::new(bed.dir.socket("c1"), &bed.sender, &[OWNER], bed.state())
+            .expect("alerter")
+            .with_language(language)
+            .run(T0)
+            .expect("run");
+
+        let notices = bed.notices();
+        assert_eq!(notices, [sentence], "{language:?}");
+        for event in &events {
+            for field in ["id", "kind", "source"] {
+                let value = event[field].as_str().expect("string field");
+                assert!(!notices[0].contains(value), "{language:?} {field} {value}");
+            }
+        }
+        for time in ["UTC", "2027-01-15"] {
+            assert!(!notices[0].contains(time), "{language:?} {time}");
+        }
+    }
 }
 
 #[test]
@@ -549,11 +543,7 @@ fn the_notices_are_in_the_install_language() {
     assert_eq!(
         bed.notices(),
         [
-            format!(
-                "paseka inbox: неподтверждённых событий: 2, новых: 2. Агент их не закрыл.\n\n\
-                 {BLOCKED} | task_blocked | от hive | expired-processing | 2027-01-15 01:00 UTC | новое\n\
-                 {MISS} | garden_miss | от garden | uncertain | 2027-01-15 01:59 UTC | новое"
-            ),
+            "Ассистент не закрыл фоновые события с неподтверждённой доставкой: 2.".to_owned(),
             "paseka inbox: не удалось прочитать входящие (C1 inbox answered 500 internal); \
              неподтверждённые события, если они есть, неизвестны. Это сообщение повторяется раз \
              в 24 ч, пока сбой длится."
@@ -583,8 +573,8 @@ fn paseka_tg_uncertain_words_its_notice_in_engine_language() {
     let sent = bot.calls("sendMessage");
     assert_eq!(sent.len(), 1);
     let notice = sent[0].json()["text"].as_str().expect("text").to_owned();
-    assert!(
-        notice.starts_with("paseka inbox: неподтверждённых событий: 1, новых: 1."),
-        "{notice}"
+    assert_eq!(
+        notice,
+        "Ассистент не закрыл фоновые события с неподтверждённой доставкой: 1."
     );
 }

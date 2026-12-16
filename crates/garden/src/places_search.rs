@@ -225,7 +225,7 @@ pub fn search(
         .into_iter()
         .map(|p| (key(&p, &vibe, now), p))
         .collect();
-    ranked.sort_by(|(a, _), (b, _)| a.cmp(b));
+    crate::sort::sort_by(&mut ranked, |(a, _), (b, _)| a.cmp(b));
     #[allow(clippy::cast_possible_truncation)]
     ranked.truncate(limit as usize);
 
@@ -503,10 +503,11 @@ fn names(term: &[String], phrase: &[String]) -> bool {
 
 /// The distinct [`morph`] stems of the tokens of `text`.
 fn stems(text: &str) -> BTreeSet<String> {
-    translit::tokens(text)
-        .iter()
-        .map(|t| morph::stem(t))
-        .collect()
+    let mut out = BTreeSet::new();
+    for token in translit::tokens(text) {
+        out.insert(morph::stem(&token));
+    }
+    out
 }
 
 /// Latitude and longitude bounds around `p` within `d` metres; the longitude bounds are absent

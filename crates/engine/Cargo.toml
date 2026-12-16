@@ -18,6 +18,16 @@ name = "paseka-web"
 path = "src/bin/paseka-web.rs"
 required-features = ["web"]
 
+# A dev tool, not a release binary (`docs/dev/testing.md`).
+[[bin]]
+name = "turn-tokens"
+path = "src/bin/turn-tokens.rs"
+required-features = ["turn-tokens"]
+
+[[test]]
+name = "turn_tokens"
+required-features = ["turn-tokens"]
+
 [[test]]
 name = "web"
 required-features = ["web-loopback-http"]
@@ -31,10 +41,13 @@ name = "budget"
 required-features = ["web-loopback-http"]
 
 [features]
-# Builds `paseka-web` with ureq, rustls, ring and webpki-roots.
-web = ["dep:ureq", "dep:ring"]
+# Builds `paseka-web` with ureq, rustls (aws-lc-rs, ADR-0185) and webpki-roots; ring gives the
+# SHA-256 of a stored page's name, as it is linked for the stash already.
+web = ["dep:ureq", "dep:rustls", "dep:ring"]
 # Test switch: `paseka-web` also takes an `http://` Exa base URL on a loopback address.
 web-loopback-http = ["web"]
+# Builds the dev tool `turn-tokens`.
+turn-tokens = []
 
 [dependencies]
 paseka-civil = { path = "../civil" }
@@ -48,7 +61,8 @@ regex-lite.workspace = true
 sha2.workspace = true
 rusqlite.workspace = true
 signal-hook.workspace = true
-ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 ring = { version = "0.17", default-features = false, optional = true }
 
 [lints]

@@ -360,6 +360,15 @@
     return V.dayLabel(day, true) + (time ? ', ' + time : '');
   }
 
+  // The time of a head's action on a card's page: the clock alone on the day the card was made, else with its day, so
+  // that an action of today never reads as earlier than a card made yesterday ("created Dec 11, 11:20" above "10:00").
+  function actionWhen(local, createdLocal) {
+    const day = String(local).slice(0, 10);
+    if (createdLocal && day === String(createdLocal).slice(0, 10)) return V.timeOf(local);
+    const time = V.timeOf(local);
+    return V.dayLabel(day, true) + (time ? ', ' + time : '');
+  }
+
   // Seconds as "2 h 15 min", "3 d 4 h", "under a minute".
   function duration(seconds) {
     const n = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -401,10 +410,12 @@
       reason ? h('p.bcard-reason.small.muted', { text: reason, title: reason }) : null,
       waitsFor ? h('p.bcard-reason.small.muted', { text: waitsFor }) : null,
       time ? h('p.bcard-time.small', { text: time }) : null,
+      card.privileged === true ? h('p.bcard-label', { text: t('board_privileged') }) : null,
       h('p.bcard-meta.small.muted', { text: meta }));
   }
 
   let boardTimer = null;
+  let boardShown = null;
 
   // ---------- one card of the board, read only ----------
 
@@ -528,7 +539,7 @@
         const acts = (hd.actions || []).slice().reverse();
         if (acts.length) {
           const ul = h('ul.card-actions.small');
-          V.append(now, [V.fold(ul, acts.map(function (a) { return h('li', null, a.at_local ? h('span.li-time', { text: V.timeOf(a.at_local) }) : null, h('span.li-text', { text: a.text || a.kind || '' })); }), 4)]);
+          V.append(now, [V.fold(ul, acts.map(function (a) { return h('li', null, a.at_local ? h('span.li-time', { text: actionWhen(a.at_local, card.created_local) }) : null, h('span.li-text', { text: a.text || a.kind || '' })); }), 4)]);
         }
       });
 
@@ -572,7 +583,8 @@
       if (route()[0] !== 'board' || route()[1]) return;
       api('GET', '/api/board').then(function (board) {
         V.clear(grid);
-        status.textContent = t('board_updated', { t: V.timeOf(board.updated_local || board.now_local) });
+        // How old the snapshot on screen is, in words: a clock time looks current however old it is.
+        status.textContent = t(board.refreshing ? 'board_updating' : 'board_updated', { d: duration(board.age_s) });
         // The server answered with its last snapshot and is reading a newer one: ask again soon.
         if (board.refreshing && !again) again = window.setTimeout(function () { again = null; draw(); }, 2000);
         (board.columns || []).forEach(function (col) {
@@ -595,6 +607,14 @@
       if (route()[0] !== 'board' || route()[1]) { window.clearInterval(boardTimer); boardTimer = null; return; }
       if (!document.hidden) draw();
     }, 30000);
+    // A tab that comes back to the front asks for the board at once, not at the next 30 s tick.
+    if (boardShown) { document.removeEventListener('visibilitychange', boardShown); window.removeEventListener('focus', boardShown); }
+    boardShown = function () {
+      if (!grid.isConnected) { document.removeEventListener('visibilitychange', boardShown); window.removeEventListener('focus', boardShown); boardShown = null; return; }
+      if (!document.hidden) draw();
+    };
+    document.addEventListener('visibilitychange', boardShown);
+    window.addEventListener('focus', boardShown);
   }
 
   let homeShown = null;
@@ -2083,10 +2103,6 @@
     ev.preventDefault();
     document.getElementById('main').focus();
   });
-
-  window.PasekaApp = {
-    lineDiff: lineDiff,
-  };
 
   window.addEventListener('hashchange', function () {
     const parts = route();

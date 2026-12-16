@@ -201,3 +201,19 @@ impl Drop for Running {
         let _ = self.child.wait();
     }
 }
+
+/// The arguments of a minimal `hive_create` with `changes` applied; a `null` value removes
+/// its key.
+pub(crate) fn create_arguments(changes: &[(&str, Value)]) -> Value {
+    let mut arguments =
+        json!({"title": "T", "goal": "G", "acceptance": "true", "step": 1, "source": "manual"});
+    let fields = arguments.as_object_mut().unwrap();
+    for (key, value) in changes {
+        if value.is_null() {
+            fields.remove(*key);
+        } else {
+            fields.insert((*key).to_owned(), value.clone());
+        }
+    }
+    arguments
+}

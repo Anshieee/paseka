@@ -222,6 +222,7 @@ fn garden_pointers_with_the_fake_embedder_name_the_right_fact_and_nothing_for_un
             k: None,
             as_of: None,
             private: None,
+            view: None,
         };
         g.garden_pointers(&req, NOW).unwrap().pointers
     };

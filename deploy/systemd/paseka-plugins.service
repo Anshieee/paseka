@@ -5,6 +5,7 @@
 # the plugins' skills in the engine's skills directory.
 [Unit]
 Description=paseka product plugins' host
+OnFailure=paseka-alert@%N.service
 Before=paseka-engine.service
 StartLimitIntervalSec=0
 

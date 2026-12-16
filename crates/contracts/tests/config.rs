@@ -447,11 +447,54 @@ fn the_switch_kind_takes_a_string_an_integer_or_a_boolean() {
     }
 }
 
+#[test]
+fn an_array_of_strings_takes_its_strings_on_one_line() {
+    for (value, want) in [
+        ("[\"Ada\", \"A. Example\"]", vec!["Ada", "A. Example"]),
+        ("[ \"Ada\" , ] # aliases", vec!["Ada"]),
+        ("[]", Vec::new()),
+    ] {
+        let dir = Scratch::new();
+        let path = dir.file(&format!("[garden.owner]\naliases = {value}\n"));
+        let config = Config::load(&path).unwrap();
+        let want = Value::Strings(want.into_iter().map(String::from).collect());
+        assert_eq!(
+            config.get("garden.owner.aliases").map(|e| &e.value),
+            Some(&want)
+        );
+    }
+}
+
+#[test]
+fn an_array_outside_the_subset_names_its_reason() {
+    for (value, reason) in [
+        ("[\"Ada\"", "unterminated array"),
+        ("[\"Ada\", # more", "unterminated array"),
+        ("[\"Ada\" \"Bob\"]", "unsupported value"),
+        ("[\"Ada\", 7]", "unsupported value"),
+        ("[\"Ada\"] x", "unexpected text after the value"),
+        ("[\"A\\tda\"]", "escapes in strings are not supported"),
+    ] {
+        line_error(&format!("[garden.owner]\naliases = {value}\n"), 2, reason);
+    }
+    line_error(
+        "[garden.owner]\nname = [\"Ada\"]\n",
+        2,
+        "garden.owner.name must be a string",
+    );
+    line_error(
+        "[garden.owner]\naliases = \"Ada\"\n",
+        2,
+        "garden.owner.aliases must be an array of strings",
+    );
+}
+
 fn sample(kind: Kind) -> &'static str {
     match kind {
         Kind::String | Kind::IntegerOrString => "\"x\"",
         Kind::Integer => "7",
         Kind::Boolean | Kind::Any => "true",
+        Kind::Strings => "[\"x\"]",
     }
 }
 
@@ -462,6 +505,7 @@ fn wrong(kind: Kind) -> Option<&'static str> {
         Kind::Boolean => Some("\"true\""),
         Kind::IntegerOrString => Some("true"),
         Kind::Any => None,
+        Kind::Strings => Some("\"x\""),
     }
 }
 

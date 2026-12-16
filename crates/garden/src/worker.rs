@@ -1,6 +1,7 @@
-//! The worker thread of `paseka-garden serve` (ADR-0047 section 6): on its own connection to the
-//! store it runs the passes, lookups, helper restarts, passage embeddings and updates of the
-//! resident matrix that no request runs, the periodic content check of the model file (ADR-0087
+//! The worker thread of `paseka-garden serve` (ADR-0047 section 6): through the daemon's one
+//! writer of the store, held for one write at a time, and a read-only connection of its own, it
+//! runs the passes, lookups, helper restarts, passage embeddings and updates of the resident
+//! matrix that no request runs, the periodic content check of the model file (ADR-0087
 //! open question 15), and between them sleeps on a condition variable until its nearest deadline
 //! or a wake from a request.
 
@@ -10,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::edge::{Edge, EdgeConfig, EdgeError, Outcome};
+use crate::edge::{Edge, EdgeConfig, EdgeError, Outcome, hint_through};
 use crate::embed::check::{Check, FileId, Look, Verdict};
 use crate::embed::pipe::lower_this_thread;
 use crate::embed::supervisor::{Due, Supervisor};
@@ -19,10 +20,10 @@ use crate::embed::{EmbedError, Embedder};
 use crate::matrix::Matrix;
 use crate::miss::{self, Inbox};
 use crate::model::{Fact, FactId, Sensitivity, UnixTime};
-use crate::places::{self, Bed, BedError, Recheck};
+use crate::places::{self, BedError, Recheck};
 use crate::profile::Profile;
 use crate::second::Source;
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, Writer};
 use crate::wire::c7;
 
 /// The `garden.schedule` settings: intervals in seconds above 0 and a batch size above 0.
@@ -170,9 +171,12 @@ pub struct Passes {
     pub failed: u64,
 }
 
-/// The background work of the daemon on its own store connection.
+/// The background work of the daemon: its writes through the shared writer, each holding it for
+/// that write alone, never across a model call, an embedding, the inbox or the network; its
+/// reads through its own read-only connection.
 pub struct Worker<C> {
-    store: Store,
+    writer: Writer,
+    reader: Store,
     schedule: Schedule,
     clock: C,
     inbox: Inbox,
@@ -209,31 +213,34 @@ pub struct Worker<C> {
 }
 
 impl<C: Clock> Worker<C> {
-    /// A worker on `store` that asks `source` about every new miss and every queued recheck, writes
-    /// what it finds into the seedbed with the edge's refusal screen of `edge` and publishes the
-    /// misses left to `inbox`; without a source it publishes every miss and rechecks nothing. Its
-    /// first expiry pass is due at the earliest expiry, its first recheck batch when a recheck
-    /// waits, and its first maintenance pass one `maintain_interval` after the last pass the store
-    /// records, else after now.
+    /// A worker writing through `writer` that asks `source` about every new miss and every
+    /// queued recheck, writes what it finds into the seedbed with the edge's refusal screen of
+    /// `edge` and publishes the misses left to `inbox`; without a source it publishes every miss
+    /// and rechecks nothing. Its first expiry pass is due at the earliest expiry, its first
+    /// recheck batch when a recheck waits, and its first maintenance pass one `maintain_interval`
+    /// after the last pass the store records, else after now.
     ///
     /// # Errors
     ///
-    /// The store cannot tell its earliest expiry or its last maintenance pass.
+    /// The read-only connection cannot be opened ([`Writer::reader`]), or the store cannot tell
+    /// its earliest expiry or its last maintenance pass.
     pub fn new(
-        store: Store,
+        writer: Writer,
         schedule: Schedule,
         clock: C,
         inbox: Inbox,
         source: Option<Box<dyn Source + Send>>,
         edge: EdgeConfig,
     ) -> Result<Self, StoreError> {
-        let maintenance = store
+        let reader = writer.reader()?;
+        let maintenance = reader
             .last_maintenance()?
             .unwrap_or_else(|| clock.now())
             .saturating_add(schedule.maintain_interval);
         Ok(Self {
-            expiry: store.next_expiry()?,
-            store,
+            expiry: reader.next_expiry()?,
+            writer,
+            reader,
             schedule,
             clock,
             inbox,
@@ -265,7 +272,7 @@ impl<C: Clock> Worker<C> {
     pub fn with_check(mut self, check: impl Fn() -> Verdict + Send + 'static) -> Self {
         let due = self.clock.now();
         self.checked_from = self
-            .store
+            .reader
             .model_checks()
             .ok()
             .and_then(|c| c.passed)
@@ -294,7 +301,7 @@ impl<C: Clock> Worker<C> {
     }
 
     /// The worker whose recheck pass also grooms the places bed through `source`
-    /// ([`Bed::groom`]); without one the bed is never queued and adds no deadline.
+    /// ([`places::groom`]); without one the bed is never queued and adds no deadline.
     #[must_use]
     pub fn with_recheck(mut self, source: Box<dyn Recheck + Send>) -> Self {
         self.places = Some(source);
@@ -325,14 +332,16 @@ impl<C: Clock> Worker<C> {
         let now = self.clock.now();
         if self.expiry.is_some_and(|due| due <= now) {
             self.last_expiry = Some(now);
-            match self.store.mark_expired(now) {
+            let expired = self.writer.lock().mark_expired(now);
+            match expired {
                 Ok(_) => self.passes.expiry += 1,
                 Err(e) => self.fail(e.class()),
             }
         }
         if self.maintenance <= now {
             self.maintenance = now.saturating_add(self.schedule.maintain_interval);
-            match self.store.maintain(now) {
+            let maintained = self.writer.lock().maintain(now);
+            match maintained {
                 Ok(()) => self.passes.maintenance += 1,
                 Err(e) => self.fail(e.class()),
             }
@@ -342,9 +351,11 @@ impl<C: Clock> Worker<C> {
             self.fail(e.class());
         }
         let embed = self.embed(now);
-        let retry = match miss::next_attempt(&self.store) {
-            Ok(Some(due)) if due <= now => miss::publish_due(&mut self.store, &self.inbox, now)
-                .and_then(|()| miss::next_attempt(&self.store)),
+        let retry = match miss::next_attempt(&self.reader) {
+            Ok(Some(due)) if due <= now => {
+                miss::publish_due(&self.reader, &self.writer, &self.inbox, now)
+                    .and_then(|()| miss::next_attempt(&self.reader))
+            }
             other => other,
         };
         let retry = retry.unwrap_or_else(|e| {
@@ -354,7 +365,7 @@ impl<C: Clock> Worker<C> {
         let floor = self
             .last_expiry
             .map(|last| last.saturating_add(self.schedule.expire_interval));
-        self.expiry = match self.store.next_expiry() {
+        self.expiry = match self.reader.next_expiry() {
             Ok(earliest) => earliest.map(|x| floor.map_or(x, |f| x.max(f))),
             Err(e) => {
                 self.fail(e.class());
@@ -396,11 +407,11 @@ impl<C: Clock> Worker<C> {
     ///   dropped and are embedded again), and a ready helper of another digest, the file
     ///   replaced under it, is restarted on the new file (another model id: the vectors of the
     ///   old one go, [`Store::drop_other_vectors`]).
-    /// - Corrupted: the helper is stopped and held down, so `search` and `pointers` answer
-    ///   lexical-only and no passage is embedded, and the store records the failure and drops
-    ///   the vectors computed since the last passed check in one unit of work
-    ///   ([`Store::model_check_failed`]). Two stderr lines: `garden: embedder: down: <reason>`
-    ///   and how many vectors went.
+    /// - Corrupted: the store records the failure and drops the vectors computed since the last
+    ///   passed check in one unit of work ([`Store::model_check_failed`]); only then is the
+    ///   helper stopped and held down, so `search` and `pointers` answer lexical-only, no passage
+    ///   is embedded, and a daemon killed once `health` says down starts lexical-only again. Two
+    ///   stderr lines: `garden: embedder: down: <reason>` and how many vectors went.
     /// - Unusable (a missing, unreadable or older-format file): the helper is stopped and held
     ///   down like a corrupted one, with the reason in `health`; no vector is dropped. One stderr
     ///   line, `garden: embedder: down: <reason>`.
@@ -455,7 +466,8 @@ impl<C: Clock> Worker<C> {
             Verdict::Good(digest) => {
                 self.passes.checks += 1;
                 self.checked_from = self.checked_from.max(now);
-                if let Err(e) = self.store.model_check_passed(&digest, now) {
+                let recorded = self.writer.lock().model_check_passed(&digest, now);
+                if let Err(e) = recorded {
                     self.fail(e.class());
                     next = now.saturating_add(self.schedule.expire_interval);
                 }
@@ -466,10 +478,11 @@ impl<C: Clock> Worker<C> {
             Verdict::Corrupted(reason) => {
                 self.passes.checks += 1;
                 let held = supervisor.as_ref().is_some_and(|s| s.is_corrupted());
+                let recorded = self.writer.lock().model_check_failed(&reason, now);
                 if let Some(supervisor) = &supervisor {
                     supervisor.corrupt(&reason);
                 }
-                match self.store.model_check_failed(&reason, now) {
+                match recorded {
                     // Checked again while held: nothing was embedded since, so nothing went.
                     Ok(0) if held => {}
                     Ok(dropped) => {
@@ -525,8 +538,8 @@ impl<C: Clock> Worker<C> {
     /// next changes without a write; nothing without a profile.
     fn render(&mut self, now: UnixTime) -> Option<UnixTime> {
         let profile = Arc::clone(self.profile.as_ref()?);
-        profile.update(&self.store, now);
-        self.store.next_pinned_change(now).unwrap_or_else(|e| {
+        profile.update(&self.reader, now);
+        self.reader.next_pinned_change(now).unwrap_or_else(|e| {
             self.fail(e.class());
             Some(now.saturating_add(self.schedule.expire_interval))
         })
@@ -591,12 +604,15 @@ impl<C: Clock> Worker<C> {
         let (fact, text) = match work {
             Work::Passage(fact, text) => (fact, text),
             Work::Hint(fact) => {
-                let edge = self.edge;
-                return match Edge::new(&mut self.store, edge).hint(
+                let hinted = hint_through(
+                    &mut self.reader,
+                    &self.writer,
+                    self.edge,
                     &fact,
                     Some(helper.model_id()),
                     now,
-                ) {
+                );
+                return match hinted {
                     Ok(_) => Some(now),
                     Err(e) => {
                         self.fail(e.class());
@@ -626,7 +642,11 @@ impl<C: Clock> Worker<C> {
             };
         };
         let computed_at = self.clock.now().max(self.checked_from);
-        match self.store.put_vector(&fact, model, &vector, computed_at) {
+        let put = self
+            .writer
+            .lock()
+            .put_vector(&fact, model, &vector, computed_at);
+        match put {
             Ok(()) => Some(now),
             Err(e) => {
                 self.fail(e.class());
@@ -718,7 +738,8 @@ impl<C: Clock> Worker<C> {
     /// Counts a failure of the passage of `fact` under `model`, with one stderr line when it is
     /// skipped from now on; false when the store fails.
     fn passage_fell(&mut self, fact: &FactId, model: &str) -> bool {
-        match self.store.passage_failed(fact, model) {
+        let failed = self.writer.lock().passage_failed(fact, model);
+        match failed {
             Ok(skipped) => {
                 if skipped {
                     let _ = writeln!(io::stderr(), "garden: worker: passage {} skipped", fact.0);
@@ -744,18 +765,18 @@ impl<C: Clock> Worker<C> {
         let matrix = supervisor.matrix();
         let model = supervisor.model_id().filter(|m| !matrix.is_of(m));
         let dropped = match &model {
-            Some(model) => self.store.drop_other_vectors(model).map(drop),
+            Some(model) => self.writer.lock().drop_other_vectors(model).map(drop),
             None => Ok(()),
         };
         // Read before the matrix reads the store: a commit landing during the read changes the
         // revision again, so the next tick syncs once more.
         let result = dropped
-            .and_then(|()| self.store.revision())
+            .and_then(|()| self.reader.revision())
             .and_then(|revision| {
                 match &model {
-                    Some(model) => matrix.rebuild(&self.store, model, now)?,
+                    Some(model) => matrix.rebuild(&self.reader, model, now)?,
                     None if self.synced == Some(revision) => {}
-                    None => matrix.sync(&self.store, now)?,
+                    None => matrix.sync(&self.reader, now)?,
                 }
                 Ok(revision)
             });
@@ -772,13 +793,16 @@ impl<C: Clock> Worker<C> {
     /// else a reconciliation, else the passage of a closed version without one.
     fn work(&mut self, model: &str) -> Result<Option<Work>, EdgeError> {
         let waiting = self.waiting(model, self.clock.now());
-        if let Some((fact, text)) = self.store.missing_vector_skipping(model, false, &waiting)? {
+        if let Some((fact, text)) = self
+            .reader
+            .missing_vector_skipping(model, false, &waiting)?
+        {
             return Ok(Some(Work::Passage(fact, text)));
         }
-        if let Some(fact) = Edge::new(&mut self.store, self.edge).dense_waiting(model)? {
+        if let Some(fact) = Edge::new(&mut self.reader, self.edge).dense_waiting(model)? {
             return Ok(Some(Work::Hint(fact)));
         }
-        let closed = self.store.missing_vector_skipping(model, true, &waiting)?;
+        let closed = self.reader.missing_vector_skipping(model, true, &waiting)?;
         Ok(closed.map(|(fact, text)| Work::Passage(fact, text)))
     }
 
@@ -786,11 +810,11 @@ impl<C: Clock> Worker<C> {
     /// at once for a waiting fact recheck with a source, else when the bed next has work
     /// ([`places::next_groom`]) with a places source; none otherwise.
     fn next_recheck(&self, now: UnixTime) -> Result<Option<UnixTime>, StoreError> {
-        let facts = self.source.is_some() && !self.store.rechecks(1)?.is_empty();
+        let facts = self.source.is_some() && !self.reader.rechecks(1)?.is_empty();
         let want = if facts {
             Some(now)
         } else if self.places.is_some() {
-            places::next_groom(self.store.conn())?
+            places::next_groom(self.reader.conn())?
         } else {
             None
         };
@@ -825,18 +849,22 @@ impl<C: Clock> Worker<C> {
         }
     }
 
-    /// Runs [`Bed::groom`] when the bed has work at `now`; true when it ran. A failed call of
+    /// Runs [`places::groom`] when the bed has work at `now`; true when it ran. A failed call of
     /// the source is one stderr line `garden: places recheck: <class>`, and an answer the bed
     /// refused part of one line `garden: places recheck: refused`.
     fn groom(&mut self, now: UnixTime) -> Result<bool, BedError> {
         let Some(source) = &self.places else {
             return Ok(false);
         };
-        if places::next_groom(self.store.conn())?.is_none_or(|t| now < t) {
+        if places::next_groom(self.reader.conn())?.is_none_or(|t| now < t) {
             return Ok(false);
         }
-        let groomed =
-            Bed::new(&mut self.store).groom(source.as_ref(), self.schedule.recheck_batch, now)?;
+        let groomed = places::groom(
+            &self.writer,
+            source.as_ref(),
+            self.schedule.recheck_batch,
+            now,
+        )?;
         if let Some(e) = groomed.failed {
             let _ = writeln!(io::stderr(), "garden: places recheck: {}", e.class());
         }
@@ -854,14 +882,14 @@ impl<C: Clock> Worker<C> {
         let Some(source) = &self.source else {
             return Ok(false);
         };
-        let batch = self.store.rechecks(self.schedule.recheck_batch)?;
+        let batch = self.reader.rechecks(self.schedule.recheck_batch)?;
         if batch.is_empty() {
             return Ok(false);
         }
         for expired in batch {
             let candidates = lookup(source.as_ref(), &expired.text, now);
             let edge = self.edge;
-            self.store.atomically(|store| {
+            self.writer.lock().atomically(|store| {
                 let mut renewed = false;
                 for candidate in &candidates {
                     let version = new_version(&expired, candidate);
@@ -882,13 +910,13 @@ impl<C: Clock> Worker<C> {
     /// unpublished, every other row is left to publish. A failed lookup is one stderr line
     /// `garden: second level: <class>`.
     fn ask(&mut self, now: UnixTime) -> Result<(), EdgeError> {
-        for row in miss::fresh(&self.store)? {
+        for row in miss::fresh(&self.reader)? {
             let candidates = match &self.source {
                 Some(source) => lookup(source.as_ref(), &row.query, now),
                 None => Vec::new(),
             };
             let edge = self.edge;
-            self.store.atomically(|store| {
+            self.writer.lock().atomically(|store| {
                 let mut answered = false;
                 for candidate in &candidates {
                     let outcome = Edge::new(store, edge).seed(candidate, now)?;

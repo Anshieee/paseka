@@ -1,0 +1,7 @@
+{
+  "unit": "paseka-garden.service",
+  "result": "exit-code",
+  "class": "database_locked",
+  "signature": "586e84dbf42d10b3",
+  "journal": "synthetic journal line"
+}

@@ -25,9 +25,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use paseka_contracts::generated::c1::{EventTrust, Kind};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use paseka_contracts::generated::c12::{
     Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op,
@@ -43,7 +41,6 @@ use super::manifest::{self, Package, text_in};
 use super::registry::{Emitted, Registry};
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
 use super::series::{self, Wanted};
-use crate::inbox;
 use paseka_civil::{Zone, civil_from_days};
 
 /// The `core_state` key of the last logical day whose end the host handled.
@@ -101,43 +98,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn internal(message: impl Into<String>) -> Refusal {
     refusal(RefusalCode::Internal, message)
-}
-
-/// Publishes one C1 event of `kind` with `id` and `payload` to the inbox at `socket`, signed with
-/// the producer key of `root`, its `source_ts` the time of the call. An id the inbox already
-/// holds (a retry after a lost answer) counts as published.
-fn publish_event(
-    root: &Path,
-    socket: &Path,
-    kind: Kind,
-    id: &str,
-    payload: &str,
-) -> Result<(), String> {
-    let mut packet = Map::new();
-    packet.insert("version".into(), json!(1));
-    packet.insert("kind".into(), json!(kind.as_str()));
-    packet.insert("id".into(), json!(id));
-    packet.insert("payload".into(), json!(payload));
-    packet.insert("source_ts".into(), json!(now().max(0)));
-    packet.insert(
-        "trust".into(),
-        json!(EventTrust::UntrustedSourceData.as_str()),
-    );
-    let signed = inbox::signed_packet(root, packet).map_err(|e| e.to_string())?;
-    let body = serde_json::to_vec(&json!({ "packet": signed })).map_err(|e| e.to_string())?;
-    let uid = inbox::own_uid().map_err(|e| e.to_string())?;
-    let (status, answer) = crate::c6::exchange(
-        socket,
-        "POST /v1/publish",
-        Some(&body),
-        (Duration::from_secs(5), Duration::from_secs(30)),
-        Some(uid),
-    )
-    .map_err(|e| format!("{}: {e}", socket.display()))?;
-    match status {
-        200 | 409 => Ok(()),
-        _ => Err(format!("the inbox answered {status}: {answer}")),
-    }
 }
 
 /// Whether `value` is a valid value of a setting of `ty` (the empty text unsets it).

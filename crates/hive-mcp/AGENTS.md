@@ -4,7 +4,8 @@ The hive's typed tools for the engine (ADR-0071): `hive_create`, `hive_list`, `h
 `hive_steer`, `hive_cancel`, `hive_resolve` (a disputed card's decision, ADR-0095), `hive_reminder` (claim, send or
 withdraw a due reminder or watchdog alert, ADR-0101) and `hive_cooldown_clear` (lift a vendor's or executor's
 cooldown, `hive.py cooldown clear`, ADR-0071 amendment), `hive_register_turn` (the engine registers a turn it
-detached as a `turn` card, `hive.py register-turn`, ADR-0140 section 4), `hive_accept_review` (a judge after
+detached as a `turn` card, `hive.py register-turn`, ADR-0140 section 4), `hive_turn_ended` (the engine's notice
+that such a turn ended, `hive.py turn-ended`, same section), `hive_accept_review` (a judge after
 creation, `hive.py accept-review`), `hive_ask` (a head's question to the owner on its card, `hive.py ask`) and
 `hive_answer` (the owner's answer back to that card, `hive.py answer`, both ADR-0140 section 11) of C2, and the read-only snapshots `hive_inspect`, `hive_health` and `hive_file`
 (ADR-0086), served over MCP Streamable HTTP on a loopback address
@@ -31,14 +32,18 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `hive_health`'s text names the slots and the urgent lane's headroom above them.
 - `hive_create`'s `via` goes as `--via=NAME` (ADR-0157), refused here off C2's pattern and on a reminder; the hive
   refuses a name its config does not define.
+- `hive_create`'s `privileged: true` goes as `--privileged` (ADR-0182), refused here on a reminder; the hive refuses
+  it from a creator other than the owner or the secretary, so this server's actor decides.
 - `hive_register_turn` passes every field as one `--flag=value` word and the server's actor as
   `--created-by`; its `turn_id` is a C6 `TurnId`. It names no executor: the hive puts a `turn` card on
-  its `engine` executor itself. `hive_accept_review`'s card and criteria go after `--`, as do `hive_ask`'s card and
+  its `engine` executor itself. `hive_turn_ended`'s `turn_id`, a C6 `TurnId` too, goes after `--` with no actor.
+  `hive_accept_review`'s card and criteria go after `--`, as do `hive_ask`'s card and
   question and `hive_answer`'s card and text, with the server's actor as `--by`.
 - `hive_cooldown_clear`'s `name` is a vendor or executor name (`^[a-z0-9][a-z0-9_-]*$`, at most 64), so never an
   option; it goes after `--`, its `reason` as `--reason=<reason>`, the server's actor as `--by`.
-- A refusal is the tool error with the CLI's own words: exit 2 `hive: <text>`, and for
-  `hive_reminder` also exit 1 `hive: reminder send failed: <text>`, become `<text>`.
+- A refusal is the tool error with the CLI's own words: exit 2 `hive: <text>`, for `hive_reminder`
+  also exit 1 `hive: reminder send failed: <text>`, and for `hive_turn_ended` also exit 3 (the turn's
+  run already ended), become `<text>`.
 - The CLI runs as an argv vector (values as `--flag=value`, positionals after `--`), never a
   shell, with the environment cleared to `hive::KEPT_ENV` and `HIVE_CONFIG`, one run at a time,
   within `hive_mcp.timeout` and the stdout and stderr caps.

@@ -2,6 +2,7 @@
 # event, started by paseka-canary-report.timer in the morning (docs/runbooks/canary.md).
 [Unit]
 Description=paseka canary report to the owner inbox
+OnFailure=paseka-alert@%N.service
 
 [Service]
 Type=oneshot

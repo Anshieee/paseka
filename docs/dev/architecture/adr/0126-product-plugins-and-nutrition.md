@@ -1,9 +1,16 @@
 # ADR-0126: Product plugins: the package, its manifest, one logic behind the agent and the clients, and nutrition as the first plugin
 
-Status: proposed
+Status: accepted, partly built
 Date: 2026-11-30
 Affects: none
 Amended by: ADR-0177 (section 18: a plugin name is `[a-z][a-z0-9_]{0,31}`; `-` is refused).
+Built: phase 1 (the host, ADR-0129), phase 2 (the web client, ADR-0130), and of phase 5 finances,
+garmin and activity. Not built: the Telegram Mini App (phase 3), the plugins autobiography and
+meds, nutrition's `expenditure` target mode, the online barcode lookup of section 11.2.
+Amended by: ADR-0177 (sections 3, 8 and 10: C12 1.0 has no `[[input]]`, `[[prompt]]`, `[budget]`,
+`[[event]]` and `[[on]]`, and no plugin prompts), ADR-0160 (section 10: garmin is a connector that
+sends standard data types; no plugin asks it for data), ADR-0154 (the packages reach an install by
+download).
 Relates to: ADR-0002 (module classes), ADR-0016 (the engine loads no Hermes plugins), ADR-0047 (the garden as a live module), ADR-0054 (the core tier and skills as data), ADR-0056 and ADR-0064 (the connector runner, its launcher and its network broker), ADR-0071 (typed tools over MCP for the engine), ADR-0082 and ADR-0100 (timed cards, series and reminders), ADR-0085 (the owner's images reach the model), ADR-0091 (hardware profiles), ADR-0108 (one SQLite writer per file), ADR-0115 and ADR-0118 (backup and module manifests), ADR-0119 (the strict TOML subset), ADR-0125 (the eval suite and the plugin eval contract of its section 6.10, proposed)
 
 ## Context
@@ -124,6 +131,10 @@ and the plugin in one pull request) while the contract is young; the directory f
 door open for plugins we do not write.
 
 ### 3. The manifest `plugin.toml` and the contract C12
+
+The keys in force are those of `contracts/c12-plugin.schema.json`; ADR-0177 section 1 says which of
+the first design below are gone (`[[input]]`, `[[prompt]]`, `[budget]`, `[[event]]`, `[[on]]`) and
+what replaced them.
 
 The manifest is read by the strict TOML subset of ADR-0119 (tables, arrays of tables, strings,
 integers, booleans, flat arrays). Its JSON form is defined in a new contract **C12 "Product
@@ -263,6 +274,9 @@ plugin.
 
 ### 8. Prompts and skills
 
+The point on prompts is replaced by ADR-0177 section 1: a package holds no prompts; a text the
+owner may change is a setting of the type "long text".
+
 - A plugin's skills are installed into the engine's one skills directory under the category
   `plugin-<name>` when it is enabled, and removed when it is disabled; the engine's rule of one
   directory (ADR-0016, ADR-0054) stays. A skill cannot override the core tier (safeguards and
@@ -293,6 +307,11 @@ fails leaves the old schema and the old program in place and the plugin on, with
 owner. There are no down-migrations; the backup is the way back.
 
 ### 10. Dependencies between plugins, and events
+
+Amended by ADR-0160 and ADR-0177: data of a device or a service comes from a connector as standard
+data types (`data.<type>`), kept by the core's data layer where ADR-0167 says so, and a plugin
+reads them by type; events between plugins and the core events of this section are gone. `[[uses]]`
+with another plugin's `read` tools stays. The example with garmin below shows the first design.
 
 Plugins share no store and their domains do not overlap (section 1), yet one plugin's picture of
 the owner's day is often better with another's data: the energy an optional device plugin (`garmin`) counts as spent

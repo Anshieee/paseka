@@ -26,9 +26,14 @@ takes its steers and nudges through the engine client (Turn cards, below).
   the next round.
 
 `hive.py show CARD` and the JSON API expose `pending-live`, `queued-live`, `delivered-live`, or
-`restarted` during delivery. The final report must still quote every clarification;
-its `acknowledged`/`unacknowledged` status is separate from `method`, which retains
-`delivered-live`/`restarted`, and `reason`, which explains a fallback. Crash recovery
+`restarted` during delivery. The final report must still quote every clarification (`api.quotes`):
+the steer's text appears in the report once both are compared with each line's leading whitespace and
+`>` blockquote markers dropped and every whitespace run as one space, so a blockquoted, re-wrapped or
+indented quote counts; nothing else is normalised. A round whose report misses steers fails and the next
+round gets them as feedback. When it misses the same set as the previous worker round and no steer arrived
+since that round started, the card loop-stops instead (`loop_stopped`, `blocked`, the reason naming the
+steer ids), whatever `max_rounds` is. The report's `acknowledged`/`unacknowledged` status is separate from
+`method`, which retains `delivered-live`/`restarted`, and `reason`, which explains a fallback. Crash recovery
 can replay input whose CLI acknowledgement was lost before the journal committed;
 this is an at-least-once delivery contract, not exactly-once execution.
 
@@ -60,19 +65,26 @@ A head can sit for an hour in one command that will never end (a wait loop whose
 true, a hung process) while nothing in the hive notices. The dispatcher's insurance is a nudge, not a stop
 (`hive/wait_nudge.py`, `Dispatcher.nudge_waits`):
 
-- At most once a minute (`wait_nudge.CHECK_S`) the dispatcher reads the cgroup and `/proc` of every running worker
-  unit, the same view `hive.py inspect` shows under `waiting_on`, and takes the command the head has run longest. It
-  looks at nothing else: not what the command is, not what it waits for.
+- At most once a minute (`wait_nudge.CHECK_S`) the dispatcher reads the cgroup and `/proc` of the unit of every head
+  run of the current round (`wait_nudge.NUDGE_RUNS`): a worker or panel member of a running card, the reviewer of a
+  card in review. It reads the same view `hive.py inspect` shows under `waiting_on` and takes the command the head
+  has run longest (`wait_nudge.longest`): a descendant of the head process, neither the runner nor a helper the
+  vendor CLI started with itself. It does not look at what the command is or what it waits for.
 - When that command has run `[head_wait_nudge] interval_s` (default 1200) or longer, the dispatcher journals
   `wait_nudge` on the card: run, pid, command line (redacted, cut), how long it ran, `count`, whether the run has a
-  live channel, and the text, the config's `text` with `{minutes}` and `{command}` filled in. The next nudge for the
-  same command (same pid and command line) is due `interval_s` after the last one; another command starts at
-  `count` 1 once it has itself run `interval_s`. `interval_s = 0` turns the nudge off; an absent section means the
-  defaults.
-- The runner hands each `wait_nudge` of its run to the head once, over the live channel, as a user message
-  (Claude) or `turn/steer` (Codex), and journals `wait_nudge_live` on the vendor's acknowledgement or
-  `wait_nudge_failed` when it is refused. A nudge is not a steer: the report need not quote it, an unacknowledged
-  nudge holds no exit, disables no channel and brings no stop or restart. A run without a live channel (one-shot,
+  live channel, `silent`, and the text, the config's `text` with `{minutes}`, `{command}` and `{silence}` filled in.
+  `silent` is true when no activity check of the dead-head stop (`RESULTS_AND_GATES.md`) within the last
+  `interval_s` saw the command's process tree use CPU time or the run's `head.log` grow, false when one did, and
+  null when the last check saw another command or there is none (a turn, `[head_liveness] quiet_s = 0`);
+  `{silence}` says which in one line, empty for null. A text without `{silence}` stays valid. The next nudge for
+  the same command (same pid and command line) is due `interval_s` after the last one; another command starts at
+  `count` 1 once it has itself run `interval_s`. Whether the command was silent changes neither. `interval_s = 0`
+  turns the nudge off; an absent section means the defaults.
+- The runner hands each `wait_nudge` of its run, and each `head_quiet` of a quiet head (`RESULTS_AND_GATES.md`), to
+  the head once, over the live channel, as a user message (Claude) or `turn/steer` (Codex), and journals
+  `wait_nudge_live` on the vendor's acknowledgement or `wait_nudge_failed` when it is refused. A nudge is not a steer: the report need not quote it, an unacknowledged
+  nudge holds no exit, disables no channel and brings no stop or restart. A head with a command in flight is never
+  stopped as dead (`RESULTS_AND_GATES.md`): the nudges and the watchdog's `wait_nudge_repeat` alert are all it gets. A run without a live channel (one-shot,
   `live_input = false`) gets the journal event only.
 - A Claude head receives the message when its running tool call returns, within the same turn, or at once when its
   turn has ended while a background task runs; a Codex head through `turn/steer` during its turn.

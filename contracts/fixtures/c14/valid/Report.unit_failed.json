@@ -1,0 +1,31 @@
+{
+  "contract": "C14",
+  "version": "0.2.0",
+  "header": {
+    "report_id": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "paseka": "v0.1.0-3-gabc1234",
+    "language": "en",
+    "date": "2026-11-30"
+  },
+  "story": {
+    "title": "paseka-garden.service failed: exit-code (database_locked)",
+    "expected": "",
+    "actual": "",
+    "steps": [],
+    "owner_words": "",
+    "drafted_by": "none",
+    "redactions": [],
+    "warnings": []
+  },
+  "context": {
+    "unit": {
+      "unit": "paseka-garden.service",
+      "result": "exit-code",
+      "class": "database_locked",
+      "signature": "586e84dbf42d10b3"
+    },
+    "journal": [],
+    "errors": []
+  },
+  "messages": []
+}

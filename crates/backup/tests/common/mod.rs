@@ -332,6 +332,11 @@ pub(crate) fn forget_args(host: &str, keep_tags: &[&str]) -> Vec<String> {
     args
 }
 
+/// The arguments of the `unlock` before a repository's `forget`.
+pub(crate) fn unlock_args() -> Vec<String> {
+    vec!["unlock".to_owned()]
+}
+
 /// The arguments of the plain `check`.
 pub(crate) fn check_args() -> Vec<String> {
     ["check", "--retry-lock", "10m"].map(str::to_owned).to_vec()
@@ -353,6 +358,13 @@ pub(crate) fn stdout(out: &Output) -> Vec<String> {
 /// The stderr of a run as text.
 pub(crate) fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// `path` with `suffix` appended to its file name.
+pub(crate) fn side(path: &Path, suffix: &str) -> PathBuf {
+    let mut side = path.as_os_str().to_owned();
+    side.push(suffix);
+    PathBuf::from(side)
 }
 
 /// Writes `text` to `path`, making its parents.
@@ -456,11 +468,11 @@ pub(crate) fn put_r2_entry(root: &Root) {
 /// A litestream that records its argv, its environment and the config file of `-config` with its
 /// mode, and answers `version`, `replicate`, `restore` and `generations` as Litestream 0.3 does.
 /// `replicate` prints one line and exits `FAKE_LITESTREAM_EXIT`. `restore` copies the database of
-/// its last argument to `-o`, making its directory; with `-timestamp` before `FAKE_LITESTREAM_START` or after
-/// `FAKE_LITESTREAM_END`, compared as text, it answers that no backup matches, and it fails when
-/// `FAKE_LITESTREAM_FAIL_RESTORE` is set. `generations` lists one generation from
-/// `FAKE_LITESTREAM_START` to `FAKE_LITESTREAM_END`, or prints `FAKE_LITESTREAM_GENERATIONS` when
-/// that is set.
+/// its last argument with its `-wal` file, when it has one, to `-o`, making its directory; with
+/// `-timestamp` before `FAKE_LITESTREAM_START` or after `FAKE_LITESTREAM_END`, compared as text, it
+/// answers that no backup matches, and it fails when `FAKE_LITESTREAM_FAIL_RESTORE` is set.
+/// `generations` lists one generation from `FAKE_LITESTREAM_START` to `FAKE_LITESTREAM_END`, or
+/// prints `FAKE_LITESTREAM_GENERATIONS` when that is set.
 const FAKE_LITESTREAM: &str = r#"#!/bin/sh
 calls='@CALLS@'
 n=1
@@ -499,7 +511,8 @@ restore)
     exit 1
   fi
   echo "time=2026-01-02T03:04:05Z level=INFO msg=\"restoring snapshot\""
-  mkdir -p "$(dirname "$out")" && cp "$db" "$out" || exit 1 ;;
+  mkdir -p "$(dirname "$out")" && cp "$db" "$out" || exit 1
+  if [ -e "$db-wal" ]; then cp "$db-wal" "$out-wal" || exit 1; fi ;;
 generations)
   if [ -n "${FAKE_LITESTREAM_GENERATIONS+set}" ]; then
     printf '%s\n' "$FAKE_LITESTREAM_GENERATIONS"
@@ -514,19 +527,19 @@ esac
 "#;
 
 /// A restic that records its argv and environment and answers `version`, `cat config`, `init`,
-/// `backup`, `copy`, `forget` and `check` as restic 0.16 does. Every call but `version` needs a
-/// readable password file. `cat config` exits 0 for a local url holding a `config` and a remote
-/// one, unless the remote one is in the blank-separated `FAKE_RESTIC_NEW_REPOS` and no `init` of it
-/// ran; `init` makes a local one's `config` and fails with `--copy-chunker-params` when
-/// `FAKE_RESTIC_FAIL_CHUNKER` is set. `backup` keeps copies of its two lists and needs a local
+/// `backup`, `copy`, `unlock`, `forget` and `check` as restic 0.16 does. Every call but `version`
+/// needs a readable password file. `cat config` exits 0 for a local url holding a `config` and a
+/// remote one, unless the remote one is in the blank-separated `FAKE_RESTIC_NEW_REPOS` and no
+/// `init` of it ran; `init` makes a local one's `config` and fails with `--copy-chunker-params`
+/// when `FAKE_RESTIC_FAIL_CHUNKER` is set. `backup` keeps copies of its two lists and needs a local
 /// repository's `config`; `FAKE_RESTIC_EXIT` is its exit code. `cat config`, `init` and `backup`
 /// fail for a url in the blank-separated `FAKE_RESTIC_FAIL_REPOS`. `copy` fails when
-/// `FAKE_RESTIC_FAIL_COPY` is set; `FAKE_RESTIC_FORGET_EXIT` and `FAKE_RESTIC_CHECK_EXIT` are the
-/// exit codes of `forget` and `check`. `snapshots --json` lists one snapshot of the `--host` at
-/// [`SNAPSHOT_TIME`], none when `FAKE_RESTIC_NO_SNAPSHOT` is set; `FAKE_RESTIC_SNAPSHOTS_EXIT` is
-/// its exit code. `restore` copies the snapshot's tree, `@STORE@`, into `--target`, or only each
-/// `--include` pattern's path, restic's `\` escapes removed, and fails when
-/// `FAKE_RESTIC_FAIL_RESTORE` is set.
+/// `FAKE_RESTIC_FAIL_COPY` is set; `FAKE_RESTIC_UNLOCK_EXIT`, `FAKE_RESTIC_FORGET_EXIT` and
+/// `FAKE_RESTIC_CHECK_EXIT` are the exit codes of `unlock`, `forget` and `check`.
+/// `snapshots --json` lists one snapshot of the `--host` at [`SNAPSHOT_TIME`], none when
+/// `FAKE_RESTIC_NO_SNAPSHOT` is set; `FAKE_RESTIC_SNAPSHOTS_EXIT` is its exit code. `restore`
+/// copies the snapshot's tree, `@STORE@`, into `--target`, or only each `--include` pattern's
+/// path, restic's `\` escapes removed, and fails when `FAKE_RESTIC_FAIL_RESTORE` is set.
 const FAKE_RESTIC: &str = r#"#!/bin/sh
 calls='@CALLS@'
 n=1
@@ -602,6 +615,12 @@ copy)
   echo "snapshot 01234567 of [/srv/example] at 2026-01-01 00:00:00 +0000 UTC)"
   echo "  copy started, this may take a while..."
   echo "snapshot fedcba98 saved" ;;
+unlock)
+  if [ -n "${FAKE_RESTIC_UNLOCK_EXIT:-}" ]; then
+    echo "Fatal: unable to open repository at $repo" >&2
+    exit "$FAKE_RESTIC_UNLOCK_EXIT"
+  fi
+  echo "successfully removed 1 locks" ;;
 forget)
   echo "Applying Policy: keep daily, weekly and monthly snapshots"
   echo "keep 1 snapshots:"

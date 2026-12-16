@@ -5,7 +5,8 @@
 ``systemctl`` first on ``PATH`` whose system manager holds the engine's system unit of this
 config (``--profile system``), another account's proxy socket and the root helper, and whose user
 manager, as the real one, answers only with ``XDG_RUNTIME_DIR`` set (to a scratch one), writes a
-synthetic ``paseka.toml`` naming them and, under a scratch ``HOME``, the qb gateway config
+synthetic ``paseka.toml`` naming them and ``engine.web_helper``, as an install writes it, so no
+``web`` line warns, and, under a scratch ``HOME``, the qb gateway config
 ``deploy/bootstrap.sh`` writes (``.config/qb/gateway.toml`` with login ``anthropic-1`` and its
 credential file, plus qb's floats, a quoted key in a table name, dotted tables and an inline
 table, ADR-0136), and runs ``PASEKA doctor --config`` four times: all ok with exit 0 and the ``qb``
@@ -235,7 +236,7 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
     config.write_text(
         f'[inbox]\nsocket = "{paths["inbox"]}"\n\n'
         f'[engine]\nc6_socket = "{paths["engine"]}"\nowner_session = "doctor-session"\n'
-        'default_route = "main"\n\n'
+        f'default_route = "main"\nweb_helper = "{bin_dir / "paseka-web"}"\n\n'
         f'[qb]\nsocket = "{paths["qb"]}"\n\n'
         f'[telegram]\ntoken_file = "{token}"\n'
         f'base_url = "http://127.0.0.1:{bot.server_address[1]}/bot"\n',

@@ -2,6 +2,7 @@
 # the engine. Writes only telegram.attachments_dir.
 [Unit]
 Description=paseka Telegram channel
+OnFailure=paseka-alert@%N.service
 Wants=paseka-engine.service
 After=paseka-engine.service
 StartLimitIntervalSec=0

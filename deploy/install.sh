@@ -26,10 +26,10 @@
 # replaces a slice of other bytes, it prints one line naming each Key=value of the installed file
 # that the new one lacks; it writes and removes no drop-in of a slice. The second
 # puts the files of connectors/NAME into DIR/NAME: connector.json with mode 0644, the others 0755.
-# The fourth, as root, fills the placeholders of systemd/system/paseka-engine.service and its gateway
-# proxy's two units for ACCOUNT and puts them into /etc/systemd/system (under DIR with --root,
-# which needs no root). The engine's unit has no sandbox, so its tools may use sudo (ADR-0117);
-# only with --sandbox it also fills the drop-ins of systemd/system/paseka-engine.service.d, the
+# The fourth, as root, fills the placeholders of systemd/system/paseka-engine.service, its gateway
+# proxy's two units and the system units' failure alert paseka-system-alert@.service for ACCOUNT
+# and puts them into /etc/systemd/system (under DIR with --root, which needs no root). The
+# engine's unit has no sandbox, so its tools may use sudo (ADR-0117); only with --sandbox it also fills the drop-ins of systemd/system/paseka-engine.service.d, the
 # sandbox 05-sandbox.conf and the drop-ins 10 to 40 that narrow or widen it, for ACCOUNT and the
 # KEY=VALUE lines of FILE; a drop-in with a placeholder neither fills is skipped with one line, and
 # 40-owner-full-access.conf is written only with --owner-full-access. It removes nothing, so a
@@ -343,7 +343,8 @@ render() {
   if grep -q '<PASEKA_' "$2"; then fail system "$1 keeps a placeholder after filling"; fi
 }
 
-# The engine's system unit, its gateway proxy's units and the drop-ins, filled for $account.
+# The engine's system unit, its gateway proxy's units, the failure alert and the drop-ins, filled
+# for $account.
 system_install() {
   case "$account" in
     "" | -* | *[!A-Za-z0-9._-]*) fail system "$account is not an account name" ;;
@@ -373,7 +374,8 @@ system_install() {
   if [ "$sandbox" -eq 1 ]; then
     reason=$(mkdir -p "$dropdir" 2>&1) || fail system "$reason"
   fi
-  for unit in paseka-engine.service paseka-qb-proxy.socket paseka-qb-proxy.service; do
+  for unit in paseka-engine.service paseka-qb-proxy.socket paseka-qb-proxy.service \
+    paseka-system-alert@.service; do
     render "$source/$unit" "$work/$unit" || fail system "$unit has placeholders no input fills: $missing"
     place "$work/$unit" "$unitdir/$unit" 0644 || fail system "$reason"
   done

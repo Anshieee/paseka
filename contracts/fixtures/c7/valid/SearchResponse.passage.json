@@ -1,0 +1,25 @@
+{
+  "facts": [
+    {
+      "fact": "Admin panel: https://admin.example.org/panel, data under /srv/example/data, on call +1 555 0100.",
+      "entity": "",
+      "valid_from": 1700000000,
+      "source_ref": "notes/servers.md#Admin",
+      "score": 0.04,
+      "fact_id": "seed:12",
+      "source_kind": "raw",
+      "passage": true
+    },
+    {
+      "fact": "Ada runs the admin panel.",
+      "entity": "ada-example",
+      "valid_from": 1700000000,
+      "source_ref": "notes/servers.md#Admin",
+      "score": 0.03,
+      "fact_id": "f-7",
+      "kind": "person",
+      "source_kind": "raw",
+      "proof_count": 1
+    }
+  ]
+}

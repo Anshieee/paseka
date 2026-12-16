@@ -140,6 +140,9 @@ limits_ttl_s = 900
 [head_wait_nudge]
 interval_s = 1200
 
+[head_liveness]
+quiet_s = 1200
+
 [resources]
 enabled = true
 max_local_runs = 4

@@ -21,6 +21,9 @@ TAG_ENV = 'HIVE_TAG'
 TAG_REFUSAL_EXIT = 77
 TAG_REFUSAL_LINE = re.compile(r'^tag refused: ([a-z][a-z0-9_]*): (.*)$', re.MULTILINE)
 TAG_REFUSED = 'tag_refused'
+# The brief's line of an isolated head (hive/isolate.py: no_new_privs, so sudo and setuid programs fail).
+NO_ROOT_NOTE = ('This card runs without privilege escalation: sudo fails. If a command needs root, do not retry it or '
+                'work around it: report a blocker that names that command.')
 
 
 # ── choice ────────────────────────────────────────────────────────────────
@@ -259,24 +262,31 @@ def head_env(cfg, vendor, tag, via=None):
     return env
 
 
+def root_events(vendor, log_text):
+    """The JSON object lines of a head's log that belong to its root session, the first one named (Claude
+    `session_id`, codex app-server `params.threadId`); lines naming none are kept, a Claude Task's are not."""
+    root = None
+    for line in log_text.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get('parent_tool_use_id') is not None:
+            continue
+        params = d.get('params')
+        session = d.get('session_id') if vendor == 'claude' else params.get('threadId') if isinstance(params, dict) else None
+        root = root or session
+        if session and session != root:
+            continue
+        yield d
+
+
 def parse_usage(vendor, log_text, run_dir):
     """Tokens + fallback report from the head's own output. Best effort."""
     tin = tout = None
     detail, text = None, None
     if vendor == 'claude':
-        root_session = None
-        for line in log_text.strip().splitlines():
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(d, dict) or d.get('parent_tool_use_id') is not None:
-                continue
-            session = d.get('session_id')
-            if root_session is None and session:
-                root_session = session
-            if session and session != root_session:
-                continue
+        for d in root_events(vendor, log_text):
             if d.get('type') == 'result':
                 u = d.get('usage') or {}
                 tin = (u.get('input_tokens') or 0) + (u.get('cache_read_input_tokens') or 0) + (u.get('cache_creation_input_tokens') or 0)
@@ -285,12 +295,8 @@ def parse_usage(vendor, log_text, run_dir):
                           'num_turns': d.get('num_turns')}
                 text = d.get('result')
     else:
-        for line in log_text.splitlines():
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(d, dict) and d.get('type') == 'turn.completed':
+        for d in root_events(vendor, log_text):
+            if d.get('type') == 'turn.completed':
                 u = d.get('usage') or {}
                 tin = (tin or 0) + (u.get('input_tokens') or 0)
                 tout = (tout or 0) + (u.get('output_tokens') or 0) + (u.get('reasoning_output_tokens') or 0)
@@ -301,26 +307,74 @@ def parse_usage(vendor, log_text, run_dir):
     return tin, tout, detail, text
 
 
+def terminal_event(vendor, log_text):
+    """(is_error, error text) of the vendor's last terminal event in the head's root stream, None when it wrote none:
+    Claude's `result`; codex app-server's `turn/completed` or final `error`, else codex exec's `turn.completed`,
+    `turn.failed` or `error` (the runner's usage line after an app-server turn is no terminal event)."""
+    last = last_exec = None
+    for d in root_events(vendor, log_text):
+        kind, method = d.get('type'), d.get('method')
+        if vendor == 'claude':
+            if kind == 'result':
+                texts = [d.get('result'), d.get('error'), *(d.get('errors') or [])]
+                last = (bool(d.get('is_error')), '\n'.join(str(t) for t in texts if t))
+        elif method == 'turn/completed':
+            turn = d['params']['turn']
+            failed = turn.get('status') != 'completed'
+            message = (turn.get('error') or {}).get('message')
+            last = (failed, message or (last[1] if failed and last else ''))
+        elif method == 'error' and not d['params'].get('willRetry'):
+            last = (True, str((d['params'].get('error') or {}).get('message', '')))
+        elif kind == 'turn.completed':
+            last_exec = (False, '')
+        elif kind == 'turn.failed':
+            last_exec = (True, str((d.get('error') or {}).get('message', '')))
+        elif kind == 'error':
+            last_exec = (True, str(d.get('message', '')))
+    return last or last_exec
+
+
 # A refused or expired login (the watchdog's vendor_auth reads the run's log with it too).
 HTTP_401 = (r'\b(?:HTTP[/ ]?401|status(?:[ _]code)?["\s:]+401|unauthorized|authentication failed'
-            r'|failed to authenticate|authentication_failed)\b')
+            r'|failed to authenticate|authentication_failed|authentication_error|API Error:? 401)\b')
+SESSION_POISONED = 'session_poisoned'
+# Checked in order; the first class whose pattern matches wins.
+PROVIDER_FAILURES = (
+    ('http_429', r'\b(?:HTTP[/ ]?429|status(?:[ _]code)?["\s:]+429|too many requests)\b'),
+    ('usage_limit', r'\b(?:usage limit|rate limit|quota (?:exceeded|exhausted)|limit (?:exceeded|reached)|hit your limit|out of credits'
+                    r'|credit balance)\b'),
+    ('http_401', HTTP_401),
+    ('http_5xx', r'\b(?:HTTP[/ ]?5\d\d|status(?:[ _]code)?["\s:]+5\d\d|5\d\d internal server error|server error)\b'),
+    ('network', r'\b(?:network error|fetch failed|connection (?:failed|refused|reset|timed out)|DNS error|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b'),
+    (SESSION_POISONED, r'\b(?:API Error:? 400|HTTP[/ ]?400|status(?:[ _]code)?["\s:]+400|400 bad request'
+                       r'|invalid_request_error|invalid request)\b'),
+)
 
 
-def provider_failure(status, code, log_text, tokens_out, stopped=False, is_error=False):
-    """Classify failed head output for a same-round vendor retry."""
-    if stopped or (status == 'exited' and code == 0 and not is_error):
+def provider_failure(vendor, status, code, log_text, tokens_out, stopped=False):
+    """The provider failure class of a head run (AGENTS.md, Provider failures), None for a run that ended well. The
+    vendor's terminal event decides; only a log without one is read, and then only its lines that are no stream event."""
+    if stopped:
         return None
-    patterns = (
-        ('http_429', r'\b(?:HTTP[/ ]?429|status(?:[ _]code)?["\s:]+429|too many requests)\b'),
-        ('usage_limit', r'\b(?:usage limit|rate limit|quota (?:exceeded|exhausted)|limit (?:exceeded|reached)|hit your limit|out of credits)\b'),
-        ('http_401', HTTP_401),
-        ('http_5xx', r'\b(?:HTTP[/ ]?5\d\d|status(?:[ _]code)?["\s:]+5\d\d|5\d\d internal server error|server error)\b'),
-        ('network', r'\b(?:network error|fetch failed|connection (?:failed|refused|reset|timed out)|DNS error|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b'),
-    )
-    for reason, pattern in patterns:
-        if re.search(pattern, log_text, re.IGNORECASE):
+    terminal = terminal_event(vendor, log_text)
+    if status == 'exited' and code == 0 and not (terminal and terminal[0]):
+        return None
+    if terminal is None:
+        text = '\n'.join(line for line in log_text.splitlines() if not stream_event(line))
+    else:
+        text = terminal[1] if terminal[0] else ''
+    for reason, pattern in PROVIDER_FAILURES:
+        if re.search(pattern, text, re.IGNORECASE):
             return reason
     return 'before_first_token' if not tokens_out else None
+
+
+def stream_event(line):
+    """The log line is a JSON object, an event of the head's stream."""
+    try:
+        return isinstance(json.loads(line), dict)
+    except ValueError:
+        return False
 
 
 def tag_refusal(code, log_text, tag):
@@ -391,7 +445,7 @@ def worker_prompt(card, round_no, feedback, steers, stopped=None, report_file='R
               'workspace: check them, keep what is right, and finish the card.']
     if steers:
         p += ['', '## Owner clarifications', 'Sent by the owner after the card was written. Your result must follow them.',
-              'In REPORT.md quote each one verbatim and say how you applied it.']
+              'In REPORT.md quote each one verbatim (a `> ` blockquote is fine) and say how you applied it.']
         for s in steers:
             if not s['after_round']:
                 when = 'before round 1'

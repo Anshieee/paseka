@@ -4,6 +4,7 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
 mod fake_gateway;
 
 use std::fs;
@@ -14,10 +15,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use agent_setup::{DenyTool, agent};
 use fake_gateway::{
     Answer, FakeGateway, InterruptMidWait, Recorder, STREAM_HEAD, SUMMARY_REQUEST, Scratch, call,
-    cancels, chunk, dead, empty_step, error_event, gateway_error, json_bytes, line, request, route,
-    route_info, search_step, stop, text, text_block, text_step, thinking, tool_step, turns, usage,
+    cancels, chunk, dead, empty_step, error_event, gateway_error, json_bytes, line, qb_busy,
+    request, route, route_info, search_step, stop, text, text_block, text_step, thinking,
+    tool_step, turns, usage,
 };
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, MAX_STEP_RETRIES, Outcome, Sleeper, Template,
@@ -26,35 +29,18 @@ use paseka_engine::agent::{
 use paseka_engine::gateway::{Client, Error};
 use paseka_engine::policy::{
     Chain, Classifier, GuardrailConfig, INSTRUCTION_FIELDS, NOTE_FIELDS, NoAskGuard, Origin,
-    Policy, StopDecision, TextTemplate, ToolGuardrails, TurnReminder, Verdict, ends_with_question,
+    Policy, StopDecision, TextTemplate, ToolGuardrails, TurnReminder, ends_with_question,
 };
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, Tool};
 use paseka_engine::trace::Trace;
 use paseka_engine::wire::c4g::{
-    self, Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason, ToolCall,
+    self, Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason,
     TurnRequest,
 };
 use serde_json::{Map, Value, json};
 
 const SLOW: Duration = Duration::from_secs(2);
-
-/// Denies calls of one tool name.
-struct DenyTool(&'static str);
-
-impl Policy for DenyTool {
-    fn name(&self) -> &'static str {
-        "deny-tool"
-    }
-
-    fn pre_tool(&mut self, call: &ToolCall, _cwd: &Path) -> Verdict {
-        if call.name == self.0 {
-            Verdict::Deny("not this tool".into())
-        } else {
-            Verdict::Allow
-        }
-    }
-}
 
 /// Continues the first `left` turn ends with a fixed message.
 struct Nudge {
@@ -112,6 +98,8 @@ struct Run {
     extra: Vec<Box<dyn Tool>>,
     /// Blocks attached after the input in every request.
     images: Vec<Block>,
+    /// Whether `view_image` is registered after the built-in tools.
+    view_image: bool,
     /// The debug trace of the turn.
     trace: Option<Trace>,
 }
@@ -131,6 +119,7 @@ impl Run {
             origin: Origin::Other,
             extra: Vec::new(),
             images: Vec::new(),
+            view_image: false,
             trace: None,
         }
     }
@@ -155,23 +144,18 @@ impl Run {
         for tool in std::mem::take(&mut self.extra) {
             tools.register(tool).unwrap();
         }
+        if self.view_image {
+            let view_image = tools.view_image();
+            tools.register(Box::new(view_image)).unwrap();
+        }
         let template = template();
         let mut agent = Agent {
-            client: &client,
-            tools: &tools,
-            chain: &mut self.chain,
-            cwd: &self.cwd,
-            template: &template,
             batch_timeout: self.batch_timeout,
-            owner_budget: None,
             empty_guard: self.empty_guard,
             origin: self.origin,
-            compaction: None,
-            context: None,
             images: &self.images,
-            interim: None,
             trace: self.trace.as_ref(),
-            steers: None,
+            ..agent(&client, &tools, &mut self.chain, &self.cwd, &template)
         };
         agent.run(
             &self.history,
@@ -212,6 +196,7 @@ fn expected_body_after(sent: Vec<Message>, step: usize, messages: &[Message]) ->
         session_key: template.session_key,
         cache: None,
         request_id: request_id(step),
+        tag: None,
     })
     .unwrap()
 }
@@ -753,6 +738,57 @@ fn overloaded_without_retry_after_is_resent_after_the_backoff() {
 }
 
 #[test]
+fn qb_busy_is_resent_after_the_backoff_not_its_retry_after() {
+    let dir = Scratch::new();
+    let tries = MAX_STEP_RETRIES as usize;
+    let mut script: Vec<Answer> = (0..tries).map(|_| Answer::Reject(503, qb_busy())).collect();
+    script.push(text_step("Fine."));
+    let fake = FakeGateway::start(script);
+    let mut run = Run::new(&dir.0);
+    let out = run.go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    assert_eq!(
+        out.messages,
+        vec![Message {
+            role: Role::Assistant,
+            content: vec![text_block("Fine.")],
+        }]
+    );
+    assert_eq!(turns(&fake).len(), tries + 1);
+    let waits = &run.sleeper.0;
+    assert_eq!(waits.len(), tries, "{waits:?}");
+    for (attempt, wait) in (1..).zip(waits) {
+        assert!(is_backoff(*wait, attempt), "{waits:?}");
+    }
+}
+
+#[test]
+fn qb_busy_past_the_retry_bound_ends_with_the_busy_error() {
+    let dir = Scratch::new();
+    let tries = MAX_STEP_RETRIES as usize + 1;
+    let mut script: Vec<Answer> = (0..tries).map(|_| Answer::Reject(503, qb_busy())).collect();
+    script.push(text_step("unreachable"));
+    let fake = FakeGateway::start(script);
+    let mut run = Run::new(&dir.0);
+    let out = run.go(&fake);
+
+    match &out.ended {
+        Ended::Gateway(error) => assert_eq!(error, &qb_busy()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        out.ended.to_string(),
+        "gateway error overloaded: qb gateway busy, not the vendor: synthetic turn limit"
+    );
+    assert_eq!(turns(&fake).len(), tries);
+    assert_eq!(run.sleeper.0.len(), tries - 1);
+}
+
+#[test]
 fn errors_that_are_not_transient_are_not_resent() {
     let errors = [
         GatewayError {
@@ -761,6 +797,7 @@ fn errors_that_are_not_transient_are_not_resent() {
         },
         gateway_error(ErrorClass::QuotaExhausted),
         gateway_error(ErrorClass::NoRoute),
+        gateway_error(ErrorClass::NoLoginForTag),
         gateway_error(ErrorClass::Cancelled),
         GatewayError {
             retryable: false,
@@ -1264,7 +1301,7 @@ fn the_trace_holds_the_turn_context_requests_and_tool_calls() {
             (json!(1), json!(3), json!(9))
         );
     }
-    assert_eq!(lines[0]["text"], json!("\n\nSynthetic reminder."));
+    assert_eq!(lines[0]["text"], json!("Synthetic reminder."));
     assert_eq!(lines[0]["origin"], json!("TopLevelOwner"));
     let hash = lines[1]["hash"].clone();
     assert!(
@@ -1307,7 +1344,55 @@ fn the_trace_holds_the_turn_context_requests_and_tool_calls() {
 }
 
 #[test]
-fn the_turn_context_reaches_the_input_of_every_request_and_never_the_outcome() {
+fn a_terminal_call_traces_its_class_and_masked_command_and_never_a_secret() {
+    let dir = Scratch::new();
+    // The reference names no stored secret, so the call is refused before anything runs; the
+    // trace line is the same as for a run.
+    let command = "cd /srv/work && git push --password hunter2 origin main \
+                   {{secret:SYNTHETIC}}";
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![
+            call("c1", "terminal", json!({"command": command})),
+            call("c2", "read_file", json!({"path": "missing.txt"})),
+        ]),
+        text_step("Done."),
+    ]);
+    let (trace, events) = (dir.0.join("trace.ndjson"), dir.0.join("events.ndjson"));
+    let mut run = Run::new(&dir.0);
+    run.trace = Trace::new(Some(trace.clone()), Some(events.clone()), 3, 9);
+    let out = run.go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+
+    let text = fs::read_to_string(&trace).unwrap();
+    let tools: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["kind"] == json!("tool"))
+        .collect();
+    assert_eq!(tools.len(), 2, "{text}");
+    assert_eq!(tools[0]["class"], json!("git"));
+    assert_eq!(
+        tools[0]["command"],
+        json!("cd /srv/work && git push --password *** origin main {{secret:SYNTHETIC}}")
+    );
+    // A tool without a command carries neither field.
+    assert!(tools[1].get("class").is_none() && tools[1].get("command").is_none());
+    assert!(!text.contains("hunter2"), "{text}");
+    // The event journal projects neither field.
+    let journal = fs::read_to_string(&events).unwrap();
+    assert!(journal.contains("\"kind\":\"tool\""), "{journal}");
+    assert!(
+        !journal.contains("command") && !journal.contains("class"),
+        "{journal}"
+    );
+    assert!(!journal.contains("hunter2"), "{journal}");
+}
+
+#[test]
+fn the_turn_context_ends_every_request_byte_for_byte_and_never_reaches_the_outcome() {
     let dir = Scratch::new();
     let fake = FakeGateway::start(vec![
         tool_step(vec![call(
@@ -1337,18 +1422,141 @@ fn the_turn_context_reaches_the_input_of_every_request_and_never_the_outcome() {
             .contains("Synthetic"),
         "{out:?}"
     );
-    let sent = vec![text_message(
-        Role::User,
-        "Start.\n\nSynthetic reminder.\n\nSynthetic note.",
-    )];
+    let tail = text_message(Role::User, "Synthetic reminder.\n\nSynthetic note.");
+    let tail = std::slice::from_ref(&tail);
     assert_eq!(
         turns(&fake),
         vec![
-            expected_body_after(sent.clone(), 0, &[]),
-            expected_body_after(sent.clone(), 1, &out.messages[..2]),
-            expected_body_after(sent, 2, &out.messages[..4]),
+            expected_body(0, tail),
+            expected_body(1, &[&out.messages[..2], tail].concat()),
+            expected_body(2, &[&out.messages[..4], tail].concat()),
         ]
     );
+    let sent: Vec<TurnRequest> = turns(&fake).iter().map(|b| request(b)).collect();
+    for pair in sent.windows(2) {
+        let (step, next) = (&pair[0].messages, &pair[1].messages);
+        let before_tail = &step[..step.len() - 1];
+        assert_eq!(&next[..before_tail.len()], before_tail);
+        assert_eq!((step.last(), next.last()), (tail.first(), tail.first()));
+    }
+}
+
+#[test]
+fn the_next_turn_starts_with_the_last_request_of_the_previous_one_up_to_its_context() {
+    let dir = Scratch::new();
+    let path = dir.0.join("trace.ndjson");
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![call(
+            "c1",
+            "write_file",
+            json!({"path": "a.txt", "content": "a"}),
+        )]),
+        text_step("First."),
+        text_step("Second."),
+    ]);
+    let mut run = Run::new(&dir.0);
+    run.origin = Origin::TopLevelOwner;
+    run.chain = Chain::new(vec![Box::new(TurnReminder::new(
+        "Synthetic reminder.".into(),
+    ))]);
+    run.trace = Trace::new(Some(path.clone()), None, 5, 1);
+    let first = run.go(&fake);
+    run.history.extend(first.messages);
+    run.history.push(text_message(Role::User, "Next."));
+    run.trace = Trace::new(Some(path.clone()), None, 5, 2);
+    let second = run.go(&fake);
+    assert!(
+        matches!(second.ended, Ended::Stopped(StopReason::End)),
+        "{second:?}"
+    );
+
+    let tail = text_message(Role::User, "Synthetic reminder.");
+    let sent: Vec<TurnRequest> = turns(&fake).iter().map(|b| request(b)).collect();
+    assert_eq!(sent.len(), 3);
+    let (last, next) = (&sent[1].messages, &sent[2].messages);
+    let before_tail = last
+        .strip_suffix(std::slice::from_ref(&tail))
+        .unwrap_or(&last[..]);
+    assert_eq!(next.get(..before_tail.len()), Some(before_tail));
+    assert_eq!((last.last(), next.last()), (Some(&tail), Some(&tail)));
+    let breaks: Vec<Value> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["kind"] == "prefix_break")
+        .collect();
+    assert!(breaks.is_empty(), "{breaks:?}");
+}
+
+#[test]
+fn a_history_changed_between_two_requests_writes_one_prefix_break() {
+    let dir = Scratch::new();
+    let path = dir.0.join("trace.ndjson");
+    let fake = FakeGateway::start(vec![text_step("First."), text_step("Second.")]);
+    let mut run = Run::new(&dir.0);
+    run.origin = Origin::TopLevelOwner;
+    run.chain = Chain::new(vec![Box::new(TurnReminder::new(
+        "Synthetic reminder.".into(),
+    ))]);
+    run.trace = Trace::new(Some(path.clone()), None, 6, 1);
+    let first = run.go(&fake);
+    run.history = vec![text_message(Role::User, "Changed.")];
+    run.history.extend(first.messages);
+    run.history.push(text_message(Role::User, "Next."));
+    run.trace = Trace::new(Some(path.clone()), None, 6, 2);
+    run.go(&fake);
+
+    let breaks: Vec<Value> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["kind"] == "prefix_break")
+        .collect();
+    assert_eq!(breaks.len(), 1, "{breaks:?}");
+    let fields = [
+        "turn",
+        "request_id",
+        "cause",
+        "expected",
+        "messages",
+        "previous_messages",
+    ]
+    .map(|field| breaks[0][field].clone());
+    assert_eq!(
+        fields,
+        [
+            json!(2),
+            json!("req-0"),
+            json!("other"),
+            json!(false),
+            json!(3),
+            json!(1)
+        ]
+    );
+}
+
+#[test]
+fn a_history_that_does_not_end_in_a_user_message_fails_naming_the_step_and_sends_nothing() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![]);
+    let mut run = Run::new(&dir.0);
+    run.history.push(text_message(Role::Assistant, "Earlier."));
+    run.origin = Origin::TopLevelOwner;
+    run.chain = Chain::new(vec![Box::new(TurnReminder::new(
+        "Synthetic reminder.".into(),
+    ))]);
+    let out = run.go(&fake);
+
+    assert!(matches!(out.ended, Ended::Unsendable(_)), "{out:?}");
+    assert_eq!(
+        out.line().as_deref(),
+        Some(
+            "paseka-engine: step req-0: the request does not end in a user message, so it was \
+             not sent"
+        )
+    );
+    assert!(out.messages.is_empty(), "{out:?}");
+    assert_eq!(turns(&fake), [] as [Vec<u8>; 0]);
 }
 
 #[test]
@@ -1408,6 +1616,110 @@ fn the_images_follow_the_input_of_every_request_and_never_the_outcome() {
             expected_body_after(sent, 1, &out.messages[..2]),
         ]
     );
+}
+
+/// The text of block `block` of message `message` of a sent request.
+fn sent_text(request: &Value, message: usize, block: usize) -> &str {
+    request["messages"][message]["content"][block]["text"]
+        .as_str()
+        .unwrap()
+}
+
+#[test]
+fn earlier_images_are_labels_and_view_image_shows_one_for_that_turn_only() {
+    let dir = Scratch::new();
+    let (old, new) = (dir.0.join("old.png"), dir.0.join("new.png"));
+    fs::write(&old, b"\x89PNG\r\n\x1a\nold").unwrap();
+    fs::write(&new, b"\x89PNG\r\n\x1a\nnew").unwrap();
+    let (old_b64, new_b64) = (
+        paseka_engine::images::base64(b"\x89PNG\r\n\x1a\nold"),
+        paseka_engine::images::base64(b"\x89PNG\r\n\x1a\nnew"),
+    );
+    let (old, new) = (old.display().to_string(), new.display().to_string());
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![
+            call("v1", "view_image", json!({"id": "img1"})),
+            call("v2", "view_image", json!({"id": "img9"})),
+        ]),
+        text_step("Both seen."),
+    ]);
+    let mut run = Run::new(&dir.0);
+    run.view_image = true;
+    run.history = vec![
+        text_message(
+            Role::User,
+            &format!("Look at this receipt.\n\n[Image attached at: {old}]"),
+        ),
+        text_message(Role::Assistant, "A receipt for 12.50."),
+        text_message(
+            Role::User,
+            &format!("And this one?\n\n[Image attached at: {new}]\n\n[message_id: 7]"),
+        ),
+    ];
+    run.images = paseka_engine::images::blocks(std::slice::from_ref(&new));
+    let out = run.go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    let sent: Vec<Value> = turns(&fake)
+        .iter()
+        .map(|body| serde_json::from_slice(body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    let earlier = format!(
+        "Look at this receipt.\n\n[Image img1: sent by the owner earlier; not shown here, \
+         view_image(\"img1\") shows it; saved at {old}]"
+    );
+    let current =
+        format!("And this one?\n\n[Image img2: attached below; saved at {new}]\n\n[message_id: 7]");
+    for request in &sent {
+        assert_eq!(sent_text(request, 0, 0), earlier);
+        assert_eq!(sent_text(request, 1, 0), "A receipt for 12.50.");
+        assert_eq!(sent_text(request, 2, 0), current);
+        assert_eq!(
+            request["messages"][2]["content"][1]["base64"],
+            json!(new_b64)
+        );
+        assert_eq!(
+            request["messages"][0]["content"].as_array().unwrap().len(),
+            1
+        );
+        assert!(
+            request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "view_image")
+        );
+    }
+    let first = serde_json::to_string(&sent[0]).unwrap();
+    assert!(!first.contains(&old_b64), "{first}");
+
+    let shown = &sent[1]["messages"][4]["content"];
+    assert_eq!(shown[0]["type"], "tool_result");
+    assert_eq!(shown[0]["id"], "v1");
+    assert_eq!(shown[0]["content"], "Image img1 is attached below.");
+    assert_eq!(shown[0]["is_error"], false);
+    assert_eq!(shown[1]["id"], "v2");
+    assert_eq!(shown[1]["is_error"], true);
+    let unknown = shown[1]["content"].as_str().unwrap();
+    assert!(
+        unknown.contains("No image \\\"img9\\\" in this conversation; ids: img1, img2."),
+        "{unknown}"
+    );
+    assert_eq!(shown[2]["type"], "image");
+    assert_eq!(shown[2]["base64"], json!(old_b64));
+    assert_eq!(shown.as_array().unwrap().len(), 3);
+
+    let kept = serde_json::to_string(&out.messages).unwrap();
+    assert!(
+        !kept.contains(&old_b64) && !kept.contains(&new_b64),
+        "{kept}"
+    );
+    assert!(!kept.contains("\"type\":\"image\""), "{kept}");
+    assert_eq!(results(&out.messages[1]).len(), 2);
 }
 
 #[test]
@@ -2133,6 +2445,7 @@ fn assert_classified(request: &TurnRequest, owner: &str, reply: &str) {
             session_key: None,
             cache: None,
             request_id: request.request_id.clone(),
+            tag: None,
         }
     );
 }

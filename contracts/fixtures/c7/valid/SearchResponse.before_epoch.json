@@ -1,0 +1,14 @@
+{
+  "facts": [
+    {
+      "fact": "Ada Example was born on 14 May 1931.",
+      "entity": "ada-example",
+      "valid_from": -1219276800,
+      "source_ref": "family/tree.md#1931-05-14",
+      "score": 0.03,
+      "fact_id": "f-3",
+      "kind": "person",
+      "source_kind": "raw"
+    }
+  ]
+}

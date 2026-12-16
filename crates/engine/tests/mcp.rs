@@ -4,6 +4,7 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
 mod fake_gateway;
 mod fake_mcp;
 
@@ -16,15 +17,16 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use agent_setup::{DenyTool, agent};
 use fake_gateway::{FakeGateway, Scratch, call, request, text_step, tool_step, turns, unframed};
 use fake_mcp::{FakeMcp, Reply, SESSION_ID, Spec, session_id};
-use paseka_engine::agent::{Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Template, text_message};
+use paseka_engine::agent::{Template, text_message};
 use paseka_engine::config::Config;
 use paseka_engine::gateway::Client;
 use paseka_engine::mcp::{self, Clock, Server, SystemClock};
-use paseka_engine::policy::{Chain, Origin, Policy, Verdict};
+use paseka_engine::policy::Chain;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry};
-use paseka_engine::wire::c4g::{BlockType, Role, ToolCall};
+use paseka_engine::wire::c4g::{BlockType, Role};
 use serde_json::{Map, Value, json};
 
 fn no_env(_: &str) -> Option<OsString> {
@@ -731,23 +733,6 @@ fn an_unreachable_server_or_a_web_page_is_a_warning_and_the_others_still_registe
     );
 }
 
-/// Denies calls of one tool name.
-struct DenyTool(&'static str);
-
-impl Policy for DenyTool {
-    fn name(&self) -> &'static str {
-        "deny-tool"
-    }
-
-    fn pre_tool(&mut self, call: &ToolCall, _cwd: &Path) -> Verdict {
-        if call.name == self.0 {
-            Verdict::Deny("not this tool".into())
-        } else {
-            Verdict::Allow
-        }
-    }
-}
-
 /// One turn on `gateway` with the tools of `registry` and the policies of `chain`; the tool
 /// results the model got back.
 fn turn(gateway: &FakeGateway, registry: &Registry, chain: &mut Chain) -> Vec<(bool, String)> {
@@ -760,24 +745,7 @@ fn turn(gateway: &FakeGateway, registry: &Registry, chain: &mut Chain) -> Vec<(b
         session_key: None,
         cache: None,
     };
-    let out = Agent {
-        client: &client,
-        tools: registry,
-        chain,
-        cwd: Path::new("."),
-        template: &template,
-        batch_timeout: Some(DEFAULT_CONCURRENT_TOOL_TIMEOUT),
-        owner_budget: None,
-        empty_guard: true,
-        origin: Origin::Other,
-        compaction: None,
-        context: None,
-        images: &[],
-        interim: None,
-        trace: None,
-        steers: None,
-    }
-    .run(
+    let out = agent(&client, registry, chain, Path::new("."), &template).run(
         &[text_message(Role::User, "Go.")],
         &|step| format!("req-{step}"),
         &Interrupt::new(),

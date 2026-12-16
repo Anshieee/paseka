@@ -5,6 +5,7 @@
 # results directories>.
 [Unit]
 Description=paseka hive tools for the engine (MCP on loopback)
+OnFailure=paseka-alert@%N.service
 StartLimitIntervalSec=0
 
 [Service]

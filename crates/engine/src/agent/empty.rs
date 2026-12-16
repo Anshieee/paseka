@@ -15,7 +15,7 @@ use crate::tools::py_strip;
 /// The user message sent after an empty reply to tool results.
 pub(crate) const EMPTY_TOOL_RESPONSE_NUDGE: &str = "You just executed tool calls but returned an empty response. Please process the tool results above and continue with the task.";
 /// Text of the assistant message that stands for an empty reply.
-pub(super) const EMPTY_REPLY: &str = "(empty)";
+pub(crate) const EMPTY_REPLY: &str = "(empty)";
 /// Tools called after the answer is written; a step that calls only these may hold the answer.
 const HOUSEKEEPING_TOOLS: [&str; 4] = ["memory", "todo", "skill_manage", "session_search"];
 /// Most retries of one streak of empty replies.

@@ -1,0 +1,158 @@
+# ADR-0186: The night's queue over the whole archive: stock, screen, labels, six criteria, quotas
+
+Status: accepted
+Date: 2026-12-15
+Affects: crates/engine, crates/memory, crates/garden, contract:C10, contract:C9
+
+## Context
+
+The night of ADR-0078 walks the sources `night.sources` names, one after the other, session by
+session from each source's cursor, until the budget ends. Measured on two real archives under a
+budget of 3 million input tokens (the baseline of paseka-evals `garden-baseline/`, release
+v0.1.1-nightly.20261215), it took 0.14% of one archive and 10.9% of the other, never left the
+first source of the first, skipped a whole source of the second whose `external_id` has no
+separator (`no_session`), and did not see the sources the configuration did not list at all; a
+third to a half of the facts it grew were passing states (the push-ups of a day, the status of a
+pull request, a test server rented for an hour). The owner asked for a gardener that finds
+everything the archive holds by itself, every source and not a configured list, looks at every
+byte that may matter at least once, and chooses what matters on its own:
+
+> the gardener selects what is important itself; it finds everything in the archive on disk and
+> from the connectors (all sources, not a list from the config), and skips nothing: every byte
+> that may be useful is at least looked at (translated from the owner's message 20075).
+
+## Decision
+
+One value, `night.sources = "*"`, has stage c run the queue (`night/inventory.rs`,
+`night/stages/queue.rs`); a list of sources keeps the walk of ADR-0078. The template of a new
+install sets `"*"` (section 9).
+
+1. **Stock of the whole archive.** C10 gains `sources` (every source with its entries and last
+   `seq`) and `list`'s `lengths` (each entry's whole text length), C10 0.8.0, additive. The night
+   lists every entry of every source with the head of its text (400 characters) and puts it in
+   a group by the shape of its key: a numbered segment after a file name is a slice of that
+   file; a path ending in a file name is a document, grouped by its folder whatever the source,
+   so the copies of one file meet; any other id with a `/` is a message of the session before
+   its last `/`, grouped by the conversation before the session's first `/` or by its source;
+   an id with neither is a message of its source's one dialogue (the legacy dialogue whose ids
+   have no separator). Every entry lands in exactly one group: the stock covers the archive whole.
+2. **Screen without the model.** The same item a second time (its SHA-256), the slices of a file
+   whose whole text the stock holds with the same head, service roles (`tool`, `system`,
+   session rows), scheduled sessions (`cron_`), hidden tool directories, installed code and code
+   files, binary media types, texts without characters and mail of notification addresses are
+   screened, each counted by its reason.
+3. **Labels.** The model sees each group with kept text once, as a card of its key, size, the
+   owner's share, its span and three short samples, forty groups a call, the likeliest first,
+   within 12% of the extraction budget: what the group is, its kind, and four marks from 0 to
+   3: personal, first-hand, written by the owner, lasting. It does not dig.
+4. **Six criteria and quotas.** A group's score is the weighted mean of author (the owner's
+   share, by role, by the `me` mark of a chat export or by the label), first-hand, personal,
+   freshness, density (kept over all) and duplicates (unique over all), times the label's
+   lasting value. The budget left after the labels is shared among the groups by the square of
+   their score, a group's share at most its text, the surplus passed on. Then the night always
+   sends the next unit of the group whose spend with that unit is the smallest share of its
+   quota (ties by rank), so the spend follows the quotas; a group whose next unit passes its
+   quota waits until every group's does. The units that ask to remember something about the
+   owner go first, within 15% of the budget. A group's units go in the bit-reversed order
+   of their times, so that any first share of them spreads over the group's whole span.
+5. **Units and extraction.** A unit is a run of a session's messages of at most 10,000 estimated
+   tokens, a whole document (a chat export read as one line per message), a 40,000-byte part of
+   a longer text document read by range, or a run of a file's slices. The prompt `QUEUE_SYSTEM`
+   adds two marks to ADR-0078's candidates: `about: moment`, a passing state, screened before the
+   garden like `assistant`, and `retold`, a fact from a retelling, proposed with `source_kind`
+   `agent`; so is every fact of a group the label calls a retelling.
+6. **The rest is a queue.** The run writes `queue.json` (every group by rank with its counts,
+   label, score, quota and spend), `queue-units.tsv` (every unit left, in the order a later night
+   takes it), `entries.tsv` (what became of every entry: sent, partial, pending, failed or its
+   screen) and appends each unit done to `queue-done.txt`, which the next night reads; a group is
+   found again by its key, so new entries join their group without cutting the old ones anew.
+
+7. **Parallel calls and packs (v1.1).** Stage c keeps up to `night.concurrency` extraction calls
+   in flight (C9 0.34.0, default 4, 1 to 16), each on a group no other call in flight holds, so
+   a group's units still go one after the other. Every call reserves its estimated input from
+   the one `max_usd` before it starts and gives the reservation back when it answers: no call
+   starts that the budget left after the calls in flight does not allow, and when one does not
+   fit the night lets the calls in flight finish and stops. The parallel callers only call the
+   model; reading the archive, proposing to the garden, `seedbed_done`, `forest_put` and the
+   queue's files stay on the night's one thread, so the garden keeps one writer: an exact
+   duplicate of two callers meets the edge's own check at `propose`, a near one the judge of
+   stage d after the extraction (ADR-0096). A unit under 2,500 estimated tokens is sent with the
+   next small units of its group of the same source, up to 8,000 estimated tokens and 16 units a
+   call, each opened by an unnumbered line `Unit: ...`, so the system prompt is paid once per
+   pack rather than per unit; every unit of a pack the transcript holds whole is done, a later
+   one the transcript cut stays in the queue. A failure of stage a or c (the gateway out of
+   quota, say) no longer skips the judges: stages d and e still run on their own budgets over
+   what the run proposed before it, and the run then reports the failure. Measured, a night that
+   ran out of the subscription's quota mid-extraction had left every fact it accepted unjudged
+   (`judge_calls` 0 in the garden's health).
+
+8. **What lands in the garden, and the judge by load (v1.2).** Measured on v1.1, a third of one
+   garden were near-duplicates (the judge's fixed share reached 420 of 2,300 accepted facts),
+   the facts were often other people's matters or one-off logistics, the owner's preferences and
+   ties to people were the weakest gold categories, and labels reached 1,240 of 1,846 groups
+   with kept text. The owner decided (messages 20111 and 20113):
+   - *The judge by load.* Every fact the garden accepts counts a reserve of 450 estimated judge
+     tokens (`Settings::judge_reserve_tokens`); once the reserve of the run's accepted facts
+     passes the judge's own `judge_max_usd`, the excess moves from the extraction's `max_usd` to
+     the judge's budget, as far as the extraction has budget left, so the extraction stops
+     sooner rather than leave its facts unjudged, and a light night loses nothing. The garden's `reconcile_take` gives each dense hint its
+     cosine to the new fact in `score` (0 for a lexical hint, as before); the night asks its
+     judge only about the hints at 0.90 or closer (`judge_min_cosine`, measured on the e5
+     encoder: the near-duplicates of the v1.1 gardens were 0.92 and over, different facts of one
+     entity from 0.84 up) and hands a fact with no such hint to `reconcile_done` as compatible,
+     with no call, under the label `cosine<0.90 <encoder>`. Once its budget is spent the walk
+     goes on screening without calls. What it leaves stays in the garden's queue, and the next
+     night judges it first, before any extraction (`judge_backlog_first`).
+   - *A fact-level screen in the same call.* `QUEUE_SYSTEM` asks each candidate's `type`
+     (milestone, work, relation, preference, state, event, place, decision, contact, other),
+     `mine` (it concerns the owner or a close person) and `matters` (0 to 3, how much it will
+     still matter in a month), and a new `about: code` for what code, a script or a config does.
+     A candidate with `mine` false, `matters` under 1 (under 2 for a retold one, proposed as
+     `agent`) or `about` code never reaches the garden. A first variant with 2 and 3 cut 562 of
+     1,300 candidates of one archive and its gold score with them (the card's report). The prompt names what not to write
+     (announcements, lectures, other people's biographies from channels, one-off logistics) and
+     asks first for the owner's preferences, decisions and relations to people.
+   - *People.* For another person the prompt asks only significant facts, with a `valid_from`
+     for a preference or state; and `close` when the unit shows the person matters to the
+     owner. A person's preference or state older than two years with no end given ends two years
+     after it was stated (the garden keeps it as history), and its confidence halves every three
+     years of age, not below the edge's 0.6. A person gets a card (an entity in the garden) at
+     once when a first-hand fact of `matters` 3 marks them `close` (the model marked 97 of 98
+     people close on any fact), else when `night.person_min_facts` facts about them gathered (C9 0.35.0,
+     default 3); until then their facts wait in `people.json` of the state directory, a repeat
+     in nearly the same words once (60% of the word stems and at least four in common), and every run counts them again at its end. The ledger keeps each
+     person's proposed facts by type: the dossier's split. Duplicates and changes within a
+     dossier then go to the judge like any other entity's.
+   - *Labels for every group.* Full cards of the groups of 300 tokens or more until 8% of the
+     budget, then short cards (key, size, owner's share, years, one sample of 120 characters,
+     80 a call) of every group left until 12%, then any group still without a label takes the
+     label of the labelled group sharing the longest start of its key (two segments at least).
+     When every unit left fits the budget no label call is made: labels only rank.
+
+9. **The default and the migration (accepted at v1.2).** Measured by paseka-evals
+   `garden-baseline/` (pasekahq/paseka-evals#36) on two real archives, same gold sets, same 3
+   million input tokens, the share of 30 gold questions found (yes, partial a half):
+
+   | | ADR-0078 walk | v1 | v1.1 | v1.2 |
+   |---|---|---|---|---|
+   | archive A | 0.50 | 0.57 | 0.65 | 0.68 |
+   | archive B | 0.18 | — | 0.37 | 0.38 |
+
+   v1.2, sections 1 to 8 as written here, is the best on both archives and is what this ADR
+   accepts; later changes are measured on their own before they land. The template of a new
+   install (`deploy/paseka.toml.in`, profile full) writes `sources = "*"`. An existing install
+   keeps the list its `paseka.toml` names, since a rerun of `deploy/bootstrap.sh` keeps every key
+   it finds, and so the walk of ADR-0078: switching changes what a night sends to the model,
+   which an owner chooses. The migration is one line, `sources = "*"` in `[night]`; the walk's
+   cursors stay in the night's state and serve a list again if the owner goes back. A
+   `night.sources` left out still sorts no history.
+
+## Consequences
+
+- The measure against the baseline is in section 9 and the report of the card that ran it
+  (paseka-evals `garden-baseline/`, same archives, same gold sets, same 3 million input tokens).
+- Out of scope: the later nights that work through the queue in the
+  background and a budget from the owner's plan (issue:7e91f030e098fe656b11); a dry run of the
+  queue; mail bodies and attachments beyond their text.
+- The stock reads every text's head once per run: on an archive of half a million entries that is
+  about 1,000 `list` pages.

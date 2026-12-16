@@ -75,8 +75,11 @@ const TEXT_EXTENSIONS: &[&str] = &[
     ".txt", ".md", ".csv", ".log", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg",
 ];
 const REPLY_SNIPPET_CHARS: usize = 500;
-/// The text of an image turn without words.
-const DEFAULT_IMAGE_PROMPT: &str = "What do you see in this image?";
+/// The text of an image turn without words: a note, not a question, so the model reads the image
+/// in the conversation's context instead of describing it unasked.
+const DEFAULT_IMAGE_PROMPT: &str = "[The owner sent this image without a caption.]";
+/// The same note for more than one image.
+const DEFAULT_IMAGES_PROMPT: &str = "[The owner sent these images without a caption.]";
 
 fn mime_is(attachment: &Attachment, prefix: &str) -> bool {
     attachment.mime.starts_with(prefix)
@@ -186,9 +189,9 @@ pub(crate) fn prepare(event: Event, stt: Option<&dyn Transcriber>) -> Turn {
     }
 }
 
-/// The text of a user turn with images attached natively: the prepared text, or a neutral
-/// question when it is empty, then one pointer per image, so tools that take a path can reach the
-/// same file. The text unchanged without images.
+/// The text of a user turn with images attached natively: the prepared text, or a note that the
+/// owner sent the images without a caption when it is empty, then one pointer per image, so tools
+/// that take a path can reach the same file. The text unchanged without images.
 fn with_image_hints(text: String, attachments: &[Attachment]) -> String {
     let hints: Vec<String> = images(attachments)
         .map(|a| format!("[Image attached at: {}]", a.path.display()))
@@ -197,6 +200,7 @@ fn with_image_hints(text: String, attachments: &[Attachment]) -> String {
         return text;
     }
     let base = match text.trim() {
+        "" if hints.len() > 1 => DEFAULT_IMAGES_PROMPT,
         "" => DEFAULT_IMAGE_PROMPT,
         trimmed => trimmed,
     };

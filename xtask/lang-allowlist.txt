@@ -15,13 +15,19 @@
 # Locale files.
 locale README.ru.md
 locale crates/api/src/web/i18n.js
+locale crates/channels/src/uncertain.ru.txt
+locale crates/channels/src/uncertain_full.ru.txt
 locale crates/channels/src/tg/dashboard.ru.txt
+locale crates/channels/src/tg/gateway_busy.ru.txt
 locale crates/channels/src/tg/r2.ru.txt
 locale crates/channels/src/tg/restarting.ru.txt
+locale crates/channels/src/tg/signals.ru.txt
 locale crates/engine/src/background.ru.txt
+locale crates/engine/src/night/remember.ru.txt
 locale crates/engine/src/lost.ru.txt
 locale crates/engine/src/prompt/background_work.ru.md
 locale crates/engine/src/prompt/memory_guidance.ru.md
+locale crates/feedback/src/unit_report.ru.txt
 locale crates/stash/src/guides/*.ru.txt
 
 # Russian input: fixtures, evals, seeds, the eval banks.
@@ -64,7 +70,8 @@ input  crates/garden/tests/profile.rs
 input  crates/garden/tests/search.rs
 input  crates/garden/tests/serve.rs
 input  crates/garden/tests/tokenizer_golden.rs
-input  crates/hive-mcp/src/tools.rs
+input  crates/hive-mcp/src/tools/check.rs
+input  crates/hive-mcp/src/tools/mod.rs
 input  crates/memory/tests/archive.rs
 input  crates/memory/tests/serve.rs
 input  crates/plugin-activity/tests/tools.rs
@@ -95,14 +102,14 @@ debt   ci/encoder_golden.py 4
 debt   ci/garden_run.py 11
 debt   ci/judge_eval.py 2
 debt   contracts/c12-plugin.schema.json 2
-debt   crates/api/src/board.rs 18
+debt   crates/api/src/board/view.rs 18
 debt   crates/api/src/gzip.rs 1
 debt   crates/api/src/web/app.js 5
 debt   crates/api/src/web/base.css 1
 debt   crates/api/src/web/index.html 2
 debt   crates/api/src/web/views.js 4
 debt   crates/api/tests/api.rs 38
-debt   crates/channels/src/alert.rs 5
+debt   crates/channels/src/alert.rs 2
 debt   crates/channels/src/ingress/command.rs 20
 debt   crates/channels/src/ingress/forward.rs 7
 debt   crates/channels/src/ingress/guest.rs 33
@@ -114,7 +121,7 @@ debt   crates/channels/src/tg/follow.rs 3
 debt   crates/channels/src/tg/guest_gate.rs 1
 debt   crates/channels/src/tg/provider.rs 12
 debt   crates/channels/src/tg/stash.rs 38
-debt   crates/channels/tests/c6.rs 60
+debt   crates/channels/tests/c6.rs 55
 debt   crates/channels/tests/e2e.rs 51
 debt   crates/channels/tests/ingress.rs 66
 debt   crates/contracts/src/generated/c12.rs 2
@@ -130,7 +137,7 @@ debt   crates/feedback/src/report.rs 13
 debt   crates/feedback/src/text.rs 9
 debt   crates/garden/src/embed/tokenizer.rs 3
 debt   crates/garden/src/morph.rs 59
-debt   crates/garden/src/store.rs 7
+debt   crates/garden/src/store/lexical.rs 7
 debt   crates/garden/src/translit.rs 51
 debt   crates/garden/tests/eval_synthetic.rs 4
 debt   crates/garden/tests/store.rs 14
@@ -151,7 +158,8 @@ debt   crates/plugin-finances/src/tools.rs 15
 debt   crates/plugin-finances/tests/tools.rs 126
 debt   crates/plugin-garmin/src/garmin.rs 2
 debt   crates/plugin-garmin/src/tools.rs 30
-debt   crates/plugin-nutrition/src/tools.rs 22
+debt   crates/plugin-nutrition/src/report.rs 9
+debt   crates/plugin-nutrition/src/waiting.rs 13
 debt   crates/stash/src/lib.rs 2
 debt   deploy/bootstrap.sh 7
 debt   docs/dev/architecture/adr/0018-channels-ingress-serde-and-deviations.md 1
@@ -160,28 +168,23 @@ debt   docs/dev/architecture/adr/0034-*-tg-turn-readers.md 2
 debt   docs/dev/architecture/adr/0040-one-*-toml-and-*-status.md 1
 debt   docs/dev/architecture/adr/0044-garden-store-on-sqlite.md 1
 debt   docs/dev/architecture/adr/0045-garden-embedder-and-hybrid-search.md 3
-debt   docs/dev/architecture/adr/0046-garden-edge-and-c7-api.md 8
 debt   docs/dev/architecture/adr/0047-garden-daemon-and-garden-v1-cards.md 1
 debt   docs/dev/architecture/adr/0071-hive-mcp-typed-hive-tools-for-the-engine.md 2
-debt   docs/dev/architecture/adr/0080-places-bed.md 1
-debt   docs/dev/architecture/adr/0082-hive-mcp-timed-cards-and-series.md 2
 debt   docs/dev/architecture/adr/0083-*-tg-guest-gate-protocol-updates.md 4
-debt   docs/dev/architecture/adr/0091-hardware-profiles.md 1
 debt   docs/dev/architecture/adr/0094-global-default-route.md 2
 debt   docs/dev/architecture/adr/0114-owner-bootstrap-installer.md 1
 debt   docs/dev/architecture/adr/0125-paseka-evals.md 2
 debt   docs/dev/architecture/adr/0126-product-plugins-and-nutrition.md 1
 debt   docs/dev/architecture/adr/0130-paseka-api-and-the-web-client.md 2
 debt   docs/dev/architecture/adr/0139-one-evening-summary-and-enum-labels.md 4
-debt   docs/dev/architecture/adr/0141-activity-plugin-sport-and-movement.md 9
+debt   docs/dev/architecture/adr/archive/0141-activity-plugin-sport-and-movement.md 9
 debt   docs/dev/architecture/adr/0142-finances-plugin.md 6
-debt   docs/dev/architecture/adr/0143-goal-nudges-blended-into-replies.md 27
+debt   docs/dev/architecture/adr/0143-goal-nudges-blended-into-replies.md 26
 debt   docs/dev/architecture/adr/0144-plugin-finances-crate.md 5
 debt   docs/dev/architecture/adr/0147-plugin-activity-crate.md 4
-debt   docs/dev/architecture/adr/0148-finances-receipts-and-the-assistants-orders.md 2
-debt   docs/dev/architecture/adr/0150-finances-salary-question.md 8
+debt   docs/dev/architecture/adr/archive/0148-finances-receipts-and-the-assistants-orders.md 2
+debt   docs/dev/architecture/adr/archive/0150-finances-salary-question.md 8
 debt   docs/dev/architecture/adr/0151-garmin-source-plugin.md 1
-debt   docs/dev/architecture/adr/0154-plugin-distribution.md 1
 debt   docs/install.md 1
 debt   docs/plugins.md 9
 debt   docs/dev/runbooks/engine-live-smoke.md 3

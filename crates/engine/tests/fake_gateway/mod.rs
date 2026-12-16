@@ -18,8 +18,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c4g::{
-    Block, CancelAnswer, CancelRequest, Error as GatewayError, ErrorClass, EventType, RouteInfo,
-    RoutesAnswer, StopReason, StreamEvent, Thinking, ToolCall, TurnRequest, Usage,
+    Block, CancelAnswer, CancelRequest, Error as GatewayError, ErrorClass, EventType, Role,
+    RouteInfo, RoutesAnswer, StopReason, StreamEvent, Thinking, ToolCall, TurnRequest, Usage,
 };
 use paseka_engine::agent::{Sleeper, ThreadSleeper};
 use paseka_engine::skills::Skills;
@@ -29,8 +29,9 @@ use serde_json::{Value, json};
 /// Bounds every read and write of the fake, so a broken test fails instead of hanging.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Bounds the waits for the client, so a broken test fails instead of hanging.
-const HANG: Duration = Duration::from_secs(60);
+/// The liveness ceiling of every wait of a test on the engine or the fake: each wait ends on an
+/// event, and one past this bound fails the test by the name of what it waited for.
+pub(crate) const LIVENESS: Duration = Duration::from_secs(60);
 
 /// How often a held cancel request looks whether its client closed it.
 const CLOSE_POLL: Duration = Duration::from_millis(10);
@@ -98,7 +99,8 @@ struct Shared {
     /// Verbatim answers, each to the next turn request after reading only its head.
     early: Mutex<VecDeque<Vec<u8>>>,
     /// The answer of every request of its `METHOD /path` that no verbatim answer takes.
-    responders: Mutex<Vec<(String, Responder)>>,
+    /// Called without the lock held, so that requests of several connections answer at once.
+    responders: Mutex<Vec<(String, Arc<Responder>)>>,
     cancels_freed: Condvar,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -178,13 +180,13 @@ impl FakeGateway {
     }
 
     /// How long the first held cancel request stayed open before its client closed it, waiting
-    /// at most [`HANG`] for that.
+    /// at most [`LIVENESS`] for that.
     pub(crate) fn wait_cancel_hold(&self) -> Option<Duration> {
         let holds = self.shared.cancel_holds.lock().expect("cancel holds");
         let (holds, _) = self
             .shared
             .cancel_closed
-            .wait_timeout_while(holds, HANG, |holds| holds.is_empty())
+            .wait_timeout_while(holds, LIVENESS, |holds| holds.is_empty())
             .expect("cancel holds");
         holds.first().copied()
     }
@@ -212,7 +214,7 @@ impl FakeGateway {
             .responders
             .lock()
             .expect("responders")
-            .push((target.to_owned(), respond));
+            .push((target.to_owned(), Arc::new(respond)));
     }
 
     /// Answers the next turn request with `bytes` verbatim once its head is read, then closes
@@ -223,14 +225,14 @@ impl FakeGateway {
     }
 
     /// Blocks until a [`Answer::Hang`] or waiting [`Answer::Held`] turn whose `request_id`
-    /// starts with `prefix` is open, at most [`HANG`]; whether one is.
+    /// starts with `prefix` is open, at most [`LIVENESS`]; whether one is.
     pub(crate) fn wait_hanging(&self, prefix: &str) -> bool {
         let open = |ids: &HashSet<String>| ids.iter().any(|id| id.starts_with(prefix));
         let hanging = self.shared.hanging.lock().expect("hanging");
         let (hanging, _) = self
             .shared
             .hung
-            .wait_timeout_while(hanging, HANG, |ids| !open(ids))
+            .wait_timeout_while(hanging, LIVENESS, |ids| !open(ids))
             .expect("hanging");
         open(&hanging)
     }
@@ -357,14 +359,14 @@ fn serve(mut stream: UnixStream, shared: &Shared) {
         let _ = stream.write_all(&bytes);
         return;
     }
-    let responded = {
+    let responder = {
         let responders = shared.responders.lock().expect("responders");
         responders
             .iter()
             .find(|(t, _)| *t == target)
-            .map(|(_, respond)| respond(&request))
+            .map(|(_, respond)| Arc::clone(respond))
     };
-    if let Some(bytes) = responded {
+    if let Some(bytes) = responder.map(|respond| respond(&request)) {
         let _ = stream.write_all(&bytes);
         return;
     }
@@ -665,6 +667,8 @@ pub(crate) fn empty(kind: EventType) -> StreamEvent {
         tool_call: None,
         usage: None,
         reason: None,
+        refusal_category: None,
+        model: None,
         error: None,
     }
 }
@@ -736,8 +740,19 @@ pub(crate) fn call(id: &str, name: &str, input: Value) -> StreamEvent {
 }
 
 pub(crate) fn stop(reason: StopReason) -> StreamEvent {
+    stop_of(reason, None, None)
+}
+
+/// A `stop` event for `reason` with the vendor's `refusal_category` and answering `model`.
+pub(crate) fn stop_of(
+    reason: StopReason,
+    refusal_category: Option<&str>,
+    model: Option<&str>,
+) -> StreamEvent {
     StreamEvent {
         reason: Some(reason),
+        refusal_category: refusal_category.map(Into::into),
+        model: model.map(Into::into),
         ..empty(EventType::Stop)
     }
 }
@@ -755,6 +770,15 @@ pub(crate) fn gateway_error(class: ErrorClass) -> GatewayError {
         resets_at: None,
         tried: None,
         message: None,
+    }
+}
+
+/// The 503 error qb sends when the gateway itself is busy, not the vendor.
+pub(crate) fn qb_busy() -> GatewayError {
+    GatewayError {
+        retry_after: Some(1),
+        message: Some("qb gateway busy, not the vendor: synthetic turn limit".into()),
+        ..gateway_error(ErrorClass::Overloaded)
     }
 }
 
@@ -796,6 +820,17 @@ pub(crate) const SUMMARY_REQUEST: &str = "You've reached the maximum number of t
 /// A step that answers `reply` and stops at the end of the turn.
 pub(crate) fn text_step(reply: &str) -> Answer {
     Answer::Events(vec![route(), text(reply), usage(3), stop(StopReason::End)])
+}
+
+/// A step that answers `reply`, reports a prompt of `input` tokens and stops at the end of the
+/// turn.
+pub(crate) fn text_step_of(reply: &str, input: u64) -> Answer {
+    Answer::Events(vec![
+        route(),
+        text(reply),
+        usage_of(input, 5),
+        stop(StopReason::End),
+    ])
 }
 
 pub(crate) fn text_block(text: &str) -> Block {
@@ -885,6 +920,21 @@ pub(crate) fn turns(fake: &FakeGateway) -> Vec<Vec<u8>> {
         .filter(|r| r.target() == "POST /v1/model/turn")
         .map(|r| r.body)
         .collect()
+}
+
+/// The first-block texts of the user messages that end the `n`-th recorded turn request, in
+/// order: the owner's input, then the turn context's tail when the turn has one.
+pub(crate) fn last_user_texts(fake: &FakeGateway, n: usize) -> Vec<String> {
+    let sent = request(&turns(fake)[n]);
+    let mut texts = Vec::new();
+    for message in sent.messages.iter().rev() {
+        match message.content.first().and_then(|b| b.text.clone()) {
+            Some(text) if message.role == Role::User => texts.push(text),
+            _ => break,
+        }
+    }
+    texts.reverse();
+    texts
 }
 
 /// The route alias of each recorded turn request, in order.

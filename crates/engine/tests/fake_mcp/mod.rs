@@ -231,7 +231,19 @@ impl FakeMcp {
     /// Blocks until `count` requests of JSON-RPC `method` arrived, at most [`HANG`]; whether
     /// they did.
     pub(crate) fn wait_for(&self, method: &str, count: usize) -> bool {
-        let arrived = |seen: &Vec<Seen>| seen.iter().filter(|s| s.method() == method).count();
+        self.wait_until(count, |s| s.method() == method)
+    }
+
+    /// Blocks until `count` `tools/call`s of `tool` arrived, at most [`HANG`]; whether they did.
+    pub(crate) fn wait_for_call(&self, tool: &str, count: usize) -> bool {
+        self.wait_until(count, |s| {
+            s.method() == "tools/call" && s.body["params"]["name"] == tool
+        })
+    }
+
+    /// Blocks until `count` requests `matches` arrived, at most [`HANG`]; whether they did.
+    fn wait_until(&self, count: usize, matches: impl Fn(&Seen) -> bool) -> bool {
+        let arrived = |seen: &Vec<Seen>| seen.iter().filter(|&s| matches(s)).count();
         let seen = self.shared.seen.lock().expect("seen");
         let (seen, _) = self
             .shared

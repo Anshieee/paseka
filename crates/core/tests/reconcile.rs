@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::daemon::{Daemon, Started, call, launch};
-use common::{Scratch, sign, text, unix_now};
+use common::{Scratch, refusal, sign, text, unix_now};
 use paseka_contracts::generated::c1::{
     Counts, ErrorCode, GetResponse, Row, RowOutcome, Status, UncertainList,
 };
@@ -191,16 +191,6 @@ fn fill(inbox: &mut Inbox, t: f64) {
         .expect("claim")
         .expect("claimable");
     publish(inbox, "rec:pending", at);
-}
-
-/// The one stderr line of a refused run with exit `code`, and that stdout is empty.
-fn refusal(out: &Output, code: i32) -> String {
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(code), "{stderr}");
-    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
-    assert_eq!(stderr.matches('\n').count(), 1, "{stderr}");
-    assert!(stderr.ends_with('\n'), "{stderr}");
-    stderr
 }
 
 #[test]

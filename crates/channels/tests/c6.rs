@@ -10,6 +10,7 @@ mod support {
     pub(crate) mod fake_bot_api;
     pub(crate) mod fake_c6;
     pub(crate) mod fake_clock;
+    pub(crate) mod scratch;
 }
 
 use std::fs;
@@ -24,14 +25,16 @@ use paseka_channels::ingress::{Command, MessageKind, Output, Turn};
 use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
 use paseka_channels::tg::{
     Dispatch, EMPTY_ANSWER, FailureReply, Hold, Link, Outbound, SentTexts, TRANSIENT_FAILURE,
-    spawn_vital,
+    refusal_line, spawn_vital, switch_line,
 };
 use paseka_civil::Zone;
 use paseka_contracts::config::Language;
+use paseka_contracts::generated::c6::{ModelSwitch, Refusal};
 use serde_json::{Value, json};
 use support::fake_bot_api::{self, FakeBotApi, Recorded, typing_calls};
 use support::fake_c6::{Answer, FakeC6, Gate, Socket, end, error, ok, page, start, text};
 use support::fake_clock::FakeClock;
+use support::scratch::Scratch;
 
 const CHAT: i64 = 1001;
 const OTHER_CHAT: i64 = 1002;
@@ -309,6 +312,43 @@ fn a_reaction_event_sets_the_emoji_on_the_named_message_before_the_answer() {
         .collect();
     assert_eq!(order, ["setMessageReaction", "sendMessage"]);
     assert_eq!(h.finish(), [sent(7, "Записал.")]);
+}
+
+#[test]
+fn an_emoji_telegram_refuses_as_a_reaction_is_replaced_by_a_thumbs_up() {
+    let mut h = Harness::new(Duration::from_secs(2));
+    let engine = h.engine();
+    script_sends(&h.bot, 1);
+    h.bot.script(
+        "setMessageReaction",
+        fake_bot_api::fail(400, "Bad Request: REACTION_INVALID", None),
+    );
+    h.bot
+        .script("setMessageReaction", fake_bot_api::ok(json!(true)));
+    engine.script("submit_turn", accepted(0));
+    engine.script(
+        "turn_events",
+        page(
+            "t-0",
+            "ended",
+            &[
+                json!({ "seq": 1, "type": "start" }),
+                json!({ "seq": 2, "type": "reaction", "text": "✅", "message_id": 7 }),
+                json!({ "seq": 3, "type": "final", "text": "Done." }),
+                json!({ "seq": 4, "type": "end", "outcome": "completed" }),
+            ],
+        ),
+    );
+    h.turn(7, "note the task", None);
+    h.bot.wait_sent(1);
+    let emoji: Vec<Value> = h
+        .bot
+        .calls("setMessageReaction")
+        .iter()
+        .map(|call| call.json()["reaction"][0]["emoji"].clone())
+        .collect();
+    assert_eq!(emoji, [json!("✅"), json!("👍")]);
+    assert_eq!(h.finish(), [sent(7, "Done.")]);
 }
 
 #[test]
@@ -853,10 +893,14 @@ fn cursors(engine: &FakeC6) -> Vec<(String, u64)> {
 }
 
 #[test]
-fn start_interim_final_and_end_reach_telegram_as_typing_the_interim_and_the_reply() {
+fn an_interim_text_reaches_no_message_and_the_final_is_the_only_one() {
+    let scratch = Scratch::new("interim");
+    let chart = scratch.path("chart.png");
+    fs::write(&chart, b"\x89PNG\r\n\x1a\nsynthetic-png").expect("chart");
+    let interim = format!("text before a tool call\nMEDIA:{}", chart.display());
     let mut h = Harness::new(Duration::from_secs(2));
     let engine = h.engine();
-    script_sends(&h.bot, 2);
+    script_sends(&h.bot, 1);
     let held = Gate::new();
     engine.script("submit_turn", accepted(0));
     engine.script("turn_events", page("t-0", "running", &[start()]));
@@ -866,35 +910,31 @@ fn start_interim_final_and_end_reach_telegram_as_typing_the_interim_and_the_repl
         page(
             "t-0",
             "ended",
-            &[text(3, "final", "**Готово**"), end(4, "completed", None)],
+            &[
+                text(3, "final", "**Done** after the tool call"),
+                end(4, "completed", None),
+            ],
         ),
     );
-    h.turn(7, "сделай", None);
+    h.turn(7, "do it", None);
     h.wait_for_typing(1);
-    held.open(page(
-        "t-0",
-        "running",
-        &[text(2, "interim", "Смотрю файлы")],
-    ));
-    h.bot.wait_sent(2);
-    let requests: Vec<Recorded> = h
-        .bot
-        .requests()
-        .into_iter()
-        .filter(|r| r.method() != "getMe")
+    held.open(page("t-0", "running", &[text(2, "interim", &interim)]));
+    h.bot.wait_sent(1);
+    let requests = h.bot.requests();
+    let sends: Vec<&str> = requests
+        .iter()
+        .map(Recorded::method)
+        .filter(|m| m.starts_with("send") && *m != "sendChatAction")
         .collect();
-    let methods: Vec<&str> = requests.iter().map(Recorded::method).collect();
-    assert_eq!(
-        methods,
-        [
-            "sendChatAction",
-            "sendMessage",
-            "sendChatAction",
-            "sendMessage"
-        ]
+    assert_eq!(sends, ["sendMessage"]);
+    let needle = b"text before a tool call";
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.body.windows(needle.len()).any(|w| w == needle)),
+        "the interim text reached Telegram"
     );
-    assert_eq!(requests[1].json()["disable_notification"], json!(true));
-    assert_eq!(requests[3].json().get("disable_notification"), None);
+    assert!(typing_calls(&requests, CHAT) >= 1);
     assert_eq!(
         cursors(&engine),
         [
@@ -903,13 +943,9 @@ fn start_interim_final_and_end_reach_telegram_as_typing_the_interim_and_the_repl
             ("t-0".to_owned(), 2)
         ]
     );
-    let interim = plan_reply("Смотрю файлы", None, false, &SendOptions::default());
     assert_eq!(
         h.finish_with_typing_stopped(),
-        [
-            (None, interim.messages[0].text.clone()),
-            sent(7, "**Готово**")
-        ]
+        [sent(7, "**Done** after the tool call")]
     );
 }
 
@@ -945,6 +981,130 @@ fn the_empty_stand_in_of_a_final_shows_the_no_response_notice() {
     h.turn(7, "сделай", None);
     h.bot.wait_sent(1);
     assert_eq!(h.finish(), [sent(7, EMPTY_ANSWER)]);
+}
+
+/// What the owner is sent, waiting for `count` messages, for one accepted turn in `language`
+/// whose events after `start` are `events` and a completed `end` with the provider's `signals`.
+fn shown_signalled(
+    language: Language,
+    events: &[Value],
+    signals: &Value,
+    count: i64,
+) -> Vec<(Option<i64>, String)> {
+    let mut h = Harness::in_language(Duration::from_secs(2), language);
+    let engine = h.engine();
+    script_sends(&h.bot, count);
+    engine.script("submit_turn", accepted(0));
+    let mut page_events = vec![start()];
+    page_events.extend_from_slice(events);
+    let seq = u64::try_from(page_events.len()).expect("seq") + 1;
+    let mut ended = end(seq, "completed", None);
+    ended["signals"] = signals.clone();
+    page_events.push(ended);
+    engine.script("turn_events", page("t-0", "ended", &page_events));
+    h.turn(7, "do it", None);
+    h.bot.wait_sent(usize::try_from(count).expect("count"));
+    h.finish()
+}
+
+const REFUSED: &str = "⚠️ The model declined to answer this request.";
+
+#[test]
+fn a_refusal_replaces_the_reply_to_an_empty_or_missing_final() {
+    let finals = [
+        vec![text(2, "final", "(empty)")],
+        vec![text(2, "final", "")],
+        vec![],
+    ];
+    for events in finals {
+        assert_eq!(
+            shown_signalled(Language::En, &events, &json!({ "refusal": {} }), 1),
+            [sent(7, REFUSED)],
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refusal_with_a_category_follows_the_answer_as_its_own_message() {
+    let signals = json!({ "refusal": { "category": "synthetic-category" } });
+    assert_eq!(
+        shown_signalled(
+            Language::En,
+            &[text(2, "final", "The part I can answer")],
+            &signals,
+            2
+        ),
+        [
+            sent(7, "The part I can answer"),
+            sent(
+                7,
+                "⚠️ The model declined to answer this request. (category: synthetic-category)"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_model_switch_follows_the_answer_as_its_own_message() {
+    let signals = json!({ "model_switch": { "requested": "model-a", "answered": "model-b" } });
+    assert_eq!(
+        shown_signalled(Language::En, &[text(2, "final", "The answer")], &signals, 2),
+        [
+            sent(7, "The answer"),
+            sent(7, "ℹ️ Answered by model-b instead of model-a."),
+        ]
+    );
+}
+
+#[test]
+fn a_refusal_and_a_model_switch_give_the_refusal_line_then_the_switch_line() {
+    let signals = json!({
+        "refusal": {},
+        "model_switch": { "requested": "model-a", "answered": "model-b" },
+    });
+    assert_eq!(
+        shown_signalled(Language::En, &[text(2, "final", "(empty)")], &signals, 2),
+        [
+            sent(7, REFUSED),
+            sent(7, "ℹ️ Answered by model-b instead of model-a."),
+        ]
+    );
+}
+
+#[test]
+fn the_signal_lines_are_in_the_install_language() {
+    let refusal = Refusal {
+        category: Some("synthetic-category".to_owned()),
+    };
+    let switch = ModelSwitch {
+        requested: "model-a".to_owned(),
+        answered: "model-b".to_owned(),
+    };
+    let signals = json!({
+        "refusal": { "category": "synthetic-category" },
+        "model_switch": { "requested": "model-a", "answered": "model-b" },
+    });
+    let refused = refusal_line(&refusal, Language::Ru);
+    let switched = switch_line(&switch, Language::Ru);
+    assert_eq!(
+        shown_signalled(Language::Ru, &[text(2, "final", "The answer")], &signals, 3),
+        [sent(7, "The answer"), sent(7, &refused), sent(7, &switched)]
+    );
+    assert_ne!(refused, refusal_line(&refusal, Language::En));
+    assert!(refused.starts_with("⚠️ "), "{refused}");
+    assert!(refused.ends_with(" synthetic-category)"), "{refused}");
+    assert_ne!(switched, switch_line(&switch, Language::En));
+    assert!(switched.starts_with("ℹ️ "), "{switched}");
+    assert!(in_order(&switched, &["model-b", "model-a"]), "{switched}");
+}
+
+#[test]
+fn an_end_whose_signals_name_no_signal_is_malformed() {
+    assert_eq!(
+        shown_signalled(Language::En, &[], &json!({}), 1),
+        [sent(7, en(FailureReply::EngineUnreachable))]
+    );
 }
 
 /// A turn of `turn` that answers `answer` and completes.
@@ -1349,6 +1509,31 @@ fn a_turn_failed_by_a_transient_gateway_error_shows_the_russian_notice_without_r
     assert!(TRANSIENT_FAILURE.starts_with("⚠️ Не получилось ответить"));
     assert!(!TRANSIENT_FAILURE.contains("/reset"));
     assert!(!TRANSIENT_FAILURE.contains("Peer disconnected"));
+}
+
+#[test]
+fn a_turn_qb_refused_as_busy_says_the_local_gateway_is_busy_in_the_install_language() {
+    let line = "paseka-engine: gateway error overloaded: qb gateway busy, not the vendor: \
+                synthetic turn limit";
+    for language in [Language::En, Language::Ru] {
+        let reply = FailureReply::GatewayBusy.text(language);
+        assert_eq!(
+            shown_in(language, &[end(2, "failed", Some(line))]),
+            [sent(7, reply)],
+            "{language:?}"
+        );
+        assert_ne!(reply, TRANSIENT_FAILURE, "{language:?}");
+        assert!(!reply.contains("synthetic turn limit"), "{reply}");
+    }
+    let busy = en(FailureReply::GatewayBusy);
+    assert!(busy.contains("local model gateway is busy"), "{busy}");
+    assert!(busy.contains("again in a minute"), "{busy}");
+    assert!(!busy.to_lowercase().contains("provider"), "{busy}");
+    let vendor = "gateway error unavailable: qb gateway busy, not the vendor: synthetic";
+    assert_eq!(
+        shown_for(&[end(2, "failed", Some(vendor))]),
+        [sent(7, TRANSIENT_FAILURE)]
+    );
 }
 
 #[test]

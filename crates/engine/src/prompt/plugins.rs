@@ -19,7 +19,10 @@ const INTRO: &str = "These plugins are installed on this host but off, so their 
 /// The lines after the plugins: when to offer them and how to record the owner's answer.
 const RULES: &str = "Offer them once, in a short line, while you get to know the owner (not \
     again when the conversation shows you already did), and after that only when the owner asks \
-    for something one of them does. Turn one on with plugin_enable only after the owner said yes \
+    for something one of them does. When the owner asks for something one of them does, offer \
+    to turn it on first, in your reply, before anything else, and do not keep it in memory or \
+    the garden instead: after the owner's yes, do it with the plugin's tools. Turn one on with \
+    plugin_enable only after the owner said yes \
     in this chat; its tools reach you from the owner's next message. When the owner says no to \
     one, call plugin_disable with its name, so that it is never offered again.";
 
@@ -114,6 +117,7 @@ mod tests {
             assert!(!text.contains(absent), "{absent}: {text}");
         }
         assert!(text.contains("only after the owner said yes"), "{text}");
+        assert!(text.contains("offer to turn it on first"), "{text}");
         assert!(text.contains("call plugin_disable"), "{text}");
         assert_eq!(catalog(&entries[1..3]), "", "nothing left to offer");
     }

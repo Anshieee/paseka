@@ -282,7 +282,7 @@ impl Client<BrokerDial> {
     /// The socket cannot be reached, or TLS cannot be configured.
     pub fn connect(path: &str) -> Result<Self, String> {
         let stream = UnixStream::connect(path).map_err(|e| format!("broker {path}: {e}"))?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = provider();
         let roots = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
@@ -438,9 +438,27 @@ fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// The TLS crypto provider: aws-lc-rs (ADR-0185), whose key exchange offers the hybrid
+/// post-quantum X25519MLKEM768 first.
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The program offers the hybrid post-quantum group first (ADR-0185); ring has none.
+    #[test]
+    fn the_tls_offers_x25519mlkem768_first() {
+        let groups: Vec<_> = provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            groups.first(),
+            Some(&rustls::NamedGroup::X25519MLKEM768),
+            "{groups:?}"
+        );
+        assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
+    }
 
     #[test]
     fn a_response_with_a_length_or_chunks_parses() {

@@ -3,13 +3,14 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::fs;
+mod common;
+
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use common::Scratch;
 use paseka_api::config::Settings;
 use paseka_api::engine::{self, Engine};
 use paseka_api::host::{Refusal, Socket};
@@ -19,23 +20,6 @@ use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1:8760";
 const NOW: u64 = 1_800_000_000;
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("paseka-api-cp-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 type Calls = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -138,7 +122,7 @@ fn sign_in(server: &Server) -> String {
 
 #[test]
 fn the_routes_pass_the_core_prompts_through_the_engine() {
-    let dir = Scratch::new("routes");
+    let dir = Scratch::new();
     let calls: Calls = Arc::default();
     let server = server(
         &dir,
@@ -220,7 +204,7 @@ fn the_routes_pass_the_core_prompts_through_the_engine() {
 
 #[test]
 fn bad_requests_are_refused_before_the_engine_is_asked() {
-    let dir = Scratch::new("bad");
+    let dir = Scratch::new();
     let calls: Calls = Arc::default();
     let server = server(
         &dir,
@@ -267,7 +251,7 @@ fn bad_requests_are_refused_before_the_engine_is_asked() {
 
 #[test]
 fn home_lists_the_agents_proposals_and_without_an_engine_the_routes_are_unavailable() {
-    let dir = Scratch::new("home");
+    let dir = Scratch::new();
     let calls: Calls = Arc::default();
     let server = server(&dir, Some(Box::new(Stand { calls })));
     let cookie = sign_in(&server);
@@ -279,7 +263,7 @@ fn home_lists_the_agents_proposals_and_without_an_engine_the_routes_are_unavaila
     );
     assert!(home["prompt_proposals_refusal"].is_null());
 
-    let bare = Scratch::new("bare");
+    let bare = Scratch::new();
     let server = self::server(&bare, None);
     let cookie = sign_in(&server);
     let answer = server.handle(&request("GET", "/api/core-prompts", &cookie, ""));
@@ -338,7 +322,7 @@ fn fake_engine(
 
 #[test]
 fn the_c6_client_posts_one_request_and_reads_the_answer_or_the_error() {
-    let dir = Scratch::new("wire");
+    let dir = Scratch::new();
     let ok_socket = dir.0.join("ok.sock");
     let seen = fake_engine(&ok_socket, "200 OK", json!({"prompts": []}));
     let answer = engine::Socket::new(&ok_socket)

@@ -6,7 +6,6 @@
 # paseka-backup-replica-check.timer starts it; it has no [Install].
 [Unit]
 Description=paseka replica check
-# One notice to the owner for each failed check (ADR-0097 section 6).
 OnFailure=paseka-alert@%N.service
 
 [Service]

@@ -48,8 +48,7 @@ the paseka, not a setting of one host.
   that stored its own alias keeps it, as in the reference.
 - To return to the configured default the owner sends `/model <configured alias> --global`.
 - The journal of version 9 is refused by an engine built before this record
-  (`journal schema version 9, this engine reads 8`): a rollback of the engine binary across it
-  needs the backup of the journal or `DROP TABLE settings; PRAGMA user_version=8;`.
+  (`journal schema version 9, this engine reads 8`). Downgrades are not supported (ADR-0173).
 - `SetRouteRequest` and `RouteSet` are closed, so `ulei-tg` and `ulei-engine` deploy together.
 - A global `set_route` makes one bounded call to the gateway on the serving thread (connect and
   read timeouts of 5 s); a per-session `set_route` makes none, as before.

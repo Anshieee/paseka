@@ -10,15 +10,14 @@ use std::path::PathBuf;
 use paseka_contracts::generated::{c4g, c7, c10};
 use serde_json::{Map, Value, json};
 
-use super::forget::{garden_failure, history_hit};
+use super::forget::{forest_failure, garden_failure, history_hit};
 use super::{
     ARCHIVE_READ, ARCHIVE_SEARCH, Args, Context, MAX_READ_CHARS, Output, json_array, json_object,
     json_str, object_schema,
 };
-use crate::compress::to_u64;
 use crate::journal::Journal;
 use crate::journal::search::{Hit, Search, Sort};
-use crate::zone::rfc3339;
+use crate::zone::rfc3339_f64;
 use crate::{archive, garden};
 
 /// Most hits of each tier, and the default.
@@ -168,6 +167,7 @@ impl ArchiveSearch {
             as_of: None,
             private: Some(true),
             no_miss: None,
+            view: None,
         };
         let found = garden.search(&request).map_err(|e| garden_failure(&e))?;
         Ok(found.facts)
@@ -510,7 +510,7 @@ fn fact(fact: &c7::Fact) -> String {
     }
     fields.push(("fact", json_str(&fact.fact)));
     fields.push(("entity", json_str(&fact.entity)));
-    fields.push(("when", json_str(&rfc3339(to_u64(fact.valid_from)))));
+    fields.push(("when", json_str(&rfc3339_f64(fact.valid_from))));
     fields.push(("source_ref", json_str(&fact.source_ref)));
     json_object(fields)
 }
@@ -524,8 +524,8 @@ fn forest_hit(hit: &c10::ForestHit) -> String {
         ("session", json_str(&hit.session)),
     ];
     if let (Some(from), Some(to)) = (hit.from, hit.to) {
-        fields.push(("from", json_str(&rfc3339(to_u64(from)))));
-        fields.push(("to", json_str(&rfc3339(to_u64(to)))));
+        fields.push(("from", json_str(&rfc3339_f64(from))));
+        fields.push(("to", json_str(&rfc3339_f64(to))));
     }
     fields.push(("text", json_str(&hit.text)));
     let mut shown: Vec<&str> = Vec::new();
@@ -572,18 +572,10 @@ fn entry(entry: &c10::Entry) -> String {
         fields.push(("who", json_str(who)));
     }
     if let Some(at) = entry.at {
-        fields.push(("when", json_str(&rfc3339(to_u64(at)))));
+        fields.push(("when", json_str(&rfc3339_f64(at))));
     }
     fields.push(("kind", json_str(&entry.kind)));
     json_object(fields)
-}
-
-/// The line of a failed forest call.
-fn forest_failure(e: &archive::Error) -> String {
-    match e {
-        archive::Error::Unreachable(_) => format!("the forest is not reachable ({e})"),
-        archive::Error::Rejected { .. } => format!("the forest: {e}"),
-    }
 }
 
 /// The line of a failed archive call.
@@ -609,7 +601,7 @@ fn is_text(kind: &str) -> bool {
 }
 
 /// The bytes of standard base64 with padding (RFC 4648 section 4), the C10 `bytes_b64`.
-fn decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
     if !text.len().is_multiple_of(4) {
         return None;

@@ -5,6 +5,7 @@
 # puts them. paseka-hive-rotation.timer starts it; it has no [Install].
 [Unit]
 Description=paseka hive worktree rotation
+OnFailure=paseka-alert@%N.service
 ConditionPathExists=%E/paseka/hive.toml
 
 [Service]

@@ -10,9 +10,9 @@ use std::fmt;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::edge::{Edge, EdgeConfig, EdgeError, bump, source_rank};
-use crate::model::{Entity, EntityId, Fact, FactId, UnixTime};
+use crate::model::{Entity, EntityId, Fact, FactId, SourceKind, UnixTime};
 use crate::search::Basis;
-use crate::store::{Store, StoreError};
+use crate::store::{LinkReason, Store, StoreError, add_sources, link, unlink};
 use crate::wire::c7;
 
 /// Upper bounds in seconds of the buckets of the time from a fact's recording to its judgement;
@@ -232,26 +232,31 @@ fn judged(c: &Connection, id: &FactId) -> Result<bool, rusqlite::Error> {
         .exists([&id.0])
 }
 
+/// The note of a `duplicate` or `supersedes` verdict on a pair of different visibility, which
+/// links the two instead of applying (ADR-0181 section 6).
+pub const LINKED: &str = "different visibility: linked";
+
 /// The outcomes stored for the judged fact `id`, in the order they were applied.
 fn stored(c: &Connection, id: &FactId) -> Result<c7::ReconcileDoneItem, EdgeError> {
-    let rows: Vec<(String, String, String, i64)> = c
+    let rows: Vec<(String, String, String, i64, Option<String>)> = c
         .prepare(
-            "SELECT hint, relation, applied, id FROM reconcile_judgement WHERE fact = ?1
+            "SELECT hint, relation, applied, id, note FROM reconcile_judgement WHERE fact = ?1
              ORDER BY id",
         )?
         .query_map([&id.0], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<Result<_, _>>()?;
     let mut outcomes = Vec::with_capacity(rows.len());
-    for (hint, relation, applied, change) in rows {
+    for (hint, relation, applied, change, note) in rows {
         let relation = relation_of(&relation).ok_or_else(|| EdgeError::Corrupt(id.0.clone()))?;
         let applied = applied_of(&applied).ok_or_else(|| EdgeError::Corrupt(id.0.clone()))?;
+        let linked = applied == c7::ReconcileApplied::NotApplied && note.as_deref() == Some(LINKED);
         outcomes.push(c7::ReconcileOutcome {
             hint,
             relation,
             applied,
-            change_id: is_change(applied).then(|| change.unsigned_abs()),
+            change_id: is_change(applied, linked).then(|| change.unsigned_abs()),
         });
     }
     Ok(c7::ReconcileDoneItem {
@@ -282,13 +287,16 @@ fn applied_of(s: &str) -> Option<c7::ReconcileApplied> {
     .find(|r| r.as_str() == s)
 }
 
-fn is_change(a: c7::ReconcileApplied) -> bool {
-    matches!(
-        a,
-        c7::ReconcileApplied::Merged
-            | c7::ReconcileApplied::Superseded
-            | c7::ReconcileApplied::Contradiction
-    )
+/// Whether a verdict that applied `a`, or `linked` its pair, is a change `reconcile_undo`
+/// reverses.
+fn is_change(a: c7::ReconcileApplied, linked: bool) -> bool {
+    linked
+        || matches!(
+            a,
+            c7::ReconcileApplied::Merged
+                | c7::ReconcileApplied::Superseded
+                | c7::ReconcileApplied::Contradiction
+        )
 }
 
 /// Precedence of a relation inside one item: contradictions, then supersedes, then duplicates.
@@ -302,13 +310,16 @@ fn precedence(r: c7::ReconcileRelation) -> u8 {
 
 /// Applies the judge `judge`'s verdicts on one fact at `now` in one unit of work (ADR-0096
 /// section 2), after [`check`]: every contradiction is recorded as an open digest item; only
-/// without one are the supersedes applied by the source-rank rule (one the rule forbids is
-/// recorded as a contradiction); only without either is the first duplicate, by hint rank,
-/// applied, which retracts the new fact in favour of the earlier one and adds a proof to it. A
-/// verdict whose hint or new fact is no longer current is `stale`, and one another verdict took
-/// precedence over `not_applied`. Every verdict is a row of `reconcile_judgement`, the fact
-/// leaves the queue, and the counters move. A fact judged before answers its stored outcomes
-/// and changes nothing.
+/// without one are the supersedes applied, by source rank or, for a later dated `raw` or `owner`
+/// fact, over an open-ended earlier one (one the rule forbids is recorded as a contradiction);
+/// only without either is the first duplicate, by hint rank, applied, which retracts the new
+/// fact in favour of the earlier one, adds its sources and a proof to it. A supersede or
+/// duplicate of a pair of different visibility ([`Store::same_visibility`]) links the two
+/// instead and is `not_applied` with the note [`LINKED`], a change. A verdict whose hint or new
+/// fact is no longer current is `stale`, and one another verdict took precedence over
+/// `not_applied`.
+/// Every verdict is a row of `reconcile_judgement`, the fact leaves the queue, and the counters
+/// move. A fact judged before answers its stored outcomes and changes nothing.
 ///
 /// # Errors
 ///
@@ -336,7 +347,8 @@ pub fn apply(
             .ok_or_else(|| EdgeError::Corrupt(id.0.clone()))?;
         let rank = |h: &str| hints.iter().position(|x| x.0 == h).unwrap_or(usize::MAX);
         let mut verdicts: Vec<&c7::ReconcileVerdict> = item.verdicts.iter().collect();
-        verdicts.sort_by_key(|v| (precedence(v.relation), rank(&v.hint)));
+        let order = |v: &c7::ReconcileVerdict| (precedence(v.relation), rank(&v.hint));
+        crate::sort::sort_by(&mut verdicts, |a, b| order(a).cmp(&order(b)));
         let mut kept: HashSet<String> = HashSet::new();
         for v in &verdicts {
             if kept_pair(store.conn(), &id, &FactId(v.hint.clone()))? {
@@ -347,11 +359,26 @@ pub fn apply(
         let mut done = Applied::default();
         let mut outcomes = Vec::with_capacity(verdicts.len());
         for v in verdicts {
-            let (applied, proposal) = if kept.contains(&v.hint) {
-                (c7::ReconcileApplied::NotApplied, None)
+            let did = if kept.contains(&v.hint) {
+                Did::of(c7::ReconcileApplied::NotApplied, None)
             } else {
                 done.apply(&mut edge, &fact, &candidate, v, now)?
             };
+            let linked_verdict;
+            let v = if did.linked {
+                linked_verdict = c7::ReconcileVerdict {
+                    note: Some(LINKED.to_owned()),
+                    ..v.clone()
+                };
+                &linked_verdict
+            } else {
+                v
+            };
+            let Did {
+                applied,
+                proposal,
+                linked,
+            } = did;
             let change = record(
                 edge.store().conn(),
                 &Judged {
@@ -369,7 +396,7 @@ pub fn apply(
                 hint: v.hint.clone(),
                 relation: v.relation,
                 applied,
-                change_id: is_change(applied).then(|| change.unsigned_abs()),
+                change_id: is_change(applied, linked).then(|| change.unsigned_abs()),
             });
         }
         settle(
@@ -387,6 +414,33 @@ pub fn apply(
     })
 }
 
+/// What one verdict did.
+struct Did {
+    applied: c7::ReconcileApplied,
+    /// The digest item of a contradiction, the proof of a merge.
+    proposal: Option<i64>,
+    /// The pair is linked instead, for its different visibility.
+    linked: bool,
+}
+
+impl Did {
+    fn of(applied: c7::ReconcileApplied, proposal: Option<i64>) -> Self {
+        Self {
+            applied,
+            proposal,
+            linked: false,
+        }
+    }
+
+    fn linked() -> Self {
+        Self {
+            applied: c7::ReconcileApplied::NotApplied,
+            proposal: None,
+            linked: true,
+        }
+    }
+}
+
 /// What the verdicts of one fact applied so far.
 #[derive(Default)]
 struct Applied {
@@ -397,7 +451,7 @@ struct Applied {
 
 impl Applied {
     /// Applies verdict `v` on the new `fact` (queued with `candidate`) at `now` after the ones
-    /// before it, by the precedence of [`apply`]: what was applied and its proposal row.
+    /// before it, by the precedence of [`apply`].
     fn apply(
         &mut self,
         edge: &mut Edge<'_>,
@@ -405,7 +459,7 @@ impl Applied {
         candidate: &str,
         v: &c7::ReconcileVerdict,
         now: UnixTime,
-    ) -> Result<(c7::ReconcileApplied, Option<i64>), EdgeError> {
+    ) -> Result<Did, EdgeError> {
         let id = &fact.id;
         let hint_id = FactId(v.hint.clone());
         let hint = edge
@@ -417,45 +471,69 @@ impl Applied {
             .fact(id)?
             .is_some_and(|f| f.superseded_at.is_none());
         let Some(hint) = hint.filter(|_| new_current) else {
-            return Ok((c7::ReconcileApplied::Stale, None));
+            return Ok(Did::of(c7::ReconcileApplied::Stale, None));
         };
+        let apart = match v.relation {
+            c7::ReconcileRelation::Contradiction => false,
+            c7::ReconcileRelation::Supersedes => !self.disputed,
+            c7::ReconcileRelation::Duplicate => !(self.disputed || self.superseded || self.merged),
+        } && !edge.store().same_visibility(id, &hint_id)?;
+        if apart {
+            let reason = match v.relation {
+                c7::ReconcileRelation::Supersedes => LinkReason::Supersedes,
+                _ => LinkReason::Duplicate,
+            };
+            link(edge.store().conn(), id, &hint_id, reason, now)?;
+            return Ok(Did::linked());
+        }
         Ok(match v.relation {
             c7::ReconcileRelation::Contradiction => {
                 self.disputed = true;
                 let row = dispute(edge, candidate, id, &hint_id, now)?;
-                (c7::ReconcileApplied::Contradiction, Some(row))
+                Did::of(c7::ReconcileApplied::Contradiction, Some(row))
             }
             c7::ReconcileRelation::Supersedes if self.disputed => {
-                (c7::ReconcileApplied::NotApplied, None)
+                Did::of(c7::ReconcileApplied::NotApplied, None)
             }
             c7::ReconcileRelation::Supersedes => {
                 if supersedes(fact, &hint) {
                     edge.retract(&hint_id, id, true, now)?;
                     self.superseded = true;
-                    (c7::ReconcileApplied::Superseded, None)
+                    Did::of(c7::ReconcileApplied::Superseded, None)
                 } else {
                     self.disputed = true;
                     let row = dispute(edge, candidate, id, &hint_id, now)?;
-                    (c7::ReconcileApplied::Contradiction, Some(row))
+                    Did::of(c7::ReconcileApplied::Contradiction, Some(row))
                 }
             }
             c7::ReconcileRelation::Duplicate if self.disputed || self.superseded || self.merged => {
-                (c7::ReconcileApplied::NotApplied, None)
+                Did::of(c7::ReconcileApplied::NotApplied, None)
             }
             c7::ReconcileRelation::Duplicate => {
                 edge.retract(id, &hint_id, false, now)?;
+                add_sources(edge.store().conn(), &hint_id, id)?;
                 self.merged = true;
                 let row = proof(edge, &hint_id, &fact.provenance.source_ref, now)?;
-                (c7::ReconcileApplied::Merged, Some(row))
+                Did::of(c7::ReconcileApplied::Merged, Some(row))
             }
         })
     }
 }
 
-/// The supersede rule (ADR-0096 section 2): whether `new` wins over `old` by the higher
+/// The supersede rule of a judge's verdict (ADR-0096 section 2): `new` wins over an `old` it
+/// [`outranks`], and a later dated `new` from a trusted source (rank at least `raw`) wins over an
+/// open-ended `old` whatever its rank, since a present-tense statement goes stale.
+fn supersedes(new: &Fact, old: &Fact) -> bool {
+    outranks(new, old)
+        || (source_rank(new.provenance.kind) >= source_rank(SourceKind::Raw)
+            && new.valid_from > old.valid_from
+            && old.valid_to.is_none())
+}
+
+/// The rank order of facts (ADR-0046 section 2): whether `new` wins over `old` by the higher
 /// [`source_rank`], then the later `valid_from`, then the later `recorded_at`; a full tie goes to
 /// `new`.
-pub(crate) fn supersedes(new: &Fact, old: &Fact) -> bool {
+pub(crate) fn outranks(new: &Fact, old: &Fact) -> bool {
     (
         source_rank(new.provenance.kind),
         new.valid_from,
@@ -785,7 +863,11 @@ fn change(store: &Store, row: Row) -> Result<c7::ReconcileChange, EdgeError> {
             .optional()?,
         None => None,
     };
-    let state = if row.undone_at.is_some() {
+    // A link's judgement keeps no `undone_at` (the table allows it only on applied rows): it is
+    // undone once its link is gone.
+    let unlinked = row.applied == c7::ReconcileApplied::NotApplied
+        && !store.links(&row.fact)?.iter().any(|l| l.other == row.hint);
+    let state = if row.undone_at.is_some() || unlinked {
         c7::ChangeState::Undone
     } else if row.applied == c7::ReconcileApplied::Contradiction {
         if status.as_deref() == Some("queued") {
@@ -886,9 +968,9 @@ pub fn review(
 /// Reverses the change `change_id` at `now` in one unit of work (ADR-0096 section 4): a merge
 /// writes the retracted new fact back as a current copy and withdraws its proof row; a
 /// supersede writes the retracted earlier fact back as a current copy and closes the slices of
-/// it the retraction kept; a contradiction withdraws its open digest item. The pair, and the
-/// copy with the other fact, are then kept apart from the judge. Returns the change as it now
-/// stands.
+/// it the retraction kept; a contradiction withdraws its open digest item; a link of a pair of
+/// different visibility is removed, which alone marks it undone. The pair, and the copy with the
+/// other fact, are then kept apart from the judge. Returns the change as it now stands.
 ///
 /// # Errors
 ///
@@ -904,11 +986,12 @@ pub fn undo(
     store.atomically(|store| {
         let sql = format!(
             "SELECT {ROW_COLS} FROM reconcile_judgement
-             WHERE id = ?1 AND applied IN ('merged', 'superseded', 'contradiction')"
+             WHERE id = ?1 AND (applied IN ('merged', 'superseded', 'contradiction')
+                OR (applied = 'not_applied' AND note = ?2))"
         );
         let raw = store
             .conn()
-            .query_row(&sql, [id], row)
+            .query_row(&sql, params![id, LINKED], row)
             .optional()?
             .ok_or_else(|| Refused::NotFound(format!("no change {change_id}")))?;
         let r = decode(raw)?;
@@ -972,17 +1055,22 @@ pub fn undo(
                     return Err(cannot());
                 }
             }
-            c7::ReconcileApplied::NotApplied | c7::ReconcileApplied::Stale => {
-                return Err(cannot());
+            c7::ReconcileApplied::NotApplied => {
+                if !unlink(store.conn(), &r.fact, &r.hint)? {
+                    return Err(cannot());
+                }
             }
+            c7::ReconcileApplied::Stale => return Err(cannot()),
         }
         keep(store.conn(), &r.fact, &r.hint, now)?;
-        store.conn().execute(
-            "UPDATE reconcile_judgement SET undone_at = ?2, restored = ?3 WHERE id = ?1",
-            params![id, now, restored.as_ref().map(|f| f.0.as_str())],
-        )?;
+        if r.applied != c7::ReconcileApplied::NotApplied {
+            store.conn().execute(
+                "UPDATE reconcile_judgement SET undone_at = ?2, restored = ?3 WHERE id = ?1",
+                params![id, now, restored.as_ref().map(|f| f.0.as_str())],
+            )?;
+        }
         bump(store.conn(), &format!("undone_{}", r.relation.as_str()), 1)?;
-        let raw = store.conn().query_row(&sql, [id], row)?;
+        let raw = store.conn().query_row(&sql, params![id, LINKED], row)?;
         Ok(change(store, decode(raw)?)?)
     })
 }

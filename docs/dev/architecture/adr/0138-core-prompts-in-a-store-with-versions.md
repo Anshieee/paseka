@@ -1,6 +1,6 @@
 # ADR-0138: The core's prompt texts live in a store with versions; the code keeps only the seed
 
-Status: proposed
+Status: accepted
 Date: 2026-11-30
 Affects: crates/engine, crates/api, contract:C6, dep:rustix
 Relates to: ADR-0020 (the system prompt), ADR-0054 (the core tier), ADR-0130 (paseka-api and the Advanced page), ADR-0129 (the plugins' prompt overrides), ADR-0108 (SQLite writers)

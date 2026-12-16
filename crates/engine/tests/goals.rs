@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use c6_wire::{Engine, OWNER, ended, start, submit, turn_events};
-use fake_gateway::{FakeGateway, Scratch, call, request, text, text_step, tool_step, turns};
+use fake_gateway::{
+    FakeGateway, Scratch, call, last_user_texts, text, text_step, tool_step, turns,
+};
 use paseka_contracts::generated::c6::TurnEventType;
 use serde_json::{Value, json};
 
@@ -167,15 +169,6 @@ fn owner_turn(engine: &Engine, prompt: &str, channel: &str) -> (Vec<String>, Opt
     )
 }
 
-/// The owner input of the `n`-th model request, with its ephemeral context.
-fn sent_input(fake: &FakeGateway, n: usize) -> String {
-    let sent = request(&turns(fake)[n]);
-    sent.messages.last().unwrap().content[0]
-        .text
-        .clone()
-        .unwrap()
-}
-
 /// The raw body of the `n`-th model request.
 fn sent_body(fake: &FakeGateway, n: usize) -> String {
     String::from_utf8(turns(fake)[n].clone()).unwrap()
@@ -213,26 +206,27 @@ fn an_ordinary_reply_carries_exactly_one_goal_line_without_the_marker_and_the_li
         first.as_deref(),
         Some("Да, Париж — столица Франции.\n\nБелка ещё 15 г, иди жри творог.")
     );
-    let input = sent_input(&fake, 0);
+    let sent = last_user_texts(&fake, 0);
+    let [input, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(input, "Париж — столица Франции?");
+    assert!(context.starts_with("<goals-today>\n"), "{context}");
     assert!(
-        input.starts_with("Париж — столица Франции?\n\n<goals-today>\n"),
-        "{input}"
+        context.ends_with("\n\n- белок: ещё 15 г (105 из 120)\n</goals-today>"),
+        "{context}"
     );
     assert!(
-        input.ends_with("\n\n- белок: ещё 15 г (105 из 120)\n</goals-today>"),
-        "{input}"
+        context.contains("Begin the line with the marker ⟦goal⟧"),
+        "{context}"
     );
     assert!(
-        input.contains("Begin the line with the marker ⟦goal⟧"),
-        "{input}"
+        context.contains("Say it in your usual voice"),
+        "the line speaks in the agent's own voice: {context}"
     );
     assert!(
-        input.contains("Say it in your usual voice"),
-        "the line speaks in the agent's own voice: {input}"
-    );
-    assert!(
-        !input.contains("Tone:"),
-        "no tone prompt in the block: {input}"
+        !context.contains("Tone:"),
+        "no tone prompt in the block: {context}"
     );
     assert_eq!(host.ops(), ["goals_context", "goals_nudged"]);
     assert_eq!(
@@ -281,7 +275,7 @@ fn no_offer_from_the_host_means_no_block_no_line_and_no_report() {
 
         let (_, reply) = owner_turn(&engine, "Столица Франции?", "telegram");
         assert_eq!(reply.as_deref(), Some("Париж."), "{reason}");
-        assert_eq!(sent_input(&fake, 0), "Столица Франции?", "{reason}");
+        assert_eq!(last_user_texts(&fake, 0), ["Столица Франции?"], "{reason}");
         assert_eq!(host.ops(), ["goals_context"], "{reason}");
     }
 }
@@ -300,7 +294,10 @@ fn a_serious_topic_gets_the_full_list_in_the_block_and_a_reply_without_the_marke
         reply.as_deref(),
         Some("Сочувствую. Позвони врачу сегодня, если боль не пройдёт.")
     );
-    let input = sent_input(&fake, 0);
+    let sent = last_user_texts(&fake, 0);
+    let [_, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
     for topic in [
         "1. health",
         "2. mental state",
@@ -318,13 +315,13 @@ fn a_serious_topic_gets_the_full_list_in_the_block_and_a_reply_without_the_marke
         "14. no room",
         "15. the assistant itself",
     ] {
-        assert!(input.contains(topic), "{topic}: {input}");
+        assert!(context.contains(topic), "{topic}: {context}");
     }
     assert!(
-        input.contains(
+        context.contains(
             "No line when the reply, or any of the last few turns, touches a serious topic"
         ),
-        "{input}"
+        "{context}"
     );
     assert_eq!(
         reports(&host),
@@ -372,14 +369,14 @@ fn only_a_top_level_owner_turn_asks_and_none_without_the_socket() {
     );
     ended(&engine.socket, OWNER, &submitted.turn.unwrap());
     assert!(host.requests().is_empty(), "{:?}", host.requests());
-    assert!(!sent_input(&fake, 0).contains("<goals-today>"));
+    assert!(!last_user_texts(&fake, 0).concat().contains("<goals-today>"));
     drop(engine);
 
     let dir = Scratch::new();
     let engine = serve(&fake, &dir, None);
     let (_, reply) = owner_turn(&engine, "Plain.", "telegram");
     assert_eq!(reply.as_deref(), Some("three."));
-    assert_eq!(sent_input(&fake, 2), "Plain.");
+    assert_eq!(last_user_texts(&fake, 2), ["Plain."]);
 }
 
 #[test]
@@ -399,8 +396,11 @@ fn an_offer_after_the_old_150_ms_deadline_still_reaches_the_turn() {
     let engine = serve(&fake, &dir, Some(&host.socket));
     let (_, reply) = owner_turn(&engine, "А Германии?", "telegram");
     assert_eq!(reply.as_deref(), Some("Берлин.\n\nБелка ещё 15 г."));
-    let input = sent_input(&fake, 0);
-    assert!(input.contains("<goals-today>"), "{input}");
+    let sent = last_user_texts(&fake, 0);
+    let [_, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert!(context.contains("<goals-today>"), "{context}");
     assert_eq!(host.ops(), ["goals_context", "goals_nudged"]);
     assert_eq!(
         reports(&host),
@@ -426,7 +426,7 @@ fn a_host_that_is_down_or_slow_leaves_the_turn_without_the_block_and_one_stderr_
         started.elapsed()
     );
     assert_eq!(reply.as_deref(), Some("fine."));
-    assert_eq!(sent_input(&fake, 0), "Hello.");
+    assert_eq!(last_user_texts(&fake, 0), ["Hello."]);
     assert_eq!(
         goals_line(&mut engine),
         "paseka-engine: goals context: the plugin host timed out; the turn runs without it\n"

@@ -1,11 +1,14 @@
 """Unit tests of ci/ci_selection.py: `python3 -m unittest ci.test_ci_selection`."""
 
+import contextlib
+import io
 import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
-from ci.ci_selection import SelectionError, changed_paths, documentation, git, select
+from ci.ci_selection import SelectionError, changed_paths, documentation, git, main, select
 
 BASE = "a" * 40
 
@@ -74,6 +77,56 @@ class Selection(unittest.TestCase):
                 changed_paths(data)
             self.assertFalse(select("pull_request", BASE, lambda *a, d=data: d)["docs_only"])
 
+    def test_evals_run_for_the_garden_the_memory_and_the_evals_pins(self):
+        for path in ("crates/garden/src/edge.rs", "crates/memory/Cargo.toml",
+                     "crates/garden/README.md", "ci/paseka-evals.pin",
+                     "ci/paseka-evals-snapshots.pin"):
+            with self.subTest(path=path):
+                self.assertTrue(pr("M", "docs/dev/roadmap.md", "M", path)["evals"])
+
+    def test_evals_skip_other_paths(self):
+        for path in ("crates/garden-embed/src/main.rs", "crates/engine/src/lib.rs",
+                     "ci/paseka-evals.py", "docs/dev/roadmap.md", "crates/gardenx/a.rs"):
+            with self.subTest(path=path):
+                self.assertFalse(pr("M", path)["evals"])
+
+    def test_evals_follow_both_paths_of_a_rename(self):
+        self.assertTrue(pr("R100", "crates/memory/src/a.rs", "crates/engine/src/a.rs")["evals"])
+
+    def test_a_push_selects_evals_by_its_diff(self):
+        garden = lambda *args: diff("M", "crates/garden/src/edge.rs")  # noqa: E731
+        engine = lambda *args: diff("M", "crates/engine/src/lib.rs")  # noqa: E731
+        self.assertTrue(select("push", BASE, garden)["evals"])
+        self.assertFalse(select("push", BASE, engine)["evals"])
+        self.assertFalse(select("push", BASE, garden)["docs_only"])
+
+    def test_evals_run_on_any_doubt(self):
+        def fail(*args):
+            raise SelectionError("git diff failed")
+
+        self.assertTrue(pr()["evals"])
+        self.assertTrue(select("pull_request", BASE, fail)["evals"])
+        self.assertTrue(select("push", "0" * 40, fail)["evals"])
+        self.assertTrue(pr("M", "README.md", base="")["evals"])
+        self.assertTrue(select("pull_request", BASE, lambda *a: b"X\0x\0")["evals"])
+        for event in ("workflow_dispatch", ""):
+            with self.subTest(event=event):
+                self.assertTrue(select(event, BASE, lambda *a: diff("M", "README.md"))["evals"])
+
+    def test_main_writes_both_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, shown_summary = os.path.join(tmp, "output"), os.path.join(tmp, "summary")
+            env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "BASE_SHA": "", "GITHUB_OUTPUT": out,
+                   "GITHUB_STEP_SUMMARY": shown_summary}
+            with mock.patch.dict(os.environ, env), \
+                    contextlib.redirect_stdout(io.StringIO()) as shown:
+                self.assertEqual(main(["ci_selection.py", os.path.join(tmp, "plan.json")]), 0)
+            with open(out, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "docs_only=false\nevals=true\n")
+            self.assertIn("docs_only=false evals=true: ", shown.getvalue())
+            with open(shown_summary, encoding="utf-8") as f:
+                self.assertIn("- Snapshot evals: run\n", f.read())
+
     def test_real_git_diff(self):
         with tempfile.TemporaryDirectory() as repo:
             def run(*args):
@@ -97,8 +150,11 @@ class Selection(unittest.TestCase):
             plan = select("pull_request", base, in_repo)
             self.assertTrue(plan["docs_only"], plan)
             self.assertEqual(plan["paths"], ["docs/a b.md"])
+            self.assertFalse(plan["evals"], plan)
             commit("Cargo.toml")
             self.assertFalse(select("pull_request", base, in_repo)["docs_only"])
+            commit("crates/memory/src/lib.rs")
+            self.assertTrue(select("push", base, in_repo)["evals"])
             # An unknown base is a git error, so a full run.
             self.assertFalse(select("pull_request", "b" * 40, in_repo)["docs_only"])
 

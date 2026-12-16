@@ -40,8 +40,8 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<HIVE_TASK>` | A small task the owner hands to the hive, in the words used with the old runtime. |
 | `<HIVE_CLI>` | The hive's CLI as the deployment's hive runs it: the absolute path of the interpreter that has the hive's packages, a space, the absolute path of its `scripts/hive.py`. |
 | `<HIVE_CONFIG>` | The absolute path of the hive's TOML config (its `HIVE_CONFIG`). |
-| `<HIVE_ROOT_DIRS>` | The directories the hive CLI writes, space-separated: the directory of the config's `db` (the store and `dispatcher.lock`), `workspaces` and `results_dir`. |
-| `<HIVE_DB_DIR>` | The directory of the hive config's `db` alone: the store and `dispatcher.lock`. |
+| `<HIVE_ROOT_DIRS>` | The directories the hive CLI writes, space-separated: the directory of the config's `db` (the store, `dispatcher.lock` and `dispatcher.wake`), `workspaces` and `results_dir`. |
+| `<HIVE_DB_DIR>` | The directory of the hive config's `db` alone: the store, `dispatcher.lock` and `dispatcher.wake`. |
 | `<ESCALATIONS_COMMAND>` | The deployment's read-only command that prints its escalations as a JSON list of `{"id": string, "created_at": unix seconds, "read": boolean}`, as a TOML list of strings. |
 | `<BRIDGE_UNIT>` | The user unit of the MCP bridge whose journal says `token refresh refused`. |
 | `<HIVE_MCP_PORT>` | A free loopback TCP port for `paseka-hive-mcp`. |
@@ -416,7 +416,7 @@ systemctl --user show -p Id -p NRestarts paseka-engine.service paseka-inbox.serv
 Expected: exit 0 and `NRestarts=0` for each unit; a restart is a fatal exit whose one stderr line
 is in the unit's journal (ADR-0042 section 7).
 
-Pass: every item of part 4 passes, or each failure is filed into U5 (`docs/dev/roadmap.md`, "Pilot").
+Pass: every item of part 4 passes, or each failure is filed into U5 (the MVP plan, "Pilot").
 Fail: a restart or an item that is neither green nor filed.
 
 Roll back of the whole pilot, in order: 1.6, 1.4, 1.3, then 1.2 when qb is not kept; revoke the
@@ -695,7 +695,7 @@ Roll back: part 3.
 ### 2.7 The first 7 days
 
 Within the first day run part 4 on the live bot, item 4.6 with the hive's real return. The old
-runtime stays installed and its files stay in place for 30 days (`docs/dev/roadmap.md`, "Cutover");
+runtime stays installed and its files stay in place for 30 days (the MVP plan, "Cutover");
 never start `<OLD_UNIT>` by hand while the paseka units run: part 3 is the way back. Every day, as
 `<PASEKA_USER>`:
 
@@ -736,13 +736,17 @@ One command, as `<PASEKA_USER>`, at any time from step 2.5 on:
 
 It needs no root. Before it changes anything it checks `<CONFIG_HOME>/paseka/paseka.toml`, the
 `[inbox] root` it names with its `events.sqlite3`, that it can write both, that `<OLD_UNIT>`
-loads, and whether `paseka-hive-mcp.service` is installed. Then, in order:
+loads, and whether `paseka-hive-mcp.service` and `paseka-uncertain.timer` are installed. Then, in
+order:
 
 1. `systemctl --user disable --now paseka-tg.service paseka-inbox.service paseka-engine.service
-   paseka-hive-mcp.service`: the owner bot's poller and `paseka-inbox` stop, which releases
-   `consumer.lock`, and nothing of paseka serves the hive tools any more. On a host without
+   paseka-hive-mcp.service paseka-uncertain.timer`: the owner bot's poller and `paseka-inbox` stop,
+   which releases `consumer.lock`, nothing of paseka serves the hive tools any more, and no alerter
+   tells the owner every 24 h that the stopped inbox cannot be read. On a host without
    `paseka-hive-mcp.service` (its `LoadState` `not-found`, item 4.6 never set up) the script prints
-   `skipped paseka-hive-mcp.service: not installed` and stops and disables the other three.
+   `skipped paseka-hive-mcp.service: not installed` and leaves it out; on a host without
+   `paseka-uncertain.timer` it prints `skipped paseka-uncertain.timer: not installed` and leaves it
+   out. An empty `LoadState` of either is a `check` failure.
 2. `inbox.deliver = false` in `paseka.toml`, so a paseka unit started by hand serves C1 only.
 3. `<LIVE_ROOT>/ENABLED` created when it is missing, since the old consumer checks it at its start.
 4. `systemctl --user enable --now <OLD_UNIT>`: its consumer takes the lock at its start, and its
@@ -751,10 +755,6 @@ loads, and whether `paseka-hive-mcp.service` is installed. Then, in order:
 It deletes nothing: the inbox root, the engine journal, the secrets, the binaries, the units and
 the drop-ins stay (in case (a) `live-root.conf` of 2.5; in case (b) there is none). A second run
 changes nothing more.
-
-It leaves `paseka-uncertain.timer` enabled, whose alerter would tell the owner every 24 h that the
-inbox cannot be read. Right after the script, as `<PASEKA_USER>`:
-`systemctl --user disable --now paseka-uncertain.timer`.
 
 In case (gate) nothing in the gate changes: the old runtime keeps its own credential and reaches
 the facade again once `paseka-tg` has stopped. The script acts on user units only; in case (b) the
@@ -771,7 +771,7 @@ Expected: `ActiveState=inactive`, `UnitFileState=disabled`. The unit file and it
 Expected output:
 
 ```text
-stopped and disabled paseka-tg.service paseka-inbox.service paseka-engine.service paseka-hive-mcp.service
+stopped and disabled paseka-tg.service paseka-inbox.service paseka-engine.service paseka-hive-mcp.service paseka-uncertain.timer
 set inbox.deliver = false in <CONFIG_HOME>/paseka/paseka.toml
 unchanged <LIVE_ROOT>/ENABLED
 enabled and started <OLD_UNIT>
@@ -781,18 +781,19 @@ exit 0
 Then:
 
 ```sh
-systemctl --user show -p Id -p ActiveState -p UnitFileState <OLD_UNIT> paseka-inbox.service
+systemctl --user show -p Id -p ActiveState -p UnitFileState <OLD_UNIT> paseka-inbox.service \
+  paseka-uncertain.timer
 lslocks -o COMMAND,PID,TYPE,PATH | grep -F '<LIVE_ROOT>/consumer.lock'
 ~/.local/bin/paseka status; echo "exit $?"
 ```
 
-Expected: `<OLD_UNIT>` `active` and `enabled`, `paseka-inbox.service` `inactive` and `disabled`;
-`paseka status` reads `hive-mcp: down ...: connect: Connection refused` when item 4.6 was set up
-(`hive-mcp: not configured` when it was not), which never changes its exit status;
-within a minute one lock line whose PID is in `<OLD_UNIT>`'s control group; `paseka status` reads
-`inbox: down` and `engine: down` and exits 1, in case (b) once the system engine is stopped
-(before that, `inbox: down`, `engine: up` and `channel: down: no channel holds inbox_turns`,
-exit 1); the live bot answers from the old runtime.
+Expected: `<OLD_UNIT>` `active` and `enabled`, `paseka-inbox.service` and `paseka-uncertain.timer`
+`inactive` and `disabled`; `paseka status` reads `hive-mcp: down ...: connect: Connection
+refused` when item 4.6 was set up (`hive-mcp: not configured` when it was not), which never changes
+its exit status; within a minute one lock line whose PID is in `<OLD_UNIT>`'s control group;
+`paseka status` reads `inbox: down` and `engine: down` and exits 1, in case (b) once the system
+engine is stopped (before that, `inbox: down`, `engine: up` and `channel: down: no channel holds
+inbox_turns`, exit 1); the live bot answers from the old runtime.
 
 Pass: exit 0 and the old consumer holds the lock. Fail: one stderr line `rollback.sh: <step>:
 <reason>`. A `check` failure changed nothing: fix the named cause and run the command again. A
@@ -1247,7 +1248,8 @@ still puts the engine into a user namespace, where `sudo` fails.
 ### 6.3 Case (b): the engine as a system unit
 
 The engine runs from `deploy/systemd/system/paseka-engine.service` with the gateway proxy
-`paseka-qb-proxy.socket` and `paseka-qb-proxy.service` (ADR-0069, ADR-0111) and, only when the owner
+`paseka-qb-proxy.socket` and `paseka-qb-proxy.service` (ADR-0069, ADR-0111), the system units'
+failure alert `paseka-system-alert@.service` (ADR-0097 section 6) and, only when the owner
 chooses the sandbox, the drop-ins of `deploy/systemd/system/paseka-engine.service.d/` (ADR-0117).
 `deploy/install.sh --system` fills their placeholders for the account and, with `--sandbox`, for
 the host parameters of a file outside the checkout, and puts them into `/etc/systemd/system` and
@@ -1277,7 +1279,7 @@ adds to the earlier ones; an empty assignment resets the list it names, and only
 |---|---|---|---|
 | `05-sandbox.conf` | none | with `--sandbox` | the sandbox: `NoNewPrivileges=yes` (no `sudo`, part 5), the file system read-only but the engine's state directory, the home's secret paths denied, the runtime directory's tmpfs with the paseka sockets and the proxy's directory bound, the system call filter, address families, an empty capability set, `UMask=0077`. |
 | `10-host.conf` | `PASEKA_HOST_DENY` | with `--sandbox`, when given | `InaccessiblePaths=` of the account's keyring and of the host's paths beside the unit's list. |
-| `20-home-allowlist.conf` | the account's home | with `--sandbox` | `TemporaryFileSystem=<PASEKA_HOME>:ro` hides the home; binds back the engine binary and `paseka.toml` (read), `<PASEKA_HOME>/.local/state/paseka/engine` (written) and the channel's attachments (read, if present). |
+| `20-home-allowlist.conf` | the account's home | with `--sandbox` | `TemporaryFileSystem=<PASEKA_HOME>:ro` hides the home; binds back the engine binary, its web helper `paseka-web` (if present) and `paseka.toml` (read), `<PASEKA_HOME>/.local/state/paseka/engine` (written) and the channel's attachments (read, if present). |
 | `30-secretary-health.conf` | `PASEKA_SECRETARY_CHECKOUT`, `PASEKA_SECRETARY_BRAIN`, `PASEKA_HEALTH_LOG`, `PASEKA_HEALTH_DATA` | with `--sandbox`, when all four are given | binds the secretary's checkout (read) with its `secrets/` hidden and its `brain/` written, the brain repository and the health log (written) and the health data (read, if present). |
 | `40-owner-full-access.conf` | none | with `--sandbox`, only with `--owner-full-access` | resets `TemporaryFileSystem=` and `InaccessiblePaths=` of 05 to 30, then sets again the runtime directory's tmpfs and the Docker socket's denial: the engine's tools read the whole home, its keys and tokens included. The binds stay, so what 20 and 30 write stays writable. |
 
@@ -1364,8 +1366,9 @@ Roll back one drop-in: as root `rm /etc/systemd/system/paseka-engine.service.d/<
 puts 20 back, and 10 or 30 while the parameter file still gives their keys; remove the keys first.
 
 Roll back the system unit: as root `systemctl disable --now paseka-engine.service paseka-qb-proxy.socket
-paseka-qb-proxy.service`, remove the three units and the engine's `.d` directory, `systemctl
-daemon-reload`; as `<PASEKA_USER>` remove `90-system-unit.conf` and the
+paseka-qb-proxy.service`, remove the three units, the engine's `.d` directory and, unless
+`paseka-priv.service` stays, `paseka-system-alert@.service`, `systemctl daemon-reload`; as
+`<PASEKA_USER>` remove `90-system-unit.conf` and the
 six `90-system-engine.conf`, `systemctl --user daemon-reload && systemctl --user start
 paseka-engine.service && systemctl --user restart paseka-inbox.service paseka-tg.service`.
 

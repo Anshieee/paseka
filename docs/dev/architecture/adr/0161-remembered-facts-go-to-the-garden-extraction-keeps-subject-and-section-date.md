@@ -56,7 +56,8 @@ The owner approved this hotfix on 2026-12-03 (msg 15915–15917). It answers umm
 3. **The stage a input.**
    - Each seed line now carries the record's `source_ref`.
    - When the fragment after `#` starts with `YYYY-MM-DD`, the line also carries that date as
-     `section_date`. This is how an importer names the dated heading of a log.
+     `section_date`, a date before 1970 included. This is how an importer names the dated
+     heading of a log.
    - A given `valid_from` later than the section date is left out of the line, because it is the
      date the file was saved.
    - In the proposal, a candidate without its own start takes the section date as `valid_from`,

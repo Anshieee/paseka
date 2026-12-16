@@ -57,6 +57,24 @@ pub enum Error {
     Cancelled,
 }
 
+impl Error {
+    /// Whether the connection was lost before a whole answer: reset, a broken pipe or the end of
+    /// the stream.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        match self {
+            Self::Io(e) => matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::UnexpectedEof
+            ),
+            Self::Cut => true,
+            Self::Timeout | Self::Rejected { .. } | Self::Malformed(_) | Self::Cancelled => false,
+        }
+    }
+}
+
 /// How an answer breaks the wire format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Malformed {
@@ -577,8 +595,13 @@ pub(crate) fn feed<S: Stream>(
     Ok(())
 }
 
-/// The event carries the payload field of its type and no other.
+/// The event carries the payload field of its type and no other; only a `stop` may add
+/// `refusal_category` and `model`.
 fn payload_matches(event: &StreamEvent) -> bool {
+    let stop_extras = event.refusal_category.is_some() || event.model.is_some();
+    if stop_extras && event.r#type != EventType::Stop {
+        return false;
+    }
     let present = [
         event.route.is_some(),
         event.text.is_some(),

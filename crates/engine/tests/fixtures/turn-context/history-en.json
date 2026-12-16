@@ -1,0 +1,15 @@
+{
+  "message": "Good, add the dentist on Friday at nine to the same file.",
+  "history": [
+    {"role": "user", "content": [{"type": "text", "text": "Where do I keep the household calendar?"}]},
+    {"role": "assistant", "content": [
+      {"type": "text", "text": "Let me check your notes."},
+      {"type": "tool_use", "id": "call-1", "name": "read_file", "input": {"path": "notes/calendar.md"}}
+    ]},
+    {"role": "user", "content": [
+      {"type": "tool_result", "id": "call-1", "content": "     1|# Calendar\n     2|Monday 10:00 plumber\n     3|Wednesday 18:30 parents' meeting at school\n", "is_error": false}
+    ]},
+    {"role": "assistant", "content": [{"type": "text", "text": "It is in notes/calendar.md: the plumber on Monday at 10:00 and the parents' meeting on Wednesday at 18:30."}]}
+  ],
+  "memory": []
+}

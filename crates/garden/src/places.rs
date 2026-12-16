@@ -1,18 +1,19 @@
 //! The places bed (ADR-0080): places as garden entities with typed attributes, each with its
 //! own `checked_at`, `source`, `confidence` and the TTL of its `attr_policy` row, the owner's
 //! verdicts and the food profile. Every write is one unit of work of the store; a refused write
-//! is a [`Refusal`] and writes nothing. [`Bed::groom`] is the recheck pass of stale attributes
+//! is a [`Refusal`] and writes nothing. [`groom`] is the recheck pass of stale attributes
 //! through a [`Recheck`] source (ADR-0080 section 6).
 
 use std::fmt;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::decisions::{DecisionKind, OWNER, record, verdict_payload};
 use crate::edge::{Edge, EdgeConfig, EdgeError, Named, free_id, one_edit_alike};
 use crate::model::{Attrs, Entity, EntityId, EntityKind, PlaceAttrs, UnixTime};
 use crate::places_search::haversine;
 use crate::second::SourceError;
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, Writer};
 use crate::translit;
 use crate::wire::c7;
 
@@ -441,6 +442,77 @@ pub fn next_groom(c: &Connection) -> Result<Option<UnixTime>, StoreError> {
     )?)
 }
 
+/// The recheck pass at `now` (ADR-0080 section 6): queues in `bed_recheck` every attribute
+/// of a place not `gone` with `due_at` before now and drops the rows of every other one,
+/// then hands the places with an `osm_id` of the oldest rows due, at most `batch`, with
+/// their due keys to `source`, outside any unit of work. Each place's answer is one unit of
+/// work: an observation is [`Bed::observe`] and clears its row when it leaves the attribute
+/// current; a closing date before now writes `operating_status` `permanently_closed`, sets
+/// the place `gone` and clears its rows. Every handed key still queued after its answer, and
+/// every one of a failed call, raises `tries` and waits [`RECHECK_FIRST_RETRY`] doubling up
+/// to [`RECHECK_MAX_RETRY`]. An answer about a place not handed is ignored. It holds `writer`
+/// for one unit of work at a time, never while `source` answers.
+///
+/// # Errors
+///
+/// Failures of the store; a place's unit that failed writes nothing of its answer.
+pub fn groom(
+    writer: &Writer,
+    source: &dyn Recheck,
+    batch: usize,
+    now: UnixTime,
+) -> Result<Groomed, BedError> {
+    let asked = writer.lock().atomically(|s| {
+        let c = s.conn();
+        c.execute(
+            "DELETE FROM bed_recheck WHERE NOT EXISTS (
+                 SELECT 1 FROM bed_attr a JOIN bed_entity e ON e.entity = a.entity
+                 WHERE a.entity = bed_recheck.entity AND a.key = bed_recheck.key
+                     AND a.due_at < ?1 AND e.status <> 'gone')",
+            [now],
+        )?;
+        c.execute(
+            "INSERT OR IGNORE INTO bed_recheck (entity, key, queued_at, next_attempt)
+             SELECT a.entity, a.key, ?1, ?1 FROM bed_attr a
+             JOIN bed_entity e ON e.entity = a.entity
+             WHERE a.due_at < ?1 AND e.type = ?2 AND e.status <> 'gone'",
+            params![now, PLACE],
+        )?;
+        due_places(c, batch, now)
+    })?;
+    let mut groomed = Groomed::default();
+    if asked.is_empty() {
+        return Ok(groomed);
+    }
+    let answers = match source.recheck(&asked, now) {
+        Ok(answers) => answers,
+        Err(e) => {
+            groomed.failed = Some(e);
+            writer
+                .lock()
+                .atomically(|s| asked.iter().try_for_each(|a| back_off(s.conn(), a, now)))?;
+            return Ok(groomed);
+        }
+    };
+    for a in &asked {
+        let mine = answers.iter().filter(|x| x.place == a.place);
+        groomed.refused += writer.lock().atomically(|s| {
+            let mut refused = 0;
+            for answer in mine {
+                for seen in &answer.seen {
+                    refused += usize::from(!settle(s, &a.place, seen, now)?);
+                }
+                if let Some(closing) = answer.closed.as_ref().filter(|c| c.at < now) {
+                    refused += usize::from(!close(s, &a.place, closing, now)?);
+                }
+            }
+            back_off(s.conn(), a, now)?;
+            Ok::<_, BedError>(refused)
+        })?;
+    }
+    Ok(groomed)
+}
+
 /// The bed's writes over a store.
 pub struct Bed<'a> {
     store: &'a mut Store,
@@ -621,77 +693,8 @@ impl<'a> Bed<'a> {
         })
     }
 
-    /// The recheck pass at `now` (ADR-0080 section 6): queues in `bed_recheck` every attribute
-    /// of a place not `gone` with `due_at` before now and drops the rows of every other one,
-    /// then hands the places with an `osm_id` of the oldest rows due, at most `batch`, with
-    /// their due keys to `source`, outside any unit of work. Each place's answer is one unit of
-    /// work: an observation is [`Bed::observe`] and clears its row when it leaves the attribute
-    /// current; a closing date before now writes `operating_status` `permanently_closed`, sets
-    /// the place `gone` and clears its rows. Every handed key still queued after its answer, and
-    /// every one of a failed call, raises `tries` and waits [`RECHECK_FIRST_RETRY`] doubling up
-    /// to [`RECHECK_MAX_RETRY`]. An answer about a place not handed is ignored.
-    ///
-    /// # Errors
-    ///
-    /// Failures of the store; a place's unit that failed writes nothing of its answer.
-    pub fn groom(
-        &mut self,
-        source: &dyn Recheck,
-        batch: usize,
-        now: UnixTime,
-    ) -> Result<Groomed, BedError> {
-        let asked = self.store.atomically(|s| {
-            let c = s.conn();
-            c.execute(
-                "DELETE FROM bed_recheck WHERE NOT EXISTS (
-                     SELECT 1 FROM bed_attr a JOIN bed_entity e ON e.entity = a.entity
-                     WHERE a.entity = bed_recheck.entity AND a.key = bed_recheck.key
-                         AND a.due_at < ?1 AND e.status <> 'gone')",
-                [now],
-            )?;
-            c.execute(
-                "INSERT OR IGNORE INTO bed_recheck (entity, key, queued_at, next_attempt)
-                 SELECT a.entity, a.key, ?1, ?1 FROM bed_attr a
-                 JOIN bed_entity e ON e.entity = a.entity
-                 WHERE a.due_at < ?1 AND e.type = ?2 AND e.status <> 'gone'",
-                params![now, PLACE],
-            )?;
-            due_places(c, batch, now)
-        })?;
-        let mut groomed = Groomed::default();
-        if asked.is_empty() {
-            return Ok(groomed);
-        }
-        let answers = match source.recheck(&asked, now) {
-            Ok(answers) => answers,
-            Err(e) => {
-                groomed.failed = Some(e);
-                self.store
-                    .atomically(|s| asked.iter().try_for_each(|a| back_off(s.conn(), a, now)))?;
-                return Ok(groomed);
-            }
-        };
-        for a in &asked {
-            let mine = answers.iter().filter(|x| x.place == a.place);
-            groomed.refused += self.store.atomically(|s| {
-                let mut refused = 0;
-                for answer in mine {
-                    for seen in &answer.seen {
-                        refused += usize::from(!settle(s, &a.place, seen, now)?);
-                    }
-                    if let Some(closing) = answer.closed.as_ref().filter(|c| c.at < now) {
-                        refused += usize::from(!close(s, &a.place, closing, now)?);
-                    }
-                }
-                back_off(s.conn(), a, now)?;
-                Ok::<_, BedError>(refused)
-            })?;
-        }
-        Ok(groomed)
-    }
-
-    /// Appends a verdict about `place` written at `now`; a second write of its `source_ref`
-    /// writes nothing.
+    /// Appends a verdict about `place` written at `now`, with its entry of the owner's decision
+    /// journal; a second write of its `source_ref` writes nothing.
     ///
     /// # Errors
     ///
@@ -749,7 +752,15 @@ impl<'a> Bed<'a> {
                     now
                 ],
             )?;
-            Ok(Said::Written(s.conn().last_insert_rowid()))
+            let seq = s.conn().last_insert_rowid();
+            let stored = VerdictWrite {
+                note,
+                source_ref,
+                ..*v
+            };
+            let payload = verdict_payload(s.conn(), place, &stored)?;
+            record(s.conn(), now, OWNER, DecisionKind::PlaceVerdict, &payload)?;
+            Ok(Said::Written(seq))
         })
     }
 
@@ -1054,16 +1065,49 @@ fn pairs_of(
 
 /// The one place of the bed whose entity's name or alias equals `name`.
 fn bedded_namesake(s: &Store, name: &str) -> Result<Option<EntityId>, BedError> {
+    let mut found = bedded_namesakes(s, name)?;
+    if found.len() > 1 {
+        return Err(Refusal::AmbiguousPlace(name.to_owned()).into());
+    }
+    Ok(found.pop())
+}
+
+/// The places of the bed whose entity's name or alias equals `name`, by id.
+fn bedded_namesakes(s: &Store, name: &str) -> Result<Vec<EntityId>, BedError> {
     let mut found = Vec::new();
     for e in s.find_entities(name)? {
         if e.kind == EntityKind::Place && in_bed(s.conn(), &e.id)? {
             found.push(e.id);
         }
     }
-    if found.len() > 1 {
-        return Err(Refusal::AmbiguousPlace(name.to_owned()).into());
+    Ok(found)
+}
+
+/// The places of the bed a place key of the owner's decision journal names, by the dedup rule
+/// of ADR-0080 section 6 on the first level that finds any: the place with `osm_id`; else, with
+/// the point `location`, the nearest place within [`SAME_PLACE_M`] of a name similar to `name`;
+/// else every place whose name or alias equals `name`.
+///
+/// # Errors
+///
+/// Failures of the store.
+pub(crate) fn places_named(
+    s: &Store,
+    name: &str,
+    osm_id: Option<&str>,
+    location: Option<&str>,
+) -> Result<Vec<EntityId>, BedError> {
+    if let Some(osm_id) = osm_id
+        && let Some(id) = by_osm_id(s.conn(), osm_id)?
+    {
+        return Ok(vec![id]);
     }
-    Ok(found.pop())
+    if let Some(at) = location.and_then(|v| point(v.trim()))
+        && let Dedup::Same(id) = dedup(s, name, None, Some(at))?
+    {
+        return Ok(vec![id]);
+    }
+    bedded_namesakes(s, name)
 }
 
 /// The one place entity `Edge::name` finds for `name` when it has no bed row.

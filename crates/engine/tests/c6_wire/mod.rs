@@ -9,16 +9,21 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use paseka_contracts::generated::c4g::{Role, StopReason};
 use paseka_contracts::generated::c6::{
     Ack, IdleStatus, InboxTurns, InjectResponse, InterruptResponse, RouteSet, SessionStatus,
-    SubmitTurnResponse, TurnEventsPage, TurnReport, TurnState,
+    SubmitTurnResponse, TurnEvent, TurnEventsPage, TurnOutcome, TurnReport, TurnState,
 };
+use paseka_engine::agent::{Ended, Outcome, text_message};
+use paseka_engine::journal::{Journal, Writer};
+use paseka_engine::serve::{Ending, Runner, Server};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 
-use crate::fake_gateway::{Answer, FakeGateway, Scratch};
+use crate::fake_gateway::{Answer, FakeGateway, LIVENESS, Scratch};
 
 const BIN: &str = env!("CARGO_BIN_EXE_paseka-engine");
 pub(crate) const OWNER: &str = "owner";
@@ -153,6 +158,23 @@ pub(crate) fn start_with(dir: &Path, config: &Path, vars: &[(&str, &str)]) -> En
     Engine { child, socket }
 }
 
+/// Appends to the session of `key` one turn per pair of `(question, answer)`, without steps.
+pub(crate) fn converse(journal: &mut Journal, key: &str, pairs: &[(&str, &str)]) {
+    let session = journal.session(key).unwrap().id;
+    for (question, answer) in pairs {
+        let turn = journal.next_turn(session).unwrap();
+        let outcome = Outcome {
+            messages: vec![text_message(Role::Assistant, answer)],
+            steps: Vec::new(),
+            ended: Ended::Stopped(StopReason::End),
+            compacted: None,
+        };
+        journal
+            .append(turn, &[text_message(Role::User, question)], &outcome, 1_000)
+            .unwrap();
+    }
+}
+
 /// A gateway with `script` and a started engine in a fresh directory.
 pub(crate) fn setup(script: Vec<Answer>) -> (FakeGateway, Scratch, Engine) {
     let fake = FakeGateway::start(script);
@@ -171,19 +193,27 @@ pub(crate) struct Response {
 
 /// Sends `raw` on a fresh connection and reads the answer up to the end of the stream.
 pub(crate) fn exchange(socket: &Path, raw: &[u8]) -> Response {
-    let mut stream = connect(socket, raw);
-    let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).unwrap();
-    parse(&answer)
+    let request = String::from_utf8_lossy(raw);
+    let call = request.lines().next().unwrap_or_default();
+    let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    parse(&answer(connect(socket, raw), &format!("{call} {body}")))
 }
 
+/// Sends `raw` on a fresh connection whose reads wait at most [`LIVENESS`].
 pub(crate) fn connect(socket: &Path, raw: &[u8]) -> UnixStream {
     let mut stream = UnixStream::connect(socket).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    stream.set_read_timeout(Some(LIVENESS)).unwrap();
     stream.write_all(raw).unwrap();
     stream
+}
+
+/// The bytes of `stream` up to its end, failing by the name of `call` past [`LIVENESS`].
+fn answer(mut stream: UnixStream, call: &str) -> Vec<u8> {
+    let mut answer = Vec::new();
+    if let Err(e) = stream.read_to_end(&mut answer) {
+        panic!("no answer to {call} within the liveness ceiling {LIVENESS:?}: {e}");
+    }
+    answer
 }
 
 /// The answer to `raw`, which the server refuses before reading its last byte: closing with
@@ -325,10 +355,40 @@ pub(crate) fn turn_events(socket: &Path, session: &str, turn: &str, after: u64) 
 }
 
 /// The page of a `turn_events` answer read to the end of `stream`.
-pub(crate) fn read_page(mut stream: UnixStream) -> TurnEventsPage {
-    let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).unwrap();
-    serde_json::from_slice(ok(&parse(&answer))).unwrap()
+pub(crate) fn read_page(stream: UnixStream) -> TurnEventsPage {
+    serde_json::from_slice(ok(&parse(&answer(stream, "turn_events")))).unwrap()
+}
+
+/// The state of `turn` of `session` once it is over (`ended`, `dropped` or `unknown`), read on
+/// `turn_events`, which answers as the turn appends an event or ends.
+pub(crate) fn until_over(socket: &Path, session: &str, turn: &str) -> TurnState {
+    let mut after = 0;
+    loop {
+        let page = turn_events(socket, session, turn, after);
+        if matches!(
+            page.state,
+            TurnState::Ended | TurnState::Dropped | TurnState::Unknown
+        ) {
+            return page.state;
+        }
+        after += page.events.len() as u64;
+    }
+}
+
+/// Every event of `turn` of `session` once it is over, read on `turn_events` as
+/// [`until_over`] reads them.
+pub(crate) fn events_until_over(socket: &Path, session: &str, turn: &str) -> Vec<TurnEvent> {
+    let mut events = Vec::new();
+    loop {
+        let page = turn_events(socket, session, turn, events.len() as u64);
+        events.extend(page.events);
+        if matches!(
+            page.state,
+            TurnState::Ended | TurnState::Dropped | TurnState::Unknown
+        ) {
+            return events;
+        }
+    }
 }
 
 /// Holds `inbox_turns` for `session` on a fresh connection; the server registers the hold before
@@ -339,10 +399,8 @@ pub(crate) fn hold_inbox(socket: &Path, session: &str) -> UnixStream {
 }
 
 /// The `inbox_turns` answer read to the end of `stream`.
-pub(crate) fn read_inbox(mut stream: UnixStream) -> InboxTurns {
-    let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).unwrap();
-    serde_json::from_slice(ok(&parse(&answer))).unwrap()
+pub(crate) fn read_inbox(stream: UnixStream) -> InboxTurns {
+    serde_json::from_slice(ok(&parse(&answer(stream, "inbox_turns")))).unwrap()
 }
 
 /// Makes the owner session free for an `inject`: its key gets a session in the journal and a
@@ -355,4 +413,62 @@ pub(crate) fn open_inbox(socket: &Path) -> UnixStream {
 pub(crate) fn report_delivery(socket: &Path, session: &str, turn: &str, delivery: &str) -> Ack {
     let body = json!({"session": session, "turn": turn, "delivery": delivery});
     serde_json::from_slice(ok(&post(socket, "report_delivery", &body))).unwrap()
+}
+
+/// A turn that ended with `outcome` and left nothing else.
+pub(crate) fn ending(outcome: TurnOutcome) -> Ending {
+    Ending {
+        outcome,
+        line: None,
+        answer: None,
+        reactions: Vec::new(),
+        resets_at: None,
+        tools_ran: None,
+        signals: None,
+        idle_compaction: None,
+    }
+}
+
+/// A server whose turns `runner` runs, over a journal in `dir`, that serves peers of `uid` with
+/// `timeout`.
+pub(crate) fn server_with(
+    dir: &Scratch,
+    runner: Arc<dyn Runner>,
+    uid: u32,
+    timeout: Duration,
+) -> Server {
+    let path = dir.path("journal.sqlite3");
+    let writer = Writer::open(&path).unwrap();
+    Server::new(
+        (writer, Journal::open_read_only(&path).unwrap()),
+        runner,
+        (OWNER.to_owned(), "main".to_owned()),
+        uid,
+        timeout,
+    )
+}
+
+/// Serves `sent` on one end of a socketpair while the other end reads; the raw answer and how
+/// long serving took.
+pub(crate) fn serve_pair(server: &Server, sent: &[u8]) -> (Vec<u8>, Duration) {
+    let (mut client, end) = UnixStream::pair().unwrap();
+    client.write_all(sent).unwrap();
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).unwrap();
+            answer
+        });
+        let started = Instant::now();
+        server.serve(&end);
+        let elapsed = started.elapsed();
+        drop(end);
+        (reader.join().unwrap(), elapsed)
+    })
+}
+
+/// The answer `server` gives to `method` with `body` on a socketpair.
+pub(crate) fn call_server(server: &Server, method: &str, body: &Value) -> Response {
+    let (raw, _) = serve_pair(server, &request(method, body.to_string().as_bytes()));
+    parse(&raw)
 }

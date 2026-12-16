@@ -9,23 +9,23 @@ use serde_json::{Map, Value};
 
 use crate::night::extract::{Malformed, object, only};
 use crate::night::spend::estimate_tokens;
-use crate::wire::c7::{Fact, ReconcileItem, ReconcileJudged, ReconcileRelation, ReconcileVerdict};
+use crate::wire::c7::{
+    Fact, HintBasis, ReconcileItem, ReconcileJudged, ReconcileRelation, ReconcileVerdict,
+};
 use crate::zone;
 
 /// The system prompt of stage d.
 pub const JUDGE_SYSTEM: &str = include_str!("judge.txt");
 
 /// The version of [`JUDGE_SYSTEM`], kept with every verdict the garden records.
-pub const PROMPT_VERSION: &str = "judge-v2";
+pub const PROMPT_VERSION: &str = "judge-v4";
 
 /// Characters of a verdict's note kept at most (C7 `ReconcileVerdict.note`).
 pub const MAX_NOTE_CHARS: usize = 500;
 
 /// The date of a Unix time, `YYYY-MM-DD`.
 pub(crate) fn date(at: f64) -> String {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let at = zone::rfc3339(at.max(0.0) as u64);
-    at[..10].to_owned()
+    zone::rfc3339_f64(at)[..10].to_owned()
 }
 
 /// A JSON object with its keys in the order given, whatever order `serde_json`'s map keeps
@@ -43,16 +43,26 @@ pub(crate) fn text(s: &str) -> String {
     Value::from(s).to_string()
 }
 
-/// The fields of a fact line, keys sorted, `hints` given for a new fact.
+/// Characters of a fact's quote a fact line keeps at most.
+pub const MAX_QUOTE_CHARS: usize = 300;
+
+/// The fields of a fact line, keys sorted, `hints` given for a new fact: its entity, so a hint
+/// from a namesake shows as one, and its source with the stored quote, cut to
+/// [`MAX_QUOTE_CHARS`].
 fn fact_line(fact: &Fact, hints: Option<&[&str]>) -> String {
-    let mut pairs = Vec::with_capacity(5);
+    let mut pairs = Vec::with_capacity(8);
+    pairs.push(("entity", text(&fact.entity)));
     if let Some(hints) = hints {
         pairs.push(("hints", Value::from(hints.to_vec()).to_string()));
+    }
+    if let Some(quote) = &fact.quote {
+        pairs.push(("quote", text(&cut(quote, MAX_QUOTE_CHARS))));
     }
     pairs.push(("ref", text(fact.fact_id.as_deref().unwrap_or_default())));
     if let Some(kind) = fact.source_kind {
         pairs.push(("source", text(kind.as_str())));
     }
+    pairs.push(("source_ref", text(&fact.source_ref)));
     pairs.push(("text", text(&fact.fact)));
     pairs.push(("valid_from", text(&date(fact.valid_from))));
     object_of(&pairs)
@@ -98,6 +108,38 @@ pub fn render(batch: &[&ReconcileItem]) -> String {
         }
     }
     out
+}
+
+/// The vector screen of one page of items (ADR-0186 section 8): an item with dense hints the
+/// garden scored keeps only those at `min_cosine` or closer, and an item none of whose hints is
+/// that close is compatible with all of them, judged without a call. Items with lexical hints,
+/// or hints the garden did not score (all 0), keep every hint; a `min_cosine` of 0 or less
+/// keeps every item whole. The items to ask the model about, and the verdicts of the others.
+#[must_use]
+pub fn screen(
+    items: &[ReconcileItem],
+    min_cosine: f64,
+) -> (Vec<ReconcileItem>, Vec<ReconcileJudged>) {
+    let mut asked = Vec::with_capacity(items.len());
+    let mut compatible = Vec::new();
+    for item in items {
+        let scored = item.basis == HintBasis::Dense && item.hints.iter().any(|h| h.score != 0.0);
+        if min_cosine <= 0.0 || !scored {
+            asked.push(item.clone());
+            continue;
+        }
+        let mut close = item.clone();
+        close.hints.retain(|h| h.score >= min_cosine);
+        if close.hints.is_empty() {
+            compatible.push(ReconcileJudged {
+                fact_id: id(&item.fact).to_owned(),
+                verdicts: Vec::new(),
+            });
+        } else {
+            asked.push(close);
+        }
+    }
+    (asked, compatible)
 }
 
 /// The calls of one page of items: whole entities, at most `per_call` new facts and `budget`
@@ -274,6 +316,7 @@ mod tests {
             valid_from: 1_764_115_200.0,
             valid_to: None,
             source_ref: "msg:1".into(),
+            quote: None,
             score: 0.0,
             fact_id: Some(id.into()),
             kind: Some(EntityKind::Person),
@@ -284,6 +327,7 @@ mod tests {
             proof_count: Some(1),
             recheck_before_acting: None,
             unprocessed: None,
+            passage: None,
             disputed: None,
             conflicts_with: None,
             conflict_note: None,
@@ -343,6 +387,36 @@ mod tests {
         assert_eq!(lines[4]["new"]["valid_from"], "2025-11-26");
         assert_eq!(lines[4]["new"]["source"], "owner");
         assert_eq!(lines[0]["entity"]["name"], "ada name");
+    }
+
+    #[test]
+    fn an_earlier_line_from_a_namesake_carries_its_entity_source_and_quote_cut_short() {
+        let mut new = item(1, "ada-example", "f9", &["f1", "f2"]);
+        new.hints[0] = Fact {
+            entity: "a-example".into(),
+            source_ref: "chat:7".into(),
+            quote: Some("Ada: my dog Biscuit hates the rain.".into()),
+            ..fact("f1", "text of f1")
+        };
+        new.hints[1].quote = Some("\u{e9}".repeat(MAX_QUOTE_CHARS + 40));
+        let lines: Vec<Value> = render(&[&new])
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["entity"]["id"], "ada-example");
+        assert_eq!(
+            lines[1]["earlier"],
+            json!({"entity": "a-example", "quote": "Ada: my dog Biscuit hates the rain.",
+                "ref": "f1", "source": "owner", "source_ref": "chat:7", "text": "text of f1",
+                "valid_from": "2025-11-26"})
+        );
+        assert_eq!(lines[2]["earlier"]["entity"], "ada-example");
+        assert_eq!(
+            lines[2]["earlier"]["quote"],
+            "\u{e9}".repeat(MAX_QUOTE_CHARS)
+        );
+        assert_eq!(lines[3]["new"]["source_ref"], "msg:1");
+        assert_eq!(lines[3]["new"].get("quote"), None);
     }
 
     #[test]

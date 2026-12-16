@@ -173,7 +173,8 @@ def seed_answer(prompt: str) -> dict:
         if known:
             entity, kind, attribute, confidence = known
             candidate = {"entity": entity, "kind": kind, "fact": record["text"],
-                         "confidence": confidence}
+                         "confidence": confidence,
+                         "about": "person" if kind == "person" else "world"}
             if attribute:
                 candidate["attribute"] = attribute
             candidates.append(candidate)
@@ -231,7 +232,7 @@ def history_answer(prompt: str) -> dict:
         "summary": f"In session {session} the owner said where Ilsa Varn {n} lives.",
         "candidates": [{"entity": f"Ilsa Varn {n}", "kind": "person",
                         "fact": f"Ilsa Varn {n} lives in Linden Town.", "message": 1,
-                        "attribute": "home_city", "confidence": 0.9}],
+                        "attribute": "home_city", "confidence": 0.9, "about": "person"}],
     }
 
 
@@ -502,7 +503,7 @@ def judge(bed: Bed) -> str:
         raise Failure(f"search does not mark the contradiction: {coffee}")
     changes = bed.garden("reconcile_review", {})["changes"]
     kinds = sorted(c["applied"] for c in changes)
-    if kinds != ["contradiction", "merged"] or not all(c["judge"].endswith("judge-v2")
+    if kinds != ["contradiction", "merged"] or not all(c["judge"].endswith("judge-v4")
                                                        for c in changes):
         raise Failure(f"review: {changes}")
     merge = next(c for c in changes if c["applied"] == "merged")

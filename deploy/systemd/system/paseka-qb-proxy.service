@@ -7,6 +7,7 @@
 # /etc/systemd/system/paseka-qb-proxy.service (root, 0644); paseka-qb-proxy.socket starts it.
 [Unit]
 Description=qb gateway proxy of the paseka engine (system unit of <PASEKA_USER>)
+OnFailure=paseka-system-alert@%N.service
 Requires=paseka-qb-proxy.socket
 After=paseka-qb-proxy.socket
 

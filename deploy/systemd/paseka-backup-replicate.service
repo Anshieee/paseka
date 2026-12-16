@@ -8,7 +8,6 @@ Description=paseka continuous replication
 # A failure restarts it; after the fifth start in the interval it stays failed and alerts.
 StartLimitBurst=5
 StartLimitIntervalSec=10min
-# One notice to the owner when it ends failed (ADR-0097 section 6).
 OnFailure=paseka-alert@%N.service
 
 [Service]

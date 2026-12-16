@@ -3,14 +3,18 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use common::Scratch;
 use paseka_api::config::Settings;
 use paseka_api::host::Socket;
 use paseka_api::http::{Request, Response};
@@ -20,24 +24,6 @@ use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1:8760";
 const NOW: u64 = 1_800_000_000;
-
-/// A directory removed on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("paseka-api-t-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 /// The fake host: answers each request with the answer its `op` gets from `answer`, and keeps
 /// every request it received.
@@ -109,21 +95,17 @@ struct Bed {
     _dir: Scratch,
 }
 
-fn bed(name: &str, host_up: bool) -> Bed {
-    bed_with(name, host_up, None)
+fn bed(host_up: bool) -> Bed {
+    bed_with(host_up, None)
 }
 
-fn bed_with(name: &str, host_up: bool, day_start: Option<&str>) -> Bed {
-    bed_of(
-        name,
-        host_up.then_some(answers as fn(&Value) -> Value),
-        day_start,
-    )
+fn bed_with(host_up: bool, day_start: Option<&str>) -> Bed {
+    bed_of(host_up.then_some(answers as fn(&Value) -> Value), day_start)
 }
 
 /// A bed whose host answers with `answer`, or is down without it.
-fn bed_of(name: &str, answer: Option<fn(&Value) -> Value>, day_start: Option<&str>) -> Bed {
-    let dir = Scratch::new(name);
+fn bed_of(answer: Option<fn(&Value) -> Value>, day_start: Option<&str>) -> Bed {
+    let dir = Scratch::new();
     let socket = dir.0.join("plugins.sock");
     let seen = match answer {
         Some(answer) => fake_host(&socket, answer),
@@ -206,7 +188,7 @@ fn sign_in(bed: &Bed) -> String {
 
 #[test]
 fn no_session_is_401() {
-    let bed = bed("nosession", true);
+    let bed = bed(true);
     for target in ["/api/plugins", "/api/home", "/api/settings", "/api/session"] {
         let answer = bed.server.handle(&request("GET", target, &[], ""));
         assert_eq!(answer.status, 401, "{target}");
@@ -227,8 +209,19 @@ fn no_session_is_401() {
 }
 
 #[test]
+fn a_scratch_under_a_long_temp_dir_still_holds_the_hosts_socket() {
+    let long = PathBuf::from(format!("/{}", "t".repeat(199)));
+    let dir = Scratch::under(&long);
+    let socket = dir.0.join("plugins.sock");
+    assert!(socket.as_os_str().len() < 107, "{}", socket.display());
+    let mode = fs::metadata(&dir.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    UnixListener::bind(&socket).unwrap();
+}
+
+#[test]
 fn a_login_link_works_once() {
-    let bed = bed("once", true);
+    let bed = bed(true);
     let token = bed.server.store().issue_login(NOW).unwrap();
     let login = json!({"token": token}).to_string();
     let first = bed
@@ -250,7 +243,7 @@ fn a_login_link_works_once() {
 
 #[test]
 fn an_expired_login_link_is_refused() {
-    let bed = bed("expired", true);
+    let bed = bed(true);
     let token = bed.server.store().issue_login(NOW).unwrap();
     bed.clock.store(NOW + LOGIN_SECONDS, Ordering::SeqCst);
     let answer = bed.server.handle(&request(
@@ -265,7 +258,7 @@ fn an_expired_login_link_is_refused() {
 
 #[test]
 fn logout_ends_the_session() {
-    let bed = bed("logout", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let ok = bed.server.handle(&request(
         "GET",
@@ -294,7 +287,7 @@ fn logout_ends_the_session() {
 
 #[test]
 fn view_call_and_toggle_pass_through_unchanged() {
-    let bed = bed("pass", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
 
@@ -344,7 +337,7 @@ fn view_call_and_toggle_pass_through_unchanged() {
 
 #[test]
 fn the_core_settings_pass_through_to_the_host() {
-    let bed = bed("core-settings", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
 
@@ -385,7 +378,7 @@ fn the_core_settings_pass_through_to_the_host() {
 
 #[test]
 fn the_connectors_pass_through_unchanged_with_a_session_only() {
-    let bed = bed("connectors", true);
+    let bed = bed(true);
     let refused = bed
         .server
         .handle(&request("GET", "/api/connectors", &[], ""));
@@ -425,7 +418,7 @@ fn session_id(bed: &Bed, cookie: &str) -> String {
 
 #[test]
 fn the_consent_page_passes_through_with_the_dashboard_and_a_session_id_only() {
-    let bed = bed("authorize", true);
+    let bed = bed(true);
     let refused = bed.server.handle(&request(
         "POST",
         "/api/connectors/google/authorize",
@@ -477,7 +470,7 @@ fn outcome(answer: &Response) -> String {
 
 #[test]
 fn a_callback_with_a_good_state_redirects_granted_and_hands_the_decoded_code_to_the_host() {
-    let bed = bed("callback", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
     let id = session_id(&bed, &cookie);
@@ -516,7 +509,7 @@ fn a_callback_with_a_good_state_redirects_granted_and_hands_the_decoded_code_to_
 
 #[test]
 fn googles_error_or_a_missing_code_redirects_with_a_reason_and_asks_the_host_nothing() {
-    let bed = bed("callback-error", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
     for (query, reason) in [
@@ -540,7 +533,7 @@ fn googles_error_or_a_missing_code_redirects_with_a_reason_and_asks_the_host_not
 
 #[test]
 fn a_callback_without_the_session_cookie_reloads_once_from_this_origin_then_refuses() {
-    let bed = bed("callback-bounce", true);
+    let bed = bed(true);
     let query = "state=state-good-0000&code=4%2Fcode-code-0000";
     let bounce = bed.server.handle(&request(
         "GET",
@@ -585,7 +578,6 @@ fn a_callback_without_the_session_cookie_reloads_once_from_this_origin_then_refu
 #[test]
 fn a_refused_connectors_request_keeps_the_hosts_code() {
     let bed = bed_of(
-        "connectors-refused",
         Some(
             |_| json!({"ok": false, "refusal": {"code": "unavailable", "message": "the host is busy"}}),
         ),
@@ -607,7 +599,7 @@ fn a_refused_connectors_request_keeps_the_hosts_code() {
 
 #[test]
 fn the_refusal_off_is_passed_through() {
-    let bed = bed("off", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
     for (method, target, payload) in [
@@ -625,7 +617,7 @@ fn the_refusal_off_is_passed_through() {
 
 #[test]
 fn home_shows_waiting_and_says_what_is_not_available() {
-    let bed = bed("home", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let answer = bed.server.handle(&request(
         "GET",
@@ -671,11 +663,7 @@ fn the_logical_day_is_the_installs_not_the_browsers() {
         (Some("10:00"), "2027-01-14"),
         (Some("08:30"), "2027-01-15"),
     ] {
-        let bed = bed_with(
-            &format!("today{}", day_start.unwrap_or("").replace(':', "")),
-            false,
-            day_start,
-        );
+        let bed = bed_with(false, day_start);
         let cookie = sign_in(&bed);
         let c = [("cookie", cookie.as_str())];
         let settings = body(&bed.server.handle(&request("GET", "/api/settings", &c, "")));
@@ -819,7 +807,7 @@ fn the_client_converts_no_epoch() {
 
 #[test]
 fn a_host_that_is_down_is_unavailable() {
-    let bed = bed("down", false);
+    let bed = bed(false);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
     let answer = bed.server.handle(&request("GET", "/api/plugins", &c, ""));
@@ -836,7 +824,7 @@ fn a_host_that_is_down_is_unavailable() {
 
 #[test]
 fn foreign_hosts_origins_and_bodies_are_refused() {
-    let bed = bed("checks", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let rebound = bed.server.handle(&request(
         "GET",
@@ -880,7 +868,7 @@ fn foreign_hosts_origins_and_bodies_are_refused() {
 
 #[test]
 fn the_client_is_served_with_its_policy() {
-    let bed = bed("assets", true);
+    let bed = bed(true);
     let index = bed.server.handle(&request("GET", "/", &[], ""));
     assert_eq!(index.status, 200);
     assert!(String::from_utf8_lossy(&index.body).contains("app.js"));
@@ -903,7 +891,7 @@ fn the_client_is_served_with_its_policy() {
 
 #[test]
 fn the_files_go_compressed_and_the_versioned_ones_are_immutable() {
-    let bed = bed("assets-cache", true);
+    let bed = bed(true);
     let v = paseka_api::assets::version();
     let gz = [("accept-encoding", "gzip, deflate, br")];
     let index = bed.server.handle(&request("GET", "/", &gz, ""));
@@ -955,7 +943,7 @@ fn the_files_go_compressed_and_the_versioned_ones_are_immutable() {
 
 #[test]
 fn one_connection_serves_several_requests() {
-    let bed = bed("keep-alive", true);
+    let bed = bed(true);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let server = Arc::new(bed.server);
@@ -980,7 +968,7 @@ fn one_connection_serves_several_requests() {
 
 #[test]
 fn bootstrap_and_batched_calls_save_round_trips() {
-    let bed = bed("bootstrap", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
     let boot = bed.server.handle(&request("GET", "/api/bootstrap", &c, ""));
@@ -1163,7 +1151,7 @@ fn hive_snapshot() -> Value {
 
 #[test]
 fn the_agents_board_and_home_read_the_hive() {
-    let mut bed = bed("board", true);
+    let mut bed = bed(true);
     bed.server = bed
         .server
         .with_board(Some(Box::new(FakeBoard(Ok(hive_snapshot())))));
@@ -1215,9 +1203,82 @@ fn the_agents_board_and_home_read_the_hive() {
     assert!(!board.to_string().contains("created_at"));
 }
 
+/// A hive board whose snapshot the test changes between two requests, as the hive does when a card
+/// moves.
+struct MovingBoard(Arc<Mutex<Value>>);
+
+impl paseka_api::board::Board for MovingBoard {
+    fn snapshot(&self) -> Result<Value, String> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+#[test]
+#[allow(clippy::cast_precision_loss)] // NOW is far below 2^52
+fn a_card_that_left_running_leaves_the_working_column_on_the_next_request() {
+    let hive = Arc::new(Mutex::new(hive_snapshot()));
+    let mut bed = bed(true);
+    bed.server = bed
+        .server
+        .with_board(Some(Box::new(MovingBoard(Arc::clone(&hive)))));
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let column = |board: &Value, key: &str| -> Vec<String> {
+        let col = board["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["key"] == key)
+            .unwrap();
+        col["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| card["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let before = body(&bed.server.handle(&request("GET", "/api/board", &c, "")));
+    assert_eq!(column(&before, "working"), ["h_0000000b"]);
+    assert!(!column(&before, "done").contains(&"h_0000000b".to_owned()));
+
+    // The card finishes: the hive moves it from `in_progress` to `done`.
+    {
+        let mut snapshot = hive.lock().unwrap();
+        let mut card = snapshot["columns"]["in_progress"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        card["state"] = json!("done");
+        card["finished_at"] = json!(NOW as f64 - 30.0);
+        snapshot["columns"]["done"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, card);
+    }
+
+    let after = bed.server.handle(&request("GET", "/api/board", &c, ""));
+    assert_eq!(after.status, 200);
+    // The answer is never kept by the browser or a proxy as the current board.
+    assert!(
+        after
+            .headers
+            .iter()
+            .any(|(n, v)| *n == "Cache-Control" && v == "no-cache"),
+        "{:?}",
+        after.headers
+    );
+    let after = body(&after);
+    assert!(column(&after, "working").is_empty(), "{after}");
+    assert_eq!(column(&after, "done")[0], "h_0000000b");
+    // The page says how old the snapshot is: an age, not only a clock time.
+    assert_eq!(after["age_s"], 0);
+    assert_eq!(after["refreshing"], false);
+}
+
 #[test]
 fn a_card_of_the_agents_board_opens_read_only() {
-    let mut bed = bed("boardcard", true);
+    let mut bed = bed(true);
     bed.server = bed
         .server
         .with_board(Some(Box::new(FakeBoard(Ok(hive_snapshot())))));
@@ -1259,7 +1320,7 @@ fn a_card_of_the_agents_board_opens_read_only() {
 
 #[test]
 fn a_hive_that_cannot_be_read_is_unavailable_and_none_is_not_configured() {
-    let mut bed = bed("boarddown", true);
+    let mut bed = bed(true);
     bed.server = bed
         .server
         .with_board(Some(Box::new(FakeBoard(Err("locked".into())))));
@@ -1273,7 +1334,7 @@ fn a_hive_that_cannot_be_read_is_unavailable_and_none_is_not_configured() {
     assert!(home["next"].is_null() && home["next_reason"] == "unavailable");
     assert_eq!(home["waiting"][0]["id"], "w1");
 
-    let plain = bed_with("boardnone", true, None);
+    let plain = bed_with(true, None);
     let cookie = sign_in(&plain);
     let c = [("cookie", cookie.as_str())];
     let answer = plain.server.handle(&request("GET", "/api/board", &c, ""));
@@ -1442,7 +1503,7 @@ fn the_views_draw_a_money_tab() {
 fn the_settings_view_passes_through() {
     // ADR-0147 section 9: the view `settings` (C12 0.1.4) of a plugin, its kinds and goals form
     // in Settings → Plugins, is asked of the host as `web` and `card` are.
-    let bed = bed("settings-view", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
     let view = bed.server.handle(&request(
@@ -1662,7 +1723,7 @@ fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
 
 #[test]
 fn the_plugin_prompts_are_not_served_and_ask_the_host_nothing() {
-    let bed = bed("plugin-prompts", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
     for (method, target) in [
@@ -1685,7 +1746,7 @@ fn the_plugin_prompts_are_not_served_and_ask_the_host_nothing() {
 
 #[test]
 fn a_plugin_name_with_a_dash_is_404_and_one_with_an_underscore_reaches_the_host() {
-    let bed = bed("plugin-names", true);
+    let bed = bed(true);
     let cookie = sign_in(&bed);
     let c = [("cookie", cookie.as_str())];
     for target in ["/api/plugins/a-b/view/web", "/api/plugins/a-b/settings"] {

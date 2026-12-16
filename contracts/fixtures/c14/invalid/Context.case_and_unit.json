@@ -1,0 +1,47 @@
+{
+  "unit": {
+    "unit": "paseka-garden.service",
+    "result": "exit-code",
+    "class": "database_locked",
+    "signature": "586e84dbf42d10b3"
+  },
+  "journal": [],
+  "errors": [],
+  "case": {
+    "n": 1,
+    "group": "explicit",
+    "signals": [
+      "reaction_negative",
+      "slow"
+    ],
+    "date": "2026-11-30",
+    "hour_utc": 17,
+    "route": "main",
+    "vendor": "example-vendor",
+    "model": "example-model-1",
+    "steps": 3,
+    "requests": 3,
+    "tokens_in": 21000,
+    "tokens_out": 800,
+    "compactions": 0,
+    "end": "completed",
+    "tools": [
+      {
+        "name": "web_search",
+        "ms": 1200,
+        "is_error": false
+      },
+      {
+        "name": "mcp",
+        "ms": 30500,
+        "is_error": true
+      }
+    ],
+    "queue_ms": 40,
+    "first_visible_ms": 34000,
+    "total_ms": 52000,
+    "input_len": "m",
+    "reply_len": "l",
+    "images": 0
+  }
+}

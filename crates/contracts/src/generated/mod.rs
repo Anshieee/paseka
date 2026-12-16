@@ -37,14 +37,14 @@ pub struct Contract {
 pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "C1",
-        version: "1.11.1",
+        version: "1.12.0",
         file: "c1-event.schema.json",
         title: "Event (owner inbox)",
         status: "stable",
     },
     Contract {
         id: "C2",
-        version: "0.11.0",
+        version: "0.13.0",
         file: "c2-mcp-tools.json",
         title: "MCP facade of the core",
         status: "draft",
@@ -65,7 +65,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C4G",
-        version: "1.0.0",
+        version: "1.5.0",
         file: "c4g-qb-gateway.openapi.json",
         title: "qb model gateway",
         status: "vendored",
@@ -79,14 +79,14 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C6",
-        version: "0.23.0",
+        version: "0.24.0",
         file: "c6-runtime-adapter.schema.json",
         title: "Runtime adapter",
         status: "draft",
     },
     Contract {
         id: "C7",
-        version: "0.16.0",
+        version: "0.22.0",
         file: "c7-garden.schema.json",
         title: "Garden",
         status: "draft",
@@ -100,14 +100,14 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C9",
-        version: "0.32.2",
+        version: "0.35.0",
         file: "c9-paseka-toml.schema.json",
         title: "paseka.toml",
         status: "draft",
     },
     Contract {
         id: "C10",
-        version: "0.7.0",
+        version: "0.8.0",
         file: "c10-archive.schema.json",
         title: "Archive",
         status: "draft",
@@ -121,7 +121,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C12",
-        version: "1.0.0",
+        version: "1.1.0",
         file: "c12-plugin.schema.json",
         title: "Product plugin",
         status: "draft",
@@ -135,7 +135,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C14",
-        version: "0.1.0",
+        version: "0.2.0",
         file: "c14-bug-report.schema.json",
         title: "Bug report",
         status: "draft",

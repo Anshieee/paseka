@@ -28,7 +28,8 @@ paseka-feedback: feedback and anonymous statistics; nothing leaves without your 
   mark --kind K [--turn ID] [--comment TEXT] [--at MS] | mark --reaction EMOJI [--turn ID]
                           one mark for the channel: bug, reaction_negative,
                           reaction_positive, edited_after_reply, stopped
-  digest                  build the pending batch and print its summary
+  digest                  build the pending batch and print its summary, and the
+                          anonymous reports of new failures of paseka's units
   preview [--json] [SHA]  the pending batch (or the document SHA): summary or exact bytes
   approve SHA | reject SHA
                           your answer for the batch or report with exactly this hash
@@ -198,21 +199,7 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
         }
         "digest" if rest.is_empty() => {
             let mut store = Store::open(&settings.dir)?;
-            if settings.share == paseka_feedback::config::Share::Off {
-                collect::collect(&mut store, settings, now)?;
-                return Ok(Some(
-                    "feedback.share is off: nothing is offered\n".to_owned(),
-                ));
-            }
-            match batch::digest(&mut store, settings, now)? {
-                Some(b) => text::summary(
-                    &b.batch,
-                    &b.sha256,
-                    settings.language,
-                    settings.intake_host(),
-                ),
-                None => "nothing new to offer\n".to_owned(),
-            }
+            text::digest(&mut store, settings, paseka_contracts::BUILD_VERSION, now)?
         }
         "preview" => {
             let json = switch(&mut rest, "--json");
@@ -281,10 +268,14 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                 now,
             )?;
             let mut text = format!("{}\n", path.display());
-            if doc.kind == "report" && settings.gives_issue_link() {
+            let link = if doc.kind == "report" && settings.gives_issue_link() {
+                report::issue_url(&doc.bytes)?
+            } else {
+                None
+            };
+            if let Some(url) = link {
                 text.push_str(&format!(
-                    "open this link to file the PUBLIC issue, then attach the file above:\n{}\n",
-                    report::issue_url(&doc.bytes)?
+                    "open this link to file the PUBLIC issue, then attach the file above:\n{url}\n"
                 ));
             } else {
                 text.push_str("forward this file to the developers\n");
@@ -303,11 +294,11 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             let mut out = String::new();
             for u in &done {
                 out.push_str(&text::delivered(&u.id, settings.language));
-                if u.doc.kind == "report" && settings.issue_link {
-                    out.push_str(&text::issue_link(
-                        &report::issue_url(&u.doc.bytes)?,
-                        settings.language,
-                    ));
+                if u.doc.kind == "report"
+                    && settings.issue_link
+                    && let Some(url) = report::issue_url(&u.doc.bytes)?
+                {
+                    out.push_str(&text::issue_link(&url, settings.language));
                 }
             }
             if let Some(e) = failed {

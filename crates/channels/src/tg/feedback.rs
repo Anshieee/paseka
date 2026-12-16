@@ -132,7 +132,7 @@ fn answer(
                     let (path, text) = export_parts(&out);
                     reply(undelivered(&text, why.as_deref(), hash, language));
                     if !path.is_empty()
-                        && let Err(e) = outbox.deliver(chat_id, None, format!("MEDIA:{path}"), true)
+                        && let Err(e) = outbox.deliver(chat_id, None, format!("MEDIA:{path}"))
                     {
                         eprintln!("paseka-tg: feedback file to chat {chat_id} dropped: {e}");
                     }

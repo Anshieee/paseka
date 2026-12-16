@@ -29,12 +29,20 @@ jobs:
   # ci/ci_selection.py) runs only `changes`, `gitleaks` and `architecture` here (and `review` in
   # its workflow); every other job is skipped by its `if`, which reports success to
   # the required checks. A push, a manual run, an empty diff, an unknown path or any error of
-  # the selector (the `!cancelled()` of the gates) runs everything.
+  # the selector (the `!cancelled()` of the gates) runs everything. A matrix job runs on
+  # `!cancelled()` and skips its steps instead: GitHub evaluates a job's `if` before it expands
+  # the matrix, so a skipped matrix job posts none of its `<job> (<entry>)` checks
+  # (`ci/matrix_if_lint.py` refuses anything else).
   #
   # A pull request into a release branch whose merge has its head's tree, and whose head passed
   # this workflow on a push to main or a manual run (the cut's pull request of main), runs only
-  # `changes`: the same tree was checked already (`ci/checked_head.py`, `checked`). Any doubt
-  # or error runs everything; a backport is a new commit and runs in full.
+  # `changes` and the matrix jobs with their steps skipped: the same tree was checked already
+  # (`ci/checked_head.py`, `checked`). Any doubt or error runs everything; a backport is a new
+  # commit and runs in full.
+  #
+  # The snapshot evals (`evals-snapshot-bin`, `evals-snapshot`, `night-replay`) run only when a
+  # pull request or a push touches crates/garden, crates/memory or a paseka-evals pin (`evals`);
+  # a manual run, an empty diff or a selector error runs them as well.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -43,6 +51,7 @@ jobs:
       actions: read # find this workflow's runs on the head commit
     outputs:
       docs_only: ${{ steps.select.outputs.docs_only }}
+      evals: ${{ steps.select.outputs.evals }}
       checked: ${{ steps.checked.outputs.checked }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,7 +59,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: select
-        name: Docs-only or full run
+        name: Docs-only or full run, snapshot evals or not
         run: python3 -I ci/ci_selection.py "$RUNNER_TEMP/ci-selection.json"
       - id: checked
         name: Head checked on its push
@@ -73,7 +82,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: rustfmt
@@ -87,7 +96,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: clippy
@@ -111,7 +120,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -119,7 +128,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # The prebuilt binary, checked against the checksum in the action's manifest; the action's
       # pin fixes the version (cargo-nextest 0.9.152).
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest
       # crates/hive-mcp/tests/real_hive.rs runs the hive's CLI with the `python3` on PATH; its
@@ -160,10 +169,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.89" # keep in sync with workspace.package.rust-version
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: clippy
@@ -184,7 +193,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.89" # keep in sync with workspace.package.rust-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -249,7 +258,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -279,6 +288,15 @@ jobs:
       - name: Unit tests of the docs-only CI selection
         timeout-minutes: 2
         run: python3 -m unittest ci.test_ci_selection
+      - name: Unit tests of the matrix job if lint
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_matrix_if_lint
+      - name: Every matrix job posts its per-entry checks on a docs-only run
+        timeout-minutes: 2
+        run: python3 ci/matrix_if_lint.py .github/workflows/ci.yml
+      - name: Unit tests of the inbox publish p99 rule
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_inbox_load
       - name: Unit tests of the release pull request's checked head
         timeout-minutes: 2
         run: python3 -m unittest ci.test_checked_head
@@ -297,6 +315,12 @@ jobs:
       - name: Unit tests of the vendored C4G check against the qb pin
         timeout-minutes: 2
         run: python3 ci/test_c4g_pin_check.py
+      - name: Unit tests of the paseka-evals pin check
+        timeout-minutes: 2
+        run: python3 ci/test_paseka_evals_pin_check.py
+      - name: Every paseka-evals call is at ci/paseka-evals.pin
+        timeout-minutes: 2
+        run: python3 ci/paseka_evals_pin_check.py .
       # The README and docs/install.md run the scripts of deploy/ they name from a checkout
       # (`deploy/bootstrap.sh --release-dir ...`): each must be mode 100755 in git, else
       # Permission denied.
@@ -372,7 +396,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: rustfmt
@@ -394,7 +418,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -445,7 +469,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -518,7 +542,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -548,6 +572,203 @@ jobs:
           echo "::notice title=garden-eval::${figures}thresholds recall@3 >= $MIN_RECALL, p50 <= $MAX_P50_MS ms"
           exit "$status"
 
+  # ADR-0125, amendment of 2026-12-11: the binaries of the eval profile `fast`. The job that runs
+  # code of paseka-evals restores and saves no cache, so that code never reaches a saved cache.
+  evals-fast-bin:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
+      - run: cargo build --release --locked -p paseka-garden --bin garden-eval
+      - run: cargo build --release --locked -p paseka-engine --features turn-tokens --bin turn-tokens
+      - run: mkdir -p out/bin && cp target/release/garden-eval target/release/turn-tokens out/bin/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-fast-bin
+          path: out/bin/
+          retention-days: 3
+          if-no-files-found: error
+
+  # The eval profile `fast`, informational: garden-eval without an embedder at k 3 and k 10 on the
+  # 188 synthetic questions of each language of paseka-evals (no filler) and the turn-context
+  # token count, turned into one `fast` report by the runner at the pin of ci/paseka-evals.pin.
+  # The artifact `evals-fast` (report.json, the inputs under raw/) is what release.yml reads.
+  evals-fast:
+    needs: evals-fast-bin
+    if: ${{ !cancelled() && needs.evals-fast-bin.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          read -r sha < ci/paseka-evals.pin
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=evals-fast::ci/paseka-evals.pin holds no 40-character commit SHA"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pasekahq/paseka-evals
+          ref: ${{ steps.pin.outputs.sha }}
+          path: paseka-evals
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evals-fast-bin
+          path: bin
+      - name: The synthetic corpus without filler
+        run: |
+          python3 -I paseka-evals/synth/filler.py paseka-evals/synth/world.json 0 paseka-evals/synth/filler.jsonl 7
+          python3 -I paseka-evals/synth/build.py paseka-evals/synth "$RUNNER_TEMP/synth"
+      - name: garden-eval and turn-tokens
+        run: |
+          chmod +x bin/*
+          mkdir -p evals-fast/raw
+          for lang in ru en; do
+            for k in 3 10; do
+              bin/garden-eval --gold "$RUNNER_TEMP/synth/$lang/gold.jsonl" --corpus "$RUNNER_TEMP/synth/corpus" \
+                --k "$k" --embedder none --out "evals-fast/raw/synthetic-$lang.k$k.json"
+            done
+          done
+          bin/turn-tokens --inputs crates/engine/tests/fixtures/turn-context --out evals-fast/raw/turn-tokens.json
+      # Exit 1 is a failed `gate` entry of the pinned thresholds.toml: the report is written and
+      # this job gates nothing, so it is a warning. Exit 2 writes no report.
+      - name: Profile fast
+        run: |
+          inputs=()
+          for f in evals-fast/raw/synthetic-*.json; do
+            name=$(basename "$f" .json)
+            inputs+=(--input "${name%.k*}=$f")
+          done
+          rc=0
+          paseka-evals/paseka-evals profile fast "${inputs[@]}" --input tokens=evals-fast/raw/turn-tokens.json \
+            --thresholds paseka-evals/thresholds.toml --out evals-fast/report.json || rc=$?
+          case "$rc" in
+            0) ;;
+            1) echo "::warning title=evals-fast::a gate entry of the pinned thresholds.toml failed; see report.json" ;;
+            *) exit "$rc" ;;
+          esac
+      - name: Figures per dataset and per turn
+        run: |
+          figures=$(python3 -I - evals-fast/report.json <<'PY'
+          import json
+          import sys
+
+          metrics = json.load(open(sys.argv[1], encoding="utf-8"))["metrics"]
+          retrieval = metrics["retrieval"]["value"]["datasets"]
+          speed = metrics["speed"]["value"]["datasets"]
+          tokens = metrics["tokens"]["value"]
+
+          lines = []
+          for label, row in retrieval.items():
+              ms = speed[label]
+              lines.append(
+                  f"{label}: recall@3 {row['recall@3']:.3f}, recall@10 {row['recall@10']:.3f}, "
+                  f"MRR {row['mrr']:.3f}, p50 {ms['search_p50_ms']:.1f} ms, p95 {ms['search_p95_ms']:.1f} ms"
+              )
+          lines.append(f"tokens per turn: median {tokens['per_turn_median']}, max {tokens['per_turn_max']}")
+          print("; ".join(lines))
+          PY
+          )
+          echo "::notice title=evals-fast::$figures"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-fast
+          path: evals-fast/
+          retention-days: 90
+          if-no-files-found: error
+      - name: Unit tests of the release notes' eval metrics, with the pinned paseka-evals runner
+        timeout-minutes: 2
+        env:
+          PASEKA_EVALS_DIR: ${{ github.workspace }}/paseka-evals
+        run: python3 -m unittest ci.test_release_metrics
+
+  # ADR-0180 section 5 items 1 and 2: the binaries of the snapshot evals, one build each so that no
+  # feature unification changes them, and the pin line of ci/paseka-evals-snapshots.pin. Only when
+  # the change touches the garden, the memory or a paseka-evals pin (`evals` of ci/ci_selection.py).
+  # Informational: no job depends on these three but each other, and none is a required check.
+  evals-snapshot-bin:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.evals == 'true' && needs.changes.outputs.checked != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      pin-line: ${{ steps.pin.outputs.line }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          read -r line < ci/paseka-evals-snapshots.pin
+          shape='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+ [0-9a-f]{64}$'
+          if ! [[ "$line" =~ $shape ]]; then
+            echo "::error title=evals-snapshot::ci/paseka-evals-snapshots.pin holds no '<owner>/<repo> <tag> <sha256>' line"
+            exit 1
+          fi
+          echo "line=$line" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
+      - name: paseka-garden, paseka-garden-embed, paseka-engine and paseka-memory
+        run: |
+          mkdir -p out/bin
+          cargo build --release --locked -p paseka-garden --bin paseka-garden
+          cp target/release/paseka-garden out/bin/
+          cargo build --release --locked -p paseka-garden-embed --features native
+          cp target/release/paseka-garden-embed out/bin/
+          cargo build --release --locked -p paseka-engine --bin paseka-engine
+          cp target/release/paseka-engine out/bin/
+          cargo build --release --locked -p paseka-memory --bin paseka-memory
+          cp target/release/paseka-memory out/bin/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-snapshot-bin
+          path: out/bin/
+          retention-days: 3
+          if-no-files-found: error
+
+  # S3 rerun on the pinned snapshot set with this commit's binaries and the embedder that built
+  # the set's vectors (the called workflow's default model URL and sha256); artifact
+  # `metrics-evals-snapshot` and a notice per subset.
+  evals-snapshot:
+    needs: evals-snapshot-bin
+    permissions:
+      contents: read # the called workflow checks out paseka-evals
+    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    with:
+      binaries-artifact: evals-snapshot-bin
+      pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
+
+  # S2 replayed from S1 and the set's night cassette with this commit's binaries: artifact
+  # `metrics-night-replay`, or a `model-stage needed` notice when the set has no cassette or a
+  # prompt changed. It never calls a model.
+  night-replay:
+    needs: evals-snapshot-bin
+    permissions:
+      contents: read # the called workflow checks out paseka-evals
+    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    with:
+      binaries-artifact: evals-snapshot-bin
+      pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
+
   # ADR-0047 section 8: the ONNX path on the tiny model `ci/garden_onnx.py` writes at run time,
   # with the ONNX Runtime library of the pinned official package (ADR-0047 section 10): the
   # embedder tests with `onnx`, then the musl daemon with its real glibc helper. No weights in
@@ -564,7 +785,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -614,7 +835,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -650,7 +871,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -759,7 +980,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/qb-bin
           key: qb-${{ steps.pin.outputs.commit }}-x86_64-unknown-linux-musl
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -811,7 +1032,7 @@ jobs:
   # the bootstrap installer as root.
   systemd-units:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
@@ -820,6 +1041,9 @@ jobs:
       matrix:
         shard: [default, connectors, sandbox, root]
     env:
+      # Each step runs only when this is true; on a docs-only or checked run every step is skipped
+      # and each shard ends as success, posting its `systemd-units (<shard>)` check.
+      FULL_RUN: ${{ needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
       # The units run on a faster build of ci/release.sh than the shipped one: no fat LTO and 16
       # codegen units in place of one, so its bytes differ from the release's. The shipped bytes
       # are still checked by job `release`: the install script, the bootstrap installer and the
@@ -829,10 +1053,12 @@ jobs:
     steps:
       # ci/release.sh needs the whole history and tags for the build identity (ADR-0109).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.FULL_RUN == 'true'
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        if: env.FULL_RUN == 'true'
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -841,25 +1067,29 @@ jobs:
       # own (a shared key replaces the job's key and `key`), saved by shard `default`, which
       # builds both the release and the debug binaries, on main only.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: env.FULL_RUN == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 'default' }} # PRs restore main's cache
           shared-key: systemd-units-fast-${{ hashFiles('ci/release.sh') }}
       # dbus-user-session gives the user manager the bus that `systemd-run --wait` needs; restic
       # is what paseka-backup.service runs (ADR-0118 section 14).
-      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic; }
+      - if: env.FULL_RUN == 'true'
+        run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic; }
       - name: Release build with the faster profile
-        if: matrix.shard != 'connectors'
+        if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'
         run: ci/release.sh "$RUNNER_TEMP/release"
       - name: Build the connector runner, the test connector, the MCP example and the fake hive CLI
+        if: env.FULL_RUN == 'true'
         run: |
           cargo build --locked -p paseka-core -p paseka-connector-test -p paseka-connector-mcp-example \
             -p paseka-hive-mcp --bin paseka-hive-mcp-fake-hive \
             --bin paseka-connectors --bin paseka-connector-test \
             --bin paseka-connector-mcp-example --bin paseka-connector-mcp-synthetic
       - name: Install the release where the units run it
-        if: matrix.shard != 'connectors'
+        if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'
         run: deploy/install.sh "$RUNNER_TEMP/release"
       - name: Start the runner user's manager
+        if: env.FULL_RUN == 'true'
         run: |
           sudo loginctl enable-linger "$(id -un)"
           runtime="/run/user/$(id -u)"
@@ -871,6 +1101,7 @@ jobs:
           XDG_RUNTIME_DIR="$runtime" systemctl --user is-system-running --wait || true
       # The namespace options of the units need unprivileged user namespaces in the manager.
       - name: Kernel and manager settings the units depend on
+        if: env.FULL_RUN == 'true'
         run: |
           uname -r
           systemctl --version
@@ -885,7 +1116,7 @@ jobs:
       # --sandbox (ADR-0117), and must show NoNewPrivileges set; ci/install_run.py checks that the
       # unit without it allows sudo.
       - name: Exposure of every unit within its threshold
-        if: ${{ !cancelled() && matrix.shard == 'default' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'default' }}
         run: |
           status=0
           passed=""
@@ -931,10 +1162,31 @@ jobs:
               passed="$passed${passed:+%0A}$name: measured $measured, threshold $limit"
             fi
           done
+          # The system units' failure alert, filled for the runner's account as deploy/install.sh
+          # --system fills it: User= of a placeholder would measure it as root. Tenths: a non-root
+          # unit with an empty bounding set and the kernel, clock and device protections.
+          name=paseka-system-alert@.service
+          threshold=35
+          limit="$((threshold / 10)).$((threshold % 10))"
+          filled="$(mktemp -d)/$name"
+          sed -e "s|<PASEKA_USER>|$(id -un)|g" -e "s|<PASEKA_UID>|$(id -u)|g" -e "s|<PASEKA_HOME>|$HOME|g" \
+            "deploy/systemd/system/$name" > "$filled"
+          out=$(systemd-analyze security --offline=yes --no-pager "$filled" 2>&1) && rc=0 || rc=$?
+          printf '%s\n' "$out"
+          measured=$(sed -nE 's/.*Overall exposure level for [^:]*: ([0-9]+\.[0-9]).*/\1/p' <<<"$out" | tail -n 1)
+          if [ -z "$measured" ]; then
+            echo "::error title=exposure $name::no exposure computed, exit $rc: $(tail -n 1 <<<"$out")"
+            status=1
+          elif [ "${measured/./}" -gt "$threshold" ]; then
+            echo "::error title=exposure $name::measured $measured is above the threshold $limit"
+            status=1
+          else
+            passed="$passed${passed:+%0A}system $name: measured $measured, threshold $limit"
+          fi
           if [ -n "$passed" ]; then echo "::notice title=exposure within threshold::$passed"; fi
           exit "$status"
       - name: Verify the units
-        if: ${{ !cancelled() && matrix.shard == 'default' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'default' }}
         run: |
           status=0
           passed=""
@@ -954,14 +1206,14 @@ jobs:
           fi
           exit "$status"
       - name: Load the installed units
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' }}
         run: |
           systemctl --user daemon-reload
           systemctl --user log-level debug
       # Its last checks stop the engine while a turn runs a terminal call: the drain of ADR-0170
       # under the user manager, with KillMode=mixed keeping the call running and the turn kept.
       - name: Start test on the runner's default user namespace setting
-        if: ${{ !cancelled() && matrix.shard == 'default' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'default' }}
         timeout-minutes: 5
         run: |
           python3 ci/units_run.py default \
@@ -969,26 +1221,26 @@ jobs:
       # One step per group. Each folds its checks into two to four notices: GitHub keeps at most
       # 10 notices per step and 50 annotations per job.
       - name: Connector runs, sandbox
-        if: ${{ !cancelled() && matrix.shard == 'connectors' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'connectors' }}
         timeout-minutes: 5
         run: |
           python3 ci/connectors_run.py sandbox target/debug \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-connectors.XXXXXX)"
       - name: Connector runs, outcomes
-        if: ${{ !cancelled() && matrix.shard == 'connectors' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'connectors' }}
         timeout-minutes: 5
         run: |
           python3 ci/connectors_run.py outcomes target/debug \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-connectors.XXXXXX)"
       - name: Connector runs, broker and direct network
-        if: ${{ !cancelled() && matrix.shard == 'connectors' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'connectors' }}
         timeout-minutes: 5
         run: |
           python3 ci/connectors_run.py broker target/debug \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-connectors.XXXXXX)"
       # About two and a half minutes: two schedule periods of 60 s and a restart.
       - name: Connector runs, schedule
-        if: ${{ !cancelled() && matrix.shard == 'connectors' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'connectors' }}
         timeout-minutes: 6
         run: |
           python3 ci/connectors_run.py schedule target/debug \
@@ -997,7 +1249,7 @@ jobs:
       # binary of the faster profile above. The work directory shares the runner disk with
       # target/debug, so each of the 100 connectors holds the test connector as a hard link.
       - name: Connector runner budgets, 100 runs
-        if: ${{ !cancelled() && matrix.shard == 'default' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'default' }}
         timeout-minutes: 6
         run: |
           python3 ci/connectors_budget.py runs \
@@ -1009,7 +1261,7 @@ jobs:
       # default start test of shard `default` runs the engine without it. The steps of shards
       # `sandbox` and `root` after this one run with the setting at 0 on this install.
       - name: Unprivileged user namespaces allowed, the release installed with the engine's sandbox
-        if: ${{ !cancelled() && (matrix.shard == 'sandbox' || matrix.shard == 'root') }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && (matrix.shard == 'sandbox' || matrix.shard == 'root') }}
         run: |
           if ! sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; then
             echo "::error title=unprivileged user namespaces::the runner refused kernel.apparmor_restrict_unprivileged_userns=0"
@@ -1018,7 +1270,7 @@ jobs:
           deploy/install.sh --sandbox "$RUNNER_TEMP/release"
           systemctl --user daemon-reload
       - name: Start test with unprivileged user namespaces allowed
-        if: ${{ !cancelled() && matrix.shard == 'sandbox' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'sandbox' }}
         timeout-minutes: 5
         run: |
           python3 ci/units_run.py sandbox \
@@ -1026,7 +1278,7 @@ jobs:
       # ADR-0056 section 9: the released test connector under the installed runner unit putting
       # into the real paseka-memory, its sync, a reset and repeated run, four runs at once and a stop.
       - name: Connectors end to end with the archive
-        if: ${{ !cancelled() && matrix.shard == 'sandbox' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'sandbox' }}
         timeout-minutes: 5
         run: |
           python3 ci/connectors_e2e.py "$RUNNER_TEMP/release" "$RUNNER_TEMP/release/paseka-memory" \
@@ -1038,7 +1290,7 @@ jobs:
       # removed databases and keep what the retention and a final-2026 tag keep; the failures are
       # one line naming their step.
       - name: Backup round trip
-        if: ${{ !cancelled() && matrix.shard == 'sandbox' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'sandbox' }}
         timeout-minutes: 8
         run: |
           python3 ci/backup_run.py round-trip "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-backup.XXXXXX)"
@@ -1051,7 +1303,7 @@ jobs:
       # A runner that refuses =1 says so in the notice. It sets the sysctl back and removes what it
       # installed.
       - name: Backup root output through paseka-priv on both host states
-        if: ${{ !cancelled() && matrix.shard == 'root' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'root' }}
         timeout-minutes: 5
         run: |
           python3 ci/backup_run.py host-states \
@@ -1062,7 +1314,7 @@ jobs:
       # without the sandbox (NoNewPrivs 0) and with only drop-in 05 (NoNewPrivs 1) keeps reaching
       # the fake qb across a re-created gateway directory; the step removes the units again.
       - name: Engine system unit, its drop-ins, across a re-created gateway directory
-        if: ${{ !cancelled() && matrix.shard == 'root' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'root' }}
         timeout-minutes: 5
         # A manual run has no PR base nor previous push tip: the parent commit is its base.
         run: |
@@ -1073,7 +1325,7 @@ jobs:
       # and qb's source archive at the pin for its units, which the installer's fake GitHub serves;
       # the fake vendor of its qb login listens on loopback port 443.
       - name: The pinned qb for the installer's root mode
-        if: ${{ !cancelled() && matrix.shard == 'root' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'root' }}
         run: |
           python3 - > "$RUNNER_TEMP/qb-pin.env" <<'EOF'
           import tomllib
@@ -1097,7 +1349,7 @@ jobs:
       # hand, and an uninstall keeping the credentials; then --profile system, an idempotent rerun,
       # an uninstall keeping the account.
       - name: Bootstrap installer as root, qb and profiles minimal and system
-        if: ${{ !cancelled() && matrix.shard == 'root' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'root' }}
         timeout-minutes: 10
         run: python3 ci/bootstrap_run.py root "$RUNNER_TEMP/release" "$(mktemp -d)" "$RUNNER_TEMP/qb-pin"
       # ADR-0103: the IO classes measured on this runner. Last in shard `default`, because it
@@ -1106,7 +1358,7 @@ jobs:
       # the capped hive-heads.slice reads more than its IOReadIOPSMax allows within the script's
       # tolerance.
       - name: IO classes measured with io delegated
-        if: ${{ !cancelled() && matrix.shard == 'default' }}
+        if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'default' }}
         timeout-minutes: 10
         run: |
           sudo mkdir -p /etc/systemd/system/user@.service.d
@@ -1139,7 +1391,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -1188,7 +1440,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -1229,7 +1481,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -1246,8 +1498,16 @@ jobs:
       # Profile full as root installs restic and sqlite3 for the backup unless they are there.
       - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3; }
       - name: Release build with the faster profile
+        id: release
         run: ci/release.sh "$RUNNER_TEMP/release"
+      # ADR-0140: the release's paseka-engine, paseka-hive-mcp, hive daemon, paseka-inbox and
+      # paseka-tg on a scratch root with a fake gateway and Bot API; fails when a detached owner
+      # turn's end takes 10 s or more to reach the owner as the secretary's answer.
+      - name: Answer latency of a detached turn
+        timeout-minutes: 5
+        run: python3 ci/answer_latency.py "$RUNNER_TEMP/release" "$(mktemp -d -p /var/tmp paseka-latency.XXXXXX)"
       - name: Upgrade of a v0.1.0-alpha.9 install in place
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
         timeout-minutes: 15
         run: python3 ci/upgrade_run.py "$RUNNER_TEMP/upgrade-baseline" "$RUNNER_TEMP/release" "$(mktemp -d)"
       - name: Journal of the upgraded account

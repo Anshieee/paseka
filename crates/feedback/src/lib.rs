@@ -4,7 +4,8 @@
 //! signals, cases and daily aggregates ([`collect`]), shows the owner their own use
 //! ([`insights`]), builds the anonymous batch through the one outward allowlist ([`outward`],
 //! [`batch`]) and bug reports through the guards of ADR-0127 section 8.5 ([`guard`], [`report`]),
-//! and lets nothing leave but a document the owner approved by its sha256: by one HTTPS request
+//! offers an anonymous report of each new failure of a paseka unit ([`mod@unit`]), and lets nothing
+//! leave but a document the owner approved by its sha256: by one HTTPS request
 //! to the project's intake ([`upload`], the crate's one network code, ADR-0137) or as a file the
 //! owner forwards ([`batch::export`]).
 
@@ -34,6 +35,7 @@ pub mod spool;
 pub mod store;
 pub mod text;
 pub mod time;
+pub mod unit;
 pub mod upload;
 
 use std::fs::File;

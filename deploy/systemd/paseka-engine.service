@@ -8,6 +8,7 @@
 # system/paseka-engine.service.
 [Unit]
 Description=paseka engine
+OnFailure=paseka-alert@%N.service
 StartLimitIntervalSec=0
 
 [Service]

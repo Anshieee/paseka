@@ -17,11 +17,11 @@ use c6_wire::{
 };
 use fake_exa::{FakeExa, pages};
 use fake_gateway::{
-    Answer, FakeGateway, Scratch, call, dead, pid_file, request, route, stop, text, text_block,
-    text_step, tool_step, turns, unframed, untagged, usage_of,
+    Answer, FakeGateway, Scratch, call, dead, pid_file, request, text_block, text_step,
+    text_step_of, tool_step, turns, unframed, untagged,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
-use paseka_contracts::generated::c4g::{BlockType, Message, Role, StopReason, TurnRequest};
+use paseka_contracts::generated::c4g::{BlockType, Message, Role, TurnRequest};
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
 use paseka_engine::compress::text::SUMMARY_PREFIX;
 use paseka_engine::journal::Journal;
@@ -34,18 +34,9 @@ const PAGE_URL: &str = "https://93.184.215.14/plan";
 const PAGE_TEXT: &str = "Synthetic plan page: ship the garden shed on Friday.";
 const SKILL: &str = "---\nname: meeting-notes\ndescription: Turn a raw meeting log into action items.\n---\n# Meeting notes\n\n1. List every decision.\n2. Give each action item an owner.\n";
 const SUMMARY: &str = "## Goal\nKeep the shed notes current.\n\n## Completed Actions\n1. Wrote, read, patched and searched notes.txt.";
-/// Prompt tokens the last step of session A reports: over the threshold of route `main`.
-const FULL_PROMPT: u64 = 150_000;
-
-/// A step that answers `reply` and reports a prompt of `input` tokens.
-fn text_step_of(reply: &str, input: u64) -> Answer {
-    Answer::Events(vec![
-        route(),
-        text(reply),
-        usage_of(input, 5),
-        stop(StopReason::End),
-    ])
-}
+/// Prompt tokens the last step of session A reports: over the emergency limit of route `main`,
+/// 150,000.
+const FULL_PROMPT: u64 = 160_000;
 
 fn one_call(id: &str, tool: &str, input: Value) -> Answer {
     tool_step(vec![call(id, tool, input)])
@@ -242,6 +233,7 @@ fn two_sessions_run_every_ported_feature_through_one_serve_on_fakes() {
             "web_extract",
             "memory",
             "secrets_list",
+            "view_image",
             "session_search",
             "set_model",
             "core_prompt_propose",
@@ -343,8 +335,8 @@ fn two_sessions_run_every_ported_feature_through_one_serve_on_fakes() {
         r#"{"result": "shed: two open items"}"#
     );
 
-    // A, turn 3: the prompt the last step reported crossed the threshold, so the turn compacts
-    // first with a summary request on the compression route.
+    // A, turn 3: the prompt the last step reported crossed the emergency limit, so the turn
+    // compacts first with a summary request on the compression route.
     let journal = Journal::open(&dir.path("journal.sqlite3")).unwrap();
     let before = journal.messages(1).unwrap();
     let stored = before.len();

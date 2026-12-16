@@ -54,12 +54,12 @@ impl Answer {
 }
 
 /// Runs `verb` on detached turn `job` of the engine at `socket`: `get` answers [`RUNNING`] while
-/// the turn runs and, once it ended, `{"text", "files": []}`, its answer or a fixed line of its
-/// outcome; `status` its state, step, elapsed seconds, last tool, card and session; `cancel`
-/// interrupts it; `rerun` runs a stopped one again; `steer` queues the text read from `stdin` for
-/// the running turn's next model request, 0 once queued or held already; `answer` runs an ended
-/// one once more with the owner's answer read from `stdin` as its input, 0 once it started. Any
-/// other verb is refused.
+/// the turn runs and, once it ended, `{"text", "files": [], "failed"}`, its answer, or a fixed
+/// line of its outcome with `failed` true when it ended without one; `status` its state, step,
+/// elapsed seconds, last tool, card and session; `cancel` interrupts it; `rerun` runs a stopped
+/// one again; `steer` queues the text read from `stdin` for the running turn's next model
+/// request, 0 once queued or held already; `answer` runs an ended one once more with the owner's
+/// answer read from `stdin` as its input, 0 once it started. Any other verb is refused.
 pub fn run(socket: &Path, verb: &str, job: &str, stdin: &mut dyn Read) -> Answer {
     let client = Client(gateway::Client::new(socket, TIMEOUT, TIMEOUT));
     let outcome = match verb {
@@ -99,6 +99,7 @@ fn get(turn: &DetachedTurn) -> Answer {
             stderr: None,
         };
     }
+    let failed = turn.answer.is_none();
     let text = match (&turn.answer, turn.outcome) {
         (Some(answer), _) => answer.clone(),
         (None, Some(TurnOutcome::Interrupted)) => STOPPED.to_owned(),
@@ -110,7 +111,7 @@ fn get(turn: &DetachedTurn) -> Answer {
             }
         }
     };
-    Answer::ok(json!({"text": text, "files": []}).to_string())
+    Answer::ok(json!({"text": text, "files": [], "failed": failed}).to_string())
 }
 
 /// The `status` answer of `turn`: `last_tool` is null before its first call.

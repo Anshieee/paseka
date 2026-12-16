@@ -1,8 +1,12 @@
 # ADR-0127: Feedback and anonymous statistics: the crate `paseka-feedback`, signals of an unhappy owner and a missed result, local cases, batches the owner approves by their exact bytes, and bug reports the owner's model drafts and the owner sends
 
-Status: accepted
+Status: accepted, partly built
 Date: 2026-11-30
 Affects: none
+Takes over: ADR-0131, ADR-0134 (the last section).
+Not built: phases 3 to 5 of section 14 (signals the model notes, labels of the night, the dashboard
+page, plugin signals, the gate), and the daily digest at `feedback.ask_at`: the digest comes only
+on `/feedback`.
 Relates to: ADR-0002 (module classes), ADR-0028 (turn identity), ADR-0033 (owner commands of the channel), ADR-0035 (speech to text), ADR-0095 (disputes of hive cards), ADR-0102 (background jobs), ADR-0042 and ADR-0103 (units, slices, IO and CPU classes), ADR-0071 (the hive's tools and its CLI over the wire), ADR-0078 (the night gardener), ADR-0088 (reactions in the owner chat), ADR-0091 (hardware profiles), ADR-0092 (the debug trace), ADR-0097 (`paseka-tg notify`), ADR-0099 (`uncertain` events), ADR-0101 (the hive's direct fallback), ADR-0108 (one SQLite writer per file), ADR-0109 (build identity), ADR-0114 (the one-command install), ADR-0116 (the event journal and `report export`), ADR-0118 (backup manifests), ADR-0125 (the eval suite, proposed), ADR-0126 (product plugins, proposed)
 
 > **Amended by ADR-0137** (2026-11-30): phase 2 (alpha) sends an approved document by one HTTPS
@@ -304,7 +308,8 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
      item 8.
    The owner fills in nothing. They get a finished report and answer Send, Edit or Don't send.
    Dialogue texts are in it only when the owner picks them (item 7). Nothing in a report leaves
-   before the owner's yes to its exact bytes.
+   before the owner's yes to its exact bytes. A failed paseka unit gives a report of its own shape,
+   built by code alone (item 10).
 2. **When a draft is made.**
    - **Asked for:** `/bug [description]` (section 2). Always drafted, at once, within the caps of
      item 4. The description is the owner's words for this purpose: the model works them into the
@@ -418,6 +423,35 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    `messages` (the picked ones: `from` `owner` or `bot`, the text). At most 64 KiB. It travels as a
    batch does (section 9): in phase 1 a file the bot hands the owner to forward, in phase 2 the
    same upload to the intake's report path, and it is listed by `sent`.
+10. **A failed paseka unit.** Every failure of a paseka service reaches the owner inbox as a C1
+    `unit_failed` event (ADR-0097 section 6). With `feedback.share = ask`, the install's one
+    question being the opt-in, it becomes an anonymous report the owner is offered, but only
+    while `feedback.endpoint` is on and `feedback.issue_link` is off: with the endpoint off or
+    the issue link on nothing is read or built, and a unit report already stored never gets an
+    issue link:
+    - **Source.** `paseka-feedback digest` (the owner's `/feedback`) reads the events of
+      `events.sqlite3` in `inbox.root` read-only, from its own cursor of the store's rows, those of
+      the last 7 days only. It is the one record of every failure, of the user and the system
+      units alike; the alert unit writes nothing else unless the inbox refused the event. With
+      `share = off` or no `inbox.root` nothing is read. A row whose payload does not parse is
+      passed over for good. An inbox that cannot be read is one line beside the batch summary;
+      it never takes the summary away.
+    - **What it holds.** `context.unit`, built through section 6's `outward.rs`: the unit's name
+      when it is one of paseka's own services, else `other` (a template's instance and any other
+      unit alike); the service manager's result from a fixed set, else `other`; an error class from
+      a fixed set (an OOM kill, else the first of a fixed list of phrases found in the journal's
+      tail, such as `panicked at` or `database is locked`, else what the result says, else
+      `unknown`); and its **signature**, the first 16 hex digits of the sha256 of the three. The
+      header carries the build, the language and the day, no install id. The story is a title code
+      writes from those fields; there are no other words, journal lines, error details or
+      messages. Nothing of the event's `journal` or `host` leaves.
+    - **Once per signature and build.** A signature is offered at most once per paseka build: a
+      repeat, a declined, expired or sent report is not offered again until the build changes. One
+      `digest` offers at most two, so each fits the owner's reply; the rest wait for the next one.
+    - **Consent and transport** are those of every report: a pending document the owner sends with
+      `/feedback send <hash>` or declines with `/feedback no <hash>`, rebuilt through
+      `outward.rs` before approval and upload, delivered only to `feedback.endpoint` (ADR-0137),
+      never as a GitHub issue, never under `auto` and never without the owner's yes.
 
 ### 9. Transport
 
@@ -625,3 +659,62 @@ never carries enough to rebuild the owner's data, by design.
 9. Whether offered reports default to `draft` (tokens spent on reports the owner may decline) or
    to `ask` (one more question before each).
 10. Whether an owner whose `compact` route is a local or weak model should draft on the main route.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0131: the crate `paseka-feedback`, contracts C13 feedback batch and C14 bug report, phase 1
+
+The whole record is in `archive/`; what holds of it:
+- Decision 1: `crates/feedback` has no network code in `paseka-feedback`, no async and no daemon:
+  every command is one short process. The upload is a program of its own (ADR-0137).
+- Decision 2: the store is `<state>/paseka/feedback`: `feedback.sqlite`, mode 0600, under the lock
+  file `feedback.lock`, which every writer holds; the spool of marks; `out/` with exported
+  documents. Turns are kept 90 days, the projected days and what left the host 400 days.
+- Decision 3: `mark` writes one file and opens no database. `approve` and `reject` act only on a
+  `pending` document whose sha256 starts with the given prefix of at least 8 hex digits. `approve`
+  first parses the stored bytes into the closed C13 or C14 type and rebuilds them: other bytes are
+  refused, as are an expired (7 days) or replaced document. What leaves is the approved bytes.
+- Decision 4: a mark names the C6 turn of its message. One without a turn attaches to the newest
+  turn that started before it; one whose turn no journal line names waits 10 minutes for it first.
+- Decision 6: the days of the aggregates and a batch's period are UTC days, since the crate links
+  no time zone database.
+- Decision 7, a deviation from section 8.5: the normalisation is NFKC only for the characters that
+  can hide a scrubbed shape (wide and halfwidth ASCII, wide spaces, Latin ligatures, superscript
+  and subscript digits), because full NFKC needs the Unicode tables of a new dependency; the secret
+  scrub is the vendor prefixes, auth headers, assignments, private keys and JWTs, not every pass of
+  the reference.
+- Decision 8: for a bug report `export` also prints a link that opens a new public issue filled
+  from the approved bytes, at most 6,000 characters long; picked messages travel only in the file.
+  Since ADR-0137 it does so with `feedback.issue_link` or without an endpoint.
+- Decision 9: `feedback.share` is `ask` or `off`; `auto` is reserved and refused. The install id
+  rotates every 90 days and on `forget --all`.
+- Decision 10: the static binary is at most 2 MiB, not the 1.5 MiB of section 12: most of it is the
+  bundled SQLite.
+
+### From ADR-0134: feedback phase 1 in the engine and the channel: response time and the signals the engine sees
+
+The whole record is in `archive/`; what holds of it:
+- Decision 1: `received_at` is the Telegram date of the turn's first message, so the time includes
+  the Bot API's delivery; an internal wake-up has none. `stt_ms` stays unset until the channel
+  times its transcription.
+- Decision 2: the engine keeps the trigrams of the owner's previous prompt per session key in
+  memory only. A prompt with a Jaccard similarity of at least 0.5 is similar; the first turn after
+  a restart is never `rephrased`.
+- Decision 3, a deviation from section 3.2: `first_visible_ms`, `total_ms` and `reply_chars` are a
+  journal line `timing` of their own after `turn_end`, which is written before the reply is handed
+  over. First visible is the first interim, else the reply.
+- Decision 4: `/new` is journaled as a `reset` line with `gap_s`; `stopped` comes from a turn that
+  ended `interrupted`, so there is no `interrupt` kind.
+- Decision 5: `paseka-tg` answers `/bug`, `/feedback` and `/insights` by running `paseka-feedback`
+  on a thread of its own, never as a turn. A `/bug` attaches to the newest turn before it.
+- Decision 6: `paseka-feedback draft` asks the engine over C6 `draft_bug_report`. The engine sends
+  one request with no tools and at most 800 output tokens, the session's last messages wrapped as a
+  record of data (at most 2,000 characters each, 24,000 in all), retried once; the answer must hold
+  a JSON story, else the report is "not drafted". It journals nothing and sends nothing to the
+  channel.
+- Decision 7: an owner's reaction on one of the bot's messages is also a mark. It attaches to the
+  newest turn before it, and still wakes the agent.
+- Decision 8: a new field or kind is named in both allowlists, `events::project` and the crate's
+  `outward.rs`, numbers and booleans only.

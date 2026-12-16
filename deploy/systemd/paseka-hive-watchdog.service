@@ -9,6 +9,7 @@
 # directory of the hive's db>. paseka-hive-watchdog.timer starts it; it has no [Install].
 [Unit]
 Description=paseka hive stall watchdog
+OnFailure=paseka-alert@%N.service
 
 [Service]
 # Beside paseka-tg, outside any IO-capped slice (ADR-0042 section 11): a stalled hive must not

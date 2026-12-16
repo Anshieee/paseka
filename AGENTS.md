@@ -7,22 +7,30 @@ Read this before changing anything. `README.md` is for humans; this file is for 
 `paseka` is the monorepo of an agent ecosystem: core (owner inbox, registry, config, MCP
 facade, CLI), hive (cards and heads), garden (facts and retrieval), memory (forest), runtime adapters,
 channels, glue to separate products and engine (own agent loop, models only through qb).
-**All code is Rust**, optimised for size, RSS, CPU, IO and cold start. Architecture: `docs/dev/architecture/adr/`, generated map:
-`docs/dev/architecture/module-map.md`, plan: `docs/dev/roadmap.md`.
+**The code is Rust**, optimised for size, RSS, CPU, IO and cold start, except the Python task hive
+(`hive-py/`, ADR-0068), the dashboard's web client (`crates/api/src/web/`) and the scripts of `ci/`
+and `deploy/`. Architecture: `docs/dev/architecture/adr/`, generated map:
+`docs/dev/architecture/module-map.md`, plan: `ROADMAP.md`.
 
 ## Layout
 
 The crates, their classes and the other trees: [`docs/dev/modules.md`](docs/dev/modules.md). The crate
 graph, contracts and pins: the generated [`docs/dev/architecture/module-map.md`](docs/dev/architecture/module-map.md).
 The ADRs by number: the generated [`docs/dev/architecture/adr/INDEX.md`](docs/dev/architecture/adr/INDEX.md).
+It lists the ADRs in force, the archived ones (`archive/`, history whose rule the status line points to)
+and the retired ones, whose file is gone; read a number that a comment cites there first.
 Every crate and `hive-py/` has its own `AGENTS.md`; read it before changing that tree.
 
 Documentation is split by reader. `docs/` holds only what a person installing paseka needs:
 install and upgrade, CLI, dashboard, secrets, plugins, connectors, feedback, budgets, systemd
 units, the example config and the owner's runbooks (backup and restore, moving to a fresh host,
-IO classes, places import). Everything for development goes under `docs/dev/`: ADRs and
-architecture, contracts, development, testing, modules, roadmap, internal runbooks and specs.
+IO classes, places import, the canary). Everything for development goes under `docs/dev/`: ADRs and
+architecture, contracts, development, testing, modules, internal runbooks and specs.
 Put a new document by the same rule; the README's documentation section links only to `docs/`.
+
+GitHub Pages serves `docs/` of `main`, and `docs/stash/` there is by default the live `/secret` form
+of every install since v0.1.0-alpha.5, whatever its release (ADR-0128): a merge changes it for all of
+them at once. Never move it, and keep it working with every release since v0.1.0-alpha.9 (ADR-0173).
 
 ## Commands (all must pass before you push)
 
@@ -51,7 +59,7 @@ cargo build --release --locked -p paseka-engine --features web-loopback-http --b
 ```
 
 CI also runs `cargo deny check`, the MSRV check (1.89, without `xtask`), the ADR gate, schema
-compatibility against the base revision, the engine's contract test against qb built at
+compatibility against the base revision, the engine's contract test against qb's binary at
 the pin with the vendored C4G compared byte for byte with qb's `docs/openapi-gateway.json` there
 (job `qb-contract`, `ci/c4g_pin_check.py`, ADR-0038 section 6), the reproducible release with the install
 script test (job `release`, ADR-0042 section 10), the garden's retrieval eval on the synthetic
@@ -63,8 +71,14 @@ e5-small model on x86_64, Linux aarch64 and Apple M1 (workflow `encoder.yml`, pa
 and, on demand and on each pull request into a release branch `release/*` only, mutation testing, fuzzing,
 ASan, TSan, Miri and the garden's end-to-end scenarios (workflow `assurance.yml`, nightly Rust only
 there; ADR-0087 E12a, `docs/dev/architecture/encoder/assurance.md`; ADR-0153, amendment of
-2026-12-08). Evals never run in CI on their own: the night's judge on a real Claude model
-(workflow `judge-eval.yml`, informational) runs only by hand.
+2026-12-08). Two eval profiles without a model run in CI, both informational (ADR-0125, amendment
+of 2026-12-11): `fast` in `ci.yml` (job `evals-fast`, artifact `evals-fast`) and `long` in
+`assurance.yml` (job `evals-long`). The snapshot evals of ADR-0180 (jobs `evals-snapshot` and
+`night-replay`: the paseka-evals workflows at `ci/paseka-evals.pin` on the snapshot set of
+`ci/paseka-evals-snapshots.pin`, no model call) are informational too: in `ci.yml` when a change
+touches `crates/garden`, `crates/memory` or a paseka-evals pin, in `assurance.yml` also weekly,
+the only jobs of its schedule. Evals that call a model run only by hand, among them the
+night's judge on a real Claude model (workflow `judge-eval.yml`, informational).
 A pushed tag `v*` on `main` or a release branch runs workflow `release.yml`, which publishes the
 GitHub release (ADR-0112) with its build provenance (ADR-0120), then installs it clean by the
 README's command (job `installed`); besides the tag's push, only the workflows that make a tag
@@ -80,7 +94,9 @@ the rest of the cycle; `ci/release_cycle.py` derives their version numbers (ADR-
 Job `systemd-units` also measures the IO classes with io delegated (`ci/io_classes_run.py`, ADR-0103).
 Job `upgrade` installs the released v0.1.0-alpha.9 as its owner does and upgrades it in place
 with this checkout (`ci/upgrade_run.py`, ADR-0173); a known compatibility bug is an entry of its
-`EXPECTED_FAILURES`, never a removed check.
+`EXPECTED_FAILURES`, never a removed check. Before that it runs the release's engine, hive tools
+server, hive daemon, inbox and `paseka-tg` on fakes and fails when a detached owner turn's answer
+takes 10 s or more to reach the owner (`ci/answer_latency.py`, ADR-0140).
 Gitleaks scans the history of the commit under check, not the other branches.
 A change under `.github/` also runs workflow `workflow-lint.yml`, the organization's reusable
 zizmor (to code scanning, never failing) and actionlint (failing on an error; per-file ignores of
@@ -89,7 +105,11 @@ Workflow `codeql.yml` runs CodeQL in advanced setup (the repository's default se
 analyses only the languages a change touches, so a change without Rust skips the Rust analysis.
 Weekly and on demand it analyses every language. It is not a required check.
 A pull request that changes only documentation (the allowlist of `ci/ci_selection.py`) runs
-only `changes`, `gitleaks`, `architecture`, `review` and `dco`; the skipped jobs report success.
+only `changes`, `gitleaks` and `architecture` of `ci.yml`, `identity` (workflow `identity.yml`, the
+addresses of the commits) and the jobs by which `dependency-review.yml` and `codeql.yml` find that
+they have nothing to check; the skipped jobs, `review` among them, report success.
+A matrix job (`systemd-units`) runs on such a pull request with every step skipped, since a skipped
+matrix posts none of its per-entry checks; `ci/matrix_if_lint.py` refuses a matrix job's skipping `if`.
 A pull request into `release/*` whose merge keeps its head's tree, and whose head passed the same
 workflow on a push to `main` or a manual run (the cut's pull request of `main`), skips `ci.yml`,
 `workflow-lint.yml`, `identity.yml` and `codeql.yml` (`ci/checked_head.py`); a backport, a new
@@ -107,7 +127,9 @@ The musl build compiles bundled SQLite and needs `x86_64-linux-musl-gcc` (packag
    (`docs/dev/architecture/adr/NNNN-slug.md` with `Status:`, `Date:`, `Affects:` naming
    `crates/<dir>`, `dep:<name>`, `lock:<product>` or `contract:<id>`), then run
    `cargo xtask adr-index`. A number held for an ADR not yet written is a file with
-   `Status: reserved` and no decision.
+   `Status: reserved` and no decision. An ADR that changes an older one adds an `Amended by:` line
+   there. An ADR whose rule another document or the code holds moves to `archive/`, or leaves the
+   tree with a row in `RETIRED.md`; its number is never given out again.
 3. **Contracts change only in `contracts/`**: bump the version in `index.json`, add a
    `CHANGELOG.md` entry, add or adjust fixtures, regenerate. Breaking = major bump + ADR.
    Never edit `crates/contracts/src/generated/` or `crates/contracts/tests/fixtures.rs` by hand.

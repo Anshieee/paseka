@@ -1,8 +1,8 @@
 # ADR-0130: `paseka-api` and the web client
 
-Status: proposed
+Status: accepted
 Date: 2026-11-30
-Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
+Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, contract:C12, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
 Amended by: ADR-0177 (section 1: the plugin prompt ops are removed, so `/api/prompts` and the plugin prompt list and editor of Settings > Advanced are gone; the core prompts' routes `/api/core-prompts` of ADR-0138 stay).
 Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0129 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
 
@@ -368,6 +368,44 @@ An owner-designed addition, not a port. The owner asked for the link in the chat
   where the daemon looks.
 - The owner docs give Tailscale Funnel as one ready proxy: `tailscale funnel --https=8443` to
   the loopback listener, and `api.url` its `https://<machine>.<tailnet>.ts.net:8443`.
+
+### 13. Sub-tabs and cards (amendment, 2026-12-12)
+
+An owner-designed addition, not a port. The owner (msg 19290) on a plugin tab that listed its
+platforms as long lines of text above its feed:
+
+> Это всё ещё нечитаемо. Нужны карточки площадок, причём подвкладкой, чтобы их было удобно
+> смотреть, а не листать сто лет. Они должны быть удобными и красивыми, а не набором нечитаемого
+> текста. Чтобы сразу было видно, чего не хватает.
+
+(It is still unreadable. The platforms need cards, and in a sub-tab, so they are easy to look
+through instead of scrolling for ages. They must be handy and good-looking, not a heap of
+unreadable text, so that what is missing shows at once.)
+
+The view spec could not say any of it: the component set had no grid, no badge and no sub-tab.
+C12 1.1.0 adds them for every plugin, additively; no view written for one plugin.
+
+- `View.tabs` (2 to 6 `ViewTab`s of `id` and `title`) and `Component.tab`. The components without
+  a `tab` come first, in the order and columns of section 5; then the sub-tabs' bar (a WAI-ARIA
+  tablist, arrows move between sub-tabs) and the open sub-tab's components, laid out the same way.
+  The first sub-tab is open until the owner picks another; the pick is kept in `localStorage` per
+  plugin. A sub-tab's components are drawn, and their tools called, only when it is first opened.
+  A component naming a sub-tab the view does not list shows above the bar.
+- The component `cards`: its tool's `items` (`CardItem`) as a grid of compact cards across the
+  whole width above the two columns, in the answer's order. The face holds the logo letter
+  (`mark`, else the title's first letter, on a square whose hue comes from the title), the title,
+  the status `chip`, the `progress` bar with `value/max`, the `due` date as a filled label with a
+  clock and the `badges`; each label has a `Tone` (`good`, `warn`, `bad`, `neutral`), styled by
+  the theme through `--tone-*`. `urgent` marks the card with the attention colour. The face is a
+  button: a tap opens the card across the whole grid with `steps` (numbered, each with a link out),
+  the `checks` (tick, cross or question mark, with the state also as screen-reader text) and the
+  `facts`, then the item's `url` and `copy`. Items with `archived: true` sit in a folded
+  "Archive · n" after the grid.
+- The client still ranks, counts and judges nothing (section 5): the order, the tones, the
+  progress numbers and the badges' words are the plugin's. Links are drawn only for `https://`.
+- The host speaks C12 1.1.0 and takes 1.0.x packages unchanged; a package using `tabs` or `cards`
+  declares 1.1.0, so an older host refuses it with its one line rather than drawing a tab whose
+  blocks it cannot read.
 
 ## Consequences
 

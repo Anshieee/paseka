@@ -3,6 +3,7 @@
 # the directory of memory.archive and the socket directory.
 [Unit]
 Description=paseka archive
+OnFailure=paseka-alert@%N.service
 # Ordered after the engine so the first pull finds its socket, but not pulled in: the daemon
 # starts without the engine, and health names the failed pull.
 After=paseka-engine.service

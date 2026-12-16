@@ -330,7 +330,7 @@ fn module(c: &Contract) -> Result<String, String> {
 }
 
 /// The kind of a key's value: its `type`, `string`, `integer`, `boolean`,
-/// `["integer", "string"]` or `["boolean", "integer", "string"]`.
+/// `["integer", "string"]`, `["boolean", "integer", "string"]`, or `array` of `string` items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     String,
@@ -338,6 +338,7 @@ pub enum Kind {
     Boolean,
     IntegerOrString,
     Any,
+    Strings,
 }
 
 /// The name pattern of an item section's items: one bare TOML key, written `*` in a key.
@@ -353,9 +354,10 @@ pub fn item_name_beside(names: &[&str]) -> String {
 ///
 /// A section is an object with `additionalProperties: false` and `properties` (keys and nested
 /// sections), one `patternProperties` entry (an item section, `*` in the pattern), or both. The
-/// entry is [`ITEM_NAME`] alone and [`item_name_beside`] of the property names beside them. A key has `type` and, on a `string` key, an `enum` of strings, whose values
-/// the reader checks. `$ref` names a `$defs` entry; a `description` is allowed anywhere. Any
-/// other construct is an error.
+/// entry is [`ITEM_NAME`] alone and [`item_name_beside`] of the property names beside them. A
+/// key has `type` and, on a `string` key, an `enum` of strings or a `minLength`, whose values
+/// the reader checks; an `array` key has `items` of `type` `string`. `$ref` names a `$defs`
+/// entry; a `description` is allowed anywhere. Any other construct is an error.
 pub fn keys(doc: &Value) -> Result<Vec<(String, Kind)>, String> {
     let empty = Map::new();
     let defs = match doc.get("$defs") {
@@ -493,7 +495,18 @@ fn section(
 }
 
 fn kind(schema: &Value, at: &str) -> Result<Kind, String> {
-    only(schema, &["type", "description", "enum"], at)?;
+    if schema["type"] == "array" {
+        only(schema, &["type", "description", "items"], at)?;
+        let items = &schema["items"];
+        only(items, &["type"], &format!("{at} items"))?;
+        if items["type"] != "string" {
+            return Err(format!(
+                "{at}: an `array` key has `items` of `type` `string`"
+            ));
+        }
+        return Ok(Kind::Strings);
+    }
+    only(schema, &["type", "description", "enum", "minLength"], at)?;
     if let Some(values) = schema.get("enum") {
         let strings = values
             .as_array()
@@ -501,6 +514,13 @@ fn kind(schema: &Value, at: &str) -> Result<Kind, String> {
         if schema["type"] != "string" || !strings {
             return Err(format!("{at}: `enum` must list strings of a `string` key"));
         }
+    }
+    if let Some(least) = schema.get("minLength")
+        && (schema["type"] != "string" || !least.is_u64())
+    {
+        return Err(format!(
+            "{at}: `minLength` must be a count on a `string` key"
+        ));
     }
     let mut types: Vec<&str> = match &schema["type"] {
         Value::String(t) => vec![t.as_str()],
@@ -535,7 +555,7 @@ fn catalogue(c: &Contract) -> Result<String, String> {
         c.id, c.version, c.status, c.title, c.file
     );
     s.push_str(
-        "/// The kind of a value.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum Kind {\n/// `key = \"text\"`.\nString,\n/// `key = 42`.\nInteger,\n/// `key = true` or `false`.\nBoolean,\n/// An integer, or a string for a value the subset writes only as text.\nIntegerOrString,\n/// A string, an integer or a boolean.\nAny,\n}\n\n/// Every key: its dotted pattern, where `*` stands for one item name (a bare key), and its\n/// kind. A section is known when a pattern starts with its dotted name and a `.`.\npub const KEYS: &[(&str, Kind)] = &[\n",
+        "/// The kind of a value.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum Kind {\n/// `key = \"text\"`.\nString,\n/// `key = 42`.\nInteger,\n/// `key = true` or `false`.\nBoolean,\n/// An integer, or a string for a value the subset writes only as text.\nIntegerOrString,\n/// A string, an integer or a boolean.\nAny,\n/// `key = [\"text\", ...]`, a flat array of strings.\nStrings,\n}\n\n/// Every key: its dotted pattern, where `*` stands for one item name (a bare key), and its\n/// kind. A section is known when a pattern starts with its dotted name and a `.`.\npub const KEYS: &[(&str, Kind)] = &[\n",
     );
     for (key, kind) in keys {
         let _ = writeln!(s, "({key:?}, Kind::{kind:?}),");
@@ -767,7 +787,9 @@ mod tests {
             "c": {"type": "boolean"},
             "d": {"type": ["string", "integer"]},
             "e": {"type": ["integer", "string", "boolean"]},
-            "f": {"type": "string", "enum": ["x", "y"]}
+            "f": {"type": "string", "enum": ["x", "y"]},
+            "g": {"type": "array", "items": {"type": "string"}},
+            "h": {"type": "string", "minLength": 1}
         }))}));
         let kinds: Vec<Kind> = keys(&doc)
             .expect("supported")
@@ -782,6 +804,8 @@ mod tests {
                 Kind::Boolean,
                 Kind::IntegerOrString,
                 Kind::Any,
+                Kind::String,
+                Kind::Strings,
                 Kind::String
             ]
         );
@@ -808,6 +832,18 @@ mod tests {
                 serde_json::json!({"k": {"type": "string", "enum": [1]}}),
             ),
             ("a number key", serde_json::json!({"k": {"type": "number"}})),
+            (
+                "an array of integers",
+                serde_json::json!({"k": {"type": "array", "items": {"type": "integer"}}}),
+            ),
+            (
+                "an array with a validation keyword",
+                serde_json::json!({"k": {"type": "array", "items": {"type": "string"}, "minItems": 1}}),
+            ),
+            (
+                "a minLength on an integer key",
+                serde_json::json!({"k": {"type": "integer", "minLength": 1}}),
+            ),
             (
                 "a nullable key",
                 serde_json::json!({"k": {"type": ["string", "null"]}}),

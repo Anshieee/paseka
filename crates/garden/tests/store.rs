@@ -10,15 +10,15 @@ use std::time::Instant;
 
 use paseka_garden::model::{
     Attrs, Domain, Entity, EntityId, EntityKind, Fact, FactId, Hardness, PlaceAttrs, Polarity,
-    PreferenceAttrs, Provenance, Sensitivity, SourceKind, Ttl, TtlKind, TtlRule, TtlTable,
-    VisitAttrs, WikidataQid,
+    PreferenceAttrs, Provenance, Sensitivity, Source, SourceKind, Ttl, TtlKind, TtlRule, TtlTable,
+    Viewer, VisitAttrs, WikidataQid,
 };
 use paseka_garden::store::{
     ForgetRef, Indexed, MergeOrigin, ModelChecks, SeedRecord, Store, StoreError, parse_domains,
     starting_domains,
 };
 use paseka_garden::wire::c7;
-use support::{candidate, entity, fact, visit_with};
+use support::{candidate, entity, fact, person, space, visit_with};
 
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
@@ -95,15 +95,19 @@ fn fts5_is_compiled_in() {
 #[test]
 fn file_store_bounds_its_memory() {
     let dir = TempDir::new("bound");
-    let s = Store::open(&dir.0.join("garden.db")).unwrap();
-    let pragma = |name: &str| -> i64 {
-        s.conn()
-            .query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
-            .unwrap()
-    };
-    assert_eq!(pragma("cache_size"), -256);
-    assert_eq!(pragma("mmap_size"), 0);
-    assert_eq!(pragma("temp_store"), 1);
+    let path = dir.0.join("garden.db");
+    let writer = Store::open(&path).unwrap();
+    let reader = Store::open_read_only(&path).unwrap();
+    for s in [&writer, &reader] {
+        let pragma = |name: &str| -> i64 {
+            s.conn()
+                .query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(pragma("cache_size"), -128);
+        assert_eq!(pragma("mmap_size"), 0);
+        assert_eq!(pragma("temp_store"), 1);
+    }
 }
 
 #[test]
@@ -112,7 +116,7 @@ fn file_store_is_created_once_and_reopens() {
     let path = dir.0.join("garden.db");
     {
         let mut s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 18);
+        assert_eq!(s.schema_version().unwrap(), 21);
         s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
             .unwrap();
         s.insert_fact(&fact("f1", "p-mira", "Mira plays the cello.", 0, NOW))
@@ -129,7 +133,7 @@ fn file_store_is_created_once_and_reopens() {
         assert_eq!(fk, 1);
     }
     let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 18);
+    assert_eq!(s.schema_version().unwrap(), 21);
     assert_eq!(
         s.fact(&FactId("f1".into())).unwrap().unwrap().text,
         "Mira plays the cello."
@@ -241,8 +245,8 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
              upgrades a store that old: remove the store or reinstall",
         ),
         (
-            19,
-            "schema version 19 is newer than 18: run the build that wrote it",
+            22,
+            "schema version 22 is newer than 21: run the build that wrote it",
         ),
     ] {
         rusqlite::Connection::open(&path)
@@ -272,7 +276,8 @@ fn a_store_of_v0_1_0_alpha_9_is_upgraded_to_the_schema_of_a_fresh_store() {
         .unwrap();
     }
     let upgraded = Store::open(&old).unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 18);
+    assert_eq!(upgraded.schema_version().unwrap(), 21);
+    assert_eq!(upgraded.decisions().unwrap(), []);
     assert_eq!(
         upgraded
             .entity(&EntityId("e1".into()))
@@ -308,6 +313,214 @@ fn the_upgrade_of_a_store_that_already_has_the_index_changes_nothing_else() {
         .execute_batch("PRAGMA user_version = 17")
         .unwrap();
     drop(Store::open(&path).unwrap());
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
+    );
+}
+
+/// A store left at version 18 with only the index on `facts(superseded_by)` takes the tables
+/// of schema 18 at its next open, so the night's `merge_done` finds `merge_verdicts`.
+#[test]
+fn a_store_at_version_18_without_the_merge_tables_takes_them_at_open() {
+    let dir = TempDir::new("v18-no-merge");
+    let path = dir.0.join("garden.db");
+    drop(Store::open(&path).unwrap());
+    let fresh = schema_dump(&rusqlite::Connection::open(&path).unwrap());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE fact_links; DROP TABLE decision_journal; DROP TABLE merge_verdicts;
+             DROP TABLE merge_journal;
+             DROP TABLE grants; DROP TABLE memberships; DROP TABLE fact_sources;
+             PRAGMA user_version = 18;",
+        )
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 21);
+    assert_eq!(store.decisions().unwrap(), []);
+    drop(store);
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
+    );
+}
+
+/// A fresh store has the empty decision journal, and a store at version 19 with decisions takes
+/// it, empty, at its next open and ends with the schema of a fresh store.
+#[test]
+fn a_store_at_version_19_takes_the_empty_decision_journal_at_open() {
+    let dir = TempDir::new("v19-journal");
+    let (path, fresh) = (dir.0.join("garden.db"), dir.0.join("fresh.db"));
+    let new = Store::open(&fresh).unwrap();
+    assert_eq!(new.decisions().unwrap(), []);
+    drop(new);
+    let fresh = schema_dump(&rusqlite::Connection::open(&fresh).unwrap());
+    let mut store = Store::open(&path).unwrap();
+    store
+        .forget(
+            &[ForgetRef::Journal("c8:7".into())],
+            "a wrong turn",
+            "s1-t2",
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(store.decisions().unwrap().len(), 1);
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE fact_links; DROP TABLE decision_journal; PRAGMA user_version = 19;",
+        )
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 21);
+    assert_eq!(store.decisions().unwrap(), []);
+    drop(store);
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
+    );
+}
+
+/// A store at version 20 with a fact takes the table of links, empty, at its next open and ends
+/// with the schema of a fresh store.
+#[test]
+fn a_store_at_version_20_takes_the_empty_fact_links_at_open() {
+    let dir = TempDir::new("v20-links");
+    let (path, fresh) = (dir.0.join("garden.db"), dir.0.join("fresh.db"));
+    drop(Store::open(&fresh).unwrap());
+    let fresh = schema_dump(&rusqlite::Connection::open(&fresh).unwrap());
+    let mut store = Store::open(&path).unwrap();
+    store
+        .upsert_entity(&entity("p-mira", EntityKind::Person, "Mira", &[]))
+        .unwrap();
+    store
+        .insert_fact(&fact("f-jazz", "p-mira", "Mira likes jazz", NOW, NOW))
+        .unwrap();
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE fact_links; PRAGMA user_version = 20;")
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 21);
+    assert_eq!(store.links(&FactId("f-jazz".into())).unwrap(), []);
+    drop(store);
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
+    );
+}
+
+/// Each of `facts` has exactly its own `source_ref` as its one source, with no space, and only
+/// the owner sees it.
+fn assert_owner_only(store: &Store, facts: &[(&str, &str, i64)]) {
+    for &(id, source_ref, observed_at) in facts {
+        let id = FactId(id.into());
+        assert_eq!(
+            store.sources(&id).unwrap(),
+            [Source {
+                source_ref: source_ref.into(),
+                observed_at,
+                posted: None,
+            }],
+            "{id:?}"
+        );
+        assert!(store.visible(&id, &Viewer::Owner).unwrap(), "{id:?}");
+        assert!(!store.visible(&id, &person("p-bob")).unwrap(), "{id:?}");
+    }
+}
+
+/// A store of v0.1.0-alpha.9 with facts takes the tables of sources, memberships and grants at
+/// its first open, and each of its facts gets its one source with no space, so it stays
+/// owner-only, a public one too and for a person who is a member of a space.
+#[test]
+fn the_facts_of_a_store_at_version_17_stay_owner_only_after_the_upgrade() {
+    let dir = TempDir::new("v17-sources");
+    let path = dir.0.join("garden.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(&alpha9_ddl(include_str!(
+            "fixtures/store-v0.1.0-alpha.9.schema"
+        )))
+        .unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO entities (id, kind, name, name_norm)
+             VALUES ('p-mira', 'person', 'Mira', 'mira'), ('p-bob', 'person', 'Bob', 'bob');
+             INSERT INTO facts (id, entity, text, ttl_kind, valid_from, recorded_at, source_kind,
+                 source_ref, observed_at, sensitivity)
+             VALUES ('f-public', 'p-mira', 'Mira likes jazz', 'personal', {NOW}, {NOW}, 'owner',
+                     'msg:1', {NOW}, 'public'),
+                    ('f-private', 'p-mira', 'Mira sees a dentist', 'personal', {NOW}, {NOW},
+                     'raw', 'archive:2', {}, 'private');",
+            NOW - HOUR
+        ))
+        .unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 21);
+    store
+        .join_space(&EntityId("p-bob".into()), &space("group"), NOW - DAY)
+        .unwrap();
+    assert_owner_only(
+        &store,
+        &[
+            ("f-public", "msg:1", NOW),
+            ("f-private", "archive:2", NOW - HOUR),
+        ],
+    );
+}
+
+/// A store at version 18 with facts takes the tables of sources, memberships and grants at its
+/// next open, ends with the schema of a fresh store, and each of its facts gets its one source
+/// with no space.
+#[test]
+fn the_facts_of_a_store_at_version_18_stay_owner_only_after_the_upgrade() {
+    let dir = TempDir::new("v18-sources");
+    let (path, fresh) = (dir.0.join("garden.db"), dir.0.join("fresh.db"));
+    drop(Store::open(&fresh).unwrap());
+    let fresh = schema_dump(&rusqlite::Connection::open(&fresh).unwrap());
+    let mut store = Store::open(&path).unwrap();
+    for (id, name) in [("p-mira", "Mira"), ("p-bob", "Bob")] {
+        store
+            .upsert_entity(&entity(id, EntityKind::Person, name, &[]))
+            .unwrap();
+    }
+    store
+        .insert_facts(&[
+            fact("f-public", "p-mira", "Mira likes jazz", NOW, NOW),
+            Fact {
+                sensitivity: Sensitivity::Private,
+                ..fact(
+                    "f-private",
+                    "p-mira",
+                    "Mira sees a dentist",
+                    NOW,
+                    NOW + HOUR,
+                )
+            },
+        ])
+        .unwrap();
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE fact_links; DROP TABLE decision_journal; DROP TABLE grants;
+             DROP TABLE memberships; DROP TABLE fact_sources; PRAGMA user_version = 18;",
+        )
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 21);
+    assert_eq!(store.decisions().unwrap(), []);
+    assert_owner_only(
+        &store,
+        &[
+            ("f-public", "msg:f-public", NOW),
+            ("f-private", "msg:f-private", NOW + HOUR),
+        ],
+    );
+    drop(store);
     assert_eq!(
         schema_dump(&rusqlite::Connection::open(&path).unwrap()),
         fresh
@@ -1734,7 +1947,7 @@ fn visits_and_preferences_sharing_a_name_stay_apart_and_keep_their_attrs() {
     assert_eq!(s.upsert_entity(&again).unwrap().0, "it-key");
 }
 
-/// Two connections to one WAL store, as the daemon's request path and its worker hold them.
+/// Two connections to one WAL store, as the daemon and a second process writing it hold them.
 fn two_writers(tag: &str) -> (TempDir, Store, Store) {
     let dir = TempDir::new(tag);
     let path = dir.0.join("garden.db");

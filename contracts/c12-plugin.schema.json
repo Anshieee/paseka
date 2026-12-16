@@ -1925,6 +1925,7 @@
         "list",
         "waiting",
         "form",
+        "cards",
         "catalogue",
         "settings"
       ]
@@ -1940,7 +1941,7 @@
     },
     "Component": {
       "type": "object",
-      "description": "One component of a view, bound to a `client` tool of the plugin (or of a plugin in its `[[uses]]`, named by `plugin`). An item of a `list` or `ledger` tool's answer may carry the keys `url` (an `https://` link the client opens in a new tab) and `copy` (a text a copy button copies).",
+      "description": "One component of a view, bound to a `client` tool of the plugin (or of a plugin in its `[[uses]]`, named by `plugin`). An item of a `list` or `ledger` tool's answer may carry the keys `url` (an `https://` link the client opens in a new tab) and `copy` (a text a copy button copies). An item of a `cards` tool's answer is a `CardItem`.",
       "required": [
         "type",
         "id",
@@ -1996,6 +1997,11 @@
             "$ref": "#/$defs/FormField"
           },
           "maxItems": 16
+        },
+        "tab": {
+          "type": "string",
+          "description": "The id of the view's sub-tab (`View.tabs`) this component shows under; without it the component shows above the sub-tabs, on each of them.",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
         }
       }
     },
@@ -2056,6 +2062,34 @@
           "items": {
             "$ref": "#/$defs/Component"
           }
+        },
+        "tabs": {
+          "type": "array",
+          "description": "The sub-tabs of a `web` view, in order: a component with a `tab` shows only under its sub-tab, one without above the sub-tabs. The first is open until the owner picks another, which the client remembers.",
+          "items": {
+            "$ref": "#/$defs/ViewTab"
+          },
+          "minItems": 2,
+          "maxItems": 6
+        }
+      }
+    },
+    "ViewTab": {
+      "type": "object",
+      "description": "One sub-tab of a `web` view.",
+      "required": [
+        "id",
+        "title"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Its id, unique in the view; a component's `tab` names it.",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
         }
       }
     },
@@ -2157,6 +2191,209 @@
         "url": {
           "type": "string",
           "description": "An `https://` link of the question, opened in a new tab.",
+          "pattern": "^https://",
+          "maxLength": 2048
+        },
+        "copy": {
+          "type": "string",
+          "description": "A text a copy button copies.",
+          "maxLength": 1000
+        }
+      }
+    },
+    "Tone": {
+      "type": "string",
+      "description": "The colour of a mark of a `cards` item, each theme's own: `good` (in order, done), `warn` (in progress, soon), `bad` (missing, blocked, overdue), `neutral` (no judgement).",
+      "enum": [
+        "good",
+        "warn",
+        "bad",
+        "neutral"
+      ]
+    },
+    "CardLabel": {
+      "type": "object",
+      "description": "A short coloured label of a `cards` item: its status chip, a badge or its due date.",
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "A few words in the asked language, such as `no ID`.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "tone": {
+          "$ref": "#/$defs/Tone"
+        }
+      }
+    },
+    "CardProgress": {
+      "type": "object",
+      "description": "How complete an item is, drawn as a bar with `value/max`, such as 7 of 10 profile lines done.",
+      "required": [
+        "value",
+        "max"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": "number",
+          "description": "Done so far.",
+          "minimum": 0
+        },
+        "max": {
+          "type": "number",
+          "description": "All there is; more than 0.",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "CardCheck": {
+      "type": "object",
+      "description": "One line of an item's checklist, drawn as a tick, a cross or a question mark.",
+      "required": [
+        "text",
+        "done"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "What is checked.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "done": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Done, not done, or not known (null)."
+        }
+      }
+    },
+    "CardStep": {
+      "type": "object",
+      "description": "One thing to do about an item, with where to do it.",
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "What to do.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "url": {
+          "type": "string",
+          "description": "An `https://` link of the place to do it, opened in a new tab.",
+          "pattern": "^https://",
+          "maxLength": 2048
+        },
+        "tone": {
+          "$ref": "#/$defs/Tone"
+        }
+      }
+    },
+    "CardFact": {
+      "type": "object",
+      "description": "One named value of an item, such as its rating.",
+      "required": [
+        "label",
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Its name.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "value": {
+          "type": "string",
+          "description": "Its value as shown.",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    "CardItem": {
+      "type": "object",
+      "description": "One item of a `cards` component's tool answer (its `items`), drawn as a compact card in a grid, in the answer's order: its mark, title, status chip, progress bar, badges and due date; a tap opens its steps, checklist and facts. The item may carry other keys of the plugin's own; the client reads only these.",
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Its name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "mark": {
+          "type": "string",
+          "description": "One or two characters drawn as its logo; absent, the first letter of `title`.",
+          "minLength": 1,
+          "maxLength": 2
+        },
+        "chip": {
+          "$ref": "#/$defs/CardLabel"
+        },
+        "progress": {
+          "$ref": "#/$defs/CardProgress"
+        },
+        "badges": {
+          "type": "array",
+          "description": "Short labels on the card's face, such as what is missing in `bad`.",
+          "items": {
+            "$ref": "#/$defs/CardLabel"
+          },
+          "maxItems": 8
+        },
+        "due": {
+          "$ref": "#/$defs/CardLabel"
+        },
+        "urgent": {
+          "type": "boolean",
+          "description": "Drawn marked; the plugin puts urgent items first."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Kept in the folded archive after the grid."
+        },
+        "steps": {
+          "type": "array",
+          "description": "What to do, opened by a tap.",
+          "items": {
+            "$ref": "#/$defs/CardStep"
+          },
+          "maxItems": 12
+        },
+        "checks": {
+          "type": "array",
+          "description": "The checklist, opened by a tap.",
+          "items": {
+            "$ref": "#/$defs/CardCheck"
+          },
+          "maxItems": 40
+        },
+        "facts": {
+          "type": "array",
+          "description": "Named values, opened by a tap.",
+          "items": {
+            "$ref": "#/$defs/CardFact"
+          },
+          "maxItems": 12
+        },
+        "url": {
+          "type": "string",
+          "description": "An `https://` link of the item, opened in a new tab.",
           "pattern": "^https://",
           "maxLength": 2048
         },

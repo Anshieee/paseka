@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Estimate, Extracted, Fail, Night, Options, Spender, Stage, Stop, append, daemon};
+use super::{
+    Estimate, Extracted, Fail, Night, Options, Repeat, Spender, Stage, Stop, append, daemon,
+};
 use crate::night::Settings;
 use crate::night::client::Garden;
 use crate::night::extract::Model;
@@ -212,11 +214,12 @@ impl Night<'_> {
             if self.merge_budget.exhausted() {
                 return Ok(Stop::SpendLimit);
             }
-            let page = garden
-                .merge_take(&MergeTakeRequest {
-                    limit: Some(MERGE_PAGE),
-                })
-                .map_err(|e| daemon(&e))?
+            let page = self
+                .send(Repeat::Always, || {
+                    garden.merge_take(&MergeTakeRequest {
+                        limit: Some(MERGE_PAGE),
+                    })
+                })?
                 .items;
             let fresh: Vec<Pair> = page
                 .iter()
@@ -278,6 +281,8 @@ impl Night<'_> {
                 })
             })
             .collect();
+        // Never sent again: each call adds a verdict row per pair, so a repeat could record a
+        // verdict twice.
         let done = garden
             .merge_done(&MergeDoneRequest {
                 judge: self.judge_label(MERGE_PROMPT_VERSION),
@@ -372,11 +377,12 @@ impl Night<'_> {
     /// One `merge_take`, read only, and the calls it would make.
     pub(super) fn dry_merge(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
-        let page = garden
-            .merge_take(&MergeTakeRequest {
-                limit: Some(MERGE_PAGE),
-            })
-            .map_err(|e| daemon(&e))?
+        let page = self
+            .send(Repeat::Always, || {
+                garden.merge_take(&MergeTakeRequest {
+                    limit: Some(MERGE_PAGE),
+                })
+            })?
             .items;
         let pairs: Vec<Pair> = page.iter().enumerate().map(|(at, i)| pair(at, i)).collect();
         let mut estimate = Estimate {

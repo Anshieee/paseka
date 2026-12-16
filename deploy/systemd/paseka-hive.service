@@ -8,6 +8,7 @@
 # hive/current, then `systemctl --user try-restart paseka-hive.service`.
 [Unit]
 Description=paseka hive dispatcher
+OnFailure=paseka-alert@%N.service
 ConditionPathExists=%E/paseka/hive.toml
 After=network-online.target
 Wants=network-online.target

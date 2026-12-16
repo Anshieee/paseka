@@ -297,14 +297,16 @@ fn read_instance(path: &Path) -> Result<Value, String> {
     toml_instance(&util::read(path)?).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The JSON document of a TOML text. Floats, datetimes and arrays are refused: the subset of
-/// `paseka.toml` has none, and JSON Schema would take a float such as `1.0` as an integer.
+/// The JSON document of a TOML text. Floats, datetimes and arrays of other than strings are
+/// refused: the subset of `paseka.toml` has none, and JSON Schema would take a float such as
+/// `1.0` as an integer.
 fn toml_instance(text: &str) -> Result<Value, String> {
     fn outside(key: &str, value: &toml::Value) -> Option<String> {
         let what = match value {
             toml::Value::Float(_) => "a float",
             toml::Value::Datetime(_) => "a datetime",
-            toml::Value::Array(_) => "an array",
+            toml::Value::Array(items) if items.iter().all(toml::Value::is_str) => return None,
+            toml::Value::Array(_) => "an array of other than strings",
             toml::Value::Table(t) => {
                 return t
                     .iter()
@@ -636,6 +638,14 @@ mod tests {
             Ok(
                 json!({"engine": {"routes": {"main": {"max_tokens": 1}}}, "inbox": {"deliver": true}})
             )
+        );
+    }
+
+    #[test]
+    fn toml_instances_take_arrays_of_strings() {
+        assert_eq!(
+            toml_instance("[garden.owner]\naliases = [\"Ada\", \"A. Example\"]\n"),
+            Ok(json!({"garden": {"owner": {"aliases": ["Ada", "A. Example"]}}}))
         );
     }
 

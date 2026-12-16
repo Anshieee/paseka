@@ -7,8 +7,10 @@
 
 pub mod client;
 pub mod extract;
+pub mod inventory;
 pub mod judge;
 pub mod merge_judge;
+pub mod people;
 pub mod render;
 pub mod spend;
 pub mod stages;
@@ -22,7 +24,9 @@ use paseka_contracts::routes;
 
 use crate::config::{self, Config, Fault, Setting};
 
-pub use stages::{GIVE_UP_AFTER, Options, Pass, PassTotals, Stage, Stop, Totals, merge_pass, run};
+pub use stages::{
+    GIVE_UP_AFTER, Options, Pass, PassTotals, Stage, Stop, TRIES, Totals, merge_pass, run,
+};
 
 /// The C4G route alias of every extraction call.
 pub const ROUTE: Setting = Setting {
@@ -110,6 +114,12 @@ pub const MESSAGE_CHARS: Setting = Setting {
     env: "PASEKA_NIGHT_MESSAGE_CHARS",
 };
 
+/// Parallel extraction calls of stage c over the whole archive.
+pub const CONCURRENCY: Setting = Setting {
+    key: "night.concurrency",
+    env: "PASEKA_NIGHT_CONCURRENCY",
+};
+
 /// Defaults of ADR-0078.
 pub const DEFAULT_ROUTE: &str = routes::SMALL;
 /// Default [`MAX_USD`].
@@ -140,6 +150,44 @@ pub const DEFAULT_ROLES: [&str; 2] = ["user", "assistant"];
 pub const DEFAULT_MESSAGE_CHARS: usize = 3_000;
 /// Least and most [`MESSAGE_CHARS`].
 pub const MESSAGE_CHARS_RANGE: (usize, usize) = (200, 16_384);
+/// Default [`Settings::retry_base`].
+pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(1);
+/// Default [`Settings::hint_wait`]: the slowest embedder of ADR-0091, bge-m3 at about 15 ms per
+/// token, embeds about a thousand facts of 40 tokens in it.
+pub const DEFAULT_HINT_WAIT: Duration = Duration::from_secs(600);
+
+/// The facts about a person stage c over the whole archive holds before the person gets a card
+/// in the garden, unless a fact marks the person close to the owner (ADR-0186 section 8).
+pub const PERSON_MIN_FACTS: Setting = Setting {
+    key: "night.person_min_facts",
+    env: "PASEKA_NIGHT_PERSON_MIN_FACTS",
+};
+
+/// Stage c's parallel extraction calls by default, and the most (ADR-0186).
+pub const DEFAULT_CONCURRENCY: usize = 4;
+/// See [`DEFAULT_CONCURRENCY`].
+pub const MAX_CONCURRENCY: usize = 16;
+/// Most estimated tokens of a pack of a group's small units sent in one call (ADR-0186).
+pub const DEFAULT_PACK_TOKENS: u64 = 8_000;
+/// Default [`PERSON_MIN_FACTS`], and the most.
+pub const DEFAULT_PERSON_MIN_FACTS: usize = 3;
+/// See [`DEFAULT_PERSON_MIN_FACTS`].
+pub const MAX_PERSON_MIN_FACTS: usize = 100;
+/// Estimated judge input tokens the extraction sets aside from its budget for each fact the
+/// garden accepts, moved to the judge's budget (ADR-0186 section 8). Measured on one archive: a
+/// fact the judge was asked about cost 470 to 600 input tokens, and about two in three accepted
+/// facts got a hint the vector screen kept.
+pub const DEFAULT_JUDGE_RESERVE_TOKENS: u64 = 450;
+/// The least cosine of a dense hint the judge of stage d is asked about; a new fact with no
+/// hint as close is compatible with all of them without a call. Measured on the e5 encoder
+/// (ADR-0186 section 8): the near-duplicates of two archives were 0.92 and over, the facts of one
+/// entity it called different from 0.84 up.
+pub const DEFAULT_JUDGE_MIN_COSINE: f64 = 0.9;
+/// The least `matters` (0 to 3) of a candidate stage c over the whole archive proposes; a
+/// retold one needs [`DEFAULT_MIN_MATTERS_RETOLD`].
+pub const DEFAULT_MIN_MATTERS: u8 = 1;
+/// See [`DEFAULT_MIN_MATTERS`].
+pub const DEFAULT_MIN_MATTERS_RETOLD: u8 = 2;
 
 /// The settings of a run.
 #[derive(Debug, Clone)]
@@ -178,6 +226,31 @@ pub struct Settings {
     pub roles: Vec<String>,
     /// Most characters of one history message.
     pub message_chars: usize,
+    /// The wait before the first repeat of a call; each later wait doubles it.
+    pub retry_base: Duration,
+    /// Longest wait before stage d for the hints of the facts this run proposed.
+    pub hint_wait: Duration,
+    /// Stage c's extraction calls in flight at once over the whole archive, each on a group of
+    /// its own, all spending from the one budget.
+    pub concurrency: usize,
+    /// Most estimated tokens of a pack of a group's small units sent in one call; 0 sends each
+    /// unit alone. Not a key: [`DEFAULT_PACK_TOKENS`].
+    pub pack_tokens: u64,
+    /// Estimated judge input tokens set aside per accepted fact and moved from the extraction's
+    /// budget to the judge's; 0 keeps the judge on its own budget alone. Not a key:
+    /// [`DEFAULT_JUDGE_RESERVE_TOKENS`].
+    pub judge_reserve_tokens: u64,
+    /// The least cosine of a dense hint the judge is asked about; 0 asks about every hint. Not a
+    /// key: [`DEFAULT_JUDGE_MIN_COSINE`].
+    pub judge_min_cosine: f64,
+    /// Whether stage d first judges the facts an earlier run left, before any extraction. Not a
+    /// key: on.
+    pub judge_backlog_first: bool,
+    /// Facts about a person held before the person gets a card; 1 proposes every fact at once.
+    pub person_min_facts: usize,
+    /// The least `matters` of a candidate stage c over the whole archive proposes, and of a
+    /// retold one. Not keys: [`DEFAULT_MIN_MATTERS`], [`DEFAULT_MIN_MATTERS_RETOLD`].
+    pub min_matters: (u8, u8),
 }
 
 impl Settings {
@@ -187,6 +260,10 @@ impl Settings {
     ///
     /// # Errors
     /// [`config::Error`] of the first setting that is set but invalid.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one validated read per key of the [night] table"
+    )]
     pub fn read(
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
@@ -246,7 +323,8 @@ impl Settings {
             return Err(invalid(JUDGE_BATCH, "must be 1 to 100"));
         }
         let sources = config.names(SOURCES, env(SOURCES.env));
-        if sources.iter().any(|s| !is_source(s)) {
+        let every = sources.len() == 1 && sources[0] == inventory::ALL;
+        if !every && sources.iter().any(|s| !is_source(s)) {
             return Err(invalid(SOURCES, "must list archive source names"));
         }
         let separator = config
@@ -262,6 +340,20 @@ impl Settings {
         if !(low..=high).contains(&message_chars) {
             return Err(invalid(MESSAGE_CHARS, "must be 200 to 16384"));
         }
+        let concurrency = bounded(
+            config,
+            env,
+            CONCURRENCY,
+            DEFAULT_CONCURRENCY,
+            MAX_CONCURRENCY,
+        )?;
+        let person_min_facts = bounded(
+            config,
+            env,
+            PERSON_MIN_FACTS,
+            DEFAULT_PERSON_MIN_FACTS,
+            MAX_PERSON_MIN_FACTS,
+        )?;
         Ok(Self {
             gateway: optional_path(config::QB_SOCKET)?,
             garden: optional_path(config::GARDEN_SOCKET)?,
@@ -280,8 +372,49 @@ impl Settings {
             separator,
             roles,
             message_chars,
+            retry_base: DEFAULT_RETRY_BASE,
+            hint_wait: DEFAULT_HINT_WAIT,
+            concurrency,
+            pack_tokens: DEFAULT_PACK_TOKENS,
+            judge_reserve_tokens: DEFAULT_JUDGE_RESERVE_TOKENS,
+            judge_min_cosine: DEFAULT_JUDGE_MIN_COSINE,
+            judge_backlog_first: true,
+            person_min_facts,
+            min_matters: (DEFAULT_MIN_MATTERS, DEFAULT_MIN_MATTERS_RETOLD),
         })
     }
+}
+
+impl Settings {
+    /// Whether stage c walks every source of the archive through the queue
+    /// ([`inventory::ALL`]) rather than the configured sources in order.
+    #[must_use]
+    pub fn every_source(&self) -> bool {
+        self.sources.len() == 1 && self.sources[0] == inventory::ALL
+    }
+}
+
+/// The positive `setting` of `config`, `default` when unset, at most `most`.
+fn bounded(
+    config: &Config,
+    env: &dyn Fn(&str) -> Option<OsString>,
+    setting: Setting,
+    default: usize,
+    most: usize,
+) -> Result<usize, config::Error> {
+    let n = config.positive(setting, env(setting.env), default)?;
+    if n > most {
+        return Err(config::Error::Item {
+            key: setting.key.to_owned(),
+            env: setting.env.to_owned(),
+            fault: Fault::Invalid(if most == MAX_CONCURRENCY {
+                "must be 1 to 16"
+            } else {
+                "must be 1 to 100"
+            }),
+        });
+    }
+    Ok(n)
 }
 
 fn wide(n: usize) -> u64 {

@@ -1,13 +1,16 @@
 """A detached owner turn registered as a `turn` card: its run on the `engine` executor holds an urgent-lane slot, the
 dispatcher only polls, stops, reruns and cancels it through the engine client, and never sends it or starts a head."""
 import json
+import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 from fake_delivery import FakeAdapter
-from test_hive import Clock, env, hive_cli  # noqa: F401
-from hive import api, delivery, dispatcher, inspect, store
+from test_hive import ROOT, Clock, dots_card, env, hive_cli  # noqa: F401
+from hive import api, delivery, dispatcher, inspect, store, wake
 
 FAKE_ENGINE = Path(__file__).with_name('fake_engine.py')
 ENGINE_SECTION = """
@@ -42,9 +45,9 @@ def calls(cfg):
     return [(c['cmd'], c['args']) for c in map(json.loads, path.read_text().splitlines())] if path.exists() else []
 
 
-def reply(cfg, job, text):
+def reply(cfg, job, text, failed=False):
     engine_state(cfg).mkdir(exist_ok=True)
-    (engine_state(cfg) / f'reply-{job}.json').write_text(json.dumps({'text': text, 'files': []}))
+    (engine_state(cfg) / f'reply-{job}.json').write_text(json.dumps({'text': text, 'files': [], 'failed': failed}))
 
 
 def register(monkeypatch, capsys, cfg, turn, title='first words', description='first words of the owner'):
@@ -381,6 +384,8 @@ def test_a_turn_whose_cancel_the_engine_refuses_is_reaped_past_its_timeout(turns
 STOPPED_TEXT = 'The task was stopped before it finished.'
 LOST_TEXT = ('The engine restarted while this task ran in the background, so it stopped before it finished. It will '
              'not run again by itself; ask again if it is still needed.')
+NO_ANSWER_TEXT = ("The task ended without an answer (failed): The model gave no answer to the owner's message twice, "
+                  'in its run and in one run again.')
 
 
 @pytest.fixture
@@ -396,9 +401,9 @@ def outbox(conn):
     return conn.execute('SELECT * FROM outbox ORDER BY created_at').fetchall()
 
 
-def answer_turn(cfg, d, clock, text):
-    """The engine client's `get` answers `text` for turn-7 and the next poll takes it."""
-    reply(cfg, 'turn-7', text)
+def answer_turn(cfg, d, clock, text, failed=False):
+    """The engine client's `get` answers `text`, marked `failed` or not, for turn-7 and the next poll takes it."""
+    reply(cfg, 'turn-7', text, failed)
     clock.offset += 61
     d.tick()
 
@@ -417,9 +422,7 @@ def assert_one_result(conn, adapter, cid, text):
     assert kinds_of(conn, cid, 'result_delivered') == []
 
 
-@pytest.mark.parametrize('text', ['The cheapest is 84 EUR on Tuesday.', STOPPED_TEXT, LOST_TEXT,
-                                  'The task ended without an answer (failed): synthetic gateway error'],
-                         ids=['answer', 'interrupted', 'lost', 'failed'])
+@pytest.mark.parametrize('text', ['The cheapest is 84 EUR on Tuesday.', LOST_TEXT], ids=['answer', 'lost'])
 def test_a_turns_answer_is_the_cards_result_and_one_task_result_published_once(turns, inbox, monkeypatch, capsys,
                                                                                text):
     cfg, conn, d, clock = turns
@@ -428,6 +431,32 @@ def test_a_turns_answer_is_the_cards_result_and_one_task_result_published_once(t
     card = api.card_row(conn, cid)
     assert (card['state'], card['result']) == ('done', text)
     assert_one_result(conn, inbox, cid, text)
+
+
+@pytest.mark.parametrize('text', [NO_ANSWER_TEXT, STOPPED_TEXT,
+                                  'The task ended without an answer (failed): synthetic gateway error'],
+                         ids=['no_answer_twice', 'interrupted', 'failed'])
+def test_a_turn_that_ended_without_an_answer_blocks_its_card_and_publishes_one_failure_result(
+        turns, inbox, monkeypatch, capsys, text):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    answer_turn(cfg, d, clock, text, failed=True)
+    reason = ("The owner's background request got no answer, and the owner has had no reply: answer the owner "
+              'now, doing the request or saying plainly that it failed. Do not settle this event silently. '
+              f'Last engine text: {text}')
+    [run] = worker_runs(conn, cid)
+    assert (run['status'], run['outcome'], run['error'], run['report']) == ('exited', 'unanswered', reason, text)
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['result'], card['block_reason']) == ('blocked', reason, reason)
+    [row] = outbox(conn)
+    assert (row['event_id'], row['kind']) == (f'hive:{cid}:blocked', 'task_blocked')
+    assert row['published_at'] is not None and row['error'] is None
+    payload = json.loads(row['payload'])
+    assert (payload['state'], payload['reason'], payload['report_excerpt'], payload['next_actor']) == (
+        'blocked', reason, text, 'secretary')
+    [event] = inbox.events
+    assert (event.kind, event.id) == ('task_blocked', row['event_id'])
+    assert d.active_runs('task') == 0
 
 
 def test_a_turn_cards_end_handled_twice_leaves_one_row_and_one_publication(turns, inbox, monkeypatch, capsys):
@@ -462,3 +491,130 @@ def test_nothing_of_a_running_turn_but_its_final_answer_makes_an_outbox_row(turn
     assert outbox(conn) == [] and inbox.events == []
     answer_turn(cfg, d, clock, 'Direct only: 120 EUR on Wednesday.')
     assert_one_result(conn, inbox, cid, 'Direct only: 120 EUR on Wednesday.')
+
+
+def turn_ended(monkeypatch, capsys, cfg, job):
+    """`hive.py turn-ended JOB` as (exit code, stdout, stderr)."""
+    code = hive_cli(monkeypatch, cfg, 'turn-ended', job)
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_a_turn_end_notice_has_the_next_pass_poll_the_run_before_poll_s_and_publish_its_result(turns, inbox,
+                                                                                               monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    d.tick()
+    assert calls(cfg) == []
+    reply(cfg, 'turn-7', 'The cheapest is 84 EUR on Tuesday.')
+    [run] = worker_runs(conn, cid)
+    assert turn_ended(monkeypatch, capsys, cfg, 'turn-7') == (
+        0, f"{cid} run {run['id']}: end noted, no dispatcher listens: its next pass polls it\n", '')
+    assert kinds_of(conn, cid, 'turn_end_notice') == [{'run': run['id'], 'job': 'turn-7'}]
+    d.tick()
+    assert calls(cfg) == [('get', ['turn-7', '--json'])]
+    assert api.card_row(conn, cid)['state'] == 'done'
+    assert_one_result(conn, inbox, cid, 'The cheapest is 84 EUR on Tuesday.')
+    code, out, err = turn_ended(monkeypatch, capsys, cfg, 'turn-7')
+    assert (code, out, err) == (3, '', f"hive: turn-ended: run {run['id']} of turn card {cid} has already ended "
+                                       '(exited)\n')
+    assert len(kinds_of(conn, cid, 'turn_end_notice')) == 1
+
+
+def test_a_repeated_notice_changes_nothing_and_a_taken_one_leaves_the_run_to_poll_s(turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    [run] = worker_runs(conn, cid)
+    assert turn_ended(monkeypatch, capsys, cfg, 'turn-7')[0] == 0
+    before = (dict(worker_runs(conn, cid)[0]), len(api.get(conn, cid)['events']))
+    assert turn_ended(monkeypatch, capsys, cfg, 'turn-7') == (
+        0, f"{cid} run {run['id']}: end already noted, no dispatcher listens: its next pass polls it\n", '')
+    assert (dict(worker_runs(conn, cid)[0]), len(api.get(conn, cid)['events'])) == before
+    assert api.turn_end_due(conn)
+    d.tick()  # the engine has no answer yet: the poll takes the notice and the run stays running
+    assert calls(cfg) == [('get', ['turn-7', '--json'])] and not api.turn_end_due(conn)
+    before = (dict(worker_runs(conn, cid)[0]), len(api.get(conn, cid)['events']))
+    assert turn_ended(monkeypatch, capsys, cfg, 'turn-7') == (0, f"{cid} run {run['id']}: end already noted and "
+                                                                 'polled\n', '')
+    assert (dict(worker_runs(conn, cid)[0]), len(api.get(conn, cid)['events'])) == before
+    d.tick()
+    assert len(calls(cfg)) == 1
+    reply(cfg, 'turn-7', 'Direct only: 120 EUR on Wednesday.')
+    clock.offset = cfg['executors']['engine']['poll_s'] + 1
+    d.tick()
+    assert len(calls(cfg)) == 2 and api.card_row(conn, cid)['state'] == 'done'
+
+
+def test_a_notice_for_an_unknown_job_or_a_job_of_another_card_is_refused_and_changes_nothing(turns, monkeypatch,
+                                                                                            capsys):
+    cfg, conn, d, _ = turns
+    register(monkeypatch, capsys, cfg, 'turn-7')
+    other = dots_card(conn, cfg)
+    d.tick()
+    [dots_run] = worker_runs(conn, other)
+
+    def board():
+        return [tuple(r) for r in conn.execute('SELECT * FROM runs ORDER BY id')], \
+            conn.execute('SELECT max(id) FROM events').fetchone()[0]
+    before = board()
+    assert turn_ended(monkeypatch, capsys, cfg, 'turn-8') == (
+        2, '', 'hive: turn-ended refused: no card has a run whose job is turn-8\n')
+    assert turn_ended(monkeypatch, capsys, cfg, dots_run['job']) == (
+        2, '', f"hive: turn-ended refused: job {dots_run['job']} is a run of card {other} of class "
+               f"{api.card_row(conn, other)['card_class']}, not a turn card\n")
+    assert board() == before
+
+
+def test_a_wake_sent_while_the_daemon_is_not_waiting_ends_its_next_wait_at_once(turns):
+    cfg = turns[0]
+    assert wake.send(cfg) is False
+    with wake.Listener(cfg) as listener:
+        assert wake.send(cfg) and wake.send(cfg)
+        started = time.monotonic()
+        assert listener.wait(3600) is True
+        assert time.monotonic() - started < 1
+        assert listener.wait(0) is False
+    assert wake.send(cfg) is False
+
+
+def published_result(conn, cid):
+    return conn.execute("SELECT published_at FROM outbox WHERE card_id=? AND kind='task_result'",
+                        (cid,)).fetchone()
+
+
+def test_the_daemon_woken_by_a_notice_publishes_the_turns_result_within_two_seconds(turns, monkeypatch, capsys,
+                                                                                    tmp_path):
+    cfg, conn, _, _ = turns
+    config = Path(cfg['_path'])
+    engine = 'poll_s = 60\ncall_timeout_s = 30\ntimeout_s = 86400'
+    assert config.read_text().count(engine) == 1
+    config.write_text(config.read_text().replace(engine, engine.replace('poll_s = 60', 'poll_s = 3600'))
+                      + '\n[head_isolation]\nenabled = false\n')
+    cfg = store.load_config(config)
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    with (tmp_path / 'daemon.log').open('w') as log:
+        daemon = subprocess.Popen([sys.executable, str(ROOT / 'scripts' / 'hive.py'), '--config', str(config), 'daemon',
+                                   '--interval', '3600'], env=dict(os.environ, HIVE_DB=cfg['db']), stdout=log,
+                                  stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 60
+        while store.meta_get(conn, 'dispatcher_tick')[0] is None:  # the daemon's first pass, then its wait
+            assert daemon.poll() is None and time.monotonic() < deadline, (tmp_path / 'daemon.log').read_text()
+            time.sleep(0.05)
+        reply(cfg, 'turn-7', 'The cheapest is 84 EUR on Tuesday.')
+        noticed = time.monotonic()
+        code, out, _ = turn_ended(monkeypatch, capsys, cfg, 'turn-7')
+        assert code == 0 and out.endswith('end noted, the dispatcher is woken\n')
+        while (row := published_result(conn, cid)) is None or row['published_at'] is None:
+            assert daemon.poll() is None and time.monotonic() < noticed + 30, (tmp_path / 'daemon.log').read_text()
+            time.sleep(0.01)
+        latency = time.monotonic() - noticed
+    finally:
+        daemon.terminate()
+        daemon.wait(timeout=30)
+    with capsys.disabled():
+        print(f'\nturn-ended to the published task_result: {latency:.3f} s (poll_s 3600, daemon --interval 3600)')
+    assert latency < 2
+    assert calls(cfg) == [('get', ['turn-7', '--json'])]
+    assert api.card_row(conn, cid)['state'] == 'done'
+    assert [e['kind'] for e in kinds_of(conn, cid, 'secretary_event')] == ['task_result']

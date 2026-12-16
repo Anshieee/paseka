@@ -1,6 +1,7 @@
 //! The decoder of `paseka.toml` (C9): finds the file, reads it in a strict subset of TOML
 //! (section headers, `key = "string"` without escapes, `key = integer`, `key = true` or `false`,
-//! comments, blank lines) and checks every section and key against [`c9::KEYS`].
+//! `key = ["string", ...]` on one line, comments, blank lines) and checks every section and key
+//! against [`c9::KEYS`].
 //! An error is one line naming the file and the line, never a value.
 
 use std::ffi::OsString;
@@ -22,6 +23,8 @@ pub enum Value {
     Integer(i64),
     /// `key = true` or `false`.
     Bool(bool),
+    /// `key = ["text", ...]`; the empty array `[]` is this.
+    Strings(Vec<String>),
 }
 
 /// One assignment of the file.
@@ -221,6 +224,7 @@ fn kind_text(kind: Kind) -> &'static str {
         Kind::Boolean => "true or false",
         Kind::IntegerOrString => "an integer or a string",
         Kind::Any => "a string, an integer or a boolean",
+        Kind::Strings => "an array of strings",
     }
 }
 
@@ -286,18 +290,16 @@ fn parse(text: &str) -> Result<(Vec<Entry>, Vec<Section>), (usize, Fault)> {
     Ok((entries, sections))
 }
 
-/// A basic string without escapes, a decimal integer or a boolean, then at most a comment.
+/// A basic string without escapes, a decimal integer, a boolean or a one-line array of basic
+/// strings, then at most a comment.
 fn parse_value(text: &str) -> Result<Value, &'static str> {
     if let Some(body) = text.strip_prefix('"') {
-        let (string, rest) = body.split_once('"').ok_or("unterminated string")?;
-        if string.contains('\\') {
-            return Err("escapes in strings are not supported");
-        }
-        if string.chars().any(char::is_control) {
-            return Err("control character in a string");
-        }
+        let (string, rest) = basic_string(body)?;
         trailing(rest).ok_or("unexpected text after the value")?;
         return Ok(Value::String(string.to_owned()));
+    }
+    if let Some(body) = text.strip_prefix('[') {
+        return parse_strings(body);
     }
     let end = text.find([' ', '\t', '#']).unwrap_or(text.len());
     let (number, rest) = text.split_at(end);
@@ -321,6 +323,53 @@ fn parse_value(text: &str) -> Result<Value, &'static str> {
         .parse()
         .map(Value::Integer)
         .map_err(|_| "integer out of range")
+}
+
+/// The text of a basic string up to its closing quote, `body` after its opening one, and the
+/// rest of the line.
+fn basic_string(body: &str) -> Result<(&str, &str), &'static str> {
+    let (string, rest) = body.split_once('"').ok_or("unterminated string")?;
+    if string.contains('\\') {
+        return Err("escapes in strings are not supported");
+    }
+    if string.chars().any(char::is_control) {
+        return Err("control character in a string");
+    }
+    Ok((string, rest))
+}
+
+/// The basic strings of a flat array, `body` after its `[`, separated by commas with an
+/// optional one after the last, then at most a comment.
+fn parse_strings(body: &str) -> Result<Value, &'static str> {
+    let blank = [' ', '\t'];
+    let mut items = Vec::new();
+    let mut rest = body.trim_start_matches(blank);
+    loop {
+        if let Some(after) = rest.strip_prefix(']') {
+            trailing(after).ok_or("unexpected text after the value")?;
+            return Ok(Value::Strings(items));
+        }
+        let Some(item) = rest.strip_prefix('"') else {
+            return Err(unclosed(rest));
+        };
+        let (string, after) = basic_string(item)?;
+        items.push(string.to_owned());
+        rest = after.trim_start_matches(blank);
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after.trim_start_matches(blank);
+        } else if !rest.starts_with(']') {
+            return Err(unclosed(rest));
+        }
+    }
+}
+
+/// Why an array stops at `rest`, where neither an item nor its end follows.
+fn unclosed(rest: &str) -> &'static str {
+    if rest.is_empty() || rest.starts_with('#') {
+        "unterminated array"
+    } else {
+        "unsupported value"
+    }
 }
 
 /// `Some` when `rest` is blank or a comment.
@@ -370,5 +419,6 @@ fn fits(value: &Value, kind: Kind) -> bool {
             Kind::Integer | Kind::IntegerOrString | Kind::Any,
             Value::Integer(_)
         ) | (Kind::Boolean | Kind::Any, Value::Bool(_))
+            | (Kind::Strings, Value::Strings(_))
     )
 }

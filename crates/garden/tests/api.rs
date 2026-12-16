@@ -3,6 +3,8 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::cast_precision_loss)]
 
+mod support;
+
 use std::path::Path;
 
 use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_POINTERS};
@@ -12,6 +14,7 @@ use paseka_garden::rerank::{NoReranker, Reranker};
 use paseka_garden::search::{Hit, PointerGate, SearchError};
 use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
+use support::{ADMIN_FACT, ADMIN_SECTION, admin_section, lift_admin_fact};
 
 fn garden(config: ApiConfig) -> Garden {
     garden_with(config, Box::new(NoReranker))
@@ -84,6 +87,7 @@ fn search(q: &str, as_of: Option<f64>, private: bool) -> c7::SearchRequest {
         as_of,
         private: Some(private),
         no_miss: None,
+        view: None,
     }
 }
 
@@ -106,6 +110,7 @@ fn pointers(q: &str) -> c7::PointersRequest {
         k: None,
         as_of: None,
         private: None,
+        view: None,
     }
 }
 
@@ -143,6 +148,39 @@ fn as_of_answers_what_the_garden_knew_then() {
         .unwrap();
     assert_eq!(before.response.facts.len(), 0);
     assert_eq!(before.miss, Some(Queued::Added));
+}
+
+#[test]
+fn a_fact_dated_before_the_epoch_comes_back_from_search_and_its_entity_with_its_day() {
+    let birth: i64 = -1_219_276_800; // 1931-05-14
+    let mut g = garden(ApiConfig::default());
+    let req: c7::ProposeRequest =
+        serde_json::from_str(&fixture("valid", "ProposeRequest.before_epoch.json")).unwrap();
+    assert_eq!(req.valid_from, Some(birth as f64));
+    let r = decided(&mut g, &req, 100);
+    assert_eq!(r.status, c7::ProposalStatus::Accepted);
+    // The fact and its processed record, a passage, both answer with the record's start.
+    for as_of in [None, Some(150.0)] {
+        let found = g.garden_search(&search("born", as_of, false), 200).unwrap();
+        let facts = &found.response.facts;
+        let ids: Vec<Option<String>> = facts.iter().map(|f| f.fact_id.clone()).collect();
+        assert!(ids.contains(&r.fact_id), "{ids:?}");
+        assert_eq!(
+            facts.iter().map(|f| Some(f.valid_from)).collect::<Vec<_>>(),
+            vec![req.valid_from; facts.len()]
+        );
+    }
+    let facts = g
+        .store()
+        .facts_of(&EntityId("ada-example".into()), 200, 200)
+        .unwrap();
+    assert_eq!(
+        facts
+            .iter()
+            .map(|f| (f.valid_from, f.provenance.observed_at))
+            .collect::<Vec<_>>(),
+        [(birth, birth)]
+    );
 }
 
 #[test]
@@ -940,9 +978,11 @@ fn a_record_is_found_as_an_unprocessed_fact_until_its_expiry_and_then_the_questi
             proof_count: None,
             recheck_before_acting: None,
             unprocessed: Some(true),
+            passage: None,
             disputed: None,
             conflicts_with: None,
             conflict_note: None,
+            quote: None,
         }
     );
 
@@ -1205,4 +1245,145 @@ fn a_record_pointer_trims_the_written_name_and_after_a_merge_names_the_survivor(
         .facts;
     assert_eq!(facts[0].fact_id.as_ref(), Some(&oboe.proposal_id));
     assert_eq!(facts[0].entity, ada.0, "the survivor's id");
+}
+
+/// The section of the curated document every passage test proposes.
+const ADMIN_DOC: &str = "notes/servers.md#Admin";
+
+/// What a URL, a path and a phone of [`ADMIN_SECTION`] each search for.
+const IDENTIFIERS: [&str; 3] = ["admin.example.org", "/srv/example/data", "555 0100"];
+
+#[test]
+fn a_processed_document_section_is_a_passage_found_by_its_url_path_and_phone_beside_its_fact() {
+    let mut g = garden(ApiConfig::default());
+    let section = admin_section(ADMIN_DOC);
+    let r = g.garden_propose(&section, 100).unwrap().proposal_id;
+    let flags = |f: &c7::Fact| (f.fact_id.clone(), f.unprocessed, f.passage);
+    let waiting = g
+        .garden_search(&search(IDENTIFIERS[0], None, false), 150)
+        .unwrap()
+        .response
+        .facts;
+    assert_eq!(
+        waiting.iter().map(flags).collect::<Vec<_>>(),
+        [(Some(r.clone()), Some(true), None)]
+    );
+
+    lift_admin_fact(&mut g, &r, &section, 200);
+    for q in IDENTIFIERS {
+        let found = g
+            .garden_search(&search(q, None, false), 300)
+            .unwrap()
+            .response
+            .facts;
+        let passage = found
+            .iter()
+            .find(|f| f.fact_id.as_deref() == Some(r.as_str()))
+            .unwrap_or_else(|| panic!("{q}: {found:?}"));
+        assert_eq!(flags(passage), (Some(r.clone()), None, Some(true)), "{q}");
+        assert_eq!(
+            (passage.source_ref.as_str(), passage.fact.as_str()),
+            (ADMIN_DOC, ADMIN_SECTION),
+            "{q}"
+        );
+    }
+    let panel = g
+        .garden_search(&search("admin panel", None, false), 300)
+        .unwrap()
+        .response
+        .facts;
+    assert!(
+        panel.iter().any(|f| f.fact == ADMIN_FACT
+            && f.source_ref == ADMIN_DOC
+            && f.passage.is_none()
+            && f.unprocessed.is_none()),
+        "{panel:?}"
+    );
+    let before_the_night = g
+        .garden_search(&search(IDENTIFIERS[0], Some(150.0), false), 300)
+        .unwrap()
+        .response
+        .facts;
+    assert_eq!(
+        before_the_night.iter().map(flags).collect::<Vec<_>>(),
+        [(Some(r), Some(true), None)]
+    );
+}
+
+#[test]
+fn a_processed_conversation_or_archive_record_with_the_same_identifiers_is_no_passage() {
+    for source in ["msg:4", "archive:4"] {
+        let mut g = garden(ApiConfig::default());
+        let said = admin_section(source);
+        let r = g.garden_propose(&said, 100).unwrap().proposal_id;
+        assert_eq!(
+            found_ids(&mut g, IDENTIFIERS[0], false, 150),
+            std::slice::from_ref(&r)
+        );
+        lift_admin_fact(&mut g, &r, &said, 200);
+        for q in IDENTIFIERS {
+            assert!(
+                !found_ids(&mut g, q, false, 300).contains(&r),
+                "{source} {q}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_forgotten_passage_is_not_found_until_undo_and_a_secret_one_never() {
+    let mut g = garden(ApiConfig::default());
+    let section = admin_section(ADMIN_DOC);
+    let r = g.garden_propose(&section, 100).unwrap().proposal_id;
+    lift_admin_fact(&mut g, &r, &section, 200);
+    let forget = |provenance: &str, undo| c7::ForgetRequest {
+        refs: vec![r.clone()],
+        reason: Some("Outdated.".into()),
+        provenance: provenance.into(),
+        undo,
+    };
+    g.garden_forget(&forget("s1-t1", None), 300).unwrap();
+    for q in IDENTIFIERS {
+        assert!(
+            !found_ids(&mut g, q, true, 400).contains(&r),
+            "forgotten: {q}"
+        );
+    }
+    g.garden_forget(&forget("s1-t2", Some(true)), 500).unwrap();
+    for q in IDENTIFIERS {
+        assert!(found_ids(&mut g, q, false, 600).contains(&r), "undone: {q}");
+    }
+
+    let mut g = garden(ApiConfig::default());
+    let secret = c7::ProposeRequest {
+        secret_ref: Some("vault:ada/admin".into()),
+        ..admin_section(ADMIN_DOC)
+    };
+    let r = g.garden_propose(&secret, 100).unwrap().proposal_id;
+    lift_admin_fact(&mut g, &r, &secret, 200);
+    for q in IDENTIFIERS {
+        assert!(!found_ids(&mut g, q, true, 300).contains(&r), "secret: {q}");
+    }
+}
+
+#[test]
+fn pointers_never_point_to_a_passage() {
+    let mut g = garden(open_gate());
+    let section = admin_section(ADMIN_DOC);
+    let r = g.garden_propose(&section, 100).unwrap().proposal_id;
+    let pointed = |g: &Garden, now| {
+        g.garden_pointers(&pointers(IDENTIFIERS[0]), now)
+            .unwrap()
+            .pointers
+            .into_iter()
+            .map(|p| p.fact_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pointed(&g, 150),
+        std::slice::from_ref(&r),
+        "the record before the night"
+    );
+    lift_admin_fact(&mut g, &r, &section, 200);
+    assert!(!pointed(&g, 300).contains(&r));
 }

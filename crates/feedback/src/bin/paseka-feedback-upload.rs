@@ -9,23 +9,22 @@
 
 use std::io::{Read as _, Write as _};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
+use paseka_feedback::upload::quote;
 use ureq::Agent;
 
 /// Most bytes of a document and of an answer.
 const MAX_BYTES: u64 = 64 * 1024;
-/// Most characters of an answer quoted in an error.
-const QUOTE_CHARS: usize = 300;
 
-fn quote(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes).replace(['\n', '\r'], " ");
-    let text = text.trim();
-    let mut out: String = text.chars().take(QUOTE_CHARS).collect();
-    if text.chars().count() > QUOTE_CHARS {
-        out.push('…');
-    }
-    out
+/// TLS of an agent: rustls with the aws-lc-rs provider (ADR-0185), set explicitly so that no
+/// agent depends on ureq's own choice. Its key exchange offers the hybrid post-quantum
+/// X25519MLKEM768 first.
+fn tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .build()
 }
 
 /// Whether `url` may be posted to: `https://`, or `http://` on loopback for tests; no user
@@ -93,6 +92,7 @@ fn main() -> ExitCode {
         return fail("the document is over 64 KiB");
     }
     let agent = Agent::config_builder()
+        .tls_config(tls())
         .http_status_as_error(false)
         .max_redirects(0)
         .proxy(None)
@@ -133,4 +133,24 @@ fn main() -> ExitCode {
         return fail("cannot write the answer");
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tls_tests {
+    /// The agents offer the hybrid post-quantum group first (ADR-0185); ring has none.
+    #[test]
+    fn the_agent_tls_offers_x25519mlkem768_first() {
+        let config = super::tls();
+        let provider = config
+            .unversioned_rustls_crypto_provider()
+            .as_ref()
+            .unwrap();
+        let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            groups.first(),
+            Some(&rustls::NamedGroup::X25519MLKEM768),
+            "{groups:?}"
+        );
+        assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
+    }
 }

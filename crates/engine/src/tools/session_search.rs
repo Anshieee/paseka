@@ -591,7 +591,7 @@ fn result(
     };
     let mut fields = vec![("session_id", json_str(&hit.session.to_string()))];
     if let Some(at) = journal.started(hit.session)? {
-        fields.push(("when", json_str(&rfc3339(at))));
+        fields.push(("when", json_str(&rfc3339(at.cast_signed()))));
     }
     fields.extend([
         ("session_key", key_json(journal, hit.session)?),
@@ -732,7 +732,7 @@ fn shape(
 fn meta(journal: &Journal, session: u64) -> Result<String, Error> {
     let mut fields = Vec::new();
     if let Some(at) = journal.started(session)? {
-        fields.push(("when", json_str(&rfc3339(at))));
+        fields.push(("when", json_str(&rfc3339(at.cast_signed()))));
     }
     fields.push(("session_key", key_json(journal, session)?));
     Ok(json_object(fields))

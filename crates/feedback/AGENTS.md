@@ -7,7 +7,8 @@ transaction; `src/outward.rs` is the second allowlist, the only place that decid
 `src/batch.rs` builds the pending batch (C13), takes the owner's answer for one sha256, exports the
 approved bytes and keeps the sent log; `src/report.rs` drafts bug reports (C14) with
 `src/guard.rs`, the guards of ADR-0127 section 8.5, and builds the issue link of an approved
-report; `src/upload.rs` sends an approved document to the project's intake `feedback.endpoint`
+report; `src/unit.rs` reads the owner inbox's `unit_failed` events read-only and offers one
+anonymous report per error signature and build (ADR-0127 section 8.10); `src/upload.rs` sends an approved document to the project's intake `feedback.endpoint`
 through the binary `paseka-feedback-upload` (`src/bin/`, ADR-0137), the crate's one network code; `src/insights.rs` is the owner's local report; `src/text.rs` the batch's summary in the
 install language; `src/store.rs` the store and its lock.
 
@@ -25,6 +26,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - A field, kind or name reaches a batch or a report's context only through `outward.rs`: tool
   names of paseka's own list, `mcp` or `other`; route aliases `main`, `compact`, `small` or
   `custom`; no text, id, path, URL or exact time.
+- A unit failure's report holds only the unit, result and error class `outward.rs` maps and
+  their signature; nothing of the event's journal or host. The inbox is opened only with
+  `feedback.share = ask`, the endpoint on and `feedback.issue_link` off; `report::issue_url` gives
+  a unit report no link.
 - Words reach a report only through `guard.rs`, and the owner's picked messages only through the
   report file, never through the issue link.
 - `mark` writes one spool file and opens no database; every other writer holds `feedback.lock`.

@@ -38,12 +38,13 @@ Like the night gardener (ADR-0078), it is an owner-designed addition, not a port
    | `context` | at the start of the loop | `origin`, `text`: exactly what the sent copy of the input carries after the stored input (the whole turn context), `chars`, `images` |
    | `tools` | the first request of a tool set in this process | `hash` (16 hex digits of the SHA-256 of the set's JSON), `count`, `bytes`, `tools`: the C4G definitions as sent |
    | `request` | each model request, the summary request included | `request_id`, `start`, `end`, `ms` (the overloaded retries and the resend without thinking blocks inside), `messages`, `tools_hash`, `usage`, `route`, `stop` or `error` (debug text, at most 300 characters) |
-   | `tool` | each tool call, after its batch | `request_id` of its step, `id`, `name`, `start`, `end`, `ms`, `result_chars` (what the model gets), `is_error`, `spilled` (the result was saved to a file and the model got its preview, ADR-0016 section 3) |
+   | `tool` | each tool call, after its batch | `request_id` of its step, `id`, `name`, `start`, `end`, `ms`, `result_chars` (what the model gets), `is_error`, `spilled` (the result was saved to a file and the model got its preview, ADR-0016 section 3), and for a `terminal` call `class` and `command` (amendment of 2026-12-15) |
    | `compaction` | each compaction | `trigger` (`threshold`, `context_too_long`, or `proactive_prune` for a kept proactive prune, ADR-0098), `start`, `end`, `ms`, `messages_before`, `messages_after`, `ok` |
    | `turn_end` | after the loop, before the journal append | `steps`, `ended` (debug text, at most 300 characters) |
 
-4. No message, tool argument, tool result or system prompt text: the journal has them, and a
-   reader joins the trace with it by `session`, `turn` and `request_id`.
+4. No message, tool result or system prompt text, and no tool argument but the command of a
+   `terminal` call (amendment of 2026-12-15): the journal has them, and a reader joins the trace
+   with it by `session`, `turn` and `request_id`.
 5. Tool calls are timed whether or not the key is set (two clock reads per call in
    `agent/dispatch.rs`); only the writing depends on it.
 
@@ -59,3 +60,26 @@ Like the night gardener (ADR-0078), it is an owner-designed addition, not a port
   Unset, a turn costs two clock reads per tool call more.
 - The line format is a debug format, not a contract: a reader checks `v` and skips the lines of
   another version. A change of a field bumps `v`.
+
+## Amendment of 2026-12-15: the command of a `terminal` call
+
+The trace timed each tool call but kept no argument, so a slow `terminal` call could not be told
+from a fast one by what it ran. The owner asked for the command (hotfix card, 2026-12-15).
+
+1. A `tool` line of a `terminal` call also has `class`, a coarse class of the command, and
+   `command`, the command masked and cut. Other tools, and a `terminal` call without a string
+   `command`, carry neither field. The additive fields keep `v` at 1.
+2. `class` is one of `ssh`, `build`, `git`, `copy`, `curl`, `python`, `other`: the word that
+   names the first command of the line that is not setup (`cd`, `export`, `echo`, ...), past
+   variable assignments and wrappers (`sudo`, `nice`, `timeout`, ...), looked up by its base
+   name; the text of `bash -c` is classed the same way. Unknown words are `other`.
+3. `command` is the call's input as the model wrote it, so a reference `{{secret:NAME}}`
+   (ADR-0128) stays a reference and no stored value reaches it. A credential the model wrote in
+   it is masked as `***`: the value of a flag that names one (`--password`, `--token=`, ...),
+   `curl -u`, `sshpass -p`, and the shapes of the tool results' redaction (tokens, auth headers,
+   connection strings, URL credentials), which is forced on whatever `security.redact_secrets`
+   says. Whitespace runs become one space and the text is cut to 300 characters.
+   Masking is by shape: a value of no known shape, written without a flag that names a
+   credential, is not found.
+4. The event journal (ADR-0116) projects neither field: its allowlist is unchanged, and a
+   test holds that.

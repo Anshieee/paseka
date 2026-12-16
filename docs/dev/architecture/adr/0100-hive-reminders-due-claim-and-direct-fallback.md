@@ -3,6 +3,8 @@
 Status: accepted
 Date: 2026-11-27
 Affects: hive-py, contract:C1
+Amended by: ADR-0101 (the consequences: the secretary has tools for the reminder verbs and a policy
+for both kinds).
 
 ## Context
 

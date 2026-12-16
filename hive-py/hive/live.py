@@ -8,7 +8,6 @@ import json
 import os
 import queue
 import select
-import subprocess
 import threading
 import time
 import uuid
@@ -46,7 +45,6 @@ class Session:
         self.nudge_mark = conn.execute('SELECT coalesce(max(id), 0) FROM events WHERE card_id=?',
                                        (row['card_id'],)).fetchone()[0]
         self.tasks, self.woken = set(), None  # a Claude head's running background tasks; when one ended after a turn
-        self.deadline = time.monotonic() + job['timeout']
         self.reader = threading.Thread(target=self.read, daemon=True)
         os.set_blocking(proc.stdin.fileno(), False)
         self.reader.start()
@@ -67,7 +65,7 @@ class Session:
 
     def send(self, msg):
         data = memoryview((json.dumps(msg, ensure_ascii=False) + '\n').encode())
-        deadline = min(self.deadline, time.monotonic() + 5)
+        deadline = time.monotonic() + 5
         while data:
             if self.stopping.is_set() or time.monotonic() >= deadline:
                 raise ProtocolError('head is not accepting stdin')
@@ -94,7 +92,7 @@ class Session:
         self.seq += 1
         request = self.seq
         self.send({'id': request, 'method': method, 'params': params})
-        deadline = min(self.deadline, time.monotonic() + timeout)
+        deadline = time.monotonic() + timeout
         while not self.stopping.is_set() and time.monotonic() < deadline:
             msg = self.receive()
             if msg.get('id') == request:
@@ -216,7 +214,7 @@ class Session:
         self.deliver_nudges()
 
     def deliver_nudges(self):
-        """Hand the head the dispatcher's wait nudges of this run (hive/wait_nudge.py), each once. Unlike a steer, a
+        """Hand the head the dispatcher's nudges of this run (wait_nudge.after), each once. Unlike a steer, a
         nudge that is refused or never acknowledged is only journaled: it disables no channel, holds no exit and
         brings no stop."""
         for nudge, text in wait_nudge.after(self.conn, self.row['id'], self.row['card_id'], self.nudge_mark):
@@ -248,8 +246,6 @@ class Session:
         try:
             self.start()
             while not self.stopping.is_set():
-                if time.monotonic() >= self.deadline:
-                    raise subprocess.TimeoutExpired(self.job['argv'], self.job['timeout'])
                 self.receive()
                 try:
                     self.deliver()

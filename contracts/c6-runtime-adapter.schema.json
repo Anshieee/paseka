@@ -378,6 +378,10 @@
           "type": "string",
           "description": "The one line an ended turn reports instead of an answer: for `quota_exhausted` the route and its nearest reset in UTC, for `context_exhausted` and `failed` the reason. Absent for the other outcomes."
         },
+        "signals": {
+          "$ref": "#/$defs/ProviderSignals",
+          "description": "What the model provider did instead of a normal answer; present only on an `ended` turn that has a signal."
+        },
         "resets_at": {
           "type": "integer",
           "description": "Unix time of the nearest quota reset the model gateway named for a `quota_exhausted` turn; absent for the other outcomes and when the reset is unknown.",
@@ -413,6 +417,56 @@
           }
         }
       ]
+    },
+    "ProviderSignals": {
+      "type": "object",
+      "description": "What the model provider did instead of a normal answer in a turn, for the channel to render: `refusal` the turn's last step stopped with reason `refusal`, `model_switch` the model that answered is not the one the turn's route alias pins. At least one is present.",
+      "properties": {
+        "refusal": {
+          "$ref": "#/$defs/Refusal",
+          "description": "The provider refused to answer."
+        },
+        "model_switch": {
+          "$ref": "#/$defs/ModelSwitch",
+          "description": "Another model answered than the one the route alias pins."
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "Refusal": {
+      "type": "object",
+      "description": "A stop with reason `refusal`.",
+      "properties": {
+        "category": {
+          "type": "string",
+          "description": "The vendor's refusal category; absent when the model gateway names none.",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModelSwitch": {
+      "type": "object",
+      "description": "The model that answered the turn is not the one its route alias pins. A dated snapshot is the same model: the two are compared without a trailing `-YYYYMMDD`. A route that pins no model, a ladder route among them, has no switch.",
+      "properties": {
+        "requested": {
+          "type": "string",
+          "description": "The model the model gateway lists for the route alias: its pinned model, or of a ready chain route the model of its first step.",
+          "minLength": 1
+        },
+        "answered": {
+          "type": "string",
+          "description": "The model that answered the turn's last step.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requested",
+        "answered"
+      ],
+      "additionalProperties": false
     },
     "StatusRequest": {
       "type": "object",
@@ -608,7 +662,7 @@
     },
     "TurnEvent": {
       "type": "object",
-      "description": "One event of a turn: `seq`, `type` and the payload of that type (`interim` and `final`: `text`; `reaction`: `message_id` and the emoji in `text`; `end`: `outcome` and, for `quota_exhausted`, `context_exhausted` and `failed`, `line`; `detached`: the hand-off line in `text` and the turn's hive card in `card` when it has one).",
+      "description": "One event of a turn: `seq`, `type` and the payload of that type (`interim` and `final`: `text`; `reaction`: `message_id` and the emoji in `text`; `end`: `outcome`, for `quota_exhausted`, `context_exhausted` and `failed` `line`, and `signals` when the turn has one; `detached`: the hand-off line in `text` and the turn's hive card in `card` when it has one).",
       "properties": {
         "seq": {
           "type": "integer",
@@ -635,6 +689,10 @@
         "line": {
           "type": "string",
           "description": "The turn's `TurnReport.line`, as is (`end`)."
+        },
+        "signals": {
+          "$ref": "#/$defs/ProviderSignals",
+          "description": "The turn's `TurnReport.signals`, as is (`end`)."
         },
         "card": {
           "type": "string",

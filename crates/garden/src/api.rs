@@ -7,12 +7,15 @@
 //! search `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict`
 //! and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
-//! forgotten, marked `unprocessed`. A search miss is queued in the
+//! forgotten, marked `unprocessed`; search also with the processed records of curated documents
+//! not forgotten, marked `passage`. Made for a person's `view`, they answer only the facts that
+//! person sees and no record; every other method is the owner's. A search miss is queued in the
 //! miss outbox ([`crate::miss`]); a pointers miss is not. The pinned core profile (tier a) is
 //! a file, rendered by [`crate::profile`].
 
 use std::fmt;
-use std::sync::Arc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, MutexGuard};
 
 use crate::edge::{Edge, EdgeConfig, EdgeError, proof_count, seed_ref, wire_kind};
 use crate::embed::Embedder;
@@ -20,7 +23,7 @@ use crate::embed::supervisor::Supervisor;
 use crate::judge::{self, Refused};
 use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
-use crate::model::{EntityId, Fact, Sensitivity, SourceKind, UnixTime};
+use crate::model::{EntityId, Fact, Sensitivity, SourceKind, UnixTime, Viewer};
 use crate::places::{
     Bed, BedError, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal, Said,
     Status, VerdictWrite,
@@ -28,7 +31,7 @@ use crate::places::{
 use crate::places_search::{self, FindError};
 use crate::rerank::Reranker;
 use crate::search::{self, PointerGate, SearchError, SearchParams, Searcher, is_trivial_prompt};
-use crate::store::{ForgetRef, Indexed, SeedRecord, Store, StoreError};
+use crate::store::{ForgetRef, Indexed, SeedRecord, Store, StoreError, Writer};
 use crate::wire::c7;
 
 /// What a retriever found, and whether it comes from the lexical side alone because the dense
@@ -41,10 +44,10 @@ pub struct Found<T> {
     pub lexical_only: bool,
 }
 
-/// Ranked retrieval of current facts and seedbed records that hold at (`valid_at`, `known_at`);
-/// `private` admits private ones.
+/// Ranked retrieval of current facts and seedbed records that hold at the times of its
+/// [`SearchParams`], for their viewer; `include_private` admits private ones.
 pub trait Retriever {
-    /// Up to `k` facts and records with their scores, best first, higher is better.
+    /// Up to `p.k` facts and records with their scores, best first, higher is better.
     ///
     /// # Errors
     ///
@@ -53,10 +56,7 @@ pub trait Retriever {
         &self,
         store: &Store,
         q: &str,
-        k: usize,
-        valid_at: UnixTime,
-        known_at: UnixTime,
-        private: bool,
+        p: &SearchParams,
     ) -> Result<Found<Vec<(Indexed, f32)>>, SearchError>;
 
     /// Up to `gate.n` passive pointers that pass `gate`, best first ([`search::pointers`]).
@@ -69,9 +69,7 @@ pub trait Retriever {
         store: &Store,
         q: &str,
         gate: &PointerGate,
-        valid_at: UnixTime,
-        known_at: UnixTime,
-        private: bool,
+        p: &SearchParams,
     ) -> Result<Found<Vec<search::Pointer>>, SearchError>;
 
     /// How the night's take hints the facts still waiting (ADR-0096 section 1): `(all,
@@ -82,8 +80,8 @@ pub trait Retriever {
     }
 }
 
-/// The hybrid retriever of [`search`] with the default [`SearchParams`]: RRF of the lexical and,
-/// with an embedder, the dense candidates, reordered by a reranker.
+/// The hybrid retriever of [`search`]: RRF of the lexical and, with an embedder, the dense
+/// candidates, reordered by a reranker.
 pub struct Hybrid {
     dense: Dense,
     reranker: Box<dyn Reranker>,
@@ -204,14 +202,22 @@ impl Hybrid {
     }
 }
 
-fn params(k: usize, valid_at: UnixTime, known_at: UnixTime, private: bool) -> SearchParams {
+/// The default [`SearchParams`] of `k` results at `at` on both axes for `viewer`, private
+/// facts with `private`.
+fn params(k: usize, at: UnixTime, private: bool, viewer: Viewer) -> SearchParams {
     SearchParams {
         k,
-        valid_at,
-        known_at,
         include_private: private,
-        ..SearchParams::at(valid_at)
+        viewer,
+        ..SearchParams::at(at)
     }
+}
+
+/// The viewer a C7 read is made for: the person of its `view`, else the owner.
+fn viewer(view: Option<&c7::View>) -> Viewer {
+    view.map_or(Viewer::Owner, |v| {
+        Viewer::Person(EntityId(v.person.clone()))
+    })
 }
 
 impl Retriever for Hybrid {
@@ -227,15 +233,11 @@ impl Retriever for Hybrid {
         &self,
         store: &Store,
         q: &str,
-        k: usize,
-        valid_at: UnixTime,
-        known_at: UnixTime,
-        private: bool,
+        p: &SearchParams,
     ) -> Result<Found<Vec<(Indexed, f32)>>, SearchError> {
-        let p = params(k, valid_at, known_at, private);
         self.retrieve(store, |searcher| {
             Ok(searcher
-                .search(q, &p)?
+                .search(q, p)?
                 .into_iter()
                 .map(|h| (h.id, h.score))
                 .collect())
@@ -247,12 +249,9 @@ impl Retriever for Hybrid {
         store: &Store,
         q: &str,
         gate: &PointerGate,
-        valid_at: UnixTime,
-        known_at: UnixTime,
-        private: bool,
+        p: &SearchParams,
     ) -> Result<Found<Vec<search::Pointer>>, SearchError> {
-        let p = params(gate.n, valid_at, known_at, private);
-        self.retrieve(store, |searcher| search::pointers(searcher, q, &p, gate))
+        self.retrieve(store, |searcher| search::pointers(searcher, q, p, gate))
     }
 }
 
@@ -483,32 +482,123 @@ enum Hit {
 
 /// The garden behind its C7 API.
 pub struct Garden<R = Hybrid> {
-    store: Store,
+    conn: Conn,
     retriever: R,
     config: ApiConfig,
     miss_key: ProducerKey,
 }
 
+/// The garden's connections to its store.
+enum Conn {
+    /// One connection for reads and writes.
+    Alone(Store),
+    /// The writer shared with the daemon's worker, and a read-only connection for the methods
+    /// that write nothing.
+    Shared { writer: Writer, reader: Store },
+}
+
+impl Conn {
+    fn read(&self) -> &Store {
+        match self {
+            Self::Alone(store) => store,
+            Self::Shared { reader, .. } => reader,
+        }
+    }
+
+    /// The read connection for a reader that takes the store mutably and writes nothing.
+    fn read_mut(&mut self) -> &mut Store {
+        match self {
+            Self::Alone(store) => store,
+            Self::Shared { reader, .. } => reader,
+        }
+    }
+
+    /// The write connection, held until the handle drops.
+    fn write(&mut self) -> Lent<'_> {
+        match self {
+            Self::Alone(store) => Lent::Alone(store),
+            Self::Shared { writer, .. } => Lent::Shared(writer.lock()),
+        }
+    }
+}
+
+/// The write connection a method holds.
+enum Lent<'a> {
+    Alone(&'a mut Store),
+    Shared(MutexGuard<'a, Store>),
+}
+
+impl Deref for Lent<'_> {
+    type Target = Store;
+
+    fn deref(&self) -> &Store {
+        match self {
+            Self::Alone(store) => store,
+            Self::Shared(guard) => guard,
+        }
+    }
+}
+
+impl DerefMut for Lent<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        match self {
+            Self::Alone(store) => store,
+            Self::Shared(guard) => guard,
+        }
+    }
+}
+
 impl<R: Retriever> Garden<R> {
-    /// The garden over `store`, retrieving with `retriever`; search misses are keyed with
-    /// `miss_key` ([`miss::queue`]).
+    /// The garden over its one connection `store`, retrieving with `retriever`; search misses
+    /// are keyed with `miss_key` ([`miss::queue`]).
     pub fn new(store: Store, retriever: R, config: ApiConfig, miss_key: ProducerKey) -> Self {
         Self {
-            store,
+            conn: Conn::Alone(store),
             retriever,
             config,
             miss_key,
         }
     }
 
-    /// The store, for seeding domains and entities and for maintenance.
-    pub fn store(&self) -> &Store {
-        &self.store
+    /// [`Garden::new`] over `writer`, shared with the daemon's worker; the methods that write
+    /// nothing read through a read-only connection of the garden's own ([`Writer::reader`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Writer::reader`].
+    pub fn shared(
+        writer: Writer,
+        retriever: R,
+        config: ApiConfig,
+        miss_key: ProducerKey,
+    ) -> Result<Self, StoreError> {
+        let reader = writer.reader()?;
+        Ok(Self {
+            conn: Conn::Shared { writer, reader },
+            retriever,
+            config,
+            miss_key,
+        })
     }
 
-    /// The store, mutable.
-    pub fn store_mut(&mut self) -> &mut Store {
-        &mut self.store
+    /// The writer of a garden from [`Garden::shared`]; none for one from [`Garden::new`].
+    pub fn writer(&self) -> Option<&Writer> {
+        match &self.conn {
+            Conn::Alone(_) => None,
+            Conn::Shared { writer, .. } => Some(writer),
+        }
+    }
+
+    /// The store as the methods that write nothing read it: read-only for a garden from
+    /// [`Garden::shared`].
+    pub fn store(&self) -> &Store {
+        self.conn.read()
+    }
+
+    /// The store's write connection, held until the handle drops; for seeding domains and
+    /// entities and for maintenance.
+    pub fn store_mut(&mut self) -> impl DerefMut<Target = Store> {
+        self.conn.write()
     }
 
     /// The retriever.
@@ -519,11 +609,12 @@ impl<R: Retriever> Garden<R> {
     /// Active tier: full facts for `q` with their proof counts, best first, as the garden knew
     /// them at `as_of` (else `now`); a pinned fact and a fact of a kind with
     /// `recheck_before_acting` carry the flag. A seedbed record is a fact `seed:<seq>` marked
-    /// `unprocessed`, and `disputed` with `conflicts_with` when it disputes a current fact.
+    /// `unprocessed`, and `disputed` with `conflicts_with` when it disputes a current fact; once
+    /// processed, a record of a curated document is one marked `passage`.
     /// Secret-pointer and private facts only with `private`. A non-trivial query that finds
     /// neither facts nor records is queued as a miss ([`miss::queue`]) unless `no_miss` is set;
     /// a trivial prompt (a greeting, an acknowledgement, a slash command) gets nothing and no
-    /// miss.
+    /// miss. With a `view`, only the facts its person sees and no record (ADR-0181 section 7).
     ///
     /// # Errors
     ///
@@ -539,22 +630,35 @@ impl<R: Retriever> Garden<R> {
                 usize::try_from(k).unwrap_or(MAX_SEARCH_K)
             })
             .clamp(1, MAX_SEARCH_K);
-        let found = self.hits(&req.q, k, req.as_of, req.private, now)?;
+        let at = at(req.as_of, now);
+        let p = params(
+            k,
+            at,
+            req.private.unwrap_or(false),
+            viewer(req.view.as_ref()),
+        );
+        let found = self.hits(&req.q, &p)?;
         let mut facts = Vec::with_capacity(found.hits.len());
-        let conflicts = judge::any_open_conflict(&self.store)?;
+        let store = self.conn.read();
+        let conflicts = judge::any_open_conflict(store)?;
         for (hit, score) in found.hits {
             let fact = match hit {
                 Hit::Fact(fact) => fact,
                 Hit::Seed(r) => {
-                    let entity = search::record_entity(&self.store, &r)?.map(|e| e.id);
-                    facts.push(record_fact(r, entity, score));
+                    let entity = search::record_entity(store, &r)?.map(|e| e.id);
+                    facts.push(record_fact(r, entity, score, at));
                     continue;
                 }
             };
-            facts.push(wire_fact(&self.store, fact, score, conflicts)?);
+            facts.push(wire_fact(store, fact, score, conflicts)?);
         }
         let miss = if facts.is_empty() && req.no_miss != Some(true) && !is_trivial_prompt(&req.q) {
-            Some(miss::queue(&mut self.store, &self.miss_key, &req.q, now)?)
+            Some(miss::queue(
+                &mut self.conn.write(),
+                &self.miss_key,
+                &req.q,
+                now,
+            )?)
         } else {
             None
         };
@@ -569,7 +673,7 @@ impl<R: Retriever> Garden<R> {
 
     /// Passive tier: at most three one-line pointers to facts and seedbed records that pass the
     /// [`PointerGate`] of the config, one per entity; never their text. Finding nothing is no
-    /// miss; a trivial prompt gets nothing.
+    /// miss; a trivial prompt gets nothing. With a `view`, only facts its person sees.
     ///
     /// # Errors
     ///
@@ -587,15 +691,15 @@ impl<R: Retriever> Garden<R> {
             n,
             ..self.config.pointers
         };
-        let at = at(req.as_of, now);
-        let found = self.retriever.pointers(
-            &self.store,
-            &req.q,
-            &gate,
-            at,
-            at,
+        let p = params(
+            n,
+            at(req.as_of, now),
             req.private.unwrap_or(false),
-        )?;
+            viewer(req.view.as_ref()),
+        );
+        let found = self
+            .retriever
+            .pointers(self.conn.read(), &req.q, &gate, &p)?;
         let mut pointers = Vec::with_capacity(found.hits.len());
         for p in found.hits {
             let kind = wire_kind(p.kind);
@@ -648,7 +752,8 @@ impl<R: Retriever> Garden<R> {
         req: &c7::ProposeRequest,
         now: UnixTime,
     ) -> Result<c7::ProposeResponse, ApiError> {
-        let mut edge = Edge::new(&mut self.store, self.config.edge);
+        let mut store = self.conn.write();
+        let mut edge = Edge::new(&mut store, self.config.edge);
         Ok(edge.seed(req, now)?.to_wire())
     }
 
@@ -665,7 +770,7 @@ impl<R: Retriever> Garden<R> {
             .limit
             .map_or(MAX_DIGEST, |l| usize::try_from(l).unwrap_or(MAX_DIGEST))
             .clamp(1, MAX_DIGEST);
-        let edge = Edge::new(&mut self.store, self.config.edge);
+        let edge = Edge::new(self.conn.read_mut(), self.config.edge);
         Ok(c7::DigestResponse {
             items: edge.digest(limit)?,
         })
@@ -682,7 +787,8 @@ impl<R: Retriever> Garden<R> {
         req: &c7::ResolveRequest,
         now: UnixTime,
     ) -> Result<c7::ProposeResponse, ApiError> {
-        let mut edge = Edge::new(&mut self.store, self.config.edge);
+        let mut store = self.conn.write();
+        let mut edge = Edge::new(&mut store, self.config.edge);
         Ok(edge
             .resolve(
                 &req.proposal_id,
@@ -719,7 +825,8 @@ impl<R: Retriever> Garden<R> {
             }
         };
         let records = self
-            .store
+            .conn
+            .read()
             .unprocessed_seeds_after(after, at(req.until, now), limit)?
             .into_iter()
             .map(|r| c7::SeedRecord {
@@ -751,16 +858,17 @@ impl<R: Retriever> Garden<R> {
                 "`items` holds 1 to {MAX_SEEDBED_BATCH} records"
             )));
         }
+        let mut store = self.conn.write();
         let mut seqs = Vec::with_capacity(req.items.len());
         for item in &req.items {
             let seq = seed_seq(&item.r#ref)
                 .ok_or_else(|| ApiError::Invalid(format!("{:?} is no seedbed ref", item.r#ref)))?;
-            if self.store.seed(seq)?.is_none() || self.store.seed_forgotten(seq)? {
+            if store.seed(seq)?.is_none() || store.seed_forgotten(seq)? {
                 return Err(ApiError::UnknownSeed(item.r#ref.clone()));
             }
             seqs.push(seq);
         }
-        let mut edge = Edge::new(&mut self.store, self.config.edge);
+        let mut edge = Edge::new(&mut store, self.config.edge);
         let mut items = Vec::with_capacity(seqs.len());
         for (item, seq) in req.items.iter().zip(seqs) {
             match edge.process_seed(seq, item.candidates.as_deref(), now) {
@@ -813,15 +921,16 @@ impl<R: Retriever> Garden<R> {
             .iter()
             .map(|r| forget_ref(r))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut store = self.conn.write();
         let changed = if req.undo.unwrap_or(false) {
-            self.store.unforget(&refs, &req.provenance, now)
+            store.unforget(&refs, &req.provenance, now)
         } else {
             let reason = req
                 .reason
                 .as_deref()
                 .filter(|r| !r.is_empty())
                 .ok_or_else(|| ApiError::Invalid("`reason` is required without `undo`".into()))?;
-            self.store.forget(&refs, reason, &req.provenance, now)
+            store.forget(&refs, reason, &req.provenance, now)
         }
         .map_err(|e| match e {
             StoreError::NotFound(r) => ApiError::UnknownSeed(r),
@@ -860,7 +969,8 @@ impl<R: Retriever> Garden<R> {
             .after
             .map_or(0, |a| i64::try_from(a).unwrap_or(i64::MAX));
         let rows = self
-            .store
+            .conn
+            .read()
             .forget_waiting(after, limit)?
             .into_iter()
             .map(|q| c7::ForgetRow {
@@ -894,16 +1004,17 @@ impl<R: Retriever> Garden<R> {
                 "`ids` holds 1 to {MAX_FORGET_BATCH} rows"
             )));
         }
+        let mut store = self.conn.write();
         let mut rows = Vec::with_capacity(req.ids.len());
         for &id in &req.ids {
             match i64::try_from(id) {
-                Ok(row) if self.store.forget_row_exists(row)? => rows.push((id, row)),
+                Ok(row) if store.forget_row_exists(row)? => rows.push((id, row)),
                 _ => return Err(ApiError::UnknownRow(id)),
             }
         }
         let mut items = Vec::with_capacity(rows.len());
         for (id, row) in rows {
-            match self.store.clear_forgotten(row, now) {
+            match store.clear_forgotten(row, now) {
                 Ok(cleared) => items.push(c7::ForgetCleared {
                     id,
                     fact_id: cleared.fact.0,
@@ -937,14 +1048,9 @@ impl<R: Retriever> Garden<R> {
         now: UnixTime,
     ) -> Result<c7::ReconcileTakeResponse, ApiError> {
         let (all, ready) = self.retriever.hint_basis();
+        let mut store = self.conn.write();
         if req.hint != Some(false) {
-            judge::hint_lexically(
-                &mut self.store,
-                self.config.edge,
-                all,
-                ready.as_deref(),
-                now,
-            )?;
+            judge::hint_lexically(&mut store, self.config.edge, all, ready.as_deref(), now)?;
         }
         let limit = req
             .limit
@@ -956,18 +1062,32 @@ impl<R: Retriever> Garden<R> {
             .after
             .map_or(0, |a| i64::try_from(a).unwrap_or(i64::MAX));
         let mut items = Vec::new();
-        let conflicts = judge::any_open_conflict(&self.store)?;
-        for w in judge::waiting(&self.store, after, limit)? {
+        let conflicts = judge::any_open_conflict(&store)?;
+        for w in judge::waiting(&store, after, limit)? {
+            // A dense hint carries its cosine to the new fact, so the night may ask its judge
+            // about the close ones only (ADR-0186 section 8); a lexical one stays 0.
+            let own = match (&w.basis, &w.model) {
+                (search::Basis::Dense, Some(model)) => store.vector_of(&w.fact.id, model)?,
+                _ => None,
+            };
             let hints = w
                 .hints
                 .into_iter()
-                .map(|h| wire_fact(&self.store, h, 0.0, conflicts))
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|h| {
+                    let cosine = match (&own, &w.model) {
+                        (Some(own), Some(model)) => store
+                            .vector_of(&h.id, model)?
+                            .map_or(0.0, |v| crate::embed::dot(own, &v)),
+                        _ => 0.0,
+                    };
+                    wire_fact(&store, h, cosine, conflicts)
+                })
+                .collect::<Result<Vec<_>, ApiError>>()?;
             items.push(c7::ReconcileItem {
                 seq: w.seq.unsigned_abs(),
                 entity: w.entity.id.0,
                 entity_name: w.entity.name,
-                fact: wire_fact(&self.store, w.fact, 0.0, conflicts)?,
+                fact: wire_fact(&store, w.fact, 0.0, conflicts)?,
                 hints,
                 basis: match w.basis {
                     search::Basis::Dense => c7::HintBasis::Dense,
@@ -1003,13 +1123,14 @@ impl<R: Retriever> Garden<R> {
         if req.judge.trim().is_empty() {
             return Err(ApiError::Invalid("`judge` is empty".into()));
         }
-        judge::check(&self.store, &req.items)?;
+        let mut store = self.conn.write();
+        judge::check(&store, &req.items)?;
         if let Some(stats) = &req.stats {
-            judge::add_stats(&mut self.store, stats)?;
+            judge::add_stats(&mut store, stats)?;
         }
         let mut items = Vec::with_capacity(req.items.len());
         for item in &req.items {
-            match judge::apply(&mut self.store, self.config.edge, item, &req.judge, now) {
+            match judge::apply(&mut store, self.config.edge, item, &req.judge, now) {
                 Ok(done) => items.push(done),
                 Err(e) => {
                     return Ok(ReconcileDone {
@@ -1034,7 +1155,7 @@ impl<R: Retriever> Garden<R> {
         &self,
         req: &c7::ReconcileReviewRequest,
     ) -> Result<c7::ReconcileReviewResponse, ApiError> {
-        Ok(judge::review(&self.store, req)?)
+        Ok(judge::review(self.conn.read(), req)?)
     }
 
     /// Reverses one change of the night's judge at `now` ([`judge::undo`]).
@@ -1049,7 +1170,7 @@ impl<R: Retriever> Garden<R> {
         now: UnixTime,
     ) -> Result<c7::ReconcileUndoResponse, ApiError> {
         Ok(c7::ReconcileUndoResponse {
-            change: judge::undo(&mut self.store, req.change_id, now)?,
+            change: judge::undo(&mut self.conn.write(), req.change_id, now)?,
         })
     }
 
@@ -1074,10 +1195,11 @@ impl<R: Retriever> Garden<R> {
             .clamp(1, MAX_MERGE_BATCH);
         let mut opts = CandidateOptions::new(limit, now);
         opts.model = self.retriever.hint_basis().1;
-        opts.exclude = self.store.judged_pairs()?;
-        let conflicts = judge::any_open_conflict(&self.store)?;
+        let store = self.conn.read();
+        opts.exclude = store.judged_pairs()?;
+        let conflicts = judge::any_open_conflict(store)?;
         let mut items = Vec::new();
-        for c in merge::candidates(&self.store, &opts)? {
+        for c in merge::candidates(store, &opts)? {
             let cosine = c.signals.iter().find_map(|s| match s {
                 Signal::Dense { cosine } => Some(f64::from(*cosine)),
                 _ => None,
@@ -1115,10 +1237,11 @@ impl<R: Retriever> Garden<R> {
         if req.judge.trim().is_empty() {
             return Err(ApiError::Invalid("`judge` is empty".into()));
         }
-        merge::check(&self.store, &req.items)?;
+        let mut store = self.conn.write();
+        merge::check(&store, &req.items)?;
         let mut items = Vec::with_capacity(req.items.len());
         for item in &req.items {
-            match merge::apply(&mut self.store, self.config.edge, item, &req.judge, now) {
+            match merge::apply(&mut store, self.config.edge, item, &req.judge, now) {
                 Ok(done) => items.push(done),
                 Err(e) => {
                     return Ok(MergeDone {
@@ -1143,7 +1266,7 @@ impl<R: Retriever> Garden<R> {
         &self,
         req: &c7::MergeReviewRequest,
     ) -> Result<c7::MergeReviewResponse, ApiError> {
-        Ok(merge::review(&self.store, req)?)
+        Ok(merge::review(self.conn.read(), req)?)
     }
 
     /// Reverses one entity merge at `now` for the owner ([`merge::undo`]).
@@ -1159,7 +1282,7 @@ impl<R: Retriever> Garden<R> {
         now: UnixTime,
     ) -> Result<c7::MergeUndoResponse, ApiError> {
         Ok(c7::MergeUndoResponse {
-            change: merge::undo(&mut self.store, req.merge_id, now)?,
+            change: merge::undo(&mut self.conn.write(), req.merge_id, now)?,
         })
     }
 
@@ -1174,7 +1297,7 @@ impl<R: Retriever> Garden<R> {
         req: &c7::PlacesSearchRequest,
         now: UnixTime,
     ) -> Result<c7::PlacesSearchResponse, ApiError> {
-        places_search::search(self.store.conn(), req, now).map_err(|e| match e {
+        places_search::search(self.conn.read().conn(), req, now).map_err(|e| match e {
             FindError::Invalid(m) => ApiError::Invalid(m.to_owned()),
             FindError::Store(e) => ApiError::Store(e),
         })
@@ -1219,7 +1342,7 @@ impl<R: Retriever> Garden<R> {
             }
             writes.push((p, target, attrs));
         }
-        let places = self.store.atomically(|s| {
+        let places = self.conn.write().atomically(|s| {
             let mut out = Vec::with_capacity(writes.len());
             for (w, target, attrs) in &writes {
                 let write = PlaceWrite {
@@ -1299,7 +1422,7 @@ impl<R: Retriever> Garden<R> {
             better_than: better_than.as_ref(),
         };
         let place = EntityId(req.place.clone());
-        let said = Bed::new(&mut self.store).verdict(&place, &write, now)?;
+        let said = Bed::new(&mut self.conn.write()).verdict(&place, &write, now)?;
         let (outcome, seq) = match said {
             Said::Written(seq) => (c7::VerdictOutcome::Written, seq),
             Said::Repeated(seq) => (c7::VerdictOutcome::Repeated, seq),
@@ -1321,7 +1444,7 @@ impl<R: Retriever> Garden<R> {
         req: &c7::PlacesProfileRequest,
     ) -> Result<c7::PlacesProfileResponse, ApiError> {
         let set_at = unix_time(req.set_at).ok_or(ApiError::Refused(Refusal::TimeOutOfRange))?;
-        let profiled = Bed::new(&mut self.store).profile(
+        let profiled = Bed::new(&mut self.conn.write()).profile(
             req.key.as_str(),
             &req.value,
             &req.source_ref,
@@ -1342,13 +1465,13 @@ impl<R: Retriever> Garden<R> {
         now: UnixTime,
         conflicts: bool,
     ) -> Result<c7::MergeSide, ApiError> {
-        let entity = self
-            .store
+        let store = self.conn.read();
+        let entity = store
             .entity(id)?
             .ok_or_else(|| ApiError::Store(StoreError::Corrupt(format!("entity {}", id.0))))?;
-        let facts = merge::side_facts(&self.store, id, now)?
+        let facts = merge::side_facts(store, id, now)?
             .into_iter()
-            .map(|f| wire_fact(&self.store, f, 0.0, conflicts))
+            .map(|f| wire_fact(store, f, 0.0, conflicts))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(c7::MergeSide {
             entity: entity.id.0,
@@ -1360,7 +1483,7 @@ impl<R: Retriever> Garden<R> {
 
     /// The seedbed record `seq` the index found.
     fn record(&self, seq: i64) -> Result<SeedRecord, ApiError> {
-        self.store.seed(seq)?.ok_or_else(|| {
+        self.conn.read().seed(seq)?.ok_or_else(|| {
             ApiError::Store(StoreError::Corrupt(format!(
                 "index row of a missing record {seq}"
             )))
@@ -1368,23 +1491,15 @@ impl<R: Retriever> Garden<R> {
     }
 
     /// Facts and records for `q` with their scores, visible to the caller, best first.
-    fn hits(
-        &self,
-        q: &str,
-        k: usize,
-        as_of: Option<f64>,
-        private: Option<bool>,
-        now: UnixTime,
-    ) -> Result<Found<Vec<(Hit, f32)>>, ApiError> {
+    fn hits(&self, q: &str, p: &SearchParams) -> Result<Found<Vec<(Hit, f32)>>, ApiError> {
         if is_trivial_prompt(q) {
             return Ok(Found {
                 hits: Vec::new(),
                 lexical_only: false,
             });
         }
-        let at = at(as_of, now);
-        let private = private.unwrap_or(false);
-        let found = self.retriever.search(&self.store, q, k, at, at, private)?;
+        let store = self.conn.read();
+        let found = self.retriever.search(store, q, p)?;
         let mut out = Vec::with_capacity(found.hits.len());
         for (id, score) in found.hits {
             let id = match id {
@@ -1394,18 +1509,18 @@ impl<R: Retriever> Garden<R> {
                     continue;
                 }
             };
-            let Some(fact) = self.store.fact(&id)? else {
+            let Some(fact) = store.fact(&id)? else {
                 continue;
             };
             let visible = match fact.sensitivity {
                 Sensitivity::Public => true,
-                Sensitivity::Private | Sensitivity::Secret { .. } => private,
+                Sensitivity::Private | Sensitivity::Secret { .. } => p.include_private,
             };
-            if visible && fact.holds(at, at) {
+            if visible && fact.holds(p.valid_at, p.known_at) {
                 out.push((Hit::Fact(fact), score));
             }
         }
-        out.truncate(k);
+        out.truncate(p.k);
         Ok(Found {
             hits: out,
             lexical_only: found.lexical_only,
@@ -1413,10 +1528,10 @@ impl<R: Retriever> Garden<R> {
     }
 }
 
-/// A garden fact as C7 answers it with the score `relevance`: its proof count, pin, `recheck_before_acting`,
-/// and `disputed` with `conflicts_with` and `conflict_note` while it is in an open contradiction
-/// the night's judge recorded (ADR-0096 section 4), looked up only when `conflicts` says the
-/// garden holds any ([`judge::any_open_conflict`]).
+/// A garden fact as C7 answers it with the score `relevance`: its stored quote, proof count, pin,
+/// `recheck_before_acting`, and `disputed` with `conflicts_with` and `conflict_note` while it is
+/// in an open contradiction the night's judge recorded (ADR-0096 section 4), looked up only when
+/// `conflicts` says the garden holds any ([`judge::any_open_conflict`]).
 ///
 /// # Errors
 ///
@@ -1443,6 +1558,7 @@ pub(crate) fn wire_fact(
         valid_from: as_f64(fact.valid_from),
         valid_to: fact.valid_to.map(as_f64),
         source_ref: fact.provenance.source_ref,
+        quote: fact.provenance.quote,
         score: f64::from(relevance.max(0.0)),
         fact_id: Some(fact.id.0),
         kind: entity.map(|e| wire_kind(e.kind)),
@@ -1452,24 +1568,32 @@ pub(crate) fn wire_fact(
         pinned,
         proof_count: Some(proofs),
         unprocessed: None,
+        passage: None,
         disputed: conflict.as_ref().map(|_| true),
         conflicts_with: conflict.as_ref().map(|c| c.other.0.clone()),
         conflict_note: conflict.and_then(|c| c.note),
     })
 }
 
-/// The C7 fact of an unprocessed record about `entity` ([`search::record_entity`]): its
+/// The C7 fact of a record about `entity` ([`search::record_entity`]) found at `known_at`: its
 /// candidate's fields as written, the entity's id else the name as written, the record's valid
-/// interval and expiry, and the dispute.
-fn record_fact(r: SeedRecord, entity: Option<EntityId>, score: f32) -> c7::Fact {
+/// interval and expiry; `unprocessed` with the dispute, or a `passage` once processed.
+fn record_fact(
+    r: SeedRecord,
+    entity: Option<EntityId>,
+    score: f32,
+    known_at: UnixTime,
+) -> c7::Fact {
+    let passage = r.processed_by(known_at);
     let c = r.candidate;
-    let disputed = r.conflicts_with.is_some();
+    let conflicts_with = r.conflicts_with.filter(|_| !passage);
     c7::Fact {
         fact: c.fact,
         entity: entity.map(|e| e.0).or(c.entity).unwrap_or_default(),
         valid_from: as_f64(r.valid_from),
         valid_to: r.valid_to.map(as_f64),
         source_ref: c.source_ref,
+        quote: None,
         score: f64::from(score.max(0.0)),
         fact_id: Some(seed_ref(r.seq)),
         kind: c.kind,
@@ -1479,9 +1603,10 @@ fn record_fact(r: SeedRecord, entity: Option<EntityId>, score: f32) -> c7::Fact 
         pinned: None,
         proof_count: None,
         recheck_before_acting: None,
-        unprocessed: Some(true),
-        disputed: disputed.then_some(true),
-        conflicts_with: r.conflicts_with.map(|f| f.0),
+        unprocessed: (!passage).then_some(true),
+        passage: passage.then_some(true),
+        disputed: conflicts_with.as_ref().map(|_| true),
+        conflicts_with: conflicts_with.map(|f| f.0),
         conflict_note: None,
     }
 }

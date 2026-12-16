@@ -771,6 +771,136 @@ window.PasekaViews = (function () {
     box.appendChild(form);
   };
 
+  // A grid of compact cards (C12 `CardItem`, ADR-0130 section 13), one per item in the answer's order: the face shows
+  // what a glance needs (the logo letter, the status chip, the progress bar, the badges of what is missing, the due
+  // date); a tap opens the steps with their links, the checklist and the facts under it. The archived items wait in a
+  // folded archive after the grid. The client draws only what the item says: it ranks, counts and judges nothing.
+  const TONES = ['good', 'warn', 'bad', 'neutral'];
+  function toneOf(value) { return TONES.indexOf(value) >= 0 ? value : 'neutral'; }
+
+  function cardLabel(label, cls) {
+    if (!label || typeof label !== 'object' || !label.text) return null;
+    return h('span.' + cls + '.tone-' + toneOf(label.tone), { text: I.text(label.text) });
+  }
+
+  // A stable hue of the logo square from the title, so a card is found again by its colour.
+  function hueOf(text) {
+    let n = 0;
+    for (let i = 0; i < text.length; i++) n = (n * 31 + text.charCodeAt(i)) % 360;
+    return n;
+  }
+
+  function safeUrl(url) { return typeof url === 'string' && url.startsWith('https://') ? url : null; }
+
+  function cardIcon(name) {
+    // Inline marks drawn with the text colour: a clock for the due date, an arrow for a link out.
+    const svg = s('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true', class: 'card-icon' });
+    if (name === 'clock') {
+      svg.appendChild(s('circle', { cx: 8, cy: 8, r: 6.25, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }));
+      svg.appendChild(s('path', { d: 'M8 4.5V8l2.5 1.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round' }));
+    } else {
+      svg.appendChild(s('path', { d: 'M6 3h7v7M13 3L5.5 10.5M11 13H3V5', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    }
+    return svg;
+  }
+
+  function cardFace(item, title) {
+    const mark = h('span.card-mark', { 'aria-hidden': 'true', text: (item.mark ? I.text(item.mark) : title.charAt(0)).slice(0, 2).toUpperCase() });
+    mark.style.setProperty('--hue', String(hueOf(title)));
+    let progress = null;
+    const p = item.progress;
+    if (p && typeof p === 'object' && Number(p.max) > 0 && Number.isFinite(Number(p.value))) {
+      const share = Math.max(0, Math.min(1, Number(p.value) / Number(p.max)));
+      const fill = h('span.card-bar-fill');
+      fill.style.width = (share * 100).toFixed(1) + '%';
+      progress = h('span.card-progress' + (share >= 1 ? '.is-full' : ''), { title: t('cards_progress', { v: num(p.value, 0), m: num(p.max, 0) }) },
+        h('span.card-bar', { 'aria-hidden': 'true' }, fill),
+        h('span.card-ratio', { text: num(p.value, 0) + '/' + num(p.max, 0) }));
+    }
+    const badges = Array.isArray(item.badges) ? item.badges.map(function (b) { return cardLabel(b, 'card-badge'); }).filter(Boolean) : [];
+    const due = item.due && item.due.text ? h('span.card-due.tone-' + toneOf(item.due.tone), null, cardIcon('clock'), h('span', { text: I.text(item.due.text) })) : null;
+    return [
+      h('span.card-top', null, mark, h('span.card-title', { text: title }), cardLabel(item.chip, 'card-chip')),
+      progress,
+      badges.length || due ? h('span.card-tags', null, due, badges) : null,
+    ];
+  }
+
+  function cardMore(item) {
+    const parts = [];
+    const steps = Array.isArray(item.steps) ? item.steps.filter(function (st) { return st && st.text; }) : [];
+    if (steps.length) {
+      parts.push(h('div.card-sec.card-steps', null, h('h3.card-h', { text: t('cards_steps') }), h('ol', null, steps.map(function (st) {
+        const url = safeUrl(st.url);
+        return h('li.tone-' + toneOf(st.tone), null, h('span.card-step-text', { text: I.text(st.text) }),
+          url ? h('a.card-go', { href: url, target: '_blank', rel: 'noopener noreferrer', title: url }, h('span', { text: t('cards_go') }), cardIcon('out')) : null);
+      }))));
+    }
+    const checks = Array.isArray(item.checks) ? item.checks.filter(function (c) { return c && c.text; }) : [];
+    if (checks.length) {
+      parts.push(h('div.card-sec.card-checks', null, h('h3.card-h', { text: t('cards_checks') }), h('ul', null, checks.map(function (c) {
+        const state = c.done === true ? 'yes' : c.done === false ? 'no' : 'unknown';
+        return h('li.check-' + state, null,
+          h('span.check-mark', { 'aria-hidden': 'true', text: state === 'yes' ? '✓' : state === 'no' ? '✕' : '?' }),
+          h('span.sr', { text: t('cards_check_' + state) + ': ' }),
+          h('span', { text: I.text(c.text) }));
+      }))));
+    }
+    const facts = Array.isArray(item.facts) ? item.facts.filter(function (f) { return f && f.label && f.value; }) : [];
+    const url = safeUrl(item.url);
+    if (facts.length || url || typeof item.copy === 'string') {
+      parts.push(h('div.card-sec.card-facts', null,
+        facts.length ? h('dl', null, facts.map(function (f) { return [h('dt', { text: I.text(f.label) }), h('dd', { text: I.text(f.value) })]; })) : null,
+        url || typeof item.copy === 'string' ? h('p.card-links', null,
+          url ? h('a.card-go.card-open', { href: url, target: '_blank', rel: 'noopener noreferrer' }, h('span', { text: t('item_open') }), cardIcon('out')) : null,
+          typeof item.copy === 'string' ? copyButton(item.copy) : null) : null));
+    }
+    return parts;
+  }
+
+  let cardSeq = 0;
+  function card(item) {
+    if (!item || typeof item !== 'object') return null;
+    const title = textOf(item, ['title', 'name', 'text']) || '—';
+    const more = cardMore(item);
+    const id = 'card-' + (++cardSeq);
+    const face = cardFace(item, title);
+    const cls = 'li.card' + (item.urgent === true ? '.is-urgent' : '') + (item.archived === true ? '.is-archived' : '');
+    if (!more.length) return h(cls, null, h('div.card-face', null, face));
+    const body = h('div.card-more', { id: id }, more);
+    body.hidden = true;
+    const button = h('button.card-face', { type: 'button', 'aria-expanded': 'false', 'aria-controls': id }, face);
+    const li = h(cls + '.has-more', null, button, body);
+    button.addEventListener('click', function () {
+      const open = button.getAttribute('aria-expanded') !== 'true';
+      button.setAttribute('aria-expanded', open ? 'true' : 'false');
+      body.hidden = !open;
+      li.classList.toggle('is-open', open);
+    });
+    return li;
+  }
+
+  RENDERERS.cards = function (comp, ctx, box) {
+    return ctx.call(comp).then(function (result) {
+      const items = rows(result, LIST_KEYS).filter(function (item) { return item && typeof item === 'object'; });
+      const live = items.filter(function (item) { return item.archived !== true; });
+      const archived = items.filter(function (item) { return item.archived === true; });
+      if (!items.length) { box.appendChild(h('p.empty', { text: t('empty_list') })); return; }
+      if (live.length) box.appendChild(h('ul.cards', null, live.map(card)));
+      if (archived.length) {
+        const grid = h('ul.cards.cards-archive', { id: 'c-' + comp.id + '-archive' }, archived.map(card));
+        grid.hidden = true;
+        const toggle = h('button.linkish.cards-archive-toggle', { type: 'button', 'aria-expanded': 'false', 'aria-controls': grid.id, text: t('cards_archive', { n: archived.length }) });
+        toggle.addEventListener('click', function () {
+          const open = toggle.getAttribute('aria-expanded') !== 'true';
+          toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+          grid.hidden = !open;
+        });
+        box.appendChild(h('div.cards-archive-box', null, toggle, grid));
+      }
+    });
+  };
+
   RENDERERS.catalogue = function (comp, ctx, box) {
     const results = h('ul.catalogue');
     const status = h('p.form-status', { role: 'status' });
@@ -995,24 +1125,81 @@ window.PasekaViews = (function () {
     return ['ledger', 'list', 'matrix'].indexOf(comp.type) >= 0 && (args.days !== undefined || args.months !== undefined);
   }
 
-  // Draws `spec` into `root`, one order on every tab (the owner, msg:18550): the stats (the day's summary) in a row,
+  // Draws `comps` into `into`, one order on every tab (the owner, msg:18550): the day's summary (the stats) in a row,
   // then the open blocks in the view's order (the day's records, its week, the rest) in the first column and the
-  // folded ones in the second; on a narrow screen the second column follows the first.
-  function renderView(root, spec, ctx) {
-    clear(root);
+  // folded ones in the second; on a narrow screen the second column follows the first. A grid of `cards` takes the
+  // whole width above the columns.
+  function drawComponents(into, comps, ctx) {
     const stats = h('div.stats');
+    const wide = h('div.view-wide');
     const first = h('div.view-col.view-col-1');
     const second = h('div.view-col.view-col-2');
-    (spec.components || []).forEach(function (comp) {
+    comps.forEach(function (comp) {
       if (comp.type === 'settings' && (comp.plugin || ctx.plugin) === ctx.plugin) return;
       const node = renderComponent(comp, ctx);
       if (comp.type === 'stat') stats.appendChild(node);
+      else if (comp.type === 'cards') wide.appendChild(node);
       else (folded(comp) && !ctx.listOnOpen ? second : first).appendChild(node);
     });
-    append(root, [
+    append(into, [
       stats.childNodes.length ? stats : null,
-      h('div.view-grid', null, first.childNodes.length ? first : null, second.childNodes.length ? second : null),
+      wide.childNodes.length ? wide : null,
+      first.childNodes.length || second.childNodes.length
+        ? h('div.view-grid', null, first.childNodes.length ? first : null, second.childNodes.length ? second : null)
+        : null,
     ]);
+  }
+
+  // The sub-tab open on each plugin's tab in this page's life, and remembered in this browser.
+  const openTabs = {};
+  function tabKey(ctx) { return 'paseka.subtab.' + ctx.plugin; }
+
+  // Draws `spec` into `root`. A view with `tabs` (C12 1.1.0, ADR-0130 section 13) shows its components without a
+  // `tab` first, then the sub-tabs' bar and the open sub-tab's components; a sub-tab is drawn when first opened.
+  function renderView(root, spec, ctx) {
+    clear(root);
+    const comps = spec.components || [];
+    const tabs = Array.isArray(spec.tabs) ? spec.tabs.filter(function (tab) { return tab && tab.id; }) : [];
+    const ids = tabs.map(function (tab) { return tab.id; });
+    if (tabs.length < 2) { drawComponents(root, comps, ctx); return; }
+    drawComponents(root, comps.filter(function (comp) { return ids.indexOf(comp.tab) < 0; }), ctx);
+    let open = openTabs[ctx.plugin];
+    if (!open) { try { open = window.localStorage.getItem(tabKey(ctx)); } catch (e) { open = null; } }
+    if (ids.indexOf(open) < 0) open = ids[0];
+    const bar = h('div.subtabs', { role: 'tablist', 'aria-label': t('subtabs_label') });
+    const buttons = [];
+    const panels = [];
+    const drawn = {};
+    function show(id, focus) {
+      openTabs[ctx.plugin] = id;
+      try { window.localStorage.setItem(tabKey(ctx), id); } catch (e) { /* private mode */ }
+      tabs.forEach(function (tab, k) {
+        const on = tab.id === id;
+        buttons[k].setAttribute('aria-selected', on ? 'true' : 'false');
+        buttons[k].setAttribute('tabindex', on ? '0' : '-1');
+        panels[k].hidden = !on;
+        if (on && !drawn[tab.id]) {
+          drawn[tab.id] = true;
+          drawComponents(panels[k], comps.filter(function (comp) { return comp.tab === tab.id; }), ctx);
+        }
+        if (on && focus) buttons[k].focus();
+      });
+    }
+    tabs.forEach(function (tab, k) {
+      const button = h('button.subtab', { type: 'button', role: 'tab', id: 'st-' + tab.id, 'aria-controls': 'sp-' + tab.id, text: I.text(tab.title) });
+      button.addEventListener('click', function () { show(tab.id, false); });
+      button.addEventListener('keydown', function (ev) {
+        const step = ev.key === 'ArrowRight' ? 1 : ev.key === 'ArrowLeft' ? -1 : 0;
+        if (!step) return;
+        ev.preventDefault();
+        show(tabs[(k + step + tabs.length) % tabs.length].id, true);
+      });
+      buttons.push(button);
+      panels.push(h('div.subtab-panel', { role: 'tabpanel', id: 'sp-' + tab.id, 'aria-labelledby': 'st-' + tab.id }));
+      bar.appendChild(button);
+    });
+    append(root, [bar, panels]);
+    show(open, false);
   }
 
   // Whether a spec uses the selected day.

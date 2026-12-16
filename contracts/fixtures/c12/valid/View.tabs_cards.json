@@ -1,0 +1,48 @@
+{
+  "view": "web",
+  "tabs": [
+    {
+      "id": "feed",
+      "title": {
+        "en": "Feed"
+      }
+    },
+    {
+      "id": "places",
+      "title": {
+        "en": "Places"
+      }
+    }
+  ],
+  "components": [
+    {
+      "type": "stat",
+      "id": "today",
+      "title": {
+        "en": "Today"
+      },
+      "tool": "example_day",
+      "args": {
+        "day": "$day"
+      }
+    },
+    {
+      "type": "list",
+      "id": "feed",
+      "tab": "feed",
+      "title": {
+        "en": "Feed"
+      },
+      "tool": "example_feed"
+    },
+    {
+      "type": "cards",
+      "id": "places",
+      "tab": "places",
+      "title": {
+        "en": "Places"
+      },
+      "tool": "example_places"
+    }
+  ]
+}

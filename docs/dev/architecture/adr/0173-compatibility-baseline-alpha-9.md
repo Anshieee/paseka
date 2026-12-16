@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-06
 Affects: none
+Takes over: ADR-0172, ADR-0175 (the last section).
 Amends: ADR-0117 (section 3, no refusal of drop-ins 10 to 40 without 05); by the amendment of 2026-12-07 on downgrades, ADR-0158 (section 2, the rollback), ADR-0068 (section 5), ADR-0153 (section 6, step 3) and ADR-0125 (section 6.1, `install.rollback`)
 Relates to: ADR-0114 (`deploy/bootstrap.sh`, its reruns and upgrades), ADR-0068 (section 5, the hive's migrations), ADR-0113 (the move from the old names), ADR-0171 (releases with the garden's model), ADR-0172 (the C9 keys and journal versions cut before alpha.9), ADR-0175 (the plugins' paths from before alpha.9)
 Amended by: the amendment of 2026-12-07 below (an upgrade brings qb's config to the release while it is as the bootstrap wrote it); the second amendment of 2026-12-07 below (no downgrades).
@@ -80,3 +81,39 @@ section 5, the rollback to the previous release in the release gate of ADR-0153 
 itself: the hive's store still changes only additively (ADR-0068 section 5), so the dispatcher of
 the previous release in `hive/previous`, which runs until the upgrade restarts it, keeps working on
 a store the new release opened, and wire changes stay additive with fallbacks for the same reason.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0172: No config keys or journal versions kept for older installs
+
+- Decisions 1 and 2: the C9 decoder keeps no list of removed keys. A `paseka.toml` that holds a key
+  outside C9, a removed one included, is refused by every binary with `config <file> line <n>:
+  unknown key <key>`; deleting the line is the fix. A key removed after alpha.9 falls under
+  decision 4 above, not under this.
+- Decision 3: the engine's journal has no migration from before alpha.9. `Journal::open` creates a
+  new or empty file directly at the current schema version, 12 in alpha.9. A file of another
+  version is refused, never converted: `journal <file> has schema version <n>, this engine reads
+  only 12: remove the file or reinstall`. A later version comes with a migration from 12.
+
+### From ADR-0175: The plugins keep no path from before v0.1.0-alpha.9: no data import, no goal tone, no older store (C12 0.5.0)
+
+The whole record is in `archive/`; what holds of it:
+- Decision 3: the data layer `data.sqlite` is created directly at version 2, alpha.9's. A file of
+  another version is refused naming its path, its version and the host's. The `mark` rows of kind
+  `import` and the revisions of cause `imported` that an alpha.9 file may hold stay readable and
+  are never written.
+- Decision 4: each plugin's store module has `OLDEST`, the version of alpha.9's store (activity 8,
+  garmin 6, nutrition 2, finances 2). A store above 0 and below it is refused at `migrate` and at
+  every call, naming the file, its version and `OLDEST`, and saying to remove the plugin's store
+  directory or reinstall.
+- Each plugin crate's `tests/schema.rs` pins a fresh store, builds a store from alpha.9's
+  migrations as released (`tests/alpha9/schema`) and checks that the package opens it with the
+  owner's rows and that a later migration applies to both; `tests/layer.rs` does the same for the
+  data layer. These tests stay.
+- The migration files themselves may be renamed, removed or squashed (amendment of 2026-12-07): an
+  install removes the plugin files a release no longer ships (ADR-0042 section 12).
+- activity's tables `weigh_in`, `weigh_in_source` and `weigh_in_revision` stay in its schema
+  unread; a later migration may drop them. A stored `goal_nudges_tone` is ignored like any unknown
+  key.

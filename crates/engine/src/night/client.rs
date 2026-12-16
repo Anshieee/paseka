@@ -1,6 +1,6 @@
-//! The night's clients of the garden's C7 night methods and `propose`, and of the archive's C10
-//! `list` and `forest_put`: HTTP/1.1 with JSON bodies over their Unix sockets, one request per connection, through
-//! the engine's gateway reader.
+//! The night's clients of the garden's C7 night methods, `propose` and `health`, and of the
+//! archive's C10 `sync`, `health`, `list` and `forest_put`: HTTP/1.1 with JSON bodies over their
+//! Unix sockets, one request per connection, through the engine's gateway reader.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -43,6 +43,19 @@ impl Error {
             Self::Rejected { status, .. } => Some(*status),
             Self::Unreachable(..) => None,
         }
+    }
+
+    /// Whether the daemon answered `503 busy`: the store was busy or locked, and nothing of
+    /// the failed unit of work was applied.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Rejected { status: 503, code, .. } if code == "busy")
+    }
+
+    /// Whether the connection was lost before the whole answer.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        matches!(self, Self::Unreachable(_, e) if e.lost())
     }
 }
 
@@ -182,6 +195,17 @@ impl Garden {
         let answer = self.0.call("forget_done", serde_json::to_vec(request))?;
         serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a ForgetDoneResponse"))
     }
+
+    /// C7 `health`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn health(&self) -> Result<c7::Health, Error> {
+        let answer = self
+            .0
+            .call("health", serde_json::to_vec(&c7::HealthRequest {}))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a Health"))
+    }
 }
 
 impl Garden {
@@ -234,7 +258,7 @@ impl Garden {
     }
 }
 
-/// The archive's C10 `list` and the forest's `forest_put`.
+/// The archive's C10 `sync`, `health` and `list`, and the forest's `forest_put`.
 #[derive(Debug, Clone)]
 pub struct Archive(Http);
 
@@ -245,6 +269,28 @@ impl Archive {
         Self(Http::new("archive", socket))
     }
 
+    /// C10 `sync`: the archive pulls the engine's dialogue now.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn sync(&self) -> Result<c10::SyncResponse, Error> {
+        let answer = self
+            .0
+            .call("sync", serde_json::to_vec(&c10::SyncRequest {}))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a SyncResponse"))
+    }
+
+    /// C10 `health`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn health(&self) -> Result<c10::Health, Error> {
+        let answer = self
+            .0
+            .call("health", serde_json::to_vec(&c10::HealthRequest {}))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a Health"))
+    }
+
     /// C10 `list`.
     ///
     /// # Errors
@@ -252,6 +298,26 @@ impl Archive {
     pub fn list(&self, request: &c10::ListRequest) -> Result<c10::ListResponse, Error> {
         let answer = self.0.call("list", serde_json::to_vec(request))?;
         serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a ListResponse"))
+    }
+
+    /// C10 `read`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn read(&self, request: &c10::ReadRequest) -> Result<c10::ReadResponse, Error> {
+        let answer = self.0.call("read", serde_json::to_vec(request))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a ReadResponse"))
+    }
+
+    /// C10 `sources`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn sources(&self) -> Result<c10::SourcesResponse, Error> {
+        let answer = self
+            .0
+            .call("sources", serde_json::to_vec(&c10::SourcesRequest {}))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a SourcesResponse"))
     }
 
     /// C10 `forest_put`.

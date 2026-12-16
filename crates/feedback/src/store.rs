@@ -8,7 +8,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 /// `PRAGMA user_version` of the schema this code writes.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -60,6 +60,12 @@ CREATE TABLE doc(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, created_ms INTEGER 
 CREATE TABLE sent(id INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, kind TEXT NOT NULL,
   doc_id TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, bytes BLOB NOT NULL,
   answer TEXT);
+";
+
+/// From schema 1 to 2: the offered unit failures, one per signature and paseka version.
+const SCHEMA_2: &str = "
+CREATE TABLE unit_offer(signature TEXT NOT NULL, paseka TEXT NOT NULL, doc INTEGER NOT NULL,
+  at_ms INTEGER NOT NULL, PRIMARY KEY(signature, paseka));
 ";
 
 /// The open store, its lock held for as long as it lives.
@@ -120,6 +126,12 @@ impl Store {
         {
             0 => {
                 tx.execute_batch(SCHEMA).map_err(sql)?;
+                tx.execute_batch(SCHEMA_2).map_err(sql)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                    .map_err(sql)?;
+            }
+            1 => {
+                tx.execute_batch(SCHEMA_2).map_err(sql)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(sql)?;
             }
@@ -180,6 +192,35 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+        drop(store);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_schema_1_store_gains_the_unit_offers_and_keeps_its_rows() {
+        let dir =
+            std::env::temp_dir().join(format!("paseka-feedback-schema1-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        make_dir(&dir).unwrap();
+        {
+            let conn = Connection::open(dir.join("feedback.sqlite")).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute("INSERT INTO meta(key, value) VALUES('k', 'v')", [])
+                .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.meta("k").unwrap().as_deref(), Some("v"));
+        let version: i64 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let offers: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM unit_offer", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(offers, 0);
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
     }

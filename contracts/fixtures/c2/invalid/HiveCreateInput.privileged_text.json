@@ -1,0 +1,8 @@
+{
+  "title": "Synthetic card that needs root",
+  "goal": "Install a synthetic system package the owner asked for.",
+  "acceptance": "true",
+  "step": 2,
+  "source": "msg:1003",
+  "privileged": "yes"
+}

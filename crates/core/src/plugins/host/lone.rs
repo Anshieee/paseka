@@ -228,7 +228,7 @@ impl Host {
         items: &[GoalOfferItem],
     ) -> Result<String, String> {
         let id = format!("{EVENT_PREFIX}{day}");
-        super::publish_event(
+        crate::inbox::publish_event(
             root,
             socket,
             Kind::GoalNudge,

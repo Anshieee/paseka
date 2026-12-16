@@ -13,9 +13,12 @@ Toolchain: stable Rust (CI uses `dtolnay/rust-toolchain` with `stable`); the MSR
 `rust-toolchain` file. Linux only: the daemons use Unix sockets, `SO_PEERCRED` and Landlock.
 
 ```sh
-# Everything CONTRIBUTING.md asks before a push: fmt, clippy -D warnings, all tests, xtask check
+# The main check of CONTRIBUTING.md: fmt, clippy -D warnings, all tests, xtask check
 python3 -m ci.broad_check
 PASEKA_CHECK_JOBS=4 python3 -m ci.broad_check some_test_name   # extra args go to cargo nextest run
+
+# A check that compiles nothing: fmt and, for each changed lockfile, `cargo metadata --locked`
+python3 -m ci.light_check
 
 # All tests as CI job `test` runs them: cargo-nextest with profile `ci` of .config/nextest.toml,
 # then the doctests, which nextest does not run
@@ -67,16 +70,32 @@ locally, CI runs them on every pull request.
 
 | Workflow | When | Jobs |
 |---|---|---|
-| `ci.yml` | every push and pull request | `fmt`, `clippy`, `test` (`cargo nextest run --workspace --all-features --profile ci`, then the doctests with `cargo test --doc`; including `crates/contracts/tests/fixtures.rs` and the xtask unit tests), `aarch64`, `msrv`, `deny`, `gitleaks`, `architecture` (`cargo xtask arch`, `module-map --check`, `adr`, `personal`, `names`, shellcheck, `ci/rollback_run.py`, `ci/release_assets_run.py`, the reconcile evals without a model), `hive-py`, `contracts`, `budgets` (passes when its two parallel parts `budgets-1` and `budgets-2` pass, each building and measuring some of the sections of `ci/budgets.sh`), `garden-eval`, `garden-onnx`, `garden-encoder`, `release` (`ci/release.sh`, `ci/install_run.py`, `ci/bootstrap_run.py account`, `ci/night_run.py`), `qb-contract`, `systemd-units` (connector runs, units, backup, IO classes), `upgrade` (`ci/upgrade_run.py`: an install of the released v0.1.0-alpha.9 upgraded in place, ADR-0173) |
+| `ci.yml` | every push to `main`, every pull request and on demand | `fmt`, `clippy`, `test` (`cargo nextest run --workspace --all-features --profile ci`, then the doctests with `cargo test --doc`; including `crates/contracts/tests/fixtures.rs` and the xtask unit tests), `aarch64`, `msrv`, `deny`, `gitleaks`, `architecture` (`cargo xtask arch`, `module-map --check`, `adr`, `personal`, `names`, `routes`, `lang`, shellcheck, `ci/matrix_if_lint.py`, `ci/paseka_evals_pin_check.py`, `ci/rollback_run.py`, `ci/release_assets_run.py`, the reconcile evals without a model), `hive-py`, `contracts`, `budgets` (passes when its two parallel parts `budgets-1` and `budgets-2` pass, each building and measuring some of the sections of `ci/budgets.sh`), `garden-eval`, `evals-fast` (informational: the eval profile `fast` of the paseka-evals runner at `ci/paseka-evals.pin`, `garden-eval --embedder none` at k 3 and k 10 on its 188 synthetic questions in ru and en plus `turn-tokens` on `crates/engine/tests/fixtures/turn-context/`, as the artifact `evals-fast` and a notice; the binaries come from `evals-fast-bin`; it also runs `ci.test_release_metrics` with that runner), `evals-snapshot` and `night-replay` (informational, only when a pull request or a push touches `crates/garden`, `crates/memory` or a paseka-evals pin, `evals` of `ci/ci_selection.py`: the reusable workflows of paseka-evals at `ci/paseka-evals.pin` on the snapshot set of `ci/paseka-evals-snapshots.pin` with the binaries of `evals-snapshot-bin`; the S3 rerun as the artifact `metrics-evals-snapshot` and a notice, the night replay as the artifact `metrics-night-replay` or a `model-stage needed` notice), `garden-onnx`, `garden-encoder`, `release` (`ci/release.sh`, `ci/install_run.py`, `ci/bootstrap_run.py account`, `ci/night_run.py`), `qb-contract`, `systemd-units` (connector runs, units, backup, IO classes), `kill-reduced` (`ci/deliver_kill.py`: no event of the inbox lost or doubled over 300 events and 30 process kills, ADR-0037 section 6), `kill-full` (the same over 10,000 events and 300 kills, on demand and when `kill-scope` finds that a pull request changes `ci/deliver_kill.py`), `upgrade` (`ci/answer_latency.py`: the time from a detached owner turn's end to the Bot API's receipt of the secretary's answer through the release's engine, hive tools server, hive daemon, inbox and `paseka-tg`, failing at 10 s, ADR-0140; `ci/upgrade_run.py`: an install of the released v0.1.0-alpha.9 upgraded in place, ADR-0173) |
 | `encoder.yml` | path-filtered pushes and pull requests | the encoder on the real e5-small model, downloaded at a pinned revision |
-| `assurance.yml` | on demand and weekly | mutation testing, fuzzing, sanitizers, Miri, the garden's end-to-end scenarios |
-| `judge-eval.yml` | on demand, weekly, path-filtered pull requests; never required | the night's judge on a real Claude model; skipped without a Claude credential secret |
-| `release.yml` | a pushed tag `v*` on `main` | the GitHub release (its description opens with the git-cliff changelog since the previous tag, `.github/cliff.toml`), then its keyless sigstore build provenance (ADR-0120) |
-| `dependency-review.yml`, `scorecard.yml` | pull requests / schedule | dependency review, OpenSSF scorecard |
+| `assurance.yml` | on demand, on each pull request into `release/*` and weekly (the schedule runs only the snapshot evals); never required | mutation testing, fuzzing, sanitizers, Miri, the garden's end-to-end scenarios, `evals-snapshot` and `night-replay` (as in `ci.yml`), `evals-long` (informational: the eval profile `long`, `garden-eval` with the real e5-small helper at k 3 and k 10 on MIRACL ru at 10^4 and 10^5 records and the synthetic corpus at 10^5 records, as the artifact `evals-long` and a notice) |
+| `judge-eval.yml` | on demand only; never required | the night's judge on a real Claude model; skipped without a Claude credential secret |
+| `release.yml` | a pushed tag `v*` on `main` or a branch `release/*`; `nightly.yml` starts it at the tag it makes | the GitHub release (its description opens with the git-cliff changelog since the previous tag, `.github/cliff.toml`), then its keyless sigstore build provenance (ADR-0120), then `metrics` (`ci/release_metrics.py`: the eval metrics table against the previous release appended to the notes, from the `evals-fast` artifact of the tagged commit's `ci.yml` push run, and the asset `paseka-evals-release-metrics.json`), and `installed` (a clean install of the published release by the README's command) |
+| `nightly.yml` | every night | tags main's newest commit with a green `ci.yml` as `v0.M.P-nightly.YYYYMMDD` |
+| `cut.yml` | Thursdays | the pull request of `main` into `release/0.M` |
+| `release-gate.yml` | every push to `release/*`, on demand, pull requests that change it | the previous release installed clean and upgraded to the branch's build; on a push, the next candidate tag `-rc.N` |
+| `backport.yml` | a pull request merged into `main` with the label `backport` | its pull request into the release branch |
+| `channels.yml` | daily, changes of `deploy/bootstrap.sh` | `bootstrap.sh` names the right release for each channel |
+| `canary.yml` | on demand, pull requests that change the canary | a red and a green night of `deploy/canary/` on a disposable install |
+| `hardening.yml` | weekly, changes of `deploy/ansible/` | the hardening playbook on each supported distribution, x86_64 and aarch64 |
+| `identity.yml` | every pull request and push to `main` | no commit address at localhost or a machine's host name |
+| `codeql.yml` | pull requests, pushes to `main`, weekly | CodeQL on the languages a change touches, weekly on all |
+| `workflow-lint.yml` | changes under `.github/` | zizmor and actionlint |
+| `dependency-review.yml` | pull requests into `main` | dependency review of a pull request that changes a manifest, a lockfile or a workflow |
+| `scorecard.yml` | pushes to `main`, weekly | OpenSSF scorecard |
+| `gen.yml` | pushes to `pipeline/**` that change `contracts/` or the ADRs, on demand | commits the generated code and indexes to the branch (see [contract fixtures](#contract-fixtures-contractsfixtures)) |
+| `cache-prune.yml` | after `ci.yml` on `main`, daily | deletes old Actions caches |
 
 Every CI fake is synthetic and on loopback or a Unix socket in a temporary directory. The only
 steps with network are package and toolchain installs, the pinned downloads (qb at the pin,
-ONNX Runtime, the Hugging Face models of `encoder.yml` and `assurance.yml`) and `judge-eval.yml`.
+gitleaks, ONNX Runtime, OpenSSH for `hardening.yml`, the Hugging Face models of `encoder.yml`,
+`assurance.yml` and `release.yml`, the snapshot set and the e5-small release asset of the snapshot
+evals, the earlier releases that `upgrade`, `release-gate.yml` and `canary.yml` install), the calls
+of GitHub's own API and `judge-eval.yml`.
 
 ## Fixtures and fakes
 
@@ -97,12 +116,12 @@ To add or change a contract fixture:
    only.
 3. Commit only `contracts/` and push it to a `pipeline/**` branch. Workflow `gen.yml` runs
    `cargo xtask gen-contracts` (`crates/contracts/src/generated/`,
-   `crates/contracts/tests/fixtures.rs`; never edit those by hand) and `cargo xtask module-map`
-   there, and pushes any change to the same branch as the commit "gen: regenerate from
-   contracts" (manual runs take the branch as input `ref`). That push starts no CI: run
-   `git fetch origin && git merge --ff-only origin/<branch>` and add one commit of your own, whose
-   push runs CI, where `cargo xtask contracts` (generated-code drift included) and
-   `cargo xtask module-map --check` prove the result.
+   `crates/contracts/tests/fixtures.rs`; never edit those by hand), `cargo xtask module-map` and
+   `cargo xtask adr-index` there, and pushes any change to the same branch as the commit "gen:
+   regenerate from contracts" (manual runs take the branch as input `ref`) with the token of the
+   org's GitHub App paseka-bot, so that push starts CI, where `cargo xtask contracts` (generated-code drift
+   included) and `cargo xtask module-map --check` prove the result. Before your next push, run
+   `git fetch origin && git merge --ff-only origin/<branch>`.
 
 ### Fixtures of the crates
 
@@ -115,6 +134,7 @@ To add or change a contract fixture:
 | `crates/engine/tests/fixtures/skills/` | `skills.rs`, the whole tree copied into a scratch root | Synthetic skills. |
 | `crates/engine/tests/fixtures/judge-prompt.txt` | `night.rs` | Hand-maintained golden of the judge's prompt. |
 | `crates/engine/tests/fixtures/fts5-query.json` | `journal.rs` and the unit tests of `crates/memory/src/archive/query.rs`, the two ports of the reference's FTS5 query sanitizer | Hand-maintained (query, sanitized) pairs and one over-long query. |
+| `crates/engine/tests/fixtures/turn-context/` | `turn_tokens.rs`, the whole directory; `turn-tokens --inputs` | Hand-written synthetic settings, host, brain files and inputs in Russian and English. |
 | `crates/garden/tests/fixtures/garden-corpus/`, `gold-synthetic.jsonl` | `eval_synthetic.rs`, `garden_eval.rs`, job `garden-eval` | Fictional corpus and gold set. |
 | `crates/garden/tests/fixtures/places-*.md` | `places_search.rs`, `places_recheck.rs` (`include_str!`), `places_cli.rs` | Synthetic place notes. |
 | `crates/garden/tests/fixtures/reconcile-eval/` | `reconcile_eval.rs`; `ci/judge_eval.py` | Written by `python3 -I ci/reconcile_eval/gen.py`; job `architecture` runs it with `--check`. |
@@ -133,8 +153,9 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 | `crates/engine/tests/fake_gateway/` | Scripted C4G gateway (the model) on a Unix socket | most engine tests |
 | `crates/engine/tests/fake_exa/`, `fake_mcp/` | Scripted web search API and MCP server on loopback | `web.rs`, `mcp.rs`, `serve.rs`, `budget.rs`, `e2e.rs`, `cli.rs` |
 | `crates/engine/tests/c6_wire/` | `paseka-engine serve` from the built binary, raw C6 calls | the engine's wire tests |
+| `crates/engine/tests/turn_inputs/` | The builders of the turn-context counter's inputs: copies of `fixtures/turn-context/` and input files written into one | `turn_tokens.rs` |
 | `crates/engine/tests/qb_contract.rs` | A fake model vendor on `127.0.0.1:443` behind the real qb | job `qb-contract` only (ignored by default) |
-| `crates/garden/tests/{bed,helper_bin,scripted,tiny_bert}/` | In-process garden for the places importer, the built embedder helper, a scripted sh helper, a tiny BERT checkpoint | the garden's tests |
+| `crates/garden/tests/{support,bed,helper_bin,scripted,tiny_bert}/` | Fake clock, scratch directory and fact builders (`support`), in-process garden for the places importer, the built embedder helper, a scripted sh helper, a tiny BERT checkpoint | the garden's tests |
 | `crates/memory/tests/fake_engine/` | Fake engine serving C6 `raw_sessions` | `serve.rs` |
 | `crates/memory/tests/support/` | Byte helpers (`codec.rs`) and the archive scratch directory (`scratch.rs`) | `import.rs`, `serve.rs`; `archive.rs`, `forest.rs` |
 | `crates/hive-mcp/tests/common/` | `paseka-hive-mcp serve` on a synthetic config, raw HTTP client | the hive-mcp tests |
@@ -144,6 +165,40 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 | `crates/connector-mcp-example/src/bin/synthetic.rs` | A synthetic MCP server the example wraps | `tests/example.rs`, `ci/connectors_run.py` |
 | `hive-py/tests/hive/fake_*.py`, `fake_inbox_library/` | Fake owner-inbox library and C1 daemon, delivery adapter, `paseka-tg notify`, watchdog source, qb gateway, heads | the hive's tests (see `hive-py/AGENTS.md`) |
 | `ci/*.py` | Stdlib drivers with their own fakes: C1/C6/C4G sockets (`ci/status_run.py`), a loopback Bot API and `systemctl` (`ci/doctor_run.py`), a gateway stream (`ci/engine_idle.py`), C1 for the garden (`ci/garden_run.py`), an engine for the archive (`ci/memory_run.py`), a GitHub API (`ci/bootstrap_run.py`), a model vendor and a Bot API that answers turns (`ci/upgrade_run.py`) | the CI jobs named in `AGENTS.md` |
+
+## Turn-context tokens
+
+`turn-tokens`, a dev binary of `paseka-engine` behind its feature `turn-tokens` and never in a
+release, measures without a model how many tokens the first request of an owner turn sends: for
+each fixed synthetic input it builds the request through the engine's own assembly
+(`paseka_engine::turn_tokens`, `Agent::request`) and counts it with `request_tokens_rough`
+(ADR-0168). Two runs on one commit print the same bytes.
+
+```sh
+cargo run -p paseka-engine --features turn-tokens --bin turn-tokens -- \
+  --inputs crates/engine/tests/fixtures/turn-context --out turn-tokens.json
+```
+
+The inputs directory holds `paseka.toml` (the settings), `host.txt` (the host the prompt names:
+the lines `system: <kernel>`, `home: <directory>` and `cwd: <directory>`), `SOUL.md`, `MEMORY.md`
+and `USER.md` (the brain) and one `<id>.json` per input with exactly `message`, `history` (C4G
+messages) and `memory` (the C7 facts the garden recalls for the message). The brain and the tools
+come from `paseka_engine::owner_turn`, the composition `paseka-engine run` uses, under that
+`paseka.toml` with no setting variable but the paths of the brain files; the committed one names a
+garden and no archive, MCP server or web helper. The system prompt is built on that host in UTC
+at a fixed time, and the turn records no reactions. Not counted: the goals block of a turn with a
+plugins socket and the background block of a turn with detached work. The report is one JSON
+line:
+
+```json
+{"kind": "turn-context-tokens", "version": 1, "estimator": "request_tokens_rough", "inputs": [{"id": "short-en", "tokens": 0, "parts": {"system": 0, "tools": 0, "memory": 0, "history": 0, "message": 0}}]}
+```
+
+The parts add up to `tokens`. `system` includes MEMORY.md and USER.md; `memory` is the recalled
+facts block of the turn context that follows the owner's message, 0 for an input without facts;
+`history` is 0 for an input without history; `message` is the owner's message as the journal
+keeps it. A missing directory, a directory without inputs or a malformed file exits 1 with one
+stderr line and writes no report. Tests: `crates/engine/tests/turn_tokens.rs`.
 
 ## Optional tests outside the repository
 
@@ -182,9 +237,6 @@ pointing into their scratch directories; you do not set them.
 
 Larger cleanups left for later, too big for a small change:
 
-- `crates/garden/tests`: seven test files each define their own `Scratch` directory type, with
-  small differences (socket paths, modes, names); a shared `tests/support/` module would remove
-  them.
 - `crates/engine/tests`: `archive.rs` and `night.rs` each build their own fake garden (C7) and
   archive (C10) daemons on top of `fake_gateway`, with different state and answers; a shared
   fake beside `fake_gateway`, `fake_exa`, `fake_mcp` and `c6_wire` would need a common shape

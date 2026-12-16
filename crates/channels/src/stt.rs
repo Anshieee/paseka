@@ -102,6 +102,7 @@ impl Stt {
     pub fn new(config: SttConfig) -> Self {
         let t = Some(config.timeout);
         let agent = Agent::config_builder()
+            .tls_config(crate::bot_api::tls())
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_resolve(t)

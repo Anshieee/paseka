@@ -15,34 +15,31 @@ mod support;
 #[cfg(feature = "native")]
 mod tiny_bert;
 
+use std::cell::RefCell;
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
 use helper_bin::embed;
 use paseka_contracts::BUILD_VERSION;
-use paseka_garden::api::ApiConfig;
 use paseka_garden::embed::{ONNX_FILE, TOKENIZER_FILE};
 use paseka_garden::miss::{self, ProducerKey};
 use paseka_garden::model::{
-    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind,
-    TtlKind, TtlTable,
+    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
 };
 use paseka_garden::profile::Profile;
-use paseka_garden::rerank;
-use paseka_garden::second::Provider;
-use paseka_garden::serve::{MAX_BODY, Server, Settings, TIMEOUT, open};
-use paseka_garden::store::{ForgetQueued, SeedMark, Store, starting_domains};
+use paseka_garden::serve::{MAX_BODY, MAX_HEAD, Server, Settings, TIMEOUT, open};
+use paseka_garden::store::{ForgetQueued, OWNER, SeedMark, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, SystemClock, Wake};
 use serde_json::{Value, json};
-use support::Scratch;
+use support::{Scratch, parse, read_all, request, served};
 
 const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
 
@@ -109,14 +106,75 @@ fn key_file(dir: &Path) -> PathBuf {
     path
 }
 
-/// A running daemon, killed on drop.
-struct Daemon(Child);
+thread_local! {
+    /// The daemons the test of this thread runs, so a failed request reaps them for their stderr.
+    static RUNNING: RefCell<Vec<Child>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A running daemon of this thread's test, by its pid in [`RUNNING`]; killed on drop.
+struct Daemon(u32);
+
+impl Daemon {
+    fn new(child: Child) -> Self {
+        let pid = child.id();
+        RUNNING.with_borrow_mut(|running| running.push(child));
+        Self(pid)
+    }
+
+    /// The daemon's process out of [`RUNNING`]; `None` once a failed request reaped it.
+    fn take(&self) -> Option<Child> {
+        RUNNING.with_borrow_mut(|running| {
+            let at = running.iter().position(|child| child.id() == self.0)?;
+            Some(running.swap_remove(at))
+        })
+    }
+
+    /// Kills the daemon and returns what it wrote to stderr.
+    fn stopped(self) -> String {
+        reap(self.take().unwrap()).unwrap()
+    }
+
+    /// The daemon's stderr, for a test that reads it while the daemon runs.
+    fn stderr(&self) -> ChildStderr {
+        RUNNING
+            .with_borrow_mut(|running| {
+                let child = running.iter_mut().find(|child| child.id() == self.0)?;
+                child.stderr.take()
+            })
+            .unwrap()
+    }
+}
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Some(mut child) = self.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
+}
+
+/// Kills and reaps `child`, then reads what it wrote to stderr.
+fn reap(mut child: Child) -> std::io::Result<String> {
+    child.kill()?;
+    child.wait()?;
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .ok_or_else(|| std::io::Error::other("stderr taken by the test"))?
+        .read_to_string(&mut stderr)?;
+    Ok(stderr)
+}
+
+/// Fails the test with `what` and the stderr of every daemon it runs, each reaped first.
+fn failed(what: &str) -> ! {
+    let stderr: Vec<String> = RUNNING
+        .with_borrow_mut(std::mem::take)
+        .into_iter()
+        .map(|child| reap(child).unwrap_or_else(|e| format!("<unread: {e}>")))
+        .collect();
+    panic!("{what}\ndaemon stderr:\n{}", stderr.join("\n"));
 }
 
 enum Started {
@@ -161,7 +219,7 @@ fn launch(config: &Path) -> Started {
         return Started::Exited(status.code(), stderr);
     }
     assert!(line.starts_with("paseka-garden ready /"), "{line}");
-    Started::Ready(Daemon(child))
+    Started::Ready(Daemon::new(child))
 }
 
 fn start(scratch: &Scratch) -> Daemon {
@@ -176,59 +234,32 @@ fn start_with(scratch: &Scratch, extra: &str) -> Daemon {
     }
 }
 
-/// Reads to the end of the connection; a reset after the answer also ends it.
-fn read_all(stream: &mut UnixStream) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => return out,
-            Ok(n) => out.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == ErrorKind::ConnectionReset && !out.is_empty() => return out,
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                panic!("read: no answer within the stream's timeout: {e}")
-            }
-            Err(e) => panic!("read: {e}"),
-        }
-    }
-}
-
-/// The status and body of one answer.
-fn parse(raw: &[u8]) -> (u16, Vec<u8>) {
-    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = std::str::from_utf8(&raw[..end]).unwrap();
-    assert!(head.contains("\r\nConnection: close"), "{head}");
-    let status = head["HTTP/1.1 ".len().."HTTP/1.1 ".len() + 3]
-        .parse()
-        .unwrap();
-    (status, raw[end + 4..].to_vec())
-}
-
-fn request(target: &str, body: &[u8]) -> Vec<u8> {
-    let mut out = format!(
-        "POST {target} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    out.extend_from_slice(body);
-    out
-}
-
 /// Sends `raw` on a new connection to `socket` and returns the answer, waiting for it at most
 /// [`scripted::ANSWER_WAIT`]: a daemon that stops answering (one blocked on its full stderr pipe
 /// while it restarts its helper without end, for one) fails the test by name instead of hanging it
-/// past cargo-mutants' timeout.
+/// past cargo-mutants' timeout. The daemon may answer and close before it reads all of `raw`, so
+/// a failed write still returns the answer; any failure without one goes to [`failed`].
 fn exchange(socket: &Path, raw: &[u8]) -> (u16, Vec<u8>) {
-    let mut stream = UnixStream::connect(socket).unwrap();
+    let mut stream = UnixStream::connect(socket)
+        .unwrap_or_else(|e| failed(&format!("connect {}: {e}", socket.display())));
     stream
         .set_read_timeout(Some(scripted::ANSWER_WAIT))
         .unwrap();
     stream
         .set_write_timeout(Some(scripted::ANSWER_WAIT))
         .unwrap();
-    stream.write_all(raw).unwrap();
-    stream.shutdown(Shutdown::Write).unwrap();
-    parse(&read_all(&mut stream))
+    let sent = stream
+        .write_all(raw)
+        .and_then(|()| stream.shutdown(Shutdown::Write));
+    match (sent, read_all(&mut stream)) {
+        (_, Ok(answer)) if !answer.is_empty() => parse(&answer).unwrap_or_else(|e| failed(&e)),
+        (Err(e), read) => failed(&format!(
+            "write: {e}, and no answer: {}",
+            read.err().unwrap_or_else(|| "the connection closed".into())
+        )),
+        (Ok(()), Err(e)) => failed(&e),
+        (Ok(()), Ok(_)) => failed("read: the connection closed without an answer"),
+    }
 }
 
 fn post(socket: &Path, method: &str, body: &Value) -> (u16, Vec<u8>) {
@@ -446,42 +477,50 @@ fn refusals_carry_their_c7_code_and_status() {
     );
 }
 
+/// The daemon refuses a head over `MAX_HEAD` and closes before it reads the request whole, so
+/// the client's write fails while the refusal waits to be read: the refusal is the answer.
+#[test]
+fn a_head_refused_before_the_request_is_read_whole_is_answered_to_a_client_still_writing() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let mut raw = format!(
+        "POST /v1/health HTTP/1.1\r\nX-Pad: {}\r\n",
+        "a".repeat(MAX_HEAD)
+    )
+    .into_bytes();
+    // Far more than a socket buffer holds: the write is still going when the daemon closes.
+    raw.resize(raw.len() + 16 * MAX_BODY, b' ');
+    assert_eq!(
+        refused(exchange(&scratch.socket(), &raw)),
+        (413, c7::ErrorCode::TooLarge)
+    );
+}
+
 /// The default settings of the store at `store`.
 fn settings(store: &Path) -> Settings {
-    Settings {
-        store: store.to_owned(),
-        socket: store.with_extension("sock"),
-        producer_key: ProducerKey::read(
+    support::settings(
+        store.to_owned(),
+        store.with_extension("sock"),
+        ProducerKey::read(
             &key_file(store.parent().unwrap()),
             rustix::process::geteuid().as_raw(),
         )
         .unwrap(),
-        inbox_socket: store.with_extension("inbox"),
-        domains: starting_domains().unwrap(),
-        ttl: TtlTable::default(),
-        api: ApiConfig::default(),
-        schedule: Schedule::default(),
-        second_level: Provider::None,
-        reranker: rerank::Choice::None,
-        embedder: None,
-        core: None,
-    }
+        store.with_extension("inbox"),
+    )
 }
 
 /// What `Server::serve` answers for uid `uid` on a socketpair whose client sent `sent`.
 fn serve_pair(
     store: &Path,
     uid: u32,
-    setup: impl FnOnce(&paseka_garden::api::Garden),
+    setup: impl FnOnce(&mut paseka_garden::api::Garden),
     sent: &[u8],
 ) -> (u16, Vec<u8>) {
-    let garden = open(&settings(store), None).unwrap();
-    setup(&garden);
-    let (mut client, server) = UnixStream::pair().unwrap();
-    client.write_all(sent).unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
-    Server::new(garden, uid, TIMEOUT, Arc::new(Wake::default()), SystemClock).serve(server);
-    parse(&read_all(&mut client))
+    let mut garden = open(&settings(store), None).unwrap();
+    setup(&mut garden);
+    let mut server = Server::new(garden, uid, TIMEOUT, Arc::new(Wake::default()), SystemClock);
+    served(&mut server, sent)
 }
 
 #[test]
@@ -500,8 +539,8 @@ fn failing_store_answers_store_failed() {
     let scratch = Scratch::new();
     let own = rustix::process::geteuid().as_raw();
     let body = owner_fact("Cleo Placeholder", "Cleo Placeholder grows tomatoes.").to_string();
-    let read_only = |g: &paseka_garden::api::Garden| {
-        g.store()
+    let read_only = |g: &mut paseka_garden::api::Garden| {
+        g.store_mut()
             .conn()
             .execute_batch("PRAGMA query_only = 1")
             .unwrap();
@@ -517,10 +556,42 @@ fn failing_store_answers_store_failed() {
     );
 }
 
+/// A method whose store stays locked by another connection past its busy timeout answers
+/// `503 Service Unavailable` with code `busy`.
+#[test]
+fn a_store_another_connection_holds_answers_busy() {
+    let scratch = Scratch::new();
+    let own = rustix::process::geteuid().as_raw();
+    let mut garden = open(&settings(&scratch.store()), None).unwrap();
+    garden
+        .store_mut()
+        .conn()
+        .busy_timeout(Duration::ZERO)
+        .unwrap();
+    let holder = Store::open(&scratch.store()).unwrap();
+    holder.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut server = Server::new(garden, own, TIMEOUT, Arc::new(Wake::default()), SystemClock);
+    let body = owner_fact("Cleo Placeholder", "Cleo Placeholder grows tomatoes.").to_string();
+    let (mut client, stream) = UnixStream::pair().unwrap();
+    client
+        .write_all(&request("/v1/propose", body.as_bytes()))
+        .unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    server.serve(stream);
+    let raw = read_all(&mut client).unwrap();
+    assert!(
+        raw.starts_with(b"HTTP/1.1 503 Service Unavailable\r\n"),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_eq!(refused(parse(&raw).unwrap()), (503, c7::ErrorCode::Busy));
+    holder.conn().execute_batch("ROLLBACK").unwrap();
+}
+
 #[test]
 fn a_propose_the_store_rolls_back_is_counted_in_health_and_named_on_stderr() {
     let scratch = Scratch::new();
-    let mut daemon = start(&scratch);
+    let daemon = start(&scratch);
     let socket = scratch.socket();
     ok(
         &socket,
@@ -546,16 +617,7 @@ fn a_propose_the_store_rolls_back_is_counted_in_health_and_named_on_stderr() {
     let health: c7::Health = serde_json::from_slice(&ok(&socket, "health", &json!({}))).unwrap();
     assert_eq!(health.failed_proposes, 1);
 
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
-    let mut stderr = String::new();
-    daemon
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
+    let stderr = daemon.stopped();
     assert_eq!(stderr, "garden: propose failed: sqlite_constraint\n");
 }
 
@@ -565,7 +627,7 @@ fn a_failed_worker_pass_is_one_stderr_line_and_requests_are_still_served() {
     let at = now() - 600;
     {
         let mut garden = open(&settings(&scratch.store()), None).unwrap();
-        let store = garden.store_mut();
+        let mut store = garden.store_mut();
         store
             .upsert_entity(&Entity {
                 id: EntityId("pl-kiosk".into()),
@@ -609,9 +671,9 @@ fn a_failed_worker_pass_is_one_stderr_line_and_requests_are_still_served() {
             )
             .unwrap();
     }
-    let mut daemon = start(&scratch);
+    let daemon = start(&scratch);
     // The fact expired before the start, so the first expiry pass is due at once.
-    let mut stderr = BufReader::new(daemon.0.stderr.take().unwrap());
+    let mut stderr = BufReader::new(daemon.stderr());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
     assert_eq!(line, "garden: worker: sqlite_constraint\n");
@@ -621,8 +683,7 @@ fn a_failed_worker_pass_is_one_stderr_line_and_requests_are_still_served() {
     let found = search(&scratch.socket(), &json!({"q": "ice cream"}));
     assert_eq!(found.facts.len(), 0, "expired, though its pass failed");
 
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
+    drop(daemon);
     let mut rest = String::new();
     stderr.read_to_string(&mut rest).unwrap();
     assert_eq!(rest, "");
@@ -972,6 +1033,7 @@ fn search_flags_law_facts_with_recheck_before_acting_when_the_config_overrides_t
             as_of: None,
             private: None,
             no_miss: None,
+            view: None,
         };
         let mut facts = garden.garden_search(&req, at + 10).unwrap().response.facts;
         assert_eq!(facts.len(), 1, "{q}");
@@ -982,6 +1044,60 @@ fn search_flags_law_facts_with_recheck_before_acting_when_the_config_overrides_t
     assert_eq!(law.expires_at, Some(1_700_086_400.0));
     let general = found("fountain");
     assert_eq!(general.recheck_before_acting, None);
+}
+
+#[test]
+fn the_owner_of_the_config_is_one_entity_kept_at_open_with_every_alias_it_was_given() {
+    let scratch = Scratch::new();
+    let owner = |extra: &str| {
+        let config = scratch.config_with(extra);
+        let garden = open(&Settings::read(Some(&config)).unwrap(), None).unwrap();
+        garden.store().entity(&EntityId(OWNER.into())).unwrap()
+    };
+    assert_eq!(owner(""), None, "without the table no owner entity");
+    let first = owner("[garden.owner]\nname = \"Ada Example\"\naliases = [\"Ada\"]\n").unwrap();
+    assert_eq!(
+        (first.kind, first.name.as_str(), first.aliases.as_slice()),
+        (
+            EntityKind::Person,
+            "Ada Example",
+            ["Ada".to_owned()].as_slice()
+        )
+    );
+    let renamed =
+        owner("[garden.owner]\nname = \"A. Example\"\naliases = [\"ADA\", \"Ada Example\"]\n")
+            .unwrap();
+    assert_eq!(
+        (renamed.name.as_str(), renamed.aliases.as_slice()),
+        (
+            "A. Example",
+            ["Ada".to_owned(), "Ada Example".to_owned()].as_slice()
+        ),
+        "a configured alias is added once and a stored one is never dropped"
+    );
+}
+
+#[test]
+fn a_bad_owner_table_is_refused_naming_the_key() {
+    let scratch = Scratch::new();
+    for (extra, want) in [
+        (
+            "[garden.owner]\naliases = [\"Ada\"]\n",
+            "garden.owner.name is missing",
+        ),
+        (
+            "[garden.owner]\nname = \"  \"\n",
+            "garden.owner.name is blank",
+        ),
+        (
+            "[garden.owner]\nname = \"Ada Example\"\naliases = [\"Ada\", \" \"]\n",
+            "garden.owner.aliases holds a blank alias",
+        ),
+    ] {
+        let config = scratch.config_with(extra);
+        let refusal = Settings::read(Some(&config)).unwrap_err();
+        assert!(refusal.line.contains(want), "{extra:?}: {}", refusal.line);
+    }
 }
 
 #[test]
@@ -1158,7 +1274,7 @@ fn the_daemon_renders_the_core_at_start_and_after_seedbed_done_and_counts_what_i
     let core = scratch.0.join("brain/CORE.md");
     let ada = "Ada Example: Ada sings in a choir.";
     let bram = "Bram Sample: Bram keeps bees.";
-    let mut daemon = start_with(&scratch, &core_lines(&core, ada.chars().count()));
+    let daemon = start_with(&scratch, &core_lines(&core, ada.chars().count()));
     assert_eq!(fs::read_to_string(&core).unwrap(), "");
     assert_eq!(
         fs::metadata(&core).unwrap().permissions().mode() & 0o777,
@@ -1177,21 +1293,11 @@ fn the_daemon_renders_the_core_at_start_and_after_seedbed_done_and_counts_what_i
         );
         assert_eq!(fs::read_to_string(&core).unwrap(), ada, "after {entity}");
     }
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
-    let mut stderr = String::new();
-    daemon
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
+    let stderr = daemon.stopped();
     assert_eq!(
         stderr,
         "garden: core profile over its budget, 1 facts left out\n"
     );
-    drop(daemon);
 
     fs::remove_file(&core).unwrap();
     let _daemon = start_with(&scratch, &core_lines(&core, 1375));
@@ -1429,7 +1535,7 @@ fn a_miss_over_the_outbox_cap_drops_the_oldest_with_one_stderr_line() {
             })
             .unwrap();
     }
-    let mut daemon = start(&scratch);
+    let daemon = start(&scratch);
     let found = search(&scratch.socket(), &json!({"q": "harp teacher nearby"}));
     assert_eq!(found.facts.len(), 0);
     let health: c7::Health =
@@ -1449,16 +1555,7 @@ fn a_miss_over_the_outbox_cap_drops_the_oldest_with_one_stderr_line() {
         .unwrap();
     assert_eq!(oldest, 0, "the oldest row was dropped");
 
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
-    let mut stderr = String::new();
-    daemon
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
+    let stderr = daemon.stopped();
     assert_eq!(
         stderr,
         "garden: miss outbox holds 1000 unpublished misses, dropped the oldest\n"
@@ -1580,7 +1677,7 @@ fn a_helper_lost_after_the_start_turns_dense_down_and_answers_lexical_only_until
     fs::create_dir_all(model.join(ONNX_FILE).parent().unwrap()).unwrap();
     fs::write(model.join(ONNX_FILE), "synthetic model").unwrap();
     let section = embedder_section(&scratch, &helper, &model, "");
-    let mut daemon = start_with(&scratch, &section);
+    let daemon = start_with(&scratch, &section);
     let socket = scratch.socket();
     let health =
         || -> c7::Health { serde_json::from_slice(&ok(&socket, "health", &json!({}))).unwrap() };
@@ -1608,16 +1705,7 @@ fn a_helper_lost_after_the_start_turns_dense_down_and_answers_lexical_only_until
     assert_eq!(health().dense_error, None);
     assert_eq!(search(&socket, &query).lexical_only, None);
 
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
-    let mut stderr = String::new();
-    daemon
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
+    let stderr = daemon.stopped();
     assert_eq!(
         stderr,
         "garden: embedder: down: helper pipe: the helper closed it\ngarden: embedder: back\n"
@@ -1949,14 +2037,8 @@ fn seedbed_done_renders_the_core_profile_and_wakes_the_worker() {
     let mut server = Server::new(garden, uid, TIMEOUT, Arc::clone(&wake), SystemClock)
         .with_profile(Arc::new(Profile::new(core.clone(), 1_000)));
 
-    let (mut client, stream) = UnixStream::pair().unwrap();
     let body = json!({"items": [{"ref": record}]}).to_string();
-    client
-        .write_all(&request("/v1/seedbed_done", body.as_bytes()))
-        .unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
-    server.serve(stream);
-    let (status, out) = parse(&read_all(&mut client));
+    let (status, out) = served(&mut server, &request("/v1/seedbed_done", body.as_bytes()));
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&out));
     assert!(
         wake.wait(Duration::ZERO),
@@ -1977,26 +2059,24 @@ fn a_seedbed_done_that_fails_after_a_written_fact_still_renders_the_core_profile
  {
     let scratch = Scratch::new();
     let core = scratch.0.join("CORE.md");
-    let garden = open(&settings(&scratch.store()), None).unwrap();
+    let mut garden = open(&settings(&scratch.store()), None).unwrap();
     let mut pinned = owner_fact("Ada Example", "Ada sings in a choir.");
     pinned["pin"] = json!(true);
     let sings = write_seed(&scratch, &pinned, None, now());
     let bees = owner_fact("Bram Sample", "Bram keeps bees.");
     let bees = write_seed(&scratch, &bees, None, now());
-    garden.store().conn().execute_batch(REFUSE_BRAM).unwrap();
+    garden
+        .store_mut()
+        .conn()
+        .execute_batch(REFUSE_BRAM)
+        .unwrap();
     let wake = Arc::new(Wake::default());
     let uid = rustix::process::geteuid().as_raw();
     let mut server = Server::new(garden, uid, TIMEOUT, Arc::clone(&wake), SystemClock)
         .with_profile(Arc::new(Profile::new(core.clone(), 1_000)));
 
-    let (mut client, stream) = UnixStream::pair().unwrap();
     let body = json!({"items": [{"ref": sings}, {"ref": bees}]}).to_string();
-    client
-        .write_all(&request("/v1/seedbed_done", body.as_bytes()))
-        .unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
-    server.serve(stream);
-    let (status, out) = parse(&read_all(&mut client));
+    let (status, out) = served(&mut server, &request("/v1/seedbed_done", body.as_bytes()));
     assert_eq!(status, 500, "{}", String::from_utf8_lossy(&out));
     assert!(
         wake.wait(Duration::ZERO),
@@ -2019,7 +2099,7 @@ fn a_seedbed_done_that_fails_after_a_written_fact_still_renders_the_core_profile
 #[test]
 fn a_failed_seedbed_done_is_counted_in_health_and_named_on_stderr() {
     let scratch = Scratch::new();
-    let mut daemon = start(&scratch);
+    let daemon = start(&scratch);
     let socket = scratch.socket();
     let bees = write_seed(
         &scratch,
@@ -2044,16 +2124,7 @@ fn a_failed_seedbed_done_is_counted_in_health_and_named_on_stderr() {
     let health: c7::Health = serde_json::from_slice(&ok(&socket, "health", &json!({}))).unwrap();
     assert_eq!(health.failed_proposes, 1);
 
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
-    let mut stderr = String::new();
-    daemon
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
+    let stderr = daemon.stopped();
     assert_eq!(stderr, "garden: seedbed_done failed: sqlite_constraint\n");
 }
 
@@ -2548,7 +2619,7 @@ fn found_ids(socket: &Path, q: &str, as_of: Option<i64>) -> Vec<String> {
 #[test]
 fn forget_take_pages_the_untaken_rows_by_id_and_forget_done_closes_their_current_facts_once() {
     let scratch = Scratch::new();
-    three_journal_facts(open(&settings(&scratch.store()), None).unwrap().store_mut());
+    three_journal_facts(&mut open(&settings(&scratch.store()), None).unwrap().store_mut());
     let _daemon = start(&scratch);
     let socket = scratch.socket();
     let before = now();
@@ -2639,7 +2710,7 @@ fn forget_take_pages_the_untaken_rows_by_id_and_forget_done_closes_their_current
 #[test]
 fn forget_done_of_an_unknown_id_is_not_found_before_any_row_is_cleared() {
     let scratch = Scratch::new();
-    three_journal_facts(open(&settings(&scratch.store()), None).unwrap().store_mut());
+    three_journal_facts(&mut open(&settings(&scratch.store()), None).unwrap().store_mut());
     let _daemon = start(&scratch);
     let socket = scratch.socket();
     forget(&socket, &serde_json::from_str(FORGET_WEEK).unwrap());
@@ -2677,8 +2748,8 @@ fn a_forget_done_that_closes_a_pinned_fact_renders_the_core_profile_and_wakes_th
     let scratch = Scratch::new();
     let core = scratch.0.join("CORE.md");
     let mut garden = open(&settings(&scratch.store()), None).unwrap();
-    three_journal_facts(garden.store_mut());
-    let store = garden.store_mut();
+    three_journal_facts(&mut garden.store_mut());
+    let mut store = garden.store_mut();
     store.pin(&FactId("f-choir".into()), now()).unwrap();
     store
         .forget(
@@ -2690,6 +2761,7 @@ fn a_forget_done_that_closes_a_pinned_fact_renders_the_core_profile_and_wakes_th
         .unwrap();
     let ids: Vec<i64> = store.forget_queue().unwrap().iter().map(|q| q.id).collect();
     store.conn().execute_batch(REFUSE_BRAM_CLOSE).unwrap();
+    drop(store);
     let profile = Arc::new(Profile::new(core.clone(), 1_000));
     profile.update(garden.store(), now());
     assert_eq!(
@@ -2701,14 +2773,8 @@ fn a_forget_done_that_closes_a_pinned_fact_renders_the_core_profile_and_wakes_th
     let mut server =
         Server::new(garden, uid, TIMEOUT, Arc::clone(&wake), SystemClock).with_profile(profile);
 
-    let (mut client, stream) = UnixStream::pair().unwrap();
     let body = json!({"ids": [ids[0], ids[1], ids[2]]}).to_string();
-    client
-        .write_all(&request("/v1/forget_done", body.as_bytes()))
-        .unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
-    server.serve(stream);
-    let (status, out) = parse(&read_all(&mut client));
+    let (status, out) = served(&mut server, &request("/v1/forget_done", body.as_bytes()));
     assert_eq!(refused((status, out)), (500, c7::ErrorCode::StoreFailed));
     assert!(
         wake.wait(Duration::ZERO),
@@ -2735,14 +2801,14 @@ fn a_failed_forget_done_is_counted_in_health_and_named_on_stderr() {
     let scratch = Scratch::new();
     {
         let mut garden = open(&settings(&scratch.store()), None).unwrap();
-        three_journal_facts(garden.store_mut());
+        three_journal_facts(&mut garden.store_mut());
         garden
-            .store()
+            .store_mut()
             .conn()
             .execute_batch(REFUSE_BRAM_CLOSE)
             .unwrap();
     }
-    let mut daemon = start(&scratch);
+    let daemon = start(&scratch);
     let socket = scratch.socket();
     forget(&socket, &serde_json::from_str(FORGET_WEEK).unwrap());
     let rows = forget_rows(&socket, &json!({}));
@@ -2754,16 +2820,7 @@ fn a_failed_forget_done_is_counted_in_health_and_named_on_stderr() {
     let health: c7::Health = serde_json::from_slice(&ok(&socket, "health", &json!({}))).unwrap();
     assert_eq!(health.failed_proposes, 1);
 
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
-    let mut stderr = String::new();
-    daemon
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
+    let stderr = daemon.stopped();
     assert_eq!(stderr, "garden: forget_done failed: sqlite_constraint\n");
 }
 
@@ -3206,22 +3263,6 @@ fn wait_dense(scratch: &Scratch, dense: c7::DenseState) -> c7::Health {
     }
 }
 
-/// Kills `daemon` and returns what it wrote to stderr.
-#[cfg(feature = "native")]
-fn stopped(mut daemon: Daemon) -> String {
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
-    let mut stderr = String::new();
-    daemon
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
-    stderr
-}
-
 #[cfg(feature = "native")]
 fn launched(config: &Path) -> Daemon {
     match launch(config) {
@@ -3284,7 +3325,7 @@ fn a_blob_corrupted_on_disk_is_found_by_the_check_after_start_and_dense_is_down_
         search(&socket, &json!({"q": "plum cake"})).lexical_only,
         None
     );
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert!(
         stderr.contains(&format!("garden: embedder: down: {reason}\n")),
         "{stderr}"
@@ -3312,6 +3353,14 @@ fn a_daemon_restarted_after_a_failed_check_starts_lexical_only_and_a_passed_chec
     let reason = wait_dense(&scratch, c7::DenseState::Down)
         .dense_error
         .unwrap();
+    // Down only once the failure is on record, so the kill below cannot forget it.
+    let on_record = Store::open(&scratch.store())
+        .unwrap()
+        .model_checks()
+        .unwrap()
+        .failed
+        .map(|(_, failure)| failure);
+    assert_eq!(on_record.as_deref(), Some(reason.as_str()));
     drop(first);
 
     // The failure on record: dense is down from the first request on, before any check.
@@ -3319,7 +3368,7 @@ fn a_daemon_restarted_after_a_failed_check_starts_lexical_only_and_a_passed_chec
     let health = health_of(&scratch);
     assert_eq!(health.dense, c7::DenseState::Down);
     assert_eq!(health.dense_error.as_deref(), Some(reason.as_str()));
-    let stderr = stopped(second);
+    let stderr = second.stopped();
     assert!(
         stderr.starts_with(&format!(
             "garden: embedder: starting lexical-only, dense down until the model file verifies \
@@ -3378,7 +3427,7 @@ fn a_helper_refusing_a_corrupted_file_starts_the_daemon_lexical_only_and_every_o
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert!(
         stderr.starts_with("garden: embedder: starting lexical-only, "),
         "{stderr}"

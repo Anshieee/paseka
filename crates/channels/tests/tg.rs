@@ -573,7 +573,7 @@ fn a_rejected_markup_is_resent_as_plain_text() {
     fake.script("sendMessage", ok(json!({ "message_id": 50 })));
     let out = outbound(&fake, &SentTexts::new());
     out.outbox()
-        .deliver(CHAT, Some(7), "**Done** at 1.5", true)
+        .deliver(CHAT, Some(7), "**Done** at 1.5")
         .expect("queued");
     out.finish().expect("finished");
     let sent: Vec<Value> = fake
@@ -595,9 +595,7 @@ fn a_long_text_is_split_with_only_the_first_part_replying() {
     fake.script("sendMessage", ok(json!({ "message_id": 51 })));
     let out = outbound(&fake, &SentTexts::new());
     let text = "word ".repeat(1200);
-    out.outbox()
-        .deliver(CHAT, Some(7), text, true)
-        .expect("queued");
+    out.outbox().deliver(CHAT, Some(7), text).expect("queued");
     out.finish().expect("finished");
     let sent: Vec<Value> = fake
         .calls("sendMessage")
@@ -624,7 +622,7 @@ fn a_blank_text_sends_nothing() {
     let fake = FakeBotApi::start();
     let out = outbound(&fake, &SentTexts::new());
     out.outbox()
-        .deliver(CHAT, Some(7), " \n\t ", false)
+        .deliver(CHAT, Some(7), " \n\t ")
         .expect("queued");
     out.finish().expect("finished");
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
@@ -670,9 +668,7 @@ fn typing_keeps_its_cadence_while_a_delivery_waits_for_its_retry() {
     outbox.turn_started(CHAT).expect("queued");
     fake.wait_until("the first typing action", |r| typing_calls(r, CHAT) == 1);
     clock.hold_sleeps();
-    outbox
-        .deliver(CHAT, Some(7), "answer", true)
-        .expect("queued");
+    outbox.deliver(CHAT, Some(7), "answer").expect("queued");
     let until = Instant::now() + WAIT;
     while clock.slept().is_empty() {
         assert!(
@@ -709,10 +705,8 @@ fn a_typing_cooldown_carries_into_the_next_turn_of_the_chat() {
     outbox.turn_started(CHAT).expect("queued");
     outbox.turn_ended(CHAT).expect("queued");
     outbox.turn_started(CHAT).expect("queued");
-    // An interim reply sends `typing` again unless the chat cools down.
-    outbox
-        .deliver(CHAT, None, "step one", false)
-        .expect("queued");
+    // A silent message sends `typing` again unless the chat cools down.
+    outbox.echo(CHAT, "step one").expect("sent");
     outbox.turn_ended(CHAT).expect("queued");
     drop(outbox);
     out.finish().expect("finished");
@@ -777,7 +771,7 @@ fn a_reaction_to_a_sent_reply_shows_its_text_to_the_agent() {
     let texts = SentTexts::new();
     let out = outbound(&fake, &texts);
     out.outbox()
-        .deliver(CHAT, Some(5), "Report **ready**", true)
+        .deliver(CHAT, Some(5), "Report **ready**")
         .expect("queued");
     out.finish().expect("finished");
     fake.queue_updates(&[reaction_to(77)]);
@@ -997,7 +991,7 @@ fn submitted(fake: &FakeBotApi, dir: &Scratch, updates: &[Value]) -> Value {
 }
 
 #[test]
-fn a_photo_without_caption_asks_what_the_image_shows_and_sends_its_path() {
+fn a_photo_without_caption_says_it_came_without_one_and_sends_its_path() {
     let fake = FakeBotApi::start();
     let dir = Scratch::new("photo-note");
     photo_file(&fake, "photo-a", "a.jpg", JPEG);
@@ -1005,7 +999,10 @@ fn a_photo_without_caption_asks_what_the_image_shows_and_sends_its_path() {
     let path = saved(&dir.path("inbox"), JPEG);
     assert_eq!(
         body["prompt"],
-        format!("What do you see in this image?\n\n{}", image_hint(&path))
+        format!(
+            "[The owner sent this image without a caption.]\n\n{}",
+            image_hint(&path)
+        )
     );
     assert_eq!(body["images"], json!([path.display().to_string()]));
     assert_eq!(
@@ -1049,7 +1046,7 @@ fn two_images_of_one_turn_give_two_pointers_and_paths_in_arrival_order() {
     assert_eq!(
         body["prompt"],
         format!(
-            "What do you see in this image?\n\n{}\n{}",
+            "[The owner sent these images without a caption.]\n\n{}\n{}",
             image_hint(&jpeg),
             image_hint(&png)
         )

@@ -40,7 +40,14 @@ impl Agent<'_> {
             if live.unsigned.get() {
                 request = without_thinking(&request);
             }
-            let reply = self.answer(&request, &live.unsigned, interrupt, sleeper, &mut step);
+            let reply = self.answer(
+                &request,
+                live.tail.as_ref(),
+                &live.unsigned,
+                interrupt,
+                sleeper,
+                &mut step,
+            );
             steps.push(step);
             match reply {
                 Ok(reply) => {

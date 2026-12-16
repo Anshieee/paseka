@@ -1,0 +1,26 @@
+{
+  "seedbed": [
+    {"text": "I run every Sunday morning.",
+     "candidate": {"entity": "Owner", "kind": "person", "fact": "The owner runs every Sunday morning.", "confidence": 0.9, "about": "owner"}},
+    {"text": "Ada, my sister, moved to Sample Town.",
+     "candidate": {"entity": "Ada Example", "kind": "person", "fact": "Ada Example lives in Sample Town.", "attribute": "home_city", "confidence": 0.9, "about": "person"}},
+    {"text": "Cafe Moss now serves oat milk.",
+     "candidate": {"entity": "Cafe Moss", "kind": "place", "fact": "Cafe Moss serves oat milk.", "confidence": 0.9, "about": "world"}},
+    {"text": "Freed 14 GB of disk space on / of host-alpha.",
+     "candidate": {"entity": "host-alpha", "kind": "item", "fact": "host-alpha has 14 GB of disk space free on /.", "confidence": 0.9, "about": "assistant"}},
+    {"text": "Helped fill in the family card of the Sample family: their elder son turns 25.",
+     "candidate": {"entity": "Bram Sample", "kind": "person", "fact": "The elder son of Bram Sample is 25.", "confidence": 0.8, "about": "outsider"}}
+  ],
+  "history": [
+    {"text": "I prefer window seats on trains.",
+     "candidate": {"entity": "Owner", "kind": "preference", "fact": "The owner prefers window seats on trains.", "confidence": 0.9, "about": "owner"}},
+    {"text": "Tobin Marsh, my colleague, has a dog called Biscuit.",
+     "candidate": {"entity": "Tobin Marsh", "kind": "person", "fact": "Tobin Marsh has a dog called Biscuit.", "confidence": 0.9, "about": "person"}},
+    {"text": "The Linden Town library opens at 9.",
+     "candidate": {"entity": "Linden Town library", "kind": "place", "fact": "The Linden Town library opens at 9:00.", "ttl_kind": "opening_hours", "confidence": 0.9, "about": "world"}},
+    {"text": "The pull request that fixed the lint warning is merged; the credentials on host-beta expired.",
+     "candidate": {"entity": "host-beta", "kind": "item", "fact": "The credentials on host-beta expired.", "confidence": 0.9, "about": "assistant"}},
+    {"text": "I read that Wren Hollis plans to move abroad with her children.",
+     "candidate": {"entity": "Wren Hollis", "kind": "person", "fact": "Wren Hollis plans to move abroad with her children.", "confidence": 0.7, "about": "outsider"}}
+  ]
+}

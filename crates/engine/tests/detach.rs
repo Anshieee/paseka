@@ -1,7 +1,9 @@
 //! The detach of a long top-level owner turn in `paseka-engine serve` (ADR-0140) through the
 //! built binary on its C6 socket, its turns on the fake gateway: the `detached` event within the
 //! detach time and a second, the session's next turn at once, the detached turn run once to its
-//! end in its background session, the turns that stay attached, the owner call budget, the
+//! end in its background session, run once more on the owner's message when it ends without an
+//! answer and then ended `failed`, the turns that stay attached, the default detach time and a
+//! queued turn's detach time counted from its own start, the owner call budget, the
 //! marks of both turns, the journal answering for a detached turn after a restart, which ends it
 //! `lost`, and once memory keeps it no longer, the steer of a running turn by its id, and the
 //! "now in the background" block of an owner turn while a detached turn of its session runs.
@@ -20,22 +22,27 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use c6_wire::{
-    Engine, OWNER, command, config, ended, inject, interrupt, open_inbox, report, start, submit,
-    turn_events,
+    Engine, OWNER, command, config, converse, ended, inject, interrupt, open_inbox, report, start,
+    submit, turn_events, until_over,
 };
 use fake_gateway::{
-    Answer, FakeGateway, Scratch, call, error_event, gateway_error, request, route, stop, text,
-    text_step, tool_step, turns, usage,
+    Answer, FakeGateway, Scratch, call, empty_step, error_event, gateway_error, last_user_texts,
+    request, route, stop, text, text_step, tool_step, turns, usage,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
 use paseka_contracts::config::Language;
 use paseka_contracts::generated::c4g::{
-    BlockType, ErrorClass, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
+    BlockType, ErrorClass, RouteState, RouteStatus, RoutesAnswer, StopReason,
 };
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
-use paseka_engine::agent::{Ended, Outcome, steer, text_message};
+use paseka_engine::agent::steer;
+use paseka_engine::config::Config;
+use paseka_engine::hive::TURN_ENDED_TIMEOUT;
 use paseka_engine::journal::Journal;
-use paseka_engine::serve::{HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, RERUN_PROMPT, lost};
+use paseka_engine::serve::{
+    Detaching, HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, NO_ANSWER_TWICE, RERUN_PROMPT, detaching,
+    lost,
+};
 use serde_json::{Value, json};
 
 /// The detach time of every engine of these tests but the ones that turn it off.
@@ -75,10 +82,10 @@ fn tool_answer(output: &Value) -> Value {
     })
 }
 
-/// A hive whose `hive_register_turn` answers [`CARD`] and whose `hive_cancel` answers ok, with no
-/// tools listed.
+/// A hive whose `hive_register_turn` answers [`CARD`] and whose `hive_cancel` and
+/// `hive_turn_ended` answer ok, with no tools listed.
 fn hive() -> FakeMcp {
-    hive_with(registered(), Vec::new())
+    hive_with(Vec::new(), Vec::new())
 }
 
 /// The answer of a `hive_register_turn` that registered [`CARD`].
@@ -88,13 +95,22 @@ fn registered() -> Reply {
     Reply::Json(tool_answer(&created))
 }
 
-/// A hive whose `hive_register_turn` answers `register`, listing `tools`, each of which answers
-/// ok as `hive_cancel` does.
-fn hive_with(register: Reply, tools: Vec<Value>) -> FakeMcp {
+/// A hive that answers each tool of `replies` with its reply and, unless `replies` names it,
+/// `hive_register_turn` with [`registered`] and `hive_cancel` and `hive_turn_ended` ok, listing
+/// `tools`, each of which answers ok.
+fn hive_with(replies: Vec<(&str, Reply)>, tools: Vec<Value>) -> FakeMcp {
     let ok = Reply::Json(tool_answer(&json!({"ok": true})));
-    let mut spec = Spec::new(Vec::new())
-        .reply("hive_register_turn", register)
-        .reply("hive_cancel", ok.clone());
+    let defaults = [
+        ("hive_register_turn", registered()),
+        ("hive_cancel", ok.clone()),
+        ("hive_turn_ended", ok.clone()),
+    ];
+    let mut spec = Spec::new(Vec::new());
+    for (tool, reply) in replies.into_iter().chain(defaults) {
+        if !spec.calls.iter().any(|(scripted, _)| scripted == tool) {
+            spec = spec.reply(tool, reply);
+        }
+    }
     for tool in tools {
         spec = spec.reply(tool["name"].as_str().unwrap(), ok.clone());
         spec.tools.push(tool);
@@ -211,23 +227,6 @@ fn texts(journal: &Journal, session: u64) -> Vec<(u64, String, String)> {
 
 fn said(turn: u64, role: &str, text: &str) -> (u64, String, String) {
     (turn, role.to_owned(), text.to_owned())
-}
-
-/// Appends to [`SESSION`] one turn per pair of `(question, answer)`.
-fn converse(journal: &mut Journal, pairs: &[(&str, &str)]) {
-    let session = journal.session(SESSION).unwrap().id;
-    for (question, answer) in pairs {
-        let turn = journal.next_turn(session).unwrap();
-        let outcome = Outcome {
-            messages: vec![text_message(Role::Assistant, answer)],
-            steps: Vec::new(),
-            ended: Ended::Stopped(StopReason::End),
-            compacted: None,
-        };
-        journal
-            .append(turn, &[text_message(Role::User, question)], &outcome, 1_000)
-            .unwrap();
-    }
 }
 
 /// The content and error flag of the result of call `id` in the `n`th turn request of `fake`.
@@ -453,7 +452,7 @@ fn a_detached_turn_compacts_only_its_background_session_and_neither_session_goes
             text_step("The long answer."),
         ],
         "",
-        |journal| converse(journal, &pairs),
+        |journal| converse(journal, SESSION, &pairs),
     );
     let s = &engine.socket;
     let stored = journal(&dir).records(1).unwrap();
@@ -545,6 +544,78 @@ fn with_the_detach_off_a_slow_owner_turn_holds_its_lane_to_its_end() {
         Some(TurnOutcome::Completed)
     );
     assert!(journal(&dir).session_by_id(2).is_err());
+}
+
+#[test]
+fn with_the_detach_unset_turns_detach_after_ninety_seconds_and_a_shorter_owner_turn_answers_inline()
+{
+    let fake = FakeGateway::start(vec![held("The photo shows a bee.")]);
+    let dir = Scratch::new();
+    let hive = hive();
+    let path = settings(&dir, &fake, Some(&hive), "");
+    let file = Config::read(Some(path.as_path()), &|_| None).unwrap();
+    assert_eq!(
+        detaching(&file, None).unwrap(),
+        Some(Detaching {
+            after: Duration::from_secs(90),
+            hand_off: HAND_OFF_EN.to_owned(),
+        })
+    );
+    let engine = start(&dir.0, &path);
+    let s = &engine.socket;
+
+    let turn = owner(s, "What is on this photo?");
+    std::thread::sleep(AFTER * 2);
+    fake.release();
+
+    assert_eq!(
+        ended(s, SESSION, &turn).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    assert_eq!(
+        events(s, SESSION, &turn),
+        json!([
+            {"seq": 1, "type": "start"},
+            {"seq": 2, "type": "final", "text": "The photo shows a bee."},
+            {"seq": 3, "type": "end", "outcome": "completed"},
+        ])
+    );
+    assert_eq!(hive_calls(&hive, "hive_register_turn"), [] as [Value; 0]);
+    assert!(journal(&dir).session_by_id(2).is_err());
+}
+
+#[test]
+fn a_turn_that_waited_in_its_session_s_queue_detaches_no_sooner_than_n_after_its_own_start() {
+    let (fake, _dir, engine, _hive) = engine(
+        vec![held("The first answer."), held("The queued answer.")],
+        "",
+        |_| {},
+    );
+    let s = &engine.socket;
+
+    let first = owner(s, "A first question.");
+    let queued = submit(
+        s,
+        &json!({"session": SESSION, "prompt": "A queued task.", "channel": CHANNEL}),
+    );
+    assert_eq!(queued.position, Some(1));
+    let queued = queued.turn.unwrap();
+    std::thread::sleep(AFTER / 2);
+    let released = Instant::now();
+    fake.release();
+    let detached = until_detached(s, SESSION, &queued);
+
+    assert!(released.elapsed() >= AFTER);
+    assert_eq!(detached, detached_at_once());
+    assert_eq!(
+        ended(s, SESSION, &first).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    fake.release();
+    assert_eq!(
+        ended(s, SESSION, &queued).outcome,
+        Some(TurnOutcome::Completed)
+    );
 }
 
 #[test]
@@ -706,6 +777,7 @@ fn the_marks_of_a_detached_turn_and_of_the_next_owner_turn_keep_their_own_proven
     let dir = Scratch::new();
     converse(
         &mut Journal::open(&dir.path("journal.sqlite3")).unwrap(),
+        SESSION,
         &[("Seedlings by the fence.", "Fine.")],
     );
     let path = settings(&dir, &fake, Some(&hive), &after());
@@ -819,7 +891,10 @@ fn a_refused_registration_keeps_the_turn_attached_to_its_end() {
         "content": [{"type": "text", "text": "no [executors.engine] in the config"}],
         "isError": true,
     });
-    let hive = hive_with(Reply::Json(refused), Vec::new());
+    let hive = hive_with(
+        vec![("hive_register_turn", Reply::Json(refused))],
+        Vec::new(),
+    );
     let (dir, engine) = engine_on(&fake, &hive, "", |_| {});
     let s = &engine.socket;
 
@@ -892,20 +967,26 @@ fn the_client_s_status_cancel_rerun_and_get_reach_only_the_detached_turn_they_na
     );
     assert_eq!(
         got(&dir, &a),
-        json!({"text": "The task was stopped before it finished.", "files": []})
+        json!({"text": "The task was stopped before it finished.", "files": [], "failed": true})
     );
     assert_eq!(report(s, SESSION, &b).state, TurnState::Running);
     assert_eq!(client(&dir, "get", &b).0, 2);
 
     assert_eq!(client(&dir, "rerun", &a).0, 0);
     assert_eq!(ended(s, SESSION, &a).outcome, Some(TurnOutcome::Completed));
-    assert_eq!(got(&dir, &a), json!({"text": "A is done.", "files": []}));
+    assert_eq!(
+        got(&dir, &a),
+        json!({"text": "A is done.", "files": [], "failed": false})
+    );
     assert_eq!(client(&dir, "get", &b).0, 2);
     assert_eq!(client(&dir, "send", &b).0, 1);
     assert_eq!(client(&dir, "rerun", &b).0, 1);
     fake.release();
     assert_eq!(ended(s, SESSION, &b).outcome, Some(TurnOutcome::Completed));
-    assert_eq!(got(&dir, &b), json!({"text": "B is done.", "files": []}));
+    assert_eq!(
+        got(&dir, &b),
+        json!({"text": "B is done.", "files": [], "failed": false})
+    );
 
     let background = texts(&journal(&dir), 2);
     assert_eq!(
@@ -914,6 +995,131 @@ fn the_client_s_status_cancel_rerun_and_get_reach_only_the_detached_turn_they_na
             said(2, "user", RERUN_PROMPT),
             said(2, "assistant", "A is done."),
         ]
+    );
+}
+
+/// A model step with no text and no output token, answered once released.
+fn held_empty() -> Answer {
+    Answer::Held(vec![route(), usage(0), stop(StopReason::End)])
+}
+
+#[test]
+fn a_detached_turn_without_an_answer_runs_once_more_on_the_owner_s_message_then_ends_failed() {
+    let empty = || empty_step(vec![usage(0)]);
+    let (fake, dir, engine, hive) = engine(
+        vec![held_empty(), empty(), held_empty(), empty()],
+        "",
+        |_| {},
+    );
+    let s = &engine.socket;
+    let turn = owner(s, "Plant the seedlings.");
+    until_detached(s, SESSION, &turn);
+    fake.release();
+
+    assert!(fake.wait_hanging("s2-t2-"));
+    assert_eq!(client(&dir, "get", &turn).0, 2);
+    assert_eq!(report(s, SESSION, &turn).state, TurnState::Running);
+    assert_eq!(hive_calls(&hive, "hive_turn_ended"), Vec::<Value>::new());
+    fake.release();
+    assert_eq!(until_over(s, SESSION, &turn), TurnState::Ended);
+    assert!(hive.wait_for_call("hive_turn_ended", 1));
+
+    let line = format!("The task ended without an answer (failed): {NO_ANSWER_TWICE}");
+    assert_eq!(report(s, SESSION, &turn).outcome, Some(TurnOutcome::Failed));
+    assert_eq!(
+        got(&dir, &turn),
+        json!({"text": line, "files": [], "failed": true})
+    );
+    assert_eq!(turns(&fake).len(), 4);
+    assert_eq!(
+        texts(&journal(&dir), 2),
+        [
+            said(1, "user", "Plant the seedlings."),
+            said(1, "assistant", "(empty)"),
+            said(2, "user", "Plant the seedlings."),
+            said(2, "assistant", "(empty)"),
+        ]
+    );
+    let record = journal(&dir).detached(&turn).unwrap().unwrap();
+    assert_eq!(
+        (
+            serde_json::to_value(record.outcome).unwrap(),
+            record.line.as_deref(),
+            record.answer
+        ),
+        (json!("failed"), Some(NO_ANSWER_TWICE), None)
+    );
+    let mut writer = Journal::open(&dir.path("journal.sqlite3")).unwrap();
+    assert!(!writer.rerun_unanswered(&turn).unwrap());
+    assert_eq!(
+        hive_calls(&hive, "hive_turn_ended"),
+        [json!({"turn_id": turn})]
+    );
+}
+
+#[test]
+fn a_detached_turn_s_end_is_told_once_after_get_answers_it_and_a_hanging_notice_delays_no_turn() {
+    let fake = FakeGateway::start(vec![held("There are 42."), text_step("It is late.")]);
+    let hive = hive_with(vec![("hive_turn_ended", Reply::Hang)], Vec::new());
+    let (dir, engine) = engine_on(&fake, &hive, "", |_| {});
+    let s = &engine.socket;
+    let turn = owner(s, "Count the stars.");
+    until_detached(s, SESSION, &turn);
+    assert_eq!(hive_calls(&hive, "hive_turn_ended"), Vec::<Value>::new());
+    fake.release();
+
+    assert!(hive.wait_for_call("hive_turn_ended", 1));
+    // The notice hangs, so `get` answers the end only if it was recorded before the call.
+    assert_eq!(
+        got(&dir, &turn),
+        json!({"text": "There are 42.", "files": [], "failed": false})
+    );
+    let started = Instant::now();
+    let next = owner(s, "How late is it?");
+    assert_eq!(
+        ended(s, SESSION, &next).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    assert!(started.elapsed() < TURN_ENDED_TIMEOUT / 2);
+    assert_eq!(
+        hive_calls(&hive, "hive_turn_ended"),
+        [json!({"turn_id": turn})]
+    );
+}
+
+#[test]
+fn a_refused_end_notice_is_one_stderr_line_and_changes_neither_get_nor_the_next_owner_turn() {
+    let fake = FakeGateway::start(vec![held("There are 42."), text_step("It is late.")]);
+    let refused = json!({
+        "content": [{"type": "text", "text": "no turn card runs this job"}],
+        "isError": true,
+    });
+    let hive = hive_with(vec![("hive_turn_ended", Reply::Json(refused))], Vec::new());
+    let (dir, mut engine) = engine_on(&fake, &hive, "", |_| {});
+    let s = engine.socket.clone();
+    let turn = owner(&s, "Count the stars.");
+    until_detached(&s, SESSION, &turn);
+    fake.release();
+
+    let line = engine.stderr_starting("paseka-engine: hive not told");
+    assert!(
+        line.starts_with(&format!(
+            "paseka-engine: hive not told of the end of detached turn {turn}: "
+        )) && line.contains("no turn card runs this job"),
+        "{line}"
+    );
+    assert_eq!(
+        got(&dir, &turn),
+        json!({"text": "There are 42.", "files": [], "failed": false})
+    );
+    let next = owner(&s, "How late is it?");
+    assert_eq!(
+        ended(&s, SESSION, &next).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    assert_eq!(
+        hive_calls(&hive, "hive_turn_ended"),
+        [json!({"turn_id": turn})]
     );
 }
 
@@ -967,7 +1173,7 @@ fn the_cheap_tier_s_title_and_description_re_register_the_card_once() {
 
 #[test]
 fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_never_runs_it() {
-    let (fake, dir, engine, _hive) = engine(
+    let (fake, dir, engine, hive) = engine(
         vec![
             tool_step(vec![call(
                 "c1",
@@ -984,10 +1190,12 @@ fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_
     assert!(fake.wait_hanging("s1-t1-"));
     assert_eq!(client(&dir, "get", &turn).0, 2);
     drop(engine);
+    assert_eq!(hive_calls(&hive, "hive_turn_ended"), Vec::<Value>::new());
 
     let config = dir.path("paseka.toml");
     let restarted = start(&dir.0, &config);
-    let answer = json!({"text": lost(Language::Ru), "files": []});
+    assert!(hive.wait_for_call("hive_turn_ended", 1));
+    let answer = json!({"text": lost(Language::Ru), "files": [], "failed": false});
     assert_eq!(got(&dir, &turn), answer);
     let (code, out) = client(&dir, "status", &turn);
     assert_eq!(code, 0, "{out}");
@@ -1015,6 +1223,10 @@ fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_
         "first\n"
     );
     assert_eq!(turns(&fake).len(), 2);
+    assert_eq!(
+        hive_calls(&hive, "hive_turn_ended"),
+        [json!({"turn_id": turn})]
+    );
 }
 
 #[test]
@@ -1043,24 +1255,15 @@ fn a_detached_turn_memory_keeps_no_longer_still_answers_get_with_its_final_answe
     for _ in &turns {
         fake.release();
     }
-    let snapshot = || -> Vec<TurnState> {
-        turns
-            .iter()
-            .map(|(session, turn)| report(s, session, turn).state)
-            .collect()
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let states = snapshot();
-        if states.iter().all(|state| *state != TurnState::Running) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{states:?}");
-        std::thread::sleep(Duration::from_millis(10));
+    for (session, turn) in &turns {
+        until_over(s, session, turn);
     }
-    // One pass can read a turn ended before the last one ends and evicts it; once all ended,
-    // the eviction is done.
-    let states = snapshot();
+    // Read only once every turn is over: an early read can see a turn ended that a later end
+    // evicts.
+    let states: Vec<TurnState> = turns
+        .iter()
+        .map(|(session, turn)| report(s, session, turn).state)
+        .collect();
     let evicted: Vec<&String> = turns
         .iter()
         .zip(&states)
@@ -1071,7 +1274,7 @@ fn a_detached_turn_memory_keeps_no_longer_still_answers_get_with_its_final_answe
     assert_eq!(evicted.len(), 1);
     assert_eq!(
         got(&dir, evicted[0]),
-        json!({"text": "The answer.", "files": []})
+        json!({"text": "The answer.", "files": [], "failed": false})
     );
 }
 
@@ -1282,15 +1485,6 @@ fn to_owner(socket: &Path, prompt: &str, channel: &str) -> String {
     answer.turn.unwrap()
 }
 
-/// The input of the `n`th turn request of `fake`, with its ephemeral context.
-fn sent_input(fake: &FakeGateway, n: usize) -> String {
-    let sent = request(&turns(fake)[n]);
-    sent.messages.last().unwrap().content[0]
-        .text
-        .clone()
-        .unwrap()
-}
-
 /// Whether the `n`th turn request of `fake` carries a "now in the background" block.
 fn has_background(fake: &FakeGateway, n: usize) -> bool {
     String::from_utf8(turns(fake)[n].clone())
@@ -1355,18 +1549,22 @@ fn an_owner_turn_names_the_running_detached_turn_in_its_background_block_and_no_
         Some(TurnOutcome::Completed)
     );
 
-    let input = sent_input(&fake, 1);
+    let sent = last_user_texts(&fake, 1);
+    let [input, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(input, "ну что там");
     assert!(
-        input.starts_with(
-            "ну что там\n\n<background-now>\nNow in the background: the tasks of this \
+        context.starts_with(
+            "<background-now>\nNow in the background: the tasks of this \
              conversation that still run as hive cards. When the owner asks how they are going, \
              answer from this block, and steer a task through its card.\n\n"
         ),
-        "{input}"
+        "{context}"
     );
-    assert!(input.ends_with("\n</background-now>"), "{input}");
+    assert!(context.ends_with("\n</background-now>"), "{context}");
     let secs = row_seconds(
-        &input,
+        context,
         (
             &format!("- card {CARD}: Count the stars.; running "),
             "min",
@@ -1375,7 +1573,7 @@ fn an_owner_turn_names_the_running_detached_turn_in_its_background_block_and_no_
         ", step 1, last tool: terminal",
     );
     assert!((0..=bound).contains(&secs), "{secs} of at most {bound}");
-    assert_eq!(input.matches("\n- card ").count(), 1, "{input}");
+    assert_eq!(context.matches("\n- card ").count(), 1, "{context}");
     assert_eq!(
         (2..=5)
             .map(|n| has_background(&fake, n))
@@ -1405,13 +1603,17 @@ fn the_background_block_speaks_the_install_language() {
     fs::write(dir.path("go"), "").unwrap();
     assert_eq!(ended(s, OWNER, &long).outcome, Some(TurnOutcome::Completed));
 
-    let input = sent_input(&fake, 1);
+    let sent = last_user_texts(&fake, 1);
+    let [input, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(input, "ну что там");
     assert!(
-        input.starts_with("ну что там\n\n<background-now>\nСейчас в фоне: задачи этого разговора"),
-        "{input}"
+        context.starts_with("<background-now>\nСейчас в фоне: задачи этого разговора"),
+        "{context}"
     );
     row_seconds(
-        &input,
+        context,
         (
             &format!("- карточка {CARD}: Посчитай звёзды.; идёт "),
             "мин",
@@ -1462,7 +1664,7 @@ fn a_detached_turn_s_hive_ask_reaches_the_hive_once_on_its_own_card() {
         ]),
         text_step("I asked the owner."),
     ]);
-    let hive = hive_with(registered(), vec![hive_ask()]);
+    let hive = hive_with(Vec::new(), vec![hive_ask()]);
     let (_dir, engine) = engine_on(&fake, &hive, "", |_| {});
     let s = &engine.socket;
 
@@ -1489,7 +1691,7 @@ fn a_detached_turn_s_hive_ask_reaches_the_hive_once_on_its_own_card() {
 #[test]
 fn an_answer_runs_one_more_turn_of_the_ended_detached_turn_in_its_background_session() {
     let fake = FakeGateway::start(vec![held(QUESTION), held("Planted in the north bed.")]);
-    let hive = hive_with(registered(), vec![hive_ask()]);
+    let hive = hive_with(Vec::new(), vec![hive_ask()]);
     let (dir, engine) = engine_on(&fake, &hive, "", |_| {});
     let s = &engine.socket;
     let turn = owner(s, "Plant the seedlings.");
@@ -1503,7 +1705,10 @@ fn an_answer_runs_one_more_turn_of_the_ended_detached_turn_in_its_background_ses
         ended(s, SESSION, &turn).outcome,
         Some(TurnOutcome::Completed)
     );
-    assert_eq!(got(&dir, &turn), json!({"text": QUESTION, "files": []}));
+    assert_eq!(
+        got(&dir, &turn),
+        json!({"text": QUESTION, "files": [], "failed": false})
+    );
 
     assert_eq!(piped(&dir, "answer", &turn, ANSWER), (0, String::new()));
     assert_eq!(client(&dir, "get", &turn).0, 2);
@@ -1514,7 +1719,7 @@ fn an_answer_runs_one_more_turn_of_the_ended_detached_turn_in_its_background_ses
     );
     assert_eq!(
         got(&dir, &turn),
-        json!({"text": "Planted in the north bed.", "files": []})
+        json!({"text": "Planted in the north bed.", "files": [], "failed": false})
     );
 
     let journal = journal(&dir);

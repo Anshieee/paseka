@@ -5,7 +5,8 @@
 //!
 //! What leaves: numbers, booleans, values of fixed sets, the UTC day and hour, paseka's own tool
 //! names, `mcp` for any tool of an MCP server and `other` for any other tool, paseka's own route
-//! aliases and `custom` for the owner's, vendor and model ids as short tokens, lengths as buckets.
+//! aliases and `custom` for the owner's, paseka's own service names and `other` for any other
+//! unit, vendor and model ids as short tokens, lengths as buckets.
 //! Never: texts, session keys, journal session and turn numbers, message, chat or sender ids,
 //! paths, URLs, host or account names, the time zone, exact times, the owner's emoji.
 
@@ -73,6 +74,136 @@ pub fn tool_name(raw: &str) -> String {
         raw.to_owned()
     } else {
         OTHER_TOOL.to_owned()
+    }
+}
+
+/// The services paseka installs. Any other unit, a template's instance included, leaves as
+/// [`OTHER_UNIT`].
+pub const PASEKA_UNITS: &[&str] = &[
+    "paseka-api.service",
+    "paseka-backup.service",
+    "paseka-backup-replica-check.service",
+    "paseka-backup-replica-watch.service",
+    "paseka-backup-replicate.service",
+    "paseka-connectors.service",
+    "paseka-engine.service",
+    "paseka-garden.service",
+    "paseka-hive.service",
+    "paseka-hive-mcp.service",
+    "paseka-hive-rotation.service",
+    "paseka-hive-steward.service",
+    "paseka-hive-watchdog.service",
+    "paseka-inbox.service",
+    "paseka-memory.service",
+    "paseka-night.service",
+    "paseka-plugins.service",
+    "paseka-priv.service",
+    "paseka-qb-proxy.service",
+    "paseka-tg.service",
+    "paseka-uncertain.service",
+];
+
+/// What any other unit name leaves as.
+pub const OTHER_UNIT: &str = "other";
+
+/// The unit name that may leave for `raw`.
+pub fn unit_name(raw: &str) -> String {
+    if PASEKA_UNITS.contains(&raw) {
+        raw.to_owned()
+    } else {
+        OTHER_UNIT.to_owned()
+    }
+}
+
+/// The service manager's result that may leave for `raw`.
+pub fn unit_result(raw: &str) -> c14::UnitResult {
+    use c14::UnitResult as R;
+    match raw {
+        "resources" => R::Resources,
+        "protocol" => R::Protocol,
+        "timeout" => R::Timeout,
+        "exit-code" => R::ExitCode,
+        "signal" => R::Signal,
+        "core-dump" => R::CoreDump,
+        "watchdog" => R::Watchdog,
+        "start-limit-hit" => R::StartLimitHit,
+        "oom-kill" => R::OomKill,
+        _ => R::Other,
+    }
+}
+
+/// The phrases of a unit's journal that name its error class, lowercase, the first match in this
+/// order winning.
+const UNIT_PHRASES: &[(&str, c14::UnitErrorClass)] = &[
+    ("panicked at", c14::UnitErrorClass::Panic),
+    ("out of memory", c14::UnitErrorClass::OutOfMemory),
+    ("memory allocation of", c14::UnitErrorClass::OutOfMemory),
+    ("address already in use", c14::UnitErrorClass::AddressInUse),
+    ("permission denied", c14::UnitErrorClass::Permission),
+    ("operation not permitted", c14::UnitErrorClass::Permission),
+    ("database is locked", c14::UnitErrorClass::DatabaseLocked),
+    ("connection refused", c14::UnitErrorClass::ConnectionRefused),
+    (
+        "no such file or directory",
+        c14::UnitErrorClass::MissingFile,
+    ),
+    ("paseka.toml", c14::UnitErrorClass::Config),
+    ("config:", c14::UnitErrorClass::Config),
+];
+
+/// The error class of a failure with `result` whose journal's last lines are `journal`: an OOM
+/// kill, else the class of the first of its fixed phrases found, else what the result alone says.
+pub fn unit_class(result: c14::UnitResult, journal: &str) -> c14::UnitErrorClass {
+    use c14::{UnitErrorClass as C, UnitResult as R};
+    if result == R::OomKill {
+        return C::OutOfMemory;
+    }
+    let lower = journal.to_lowercase();
+    if let Some((_, class)) = UNIT_PHRASES.iter().find(|(p, _)| lower.contains(p)) {
+        return *class;
+    }
+    match result {
+        R::Timeout | R::Watchdog => C::Timeout,
+        R::Signal | R::CoreDump => C::Killed,
+        _ => C::Unknown,
+    }
+}
+
+/// The C14 failure of the unit `raw` with `result` and `class`: the name mapped by
+/// [`unit_name`], the signature the first 16 hex digits of the sha256 of the three joined by line
+/// feeds.
+pub fn unit_failure(
+    raw: &str,
+    result: c14::UnitResult,
+    class: c14::UnitErrorClass,
+) -> c14::UnitFailure {
+    let unit = unit_name(raw);
+    let hash =
+        crate::sha256_hex(format!("{unit}\n{}\n{}", result.as_str(), class.as_str()).as_bytes());
+    c14::UnitFailure {
+        unit,
+        result,
+        class,
+        signature: hash[..16].to_owned(),
+    }
+}
+
+/// The story of a unit failure's report: a title from its fields, no other words.
+pub fn unit_story(unit: &c14::UnitFailure) -> c14::Story {
+    c14::Story {
+        title: format!(
+            "{} failed: {} ({})",
+            unit.unit,
+            unit.result.as_str(),
+            unit.class.as_str()
+        ),
+        expected: String::new(),
+        actual: String::new(),
+        steps: Vec::new(),
+        owner_words: String::new(),
+        drafted_by: "none".to_owned(),
+        redactions: Vec::new(),
+        warnings: Vec::new(),
     }
 }
 
@@ -695,8 +826,9 @@ pub fn report_case(case: &c13::Case) -> Result<c14::Case, String> {
         .map_err(|e| format!("case: {e}"))
 }
 
-/// `report` rebuilt through the projection: its case, journal lines and error details mapped and
-/// checked again, its words cut to the contract's caps. A report built by this crate comes back
+/// `report` rebuilt through the projection: a turn's report with its case, journal lines and
+/// error details mapped and checked again and its words cut to the contract's caps; a unit
+/// failure's report from its mapped failure alone. A report built by this crate comes back
 /// unchanged.
 pub fn sanitize_report(mut report: c14::Report) -> Result<c14::Report, String> {
     let h = &mut report.header;
@@ -704,11 +836,21 @@ pub fn sanitize_report(mut report: c14::Report) -> Result<c14::Report, String> {
     h.install_id = h.install_id.as_deref().map(hex128);
     h.paseka = build(&h.paseka);
     h.date = date_or_epoch(&h.date);
-    crate::report::C14_VERSION.clone_into(&mut report.version);
-    let case: c13::Case = serde_json::to_value(&report.context.case)
+    match (report.context.case.take(), report.context.unit.take()) {
+        (Some(case), None) => sanitize_case_report(report, case),
+        (None, Some(unit)) => Ok(sanitize_unit_report(report, &unit)),
+        _ => Err("a report holds exactly one of a case and a unit failure".to_owned()),
+    }
+}
+
+fn sanitize_case_report(mut report: c14::Report, case: c14::Case) -> Result<c14::Report, String> {
+    if report.version != crate::report::C14_TURN_STORED {
+        crate::report::C14_VERSION.clone_into(&mut report.version);
+    }
+    let case: c13::Case = serde_json::to_value(&case)
         .and_then(serde_json::from_value)
         .map_err(|e| format!("case: {e}"))?;
-    report.context.case = report_case(&sanitize_case(case))?;
+    report.context.case = Some(report_case(&sanitize_case(case))?);
     report.context.journal = report
         .context
         .journal
@@ -737,6 +879,23 @@ pub fn sanitize_report(mut report: c14::Report) -> Result<c14::Report, String> {
     Ok(report)
 }
 
+/// A unit failure's report holds the header without the install id, the story of
+/// [`unit_story`] and the failure; no journal line, error detail or message.
+fn sanitize_unit_report(mut report: c14::Report, unit: &c14::UnitFailure) -> c14::Report {
+    let unit = unit_failure(&unit.unit, unit.result, unit.class);
+    crate::report::C14_VERSION.clone_into(&mut report.version);
+    report.header.install_id = None;
+    report.story = unit_story(&unit);
+    report.context = c14::Context {
+        case: None,
+        unit: Some(unit),
+        journal: Vec::new(),
+        errors: Vec::new(),
+    };
+    report.messages = Vec::new();
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -753,6 +912,42 @@ mod tests {
         assert_eq!(route(None), c13::RouteAlias::Custom);
         assert_eq!(bucket(19), c13::LengthBucket::Xs);
         assert_eq!(bucket(2000), c13::LengthBucket::Xl);
+    }
+
+    #[test]
+    fn a_unit_failure_leaves_as_fixed_names_classes_and_a_signature() {
+        use c14::{UnitErrorClass as C, UnitResult as R};
+        assert_eq!(unit_name("paseka-engine.service"), "paseka-engine.service");
+        assert_eq!(unit_name("paseka-connector-acme-bank-1.service"), "other");
+        assert_eq!(unit_name("paseka-alert@someone.service"), "other");
+        assert_eq!(unit_result("oom-kill"), R::OomKill);
+        assert_eq!(unit_result("exited with status 1"), R::Other);
+        assert_eq!(unit_class(R::OomKill, "Permission denied"), C::OutOfMemory);
+        assert_eq!(
+            unit_class(R::ExitCode, "bind: Address already in use (os error 98)"),
+            C::AddressInUse
+        );
+        assert_eq!(
+            unit_class(R::Watchdog, "a line no phrase names"),
+            C::Timeout
+        );
+        assert_eq!(unit_class(R::CoreDump, ""), C::Killed);
+        assert_eq!(unit_class(R::ExitCode, ""), C::Unknown);
+        let failure = unit_failure(
+            "paseka-connector-acme-bank-1.service",
+            R::ExitCode,
+            C::Panic,
+        );
+        assert_eq!(failure.unit, "other");
+        assert_eq!(failure.signature.len(), 16);
+        assert_eq!(
+            failure,
+            unit_failure("paseka-connector-other-2.service", R::ExitCode, C::Panic)
+        );
+        assert_ne!(
+            failure.signature,
+            unit_failure("other", R::Signal, C::Panic).signature
+        );
     }
 
     #[test]

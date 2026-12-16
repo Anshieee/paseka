@@ -6,6 +6,11 @@ Affects: crates/garden, contract:C7, contract:C9, dep:hmac, dep:sha2, dep:rustix
 Amended by: ADR-0087 (section 8: with the encoder engine's weight file, a corrupted file or a failed content check starts the daemon lexical-only with `dense: down`; the worker checks the file every `garden.schedule.verify_interval`, C9 0.11.0. Section 9: a helper that announces `"lanes": 2` in its ready line answers a query while a passage is in flight, on a query lane and an indexing lane of the same pipe; the single-lane exchange below stays for a helper without them.).
 Amended by: ADR-0107 (section 3b: the engine's deadline of `pointers` is `garden.pointers_deadline_ms`, default 400 ms, C9 0.18.0).
 Amended by: ADR-0104 (sections 1 and 7: the helper is the binary of its own package `ulei-garden-embed`; the release ships its static musl build with the encoder engine, `native`, and its glibc build with `onnx` is not released).
+Amended by: ADR-0156 (section 3b: an owner turn gets the text of facts from `search`, not pointers;
+section 5: a miss query that looks secret is kept like any other), ADR-0096 (section 4:
+`garden.edge.reconcile_min_cosine` is gone; section 6: the worker computes hints for the night's
+judge in place of top-k reconciliation), ADR-0171 (the released model is e5-small).
+Takes over: ADR-0048, ADR-0049 (the last section).
 
 ## Context
 
@@ -96,10 +101,11 @@ line in place of the ready line (section 2) and exit 1; it exits 0 when its stdi
   at most 1 MiB, the method's input; `200` with its output; any other status carries C7 `Error`
   (`code`, `message`): `400 invalid_request` (body not the input schema), `404 unknown_method`,
   `404 not_found` (a `resolve` of an unknown or closed item), `409 replacement_refused`,
-  `413 too_large`, `500 store_failed`. Every read and write of a connection has a 5 s deadline.
-- The accept loop serves one connection at a time on its own store connection; requests are
-  short and the owner is one caller. A second thread, the worker (section 6), holds its own
-  connection on the same WAL database.
+  `413 too_large`, `500 store_failed`, `503 busy` (the store stayed locked by another connection
+  past its busy timeout, C7 0.20.0). Every read and write of a connection has a 5 s deadline.
+- The accept loop serves one connection at a time; requests are short and the owner is one
+  caller. It and a second thread, the worker (section 6), write through the process's one
+  writer of the store and read through read-only connections of their own.
 - `health` (C7 0.3.0) answers `version`, `dense` (`off` without the embedder, `ready`, `down`),
   `dense_error` while it is `down`, `failed_proposes` (`propose` calls and `seedbed_done` items
   rolled back by a store failure since start, each also one stderr line `garden: propose failed:
@@ -194,6 +200,12 @@ line in place of the ready line (section 2) and exit 1; it exits 0 when its stdi
 
 #### b. Passive pointers on every request
 
+Replaced by ADR-0156 section 0: at the start of every owner turn the engine calls C7 `search` (`k`
+8, `private`, `no_miss`) and puts the text of the facts into the turn's ephemeral context, within
+`garden.pointers_deadline_ms` (750 ms in the engine when unset, ADR-0107). The method `pointers`
+stays in C7 and no owner turn calls it. What follows is the rule it replaced; the last point, that
+a passive miss queues nothing, still holds.
+
 - The garden serves `pointers` (C7) with no model call beyond the query embedding, no LLM, at
   most three lines without fact text, behind the hybrid `PointerGate`.
 - The caller is the engine, at the start of every owner turn: it sends the prompt to
@@ -252,11 +264,10 @@ C9 0.2.0 adds these keys; kinds are those of ADR-0040 section 2, decimals are wr
 | `garden.reranker` | string | `none` | The reranker behind its trait (`rerank::Reranker`), applied to the fused candidates before the cut to `k` or to pointers; Garden v1 builds only `none`, which keeps the fused order, and any other value stops the start with one stderr line naming the key. |
 | `garden.second_level` | string | `none` | The second-level provider (section 5); Garden v1 accepts only `none` and any other value stops the start with one stderr line naming the key; the fake is injected by tests through the library. |
 | `garden.edge.min_confidence` | integer or string | `"0.6"` | `EdgeConfig::min_confidence`. |
-| `garden.edge.reconcile_min_cosine` | integer or string | `"0.85"` | `EdgeConfig::reconcile_min_cosine`, 0 to 1: least cosine at which a new fact without an attribute contradicts a current fact of its entity (ADR-0046 section 2). |
 | `garden.api.search_k` | integer | 5 | Facts of a `search` without `k`, 1 to 50. |
 | `garden.api.pointer_min_cosine` | integer or string | `"0.3"` | `PointerGate::min_cosine`, 0 to 1. The default is set on the synthetic gold set with the fake embedder; the model's cosine scale differs, so an enabled embedder needs its own value. |
 | `garden.api.pointer_min_lexical` | integer or string | `"8.0"` | `PointerGate::min_lexical` (-bm25), 0 or more. The default is set on the synthetic gold set; bm25 grows with the corpus, so the value follows the store's size. |
-| `garden.embedder.enabled` | boolean | false | Run bge-m3 through ONNX Runtime in the helper; a model that does not load stops the start (section 2). |
+| `garden.embedder.enabled` | boolean | false | Run the embedding model in the helper (the release: e5-small on the encoder engine, ADR-0171); a model that does not load stops the start (section 2). |
 | `garden.embedder.helper` | string | required when enabled | The `ulei-garden-embed` binary (section 1). |
 | `garden.embedder.model_dir` | string | required when enabled | Holds `onnx/model_quantized.onnx` and `tokenizer.json`; the helper reads it. |
 | `garden.embedder.ort_library` | string | required when enabled | `libonnxruntime.so` of an official Linux x64 CPU release (a glibc build), opened by the helper. |
@@ -284,8 +295,7 @@ live in the file; `MAX_POINTERS` (3) and the 50-fact cap of `search` are fixed b
   from every packet MAC under the same key, since canonical JSON starts with `{`. A query with
   a row younger than one day, or with a row not yet published, gets no second row, so repeating a question does not repeat the miss. The row
   holds the hash, the packet's payload and the query until the worker hands it to the second
-  level or first tries to publish the row; a query that looks secret (`secret::looks_secret`)
-  is not held and gets a payload that does not repeat it, so it never reaches the second level.
+  level or first tries to publish the row, whatever it looks like (ADR-0156 section 0.1).
   Published rows older than one day are removed when a miss is queued.
 - Before it publishes, the worker hands the query of each new row to the second level, a trait
   in the crate (`ulei_garden::second::Source`: a query and `now` in, candidate C7
@@ -326,15 +336,15 @@ live in the file; `MAX_POINTERS` (3) and the 50-fact cap of `search` are fixed b
 ### 6. Background work
 
 - One worker thread of `ulei-garden serve` does everything that is not a request: restarting
-  the helper, embedding facts the store lists as missing vectors, the top-k reconciliation of
-  new facts without an attribute (ADR-0046 section 2), updating the resident matrix,
+  the helper, embedding facts the store lists as missing vectors, the hints of
+  new facts without an attribute for the night's judge (ADR-0096 section 1), updating the resident matrix,
   the expiry pass, rechecks, the second level, miss publishing, maintenance and the render of
   the core profile after them (section 3a). The request path
   embeds only its own query, never a passage, never calls the second level and never waits for
   the inbox.
-- The worker (`ulei_garden::worker`) starts after the bind on its own store connection and
-  sleeps on a condition variable until the nearest deadline or a wake from a request (a new
-  fact, a new miss). Deadlines: the earliest `expires_at` of a current fact, but not sooner than
+- The worker (`ulei_garden::worker`) starts after the bind and sleeps on a condition variable
+  until the nearest deadline or a wake from a request (a new fact, a new miss). Deadlines: the
+  earliest `expires_at` of a current fact, but not sooner than
   `garden.schedule.expire_interval` after the last pass; the next outbox retry; the next recheck
   batch when rechecks wait and a provider is set; the next passage while a current fact misses
   a vector of the helper's model, else the next reconciliation while a new fact with such a
@@ -364,11 +374,18 @@ live in the file; `MAX_POINTERS` (3) and the 50-fact cap of `search` are fixed b
   helper's model stay.
 - A failed pass is one stderr line `garden: worker: <error class>`; the pass is due again after
   its interval and requests are served as before.
-- The request connection and the worker's connection write to the same WAL database. The
-  outermost unit of work of the store (`Store::atomically` and every writing store method)
-  starts with `BEGIN IMMEDIATE`, and both connections have a 5 s `busy_timeout`: a writer waits
-  for the other instead of failing with `SQLITE_BUSY_SNAPSHOT` when a transaction that read
-  first tries to write.
+- Requests and the worker write through one connection, `store::Writer` (ADR-0108), each
+  holding it for one write operation and never across an embedding, the second level or the
+  inbox; the other waits for it. Reads that write nothing go through a read-only connection of
+  the server's and one of the worker's, which in WAL neither block a write nor wait for one:
+  `search` (but its miss), `pointers`, `digest`, `seedbed_take`, `forget_take`, the two
+  reviews, `merge_take`, `places_search`, `health` and the core profile, and every read of the
+  worker outside a write, the retrieval of `Edge::hint` included. A method that writes reads
+  through the writer inside its operation, so its checks see what it writes. The outermost unit
+  of work of the store (`Store::atomically` and every writing store method) starts with
+  `BEGIN IMMEDIATE` and the writer has a 5 s `busy_timeout`, so the writer and a second process
+  writing the store wait for each other instead of failing with `SQLITE_BUSY_SNAPSHOT` when a
+  transaction that read first tries to write.
 - Expiry: `Store::mark_expired(now)` (ADR-0044 decision 4). A copy whose `valid_to` is at or
   before its `recorded_at`, whether written by the expiry or by a slicing supersede, carries no
   `expires_at`: it is history, and an expiry on it would close and recheck it again. A slice
@@ -422,11 +439,12 @@ released; the released helper is its static musl build with `native` (ADR-0104).
 The daemon section checks that `ulei-garden` is static, as for the other daemons; the helper is
 the one binary checked for the opposite. The helper is built for its row only, in the job
 `budgets`, as the eighth argument of `ci/budgets.sh`; `ci/release.sh` does not ship it. Each of
-the daemon's two store connections (requests and the worker) opens with
-`PRAGMA cache_size = -256`, `mmap_size = 0` and `temp_store = FILE`, so SQLite's page caches
-hold at most 512 KiB of the 4,096 kB. ADR-0001's 4 MiB binds the daemon; the model's RSS is the
-helper's and is measured with the latency on the real corpus outside the repository
-(ADR-0050), not in CI. A limit is lowered when a card measures well below it and never raised.
+the daemon's three store connections (its writer and the read-only connections of requests and
+of the worker) opens with `PRAGMA cache_size = -128`, `mmap_size = 0` and `temp_store = FILE`,
+so SQLite's page caches hold at most 384 KiB of the 4,096 kB. ADR-0001's 4 MiB binds the
+daemon; the model's RSS is the helper's and is measured with the latency on the real corpus
+outside the repository (ADR-0050), not in CI. A limit is lowered when a card measures well
+below it and never raised.
 If a binary passes its limit, the lever is the package's `opt-level`, as for the engine
 (ADR-0027).
 
@@ -659,3 +677,21 @@ already strips Latin diacritics (`remove_diacritics 2`).
   comes from the procedure of ADR-0050.
 - With the embedder enabled the daemon starts only with a loaded model, and a lexical-only
   answer after a helper failure is marked as such in the answer and in `health`.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0048: `rustix` in the garden crate for the daemon's peer uid
+
+- `crates/garden` takes `rustix` from the workspace for two reads std does not have:
+  `sockopt::socket_peercred` (feature `net`), the peer check of every connection of section 2, and
+  `geteuid` (feature `process`), the uid the daemon serves and owns its socket directory with.
+  Neither needs `unsafe` in the crate.
+
+### From ADR-0049: `hmac` and `sha2` in the garden crate for the MAC of `garden_miss`
+
+- `crates/garden` takes `hmac` and `sha2` from the workspace, the versions `crates/core` signs and
+  checks C1 packets with, for the MAC of a `garden_miss` packet (section 5) alone. The producer key
+  is read once at start and held as the HMAC state. The inbox's own code cannot be shared across
+  the crate boundary (ADR-0001 section 3).

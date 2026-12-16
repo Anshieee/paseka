@@ -1,7 +1,7 @@
-//! The subset of ADR-0118 section 4.1 through `paseka_toml_subset::parse`, and its floats
-//! through `parse_with_floats` and every TOML form through `parse_lenient` (ADR-0136).
+//! The subset of ADR-0118 section 4.1 through `paseka_toml_subset::parse`, and every TOML form,
+//! floats included, through `parse_lenient` (ADR-0136).
 
-use paseka_toml_subset::{Document, Entry, Table, Value, parse, parse_lenient, parse_with_floats};
+use paseka_toml_subset::{Document, Entry, Table, Value, parse, parse_lenient};
 
 fn entry(key: &str, value: Value, line: usize) -> Entry {
     Entry {
@@ -23,8 +23,7 @@ fn bits(value: &Value) -> Option<u64> {
     }
 }
 
-/// Each text is refused on its line with a reason holding its words, by `parse_with_floats` too
-/// unless the reason is a float.
+/// Each text is refused on its line with a reason holding its words.
 fn assert_refused(cases: &[(&str, usize, &str)]) {
     for &(text, line, reason) in cases {
         let e = parse(text).expect_err(text);
@@ -33,9 +32,6 @@ fn assert_refused(cases: &[(&str, usize, &str)]) {
             (line, true),
             "{text:?}: {e:?}"
         );
-        if reason != "floats" {
-            assert_eq!(parse_with_floats(text), Err(e), "{text:?}");
-        }
     }
 }
 
@@ -190,7 +186,7 @@ fn an_empty_text_is_an_empty_document() {
 }
 
 #[test]
-fn parse_with_floats_reads_each_decimal_float_form() {
+fn parse_lenient_reads_each_decimal_float_form() {
     let cases: &[(&str, f64)] = &[
         ("10.0", 10.0),
         ("0.2", 0.2),
@@ -204,17 +200,17 @@ fn parse_with_floats_reads_each_decimal_float_form() {
         ("1_000.5", 1000.5),
     ];
     for &(token, want) in cases {
-        let doc = parse_with_floats(&format!("a = {token}  # x\n")).expect(token);
+        let doc = parse_lenient(&format!("a = {token}  # x\n")).expect(token);
         assert_eq!(doc.root.len(), 1, "{token}");
         assert_eq!(bits(&doc.root[0].value), Some(want.to_bits()), "{token}");
     }
 }
 
 #[test]
-fn parse_with_floats_reads_a_gateway_config_with_spend_caps_and_prices() {
+fn parse_lenient_reads_a_gateway_config_with_spend_caps_and_prices() {
     let text = "socket = \"/run/q.sock\"\n\n[[logins]]\nname = \"a\"\nspend_cap = 10.0\n\n\
                 [[prices]]\ninput = 4.0\ncache_read = 0.2\n\n[[routes]]\ndifficulty = 1\n";
-    let doc = parse_with_floats(text).expect("parses");
+    let doc = parse_lenient(text).expect("parses");
     assert_eq!(doc.tables.len(), 3);
     assert_eq!(doc.tables[0].entries[1].key, "spend_cap");
     assert_eq!(
@@ -231,7 +227,7 @@ fn parse_with_floats_reads_a_gateway_config_with_spend_caps_and_prices() {
 }
 
 #[test]
-fn parse_with_floats_refuses_malformed_and_unsupported_floats() {
+fn parse_lenient_refuses_malformed_floats() {
     let cases: &[(&str, &str)] = &[
         ("1.", "malformed float"),
         ("1.0.0", "malformed float"),
@@ -242,15 +238,10 @@ fn parse_with_floats_refuses_malformed_and_unsupported_floats() {
         ("1.5e+", "malformed float"),
         (".5", "unsupported value"),
         ("1e999", "float out of range"),
-        ("inf", "floats are not supported"),
-        ("-inf", "floats are not supported"),
-        ("nan", "floats are not supported"),
-        ("[1.5]", "an array holds only strings or only integers"),
-        ("[1, 2.5]", "an array holds only strings or only integers"),
     ];
     for &(token, reason) in cases {
         let text = format!("a = 1\nb = {token}\n");
-        let e = parse_with_floats(&text).expect_err(token);
+        let e = parse_lenient(&text).expect_err(token);
         assert_eq!((e.line, e.reason.as_str()), (2, reason), "{token}");
     }
 }
@@ -400,9 +391,7 @@ fn parse_lenient_reads_every_form_of_a_qb_gateway_config() {
         entry("max_tokens", Value::Int(4096), 63)
     );
 
-    // The strict readers refuse the same text on its first form outside the subset.
-    let e = parse_with_floats(QB_GATEWAY).expect_err("octal");
-    assert_eq!(e.line, 3);
+    // The strict reader refuses the same text on its first form outside the subset.
     let e = parse(QB_GATEWAY).expect_err("octal");
     assert_eq!(e.line, 3);
 }

@@ -25,6 +25,11 @@ user_file = "@STATE@/engine/brain/memories/USER.md"
 skills_dir = "@STATE@/engine/brain/skills"
 terminal_output = "@STATE@/engine/terminal"
 events_file = "@STATE@/engine/events.ndjson"
+# The web tools web_search and web_extract on Exa; they answer once the bot has the key
+# (/secret EXA_API_KEY).
+web_helper = "@BIN@/paseka-web"
+web_base_url = "https://api.exa.ai"
+web_store = "@STATE@/engine/web"
 # The product plugins' tools (ADR-0129): the host paseka-plugins writes the bearer file at its
 # first start; `paseka plugin enable nutrition` turns a plugin on. Profile full adds the hive's
 # tools, hive, when it sets the hive up.
@@ -94,10 +99,11 @@ attachments_dir = "@STATE@/telegram/attachments"
 #embedder ort_library = "@DATA@/garden/onnxruntime/libonnxruntime.so"
 #full
 #full # The night gardener (paseka-engine night, run by paseka-night.timer, ADR-0078) sorts the seedbed
-#full # and the dialogue the archive pulls from the engine into the garden's facts, on route small,
-#full # within max_usd a night (docs/dev/runbooks/night-gardener.md). The prices are USD per million
-#full # tokens of the route's model; a subscription login bills no tokens, so there max_usd is only a
-#full # notional cap on how much one night does.
+#full # and the archive into the garden's facts, on route small, within max_usd a night
+#full # (docs/dev/runbooks/night-gardener.md). sources = "*" takes stock of every source of the
+#full # archive and sends what matters most first (ADR-0186); a list of sources walks only those.
+#full # The prices are USD per million tokens of the route's model; a subscription login bills no
+#full # tokens, so there max_usd is only a notional cap on how much one night does.
 #full [night]
 #full route = "small"
 #full state = "@STATE@/night"
@@ -106,7 +112,7 @@ attachments_dir = "@STATE@/telegram/attachments"
 #full price_output = "5.0"
 #full price_cache_read = "0.1"
 #full price_cache_write = "1.25"
-#full sources = "dialogue"
+#full sources = "*"
 #hive
 #hive # paseka-hive-mcp: the hive's typed tools for the engine (ADR-0071), on the hive of the release.
 #hive [hive_mcp]

@@ -90,6 +90,12 @@ release failed; the snapshot and the previous release are back and green), `rest
 runbook from step 4 with the snapshot the report names), `failed` (no update was tried: the
 reason is in the summary, e.g. the backup run failed).
 
+A run or a report that exits non-zero fails its unit, whose `OnFailure=` starts
+`paseka-alert@paseka-canary.service` (or `@paseka-canary-report.service`): the failure goes to the
+agent as a `unit_failed` event of the owner inbox with the unit's `Result` and its journal's tail,
+and only when the inbox cannot take it does the owner get a Telegram notice directly ([the
+systemd units](../systemd.md)).
+
 ## Turn it off
 
 ```sh

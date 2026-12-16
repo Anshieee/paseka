@@ -7,12 +7,15 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use std::fs;
-use std::path::PathBuf;
+mod common;
 
+use std::fs;
+
+use common::Scratch;
+use common::packages::{settings, write_package};
 use paseka_contracts::generated::c12::WaitingEntry;
 use paseka_contracts::plugin_client::ClientRequest;
-use paseka_core::plugins::{Host, Settings, client};
+use paseka_core::plugins::{Host, client};
 use serde_json::{Value, json};
 
 const NOTES_TOML: &str = r#"name = "notes"
@@ -35,54 +38,10 @@ input = "schema/tools.json#/any"
 /// When the test's questions were asked, Unix seconds.
 const ASKED: u64 = 1_768_440_600;
 
-/// A scratch install, removed on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("paseka-waiting-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A host over the package `notes`, enabled, whose `notes_waiting` answers the items `open`.
 fn host_with(scratch: &Scratch, open: &Value) -> Host {
-    let root = &scratch.0;
-    let package = root.join("plugins/notes");
-    fs::create_dir_all(package.join("schema")).unwrap();
-    fs::write(package.join("plugin.toml"), NOTES_TOML).unwrap();
-    fs::write(
-        package.join("schema/tools.json"),
-        r#"{"any": {"type": "object"}}"#,
-    )
-    .unwrap();
-    let fake = PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugin-fake"));
-    let settings = Settings {
-        dir: root.join("plugins"),
-        state: root.join("state"),
-        socket: root.join("plugins.sock"),
-        listen: "127.0.0.1:0".parse().unwrap(),
-        env_file: root.join("state/mcp.env"),
-        skills_dir: None,
-        timezone: None,
-        day_start: 0,
-        lang: "en",
-        launcher: PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugins")),
-        config: root.join("paseka.toml"),
-        bin_dir: fake.parent().unwrap().to_path_buf(),
-        hive: None,
-        inbox: None,
-        stash: None,
-    };
-    let host = Host::open(settings).unwrap();
+    write_package(&scratch.0.join("plugins"), "notes", NOTES_TOML);
+    let host = Host::open(settings(scratch)).unwrap();
     host.enable("notes", "en").unwrap();
     let store = host.store_dir("notes");
     fs::create_dir_all(&store).unwrap();
@@ -129,7 +88,7 @@ fn entry(id: &str, more: &Value) -> Value {
 
 #[test]
 fn a_waiting_entry_carries_the_url_and_copy_of_its_open_item() {
-    let scratch = Scratch::new("carried");
+    let scratch = Scratch::new();
     let both = json!({
         "url": "https://example.invalid/invoices/1?view=full&lang=en#total",
         "copy": "Invoice 1: 120.50 \u{20ac}\nIBAN XX00 0000 0000 0000",
@@ -147,7 +106,7 @@ fn a_waiting_entry_carries_the_url_and_copy_of_its_open_item() {
 
 #[test]
 fn a_url_or_copy_that_breaks_its_rule_is_dropped_and_the_rest_of_the_entry_stays() {
-    let scratch = Scratch::new("dropped");
+    let scratch = Scratch::new();
     let base = "https://example.invalid/";
     // A url of `chars` characters: `base` and then `fill`.
     let url_of = |chars: usize, fill: char| {

@@ -2,10 +2,12 @@
 //! Hybrid retrieval over the garden: lexical candidates from the store's FTS5 index and dense
 //! candidates from cosine over the resident matrix or the stored vectors, fused by weighted
 //! reciprocal rank (RRF). Without
-//! an embedder the search is lexical only. Seedbed records have no vectors and enter the fusion
-//! through the lexical ranking alone. Passive pointers (one line per entity, no text) are the
-//! hits of the same ranking that carry enough evidence from at least one source; trivial
-//! prompts get none.
+//! an embedder the search is lexical only. Seedbed records, passages of curated documents among
+//! them, have no vectors and enter the fusion through the lexical ranking alone. Passive
+//! pointers (one line per entity, no text) are the hits of the same ranking that carry enough
+//! evidence from at least one source, passages left out; trivial prompts get none. A search
+//! made for a person's view reads only the facts they see, inside the store's queries before
+//! ranking (ADR-0181 section 7).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -16,7 +18,7 @@ use std::thread;
 use crate::edge::{entity_kind, normalise, seed_ref};
 use crate::embed::{EmbedError, Embedder, dot};
 use crate::matrix::Matrix;
-use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, UnixTime};
+use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, UnixTime, Viewer};
 use crate::rerank::Reranker;
 use crate::store::{Indexed, SeedRecord, Store, StoreError};
 
@@ -46,6 +48,9 @@ pub struct SearchParams {
     /// archive item (`source_ref` starting with `archive:`); other evidence keeps 1. See
     /// [`HISTORY_WEIGHT`].
     pub history_weight: f32,
+    /// Whose view the candidates are read for (ADR-0181 section 7): a person's reads only the
+    /// facts they see and no seedbed record, inside the store's queries.
+    pub viewer: Viewer,
 }
 
 /// Default of [`SearchParams::rrf_k`] (ADR-0045, amended 2026-12-03 and 2026-12-09). Measured on
@@ -94,7 +99,7 @@ impl SearchParams {
         Ok(())
     }
 
-    /// The default profile at time `now` on both axes.
+    /// The default profile at time `now` on both axes, for the owner.
     pub fn at(now: UnixTime) -> Self {
         Self {
             k: 3,
@@ -107,6 +112,7 @@ impl SearchParams {
             known_at: now,
             include_private: false,
             history_weight: HISTORY_WEIGHT,
+            viewer: Viewer::Owner,
         }
     }
 }
@@ -187,7 +193,9 @@ pub fn rrf<T: Clone + Eq + Hash + Ord>(
         }
     }
     let mut out: Vec<(T, f32)> = scores.into_iter().map(|(t, s)| (t.clone(), s)).collect();
-    out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    crate::sort::sort_by(&mut out, |a, b| {
+        b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+    });
     Ok(out)
 }
 
@@ -404,11 +412,19 @@ const TRIVIAL: &[&str] = &[
 const TRIVIAL_TAIL: &str =
     "!?.:;,\"'~\u{2018}\u{2019}\u{201c}\u{201d}\u{2014}\u{2013}\u{2026}()[]{}<>*&^%$#@+=`";
 
-/// Whether `text` is too trivial to recall anything for: empty, a slash command, or a bare
-/// greeting or acknowledgement followed only by spaces and punctuation.
+/// Whether `text` is too trivial to recall anything for: empty, a slash command (`/` and a
+/// command word without another `/`, so an absolute path is none), or a bare greeting or
+/// acknowledgement followed only by spaces and punctuation.
 pub fn is_trivial_prompt(text: &str) -> bool {
     let t = text.trim();
-    if t.is_empty() || t.starts_with('/') {
+    let command = t.strip_prefix('/').is_some_and(|rest| {
+        !rest
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .contains('/')
+    });
+    if t.is_empty() || command {
         return true;
     }
     let word = t
@@ -534,12 +550,13 @@ impl<'a> Searcher<'a> {
             query.to_owned()
         };
         let lexical = || {
-            self.store.lexical(
+            self.store.lexical_for(
                 &lexical_query,
                 p.candidates,
                 p.valid_at,
                 p.known_at,
                 p.include_private,
+                &p.viewer,
             )
         };
         let Some(e) = self.embedder.filter(|_| p.dense_weight > 0.0) else {
@@ -552,21 +569,41 @@ impl<'a> Searcher<'a> {
         let (lexical, q) = embed_alongside(e, &dense_query(query), lexical);
         let lexical = lexical?;
         let q = q?;
-        let resident = self.matrix.and_then(|m| {
-            m.nearest(
-                e.model_id(),
-                &q,
-                p.valid_at,
-                p.known_at,
-                p.include_private,
-                p.candidates,
-            )
-        });
-        let dense = match resident {
+        let dense = match self.resident(e.model_id(), &q, p)? {
             Some(scored) => scored,
             None => stored_nearest(self.store, e.model_id(), &q, p)?,
         };
         Ok(Candidates { lexical, dense })
+    }
+
+    /// The `p.candidates` rows of the resident matrix most like `q`, or `None` when it does not
+    /// answer for `model` at `p.known_at`. For a person it scores only the facts they see
+    /// ([`Store::visible_facts`]).
+    fn resident(
+        &self,
+        model: &str,
+        q: &[f32],
+        p: &SearchParams,
+    ) -> Result<Option<Vec<(FactId, f32)>>, StoreError> {
+        let Some(m) = self.matrix.filter(|m| m.is_of(model)) else {
+            return Ok(None);
+        };
+        Ok(match &p.viewer {
+            Viewer::Owner => m.nearest(
+                model,
+                q,
+                p.valid_at,
+                p.known_at,
+                p.include_private,
+                p.candidates,
+            ),
+            Viewer::Person(_) => {
+                let seen = self
+                    .store
+                    .visible_facts(&p.viewer, p.valid_at, p.known_at)?;
+                m.nearest_among(model, q, p.valid_at, p.known_at, &seen, p.candidates)
+            }
+        })
     }
 
     /// Best `p.k` facts and records for `query` by RRF of the dense and the lexical ranking, in
@@ -625,7 +662,9 @@ fn weigh_history(store: &Store, hits: &mut [Hit], weight: f32) -> Result<(), Sea
             h.score *= weight;
         }
     }
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    crate::sort::sort_by(hits, |a, b| {
+        b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id))
+    });
     Ok(())
 }
 
@@ -654,7 +693,7 @@ fn embed_alongside<T>(
 }
 
 /// The `p.candidates` stored vectors of `model` most like `q` among the facts that hold at the
-/// times of `p`, best first and ties by fact id.
+/// times of `p` and that its viewer sees, best first and ties by fact id.
 fn stored_nearest(
     store: &Store,
     model: &str,
@@ -662,7 +701,7 @@ fn stored_nearest(
     p: &SearchParams,
 ) -> Result<Vec<(FactId, f32)>, StoreError> {
     let mut scored: Vec<(FactId, f32)> = store
-        .vectors(model, p.valid_at, p.known_at, p.include_private)?
+        .vectors_for(model, p.valid_at, p.known_at, p.include_private, &p.viewer)?
         .into_iter()
         .map(|(id, v)| {
             let s = dot(q, &v);
@@ -706,7 +745,8 @@ pub fn fuse<T: Clone + Eq + Hash + Ord>(
 pub enum Basis {
     /// By cosine of the stored vectors of the embedder's model.
     Dense,
-    /// By the entity-filtered lexical ranking of the fact's text.
+    /// By the lexical ranking of the fact's text over the facts of its entity and of the
+    /// entities that share a name or an alias with it.
     Lexical,
 }
 
@@ -721,16 +761,16 @@ impl Basis {
     }
 }
 
-/// The `k` facts about the entity of `fact` nearest to it that hold at (`valid_at`,
-/// `known_at`), other than it and other than those `skip` names, private ones included, best
-/// first (ADR-0096 section 1). With a vector of `model` for `fact` they are ranked by cosine
-/// of the stored vectors of `model`, ties by id, with no threshold and no lexical ranking
-/// (a fact without such a vector is not ranked); otherwise, and always without `model`, by
-/// the entity-filtered lexical ranking of its text.
+/// The `k` facts nearest to `fact` among those about its entity and the entities that share a
+/// name or an alias with it that hold at (`valid_at`, `known_at`), other than it and other than
+/// those `skip` names, private ones included, best first (ADR-0096 section 1). With a vector of
+/// `model` for `fact` they are ranked by cosine of the stored vectors of `model`, ties by id,
+/// with no threshold and no lexical ranking (a fact without such a vector is not ranked);
+/// otherwise, and always without `model`, by the lexical ranking of its text.
 ///
 /// # Errors
 ///
-/// [`SearchError`] when the store fails.
+/// [`SearchError`] when the store fails or the entity of `fact` is missing.
 pub fn nearest(
     store: &Store,
     fact: &Fact,
@@ -740,15 +780,21 @@ pub fn nearest(
     known_at: UnixTime,
     skip: &dyn Fn(&FactId) -> bool,
 ) -> Result<(Vec<FactId>, Basis), SearchError> {
+    let entities = siblings(store, &fact.entity)?;
     if let Some(model) = model {
-        let vectors = store.vectors_of(&fact.entity, model, valid_at, known_at)?;
+        let mut vectors = Vec::new();
+        for e in &entities {
+            vectors.extend(store.vectors_of(e, model, valid_at, known_at)?);
+        }
         if let Some((_, own)) = vectors.iter().find(|(id, _)| *id == fact.id) {
             let mut dense: Vec<(&FactId, f32)> = vectors
                 .iter()
                 .filter(|(id, _)| *id != fact.id && !skip(id))
                 .map(|(id, v)| (id, dot(own, v)))
                 .collect();
-            dense.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            crate::sort::sort_by(&mut dense, |a, b| {
+                b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0))
+            });
             let ids = dense
                 .into_iter()
                 .take(k)
@@ -757,16 +803,40 @@ pub fn nearest(
             return Ok((ids, Basis::Dense));
         }
     }
-    let held = store.count_of(&fact.entity, valid_at, known_at)?;
     let query = clean_query(&bounded_query(&fact.text));
-    let ids = store
-        .lexical_of(&fact.entity, &query, held + 1, valid_at, known_at)?
+    let mut lexical = Vec::new();
+    for e in &entities {
+        let held = store.count_of(e, valid_at, known_at)?;
+        lexical.extend(store.lexical_of(e, &query, held + 1, valid_at, known_at)?);
+    }
+    // BM25 statistics are the whole index's, so scores of separate entities compare; the
+    // stable sort keeps each entity's own order on a tie.
+    crate::sort::sort_by(&mut lexical, |a, b| b.1.total_cmp(&a.1));
+    let ids = lexical
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| *id != fact.id && !skip(id))
         .take(k)
         .collect();
     Ok((ids, Basis::Lexical))
+}
+
+/// The entity `id` first, then by id the entities not merged away that have a name or an alias
+/// equal after normalisation to its name or one of its aliases.
+fn siblings(store: &Store, id: &EntityId) -> Result<Vec<EntityId>, SearchError> {
+    let entity = store
+        .entity(id)?
+        .ok_or_else(|| StoreError::Corrupt(format!("missing entity {}", id.0)))?;
+    let mut ids = vec![entity.id];
+    for name in std::iter::once(&entity.name).chain(&entity.aliases) {
+        for found in store.find_entities(name)? {
+            if !ids.contains(&found.id) {
+                ids.push(found.id);
+            }
+        }
+    }
+    crate::sort::sort(&mut ids[1..]);
+    Ok(ids)
 }
 
 /// Embeds every fact of [`Store::missing_vectors`] for `embedder`'s model, `batch` texts at a
@@ -869,9 +939,10 @@ impl Default for PointerGate {
 }
 
 /// Tier (b) of retrieval: up to `gate.n` pointers for `query`, one per entity, in the order of
-/// [`Searcher::search`], each to a fact that holds at the times of `p` or to a seedbed record
-/// with an entity, with enough evidence from one source (see [`PointerGate`]). A trivial
-/// prompt ([`is_trivial_prompt`]) gets none. No LLM; texts are not returned.
+/// [`Searcher::search`], each to a fact that holds at the times of `p` or to an unprocessed
+/// seedbed record with an entity, never a passage, with enough evidence from one source (see
+/// [`PointerGate`]). A trivial prompt ([`is_trivial_prompt`]) gets none. No LLM; texts are not
+/// returned.
 ///
 /// # Errors
 ///
@@ -920,6 +991,9 @@ pub fn pointers(
                 let r = store.seed(*seq)?.ok_or_else(|| {
                     StoreError::Corrupt(format!("index row of a missing record {seq}"))
                 })?;
+                if r.processed_by(p.known_at) {
+                    continue;
+                }
                 let (about, name, resolved) = match (record_entity(store, &r)?, &r.candidate.entity)
                 {
                     (Some(e), _) => (About::Entity(e.id), e.name, Some(e.kind)),
@@ -1034,6 +1108,7 @@ mod tests {
             "",
             "   ",
             "/help",
+            "/model fast",
             "ok",
             "OK!",
             "thanks :)",
@@ -1047,6 +1122,7 @@ mod tests {
         for t in [
             "k8s",
             "note",
+            "/srv/example/data",
             "okay then where is it",
             "thank  you",
             "нет ли у меня паспорта",

@@ -16,52 +16,44 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use paseka_civil::{self as civil, ZONEINFO_DIRS, Zone};
-use paseka_contracts::generated::c4g::{CacheMode, Role, RoutesAnswer};
+use paseka_contracts::generated::c4g::{CacheMode, Message, Role, RoutesAnswer};
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, DEFAULT_MAX_STEPS, Ended, Outcome, Template,
     ThreadSleeper, text, text_message,
 };
-use paseka_engine::compress::{self, Compaction, Compressor, Superseded, Window};
+use paseka_engine::compress::{self, Compaction, Compression, Compressor, Superseded, Window};
 use paseka_engine::config::{self, Config};
 use paseka_engine::gateway::{self, Client};
 use paseka_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
 use paseka_engine::journal::{self, Home, Journal, Writer, unix_now};
 use paseka_engine::mcp::{self, Server};
+use paseka_engine::owner_turn::{self, TurnRun};
 use paseka_engine::policy::{
     Chain, Classifier, DEFAULT_TIMEOUT, GuardrailConfig, Hardline, INSTRUCTION_FIELDS, NOTE_FIELDS,
     NoAskGuard, Origin, OwnerUrgent, Policy, Sender, StateDbGuard, TextTemplate, ToolGuardrails,
     TurnReminder,
 };
-use paseka_engine::prompt::core::{Core, Offered};
+use paseka_engine::prompt::core::Core;
 use paseka_engine::prompt::garden::{self as garden_prompt, CoreProfile, DEFAULT_CORE_CHAR_LIMIT};
 use paseka_engine::prompt::plugins as plugins_prompt;
 use paseka_engine::prompt::store::{self as prompt_store, Seed};
-use paseka_engine::prompt::{
-    self, Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, Host,
-};
+use paseka_engine::prompt::{self, Brain, Host};
 use paseka_engine::serve::{
-    self, Detach, Detaching, Drain, Ending, Input, Progress, PromptAnswer, PromptCall,
+    self, Detach, Drain, Ending, IdleCompaction, Input, Progress, PromptAnswer, PromptCall,
     READ_TIMEOUT, Runner, Stopper, TurnCard,
 };
-use paseka_engine::skills::Skills;
 use paseka_engine::tools::plugins::{self, PluginHost};
 use paseka_engine::tools::redact::Redactor;
-use paseka_engine::tools::web::{
-    DEFAULT_EXTRACT_CHAR_LIMIT, EXA_CALL_TIMEOUT, Web, clamp_char_limit,
-};
-use paseka_engine::tools::{
-    ArchiveRead, ArchiveSearch, Budget, CorePromptPropose, DuplicateTool, Forget, GardenPropose,
-    GardenReview, GardenSearch, Interrupt, Memory, ReactToMessage, Reactions, Registry,
-    ServiceUnit, SessionSearch, SetModel, Stash, StashList,
-};
+use paseka_engine::tools::{Interrupt, Reactions, Registry, ServiceUnit};
 use paseka_engine::trace::{self, Trace};
-use paseka_engine::wire::c6::TurnOutcome;
+use paseka_engine::wire::c6::{ProviderSignals, TurnOutcome};
 use paseka_engine::wire::c8::Session;
-use paseka_engine::{archive, events, executor, garden, goals, hive, night, window};
+use paseka_engine::{events, executor, garden, goals, hive, night, provider_signals, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d|e[,...]] [--limit-sessions N] | paseka-engine merge-pass [--config PATH] --out PATH [--apply] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
@@ -127,6 +119,17 @@ type Finish = (TurnOutcome, Result<String, (u8, String)>);
 
 /// The gateway's routes as its last answer that could be read listed them; `None` before one.
 type Pins = Mutex<Option<RoutesAnswer>>;
+
+/// A turn [`journaled`] ran and appended to the journal.
+struct Ran {
+    /// How its loop ended.
+    outcome: Outcome,
+    /// The journal session it ran in, when the turn stayed attached and its last step's prompt
+    /// reached the compaction threshold.
+    full: Option<u64>,
+    /// What the model provider did instead of a normal answer.
+    signals: Option<ProviderSignals>,
+}
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -598,7 +601,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
             env(config::OWNER_CALL_BUDGET.env),
             DEFAULT_OWNER_CALL_BUDGET,
         )?;
-        let detaching = detaching(&config)?;
+        let detaching = serve::detaching(&config, env(config::DETACH_AFTER.env))?;
         let language = config.language()?;
         let inbox = match config.path(config::INBOX_SOCKET, env(config::INBOX_SOCKET.env)) {
             Ok(inbox) => Some(inbox),
@@ -633,9 +636,10 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(journal) => journal,
         Err(e) => return fail(&e),
     };
-    if let Err(e) = serve::lose_detached(&journal.0, language) {
-        return fail(&e);
-    }
+    let lost = match serve::lose_detached(&journal.0, language) {
+        Ok(lost) => lost,
+        Err(e) => return fail(&e),
+    };
     let jobs = match inbox.map(|inbox| Jobs::start(&db, inbox)).transpose() {
         Ok(jobs) => jobs,
         Err(e) => return fail(&e),
@@ -646,16 +650,17 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Err(e) => return fail(&format!("{}: {e}", socket.display())),
     };
     let pins = windows(&config, &[&route, &compression, &night]);
-    let turns = Turns {
+    let turns: Arc<dyn Runner> = Arc::new(Turns {
         config,
         route: route.clone(),
         cache,
         budget,
         jobs: jobs.clone(),
         pins,
-    };
+    });
+    serve::tell_lost(Arc::clone(&turns), lost);
     let writer = journal.0.clone();
-    let server = serve::Server::new(journal, Arc::new(turns), (owner, route), uid, READ_TIMEOUT)
+    let server = serve::Server::new(journal, turns, (owner, route), uid, READ_TIMEOUT)
         .with_jobs(jobs)
         .with_detach(detaching);
     // Before the ready line, so that a caller that saw it may stop the engine with a signal.
@@ -705,23 +710,6 @@ fn stop_on_signals(stopper: Stopper, writer: Writer) -> io::Result<()> {
             });
         })?;
     Ok(())
-}
-
-/// When `serve` detaches a top-level owner turn under the settings of `config`, with the
-/// hand-off in its install language; none when `engine.detach_after` turns it off.
-fn detaching(config: &Config) -> Result<Option<Detaching>, config::Error> {
-    let after = config.timeout(
-        config::DETACH_AFTER,
-        env(config::DETACH_AFTER.env),
-        serve::DEFAULT_DETACH_AFTER,
-    )?;
-    let Some(after) = after else {
-        return Ok(None);
-    };
-    Ok(Some(Detaching {
-        after,
-        hand_off: serve::hand_off(config.language()?).to_owned(),
-    }))
 }
 
 /// Writes the line of [`window::line`] for `configured` under the settings of `config` and the
@@ -794,7 +782,7 @@ impl Runner for Turns {
             jobs: self.jobs.as_ref(),
             detached: detach.detached(),
         });
-        let (outcome, result, resets_at, tools_ran) = match journaled(
+        let (outcome, result, resets_at, tools_ran, (full, signals)) = match journaled(
             &self.config,
             (self.cache, owner),
             (&run, Some(detach)),
@@ -802,16 +790,20 @@ impl Runner for Turns {
             Some(interim),
             &self.pins,
         ) {
-            Ok(ran) => {
+            Ok(Ran {
+                outcome: ran,
+                full,
+                signals,
+            }) => {
                 let resets_at = match &ran.ended {
                     Ended::QuotaExhausted { error, .. } => error.resets_at,
                     _ => None,
                 };
                 let tools_ran = ran.tools_ran();
                 let (outcome, result) = answer(&ran);
-                (outcome, result, resets_at, Some(tools_ran))
+                (outcome, result, resets_at, Some(tools_ran), (full, signals))
             }
-            Err(failure) => (TurnOutcome::Failed, Err(failure), None, None),
+            Err(failure) => (TurnOutcome::Failed, Err(failure), None, None, (None, None)),
         };
         let reactions = run
             .reactions
@@ -830,7 +822,26 @@ impl Runner for Turns {
             reactions,
             resets_at,
             tools_ran,
+            signals,
+            idle_compaction: full.map(|session| IdleCompaction {
+                session,
+                after: compress::idle_compaction_delay(self.cache),
+            }),
         }
+    }
+
+    fn compact_idle(
+        &self,
+        session: u64,
+        interrupt: &Interrupt,
+    ) -> Result<Option<Vec<Message>>, String> {
+        idle_compaction(
+            &self.config,
+            (self.route.as_str(), self.cache, &self.pins),
+            session,
+            interrupt,
+        )
+        .map_err(|e| e.to_string())
     }
 
     fn draft_bug_report(
@@ -932,6 +943,10 @@ impl Runner for Turns {
         hive::withdraw(&self.hive()?, card)
     }
 
+    fn turn_ended(&self, turn: &str) -> Result<(), String> {
+        hive::turn_ended(&self.hive()?, turn)
+    }
+
     fn title_card(&self, card: &TurnCard, steps: &[String]) -> Result<(String, String), String> {
         let listed = self
             .pins
@@ -978,16 +993,16 @@ fn turn(
     pins: &Pins,
 ) -> Finish {
     match journaled(config, (cache, None), (run, None), interrupt, None, pins) {
-        Ok(outcome) => answer(&outcome),
+        Ok(ran) => answer(&ran.outcome),
         Err(failure) => (TurnOutcome::Failed, Err(failure)),
     }
 }
 
 /// Runs one turn until `interrupt` fires, handing `interim` its interim texts, and appends it to
-/// the journal; its outcome, or an exit code and one stderr line for a failure before or after
-/// the loop. Every request of the turn, its compactions and its classifier calls carry `cache`;
-/// a top-level owner turn's tool calls run under `owner` and its journal home is seated in
-/// `detach`; the route's window comes from `pins`.
+/// the journal; the turn with its provider signals against the routes of `pins`, or an exit code
+/// and one stderr line for a failure before or after the loop. Every request of the turn, its
+/// compactions and its classifier calls carry `cache`; a top-level owner turn's tool calls run
+/// under `owner` and its journal home is seated in `detach`; the route's window comes from `pins`.
 #[allow(
     clippy::too_many_lines,
     reason = "one turn from its settings to its journal line, in order"
@@ -999,7 +1014,7 @@ fn journaled(
     interrupt: &Interrupt,
     interim: Option<&mut dyn FnMut(&str)>,
     pins: &Pins,
-) -> Result<Outcome, (u8, String)> {
+) -> Result<Ran, (u8, String)> {
     let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("paseka-engine: {e}"));
     let socket = config
         .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
@@ -1012,9 +1027,11 @@ fn journaled(
         .map_err(|e| fail(&e))?;
     let (batch_timeout, max_steps, empty_guard) = loop_settings(config).map_err(|e| fail(&e))?;
     let service = service(config).map_err(|e| fail(&*e))?;
-    let (brain, timezone) = brain(config).map_err(|e| fail(&e))?;
-    let (mut tools, servers) = tools(config, &terminal_output, service, &brain, redactor(config))
-        .map_err(|e| fail(&*e))?;
+    let (brain, timezone) = owner_turn::brain(config, &env).map_err(|e| fail(&e))?;
+    let redactor = owner_turn::redactor(config, &env);
+    let (mut tools, servers) =
+        owner_turn::tools(config, &env, &terminal_output, service, &brain, redactor)
+            .map_err(|e| fail(&*e))?;
     let progress = detach.map(|detach| Arc::clone(detach.progress()));
     let (mut chain, origin) = policies(
         config,
@@ -1030,7 +1047,7 @@ fn journaled(
     let route = route_of(run, &session, &base);
     let next = journal.next_turn(session.id).map_err(|e| fail(&e))?;
     let home = Home::new(next);
-    let stores = stores(config).map_err(|e| fail(&e))?;
+    let stores = owner_turn::stores(config, &env).map_err(|e| fail(&e))?;
     let (context, trace) = turn_context(config, stores.garden.as_ref(), run, (next, route));
     let seeds = Core::seeds(config, &env)
         .map(Seed::of)
@@ -1043,13 +1060,21 @@ fn journaled(
     let language = config.language().map_err(|e| fail(&e))?;
     let context = with_background(context, background, language);
     let superseded = Superseded::default();
-    journal_tools(
+    let (Route::Given(configured) | Route::Stored(configured)) = &run.route;
+    owner_turn::journal_tools(
         &mut tools,
         (&db, &superseded),
-        &socket,
+        Client::new(&socket, CONNECT_TIMEOUT, IDLE_TIMEOUT),
         stores,
-        (next, run, &base),
-        origin,
+        &TurnRun {
+            turn: next,
+            key: &run.session,
+            default: &base,
+            configured,
+            origin,
+            message_id: run.message_id,
+            reactions: run.reactions.as_ref(),
+        },
         seeds,
     )
     .map_err(|e| fail(&e))?;
@@ -1069,7 +1094,7 @@ fn journaled(
     let (compressor, window) = compressor(
         config,
         &socket,
-        (redactor(config), zone.clone()),
+        (owner_turn::redactor(config, &env), zone.clone()),
         (context_length, max_tokens, cache),
         (&journal, session.id),
     )
@@ -1141,6 +1166,7 @@ fn journaled(
             compressor: &mut compressor,
             window,
             clock: &unix_now,
+            detached: detach.map(Detach::detached),
         }),
         context: context.as_deref(),
         images: &paseka_engine::images::blocks(&run.images),
@@ -1171,7 +1197,71 @@ fn journaled(
     if let Some((client, offer)) = &offer {
         report_nudge(client, &offer.id, used, trace.as_ref());
     }
-    Ok(outcome)
+    let attached = !detach.is_some_and(|detach| detach.detached().load(Ordering::SeqCst));
+    let full = window
+        .filter(|window| attached && compressor.reached(window.threshold_tokens))
+        .map(|_| session.id);
+    let signals = provider_signals::of(
+        &outcome,
+        route,
+        pins.lock().unwrap_or_else(PoisonError::into_inner).as_ref(),
+    );
+    Ok(Ran {
+        outcome,
+        full,
+        signals,
+    })
+}
+
+/// The compacted live set of journal session `session` under the settings of `config`, when the
+/// last step's prompt it stores reached the compaction threshold of the route the session runs
+/// on (its own, else the journal's default, else `configured`); the summary turn carries `cache`
+/// and stops at `interrupt`, and the route's window comes from `pins`. None when nothing is
+/// due, the route has no window, the compaction was skipped or the interrupt fired.
+fn idle_compaction(
+    config: &Config,
+    (configured, cache, pins): (&str, Option<CacheMode>, &Pins),
+    session: u64,
+    interrupt: &Interrupt,
+) -> Result<Option<Vec<Message>>, Box<dyn std::error::Error>> {
+    let socket = config.path(config::QB_SOCKET, env(config::QB_SOCKET.env))?;
+    let db = config.path(config::JOURNAL, env(config::JOURNAL.env))?;
+    let journal = Journal::open_read_only(&db)?;
+    let stored = journal.session_by_id(session)?;
+    let default = journal
+        .default_route(JOURNAL_WAIT)?
+        .unwrap_or_else(|| configured.to_owned());
+    let route = stored.route.as_ref().unwrap_or(&default);
+    let max_tokens = config
+        .route_positive(config::ROUTE_MAX_TOKENS, route, &env)?
+        .unwrap_or(MAX_TOKENS);
+    let context_length = context_length(config, &socket, route, pins)?;
+    let timezone = config.text(config::TIMEZONE, env(config::TIMEZONE.env))?;
+    let (compressor, window) = compressor(
+        config,
+        &socket,
+        (
+            owner_turn::redactor(config, &env),
+            zone(timezone.as_deref())?,
+        ),
+        (context_length, max_tokens, cache),
+        (&journal, session),
+    )?;
+    let Some(window) = window.filter(|window| compressor.reached(window.threshold_tokens)) else {
+        return Ok(None);
+    };
+    let mut compressor = compressor.with_journal(db, Superseded::default());
+    let live = journal.messages(session)?;
+    drop(journal);
+    match compressor.compress(&live, window, unix_now(), interrupt) {
+        Some(Compression::Compacted { messages, .. }) => Ok(Some(messages)),
+        Some(Compression::Aborted { reason }) => Err(format!(
+            "the summary turn failed: {}",
+            reason.as_deref().unwrap_or("cooling down after a failure")
+        )
+        .into()),
+        Some(Compression::Skipped(_)) | None => Ok(None),
+    }
 }
 
 /// The plugin host the agent turns plugins on and off through (ADR-0129, amendment of
@@ -1483,7 +1573,7 @@ fn policies(
         env("HOME").map(PathBuf::from),
         terminal_output.join("blocked-scripts"),
         config.malformed_grep(malformed, env(malformed.env))?,
-        redactor(config),
+        owner_turn::redactor(config, &env),
     );
     let guard = StateDbGuard::new(db.to_path_buf())?;
     let mut policies: Vec<Box<dyn Policy>> = Vec::new();
@@ -1570,99 +1660,6 @@ fn answer(outcome: &Outcome) -> Finish {
     (outcome.turn_outcome(), result)
 }
 
-/// The prompt files, char limits, skills and core, and the time zone of the prompt when one is set.
-fn brain(config: &Config) -> Result<(Brain, Option<String>), config::Error> {
-    let path = |setting: config::Setting| config.path(setting, env(setting.env));
-    let count =
-        |setting: config::Setting, default| config.count(setting, env(setting.env), default);
-    let brain = Brain {
-        soul: path(config::SOUL_FILE)?,
-        name: config.text(config::BOT_NAME, env(config::BOT_NAME.env))?,
-        memory: path(config::MEMORY_FILE)?,
-        user: path(config::USER_FILE)?,
-        memory_char_limit: count(config::MEMORY_CHAR_LIMIT, DEFAULT_MEMORY_CHAR_LIMIT)?,
-        user_char_limit: count(config::USER_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT)?,
-        skills: Skills {
-            dir: path(config::SKILLS_DIR)?,
-            disabled: config.names(config::DISABLED_SKILLS, env(config::DISABLED_SKILLS.env)),
-        },
-        skills_index: config.switch(config::SKILLS_INDEX, env(config::SKILLS_INDEX.env), false),
-        web: Offered::from_settings(config, &env)?.web,
-        core: Core::from_settings(config, &env)?,
-    };
-    let timezone = config.text(config::TIMEZONE, env(config::TIMEZONE.env))?;
-    Ok((brain, timezone))
-}
-
-/// The secret redaction of tool output and compaction under the settings of `config`.
-fn redactor(config: &Config) -> Redactor {
-    Redactor {
-        enabled: config.switch(
-            config::REDACT_SECRETS,
-            env(config::REDACT_SECRETS.env),
-            true,
-        ),
-    }
-}
-
-/// The built-in tools with `memory` over the stores of `brain`, and the MCP servers under the
-/// settings of `config`.
-fn tools(
-    config: &Config,
-    terminal_output: &Path,
-    service: Option<ServiceUnit>,
-    brain: &Brain,
-    redactor: Redactor,
-) -> Result<(Registry, Vec<Server>), Box<dyn std::error::Error>> {
-    let stash_dir = stash_dir(config)?;
-    let web = web(config, stash_dir.as_deref())?;
-    let servers = Server::from_settings(config, &env)?;
-    let skills = &brain.skills;
-    let mut registry = Registry::builtin(terminal_output, redactor, service, skills, web.as_ref());
-    registry.spill_budget(Budget::from_settings(config, &env)?);
-    let stash = Stash::new(stash_dir);
-    registry.use_stash(stash.clone());
-    registry.register(Box::new(Memory::new(brain)))?;
-    registry.register(Box::new(StashList::new(stash)))?;
-    Ok((registry, servers))
-}
-
-/// The directory of the owner's secrets (ADR-0128): `stash.dir`, else the one `paseka-tg`
-/// writes under `XDG_STATE_HOME` or `HOME`; `None` without any of them.
-fn stash_dir(config: &Config) -> Result<Option<PathBuf>, config::Error> {
-    Ok(
-        match config.text(config::STASH_DIR, env(config::STASH_DIR.env))? {
-            Some(dir) => Some(PathBuf::from(dir)),
-            None => {
-                paseka_stash::default_dir(env("XDG_STATE_HOME").as_deref(), env("HOME").as_deref())
-            }
-        },
-    )
-}
-
-/// The garden and the archive the memory tools call, each `None` when its socket is unset.
-struct Stores {
-    garden: Option<garden::Client>,
-    archive: Option<archive::Client>,
-}
-
-/// The `set_model` tool of `run`, whose prompt has `origin` and whose sessions without a stored
-/// route run on `default`: it stores an alias with the current session of the run's key, and
-/// when asked as the default route, in the journal file `db`, checked against the routes of the
-/// gateway at `socket`; `configured` is the default a stored one equal to it clears.
-fn set_model(db: &Path, run: &Run, socket: &Path, default: &str, origin: Origin) -> SetModel {
-    let configured = match &run.route {
-        Route::Given(alias) | Route::Stored(alias) => alias.clone(),
-    };
-    SetModel::new(
-        db.to_path_buf(),
-        run.session.clone(),
-        (default.to_owned(), configured),
-        Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT),
-        origin,
-    )
-}
-
 /// The user message of `run` as the turn sends and journals it: the prompt, then for a prompt
 /// that answers a channel message the line `[message_id: N]`, so the agent can name that
 /// message to `react_to_message` in a later turn (ADR-0088).
@@ -1671,64 +1668,6 @@ fn journaled_prompt(run: &Run) -> String {
         Some(id) => format!("{}\n\n[message_id: {id}]", run.prompt),
         None => run.prompt.clone(),
     }
-}
-
-/// Registers `session_search` over the journal file `db` for turn `turn` of `run`, reaching
-/// the live messages a compaction of the turn records in `superseded`, whose prompt
-/// has `origin`, then `forget` and `archive_search` over it and `stores` when the garden or the
-/// archive is configured and `archive_read` when the archive is, then `set_model` over the gateway
-/// at `socket` with the run's default route `default`, then `core_prompt_propose` over the prompts
-/// store beside `db` with the core's `seeds`, then `react_to_message` when the run records
-/// reactions, then `garden_search` and `garden_propose` when the garden is configured. A tool is
-/// offered only with a store it serves beyond the journal, which `session_search` covers, so the
-/// model never meets a tool that can only answer that its store is not configured.
-fn journal_tools(
-    tools: &mut Registry,
-    (db, superseded): (&Path, &Superseded),
-    socket: &Path,
-    stores: Stores,
-    (turn, run, default): (journal::Turn, &Run, &String),
-    origin: Origin,
-    seeds: Vec<Seed>,
-) -> Result<(), DuplicateTool> {
-    tools.register(Box::new(
-        SessionSearch::new(db.to_path_buf(), turn.session).superseding(superseded.clone()),
-    ))?;
-    if stores.garden.is_some() || stores.archive.is_some() {
-        tools.register(Box::new(Forget::new(
-            db.to_path_buf(),
-            stores.garden.clone(),
-            stores.archive.clone(),
-            turn,
-            origin,
-        )))?;
-        tools.register(Box::new(ArchiveSearch::new(
-            db.to_path_buf(),
-            turn.session,
-            stores.garden.clone(),
-            stores.archive.clone(),
-        )))?;
-    }
-    if let Some(archive) = stores.archive {
-        tools.register(Box::new(ArchiveRead::new(Some(archive))))?;
-    }
-    tools.register(Box::new(set_model(db, run, socket, default, origin)))?;
-    tools.register(Box::new(CorePromptPropose::new(
-        prompt_store::beside(db),
-        seeds,
-    )))?;
-    if let Some(reactions) = &run.reactions {
-        tools.register(Box::new(ReactToMessage::new(
-            run.message_id,
-            reactions.clone(),
-        )))?;
-    }
-    if let Some(garden) = stores.garden {
-        tools.register(Box::new(GardenSearch::new(garden.clone())))?;
-        tools.register(Box::new(GardenReview::new(garden.clone())))?;
-        tools.register(Box::new(GardenPropose::new(garden, origin)))?;
-    }
-    Ok(())
 }
 
 /// The process's writer of the journal `db` (made here for `run`, ADR-0108), a read-only
@@ -1902,39 +1841,6 @@ fn core_block(config: &Config) -> Result<String, config::Error> {
         }))
 }
 
-/// The garden and the archive the config names.
-fn stores(config: &Config) -> Result<Stores, config::Error> {
-    Ok(Stores {
-        garden: garden(config)?,
-        archive: archive(config)?,
-    })
-}
-
-/// The client of the garden `garden.socket` names with the deadline of
-/// `garden.pointers_deadline_ms`, or none when the socket is unset.
-fn garden(config: &Config) -> Result<Option<garden::Client>, config::Error> {
-    match config.path(config::GARDEN_SOCKET, env(config::GARDEN_SOCKET.env)) {
-        Ok(socket) => {
-            let deadline =
-                garden::pointers_deadline(config, env(config::GARDEN_POINTERS_DEADLINE_MS.env))?;
-            Ok(Some(garden::Client::with_pointers_deadline(
-                socket, deadline,
-            )))
-        }
-        Err(config::Error::Missing(_)) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// The client of the archive `memory.socket` names, or none when it is unset.
-fn archive(config: &Config) -> Result<Option<archive::Client>, config::Error> {
-    match config.path(config::MEMORY_SOCKET, env(config::MEMORY_SOCKET.env)) {
-        Ok(socket) => Ok(Some(archive::Client::new(socket))),
-        Err(config::Error::Missing(_)) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 /// Registers the tools of every server of `servers` that connects before `interrupt` fires into
 /// `tools`; each warning goes to stderr as one line.
 fn connect_mcp(servers: &[Server], tools: &mut Registry, interrupt: &Interrupt) -> mcp::Sessions {
@@ -1951,28 +1857,6 @@ fn connect_mcp(servers: &[Server], tools: &mut Registry, interrupt: &Interrupt) 
         );
     }
     sessions
-}
-
-/// The settings of the web tools over the stash under `stash_dir`, or none when no helper is
-/// configured.
-fn web(config: &Config, stash_dir: Option<&Path>) -> Result<Option<Web>, config::Error> {
-    let Some(helper) = config.text(config::WEB_HELPER, env(config::WEB_HELPER.env))? else {
-        return Ok(None);
-    };
-    let path = |setting: config::Setting| config.path(setting, env(setting.env));
-    let char_limit = config.count(
-        config::WEB_EXTRACT_CHAR_LIMIT,
-        env(config::WEB_EXTRACT_CHAR_LIMIT.env),
-        DEFAULT_EXTRACT_CHAR_LIMIT,
-    )?;
-    Ok(Some(Web {
-        helper: PathBuf::from(helper),
-        base_url: config.https_url(config::WEB_BASE_URL, env(config::WEB_BASE_URL.env))?,
-        stash_dir: stash_dir.map(Path::to_path_buf),
-        store_dir: path(config::WEB_STORE)?,
-        char_limit: clamp_char_limit(Some(&char_limit.into()), DEFAULT_EXTRACT_CHAR_LIMIT),
-        timeout: EXA_CALL_TIMEOUT,
-    }))
 }
 
 /// The stored system prompt of `session`, or one built now with the core's texts in force in the

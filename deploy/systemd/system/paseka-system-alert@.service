@@ -1,0 +1,56 @@
+# paseka unit-failure alert of the system units (system unit running as <PASEKA_USER>, ADR-0097
+# section 6): paseka-engine.service, paseka-priv.service and paseka-qb-proxy.service name it in
+# OnFailure=paseka-system-alert@%N.service, which starts it as paseka-system-alert@<name>.service.
+# A system unit cannot start a unit of the user manager, so this one runs the account's
+# `paseka inbox unit-failed --system`, which puts the failure of <name>.service with the tail of
+# the system journal into the owner inbox for the agent; only when that exits non-zero does it
+# send the owner a direct notice through the account's `paseka-tg notify`, at most once per unit,
+# Result and UTC day, as the user unit paseka-alert@.service does. A failed notice fails this
+# unit with notify's stderr line and writes no day. It has no [Install], no Restart= and no
+# OnFailure=, so it never retries and never triggers itself.
+#
+# deploy/install.sh --system fills its placeholders and installs it as
+# /etc/systemd/system/paseka-system-alert@.service (root, 0644) beside the engine's system unit.
+[Unit]
+Description=paseka failure alert for the system unit %i.service (as <PASEKA_USER>)
+
+[Service]
+Type=oneshot
+User=<PASEKA_USER>
+Group=<PASEKA_USER>
+# The account's config, and the runtime directory its inbox.socket lies in.
+Environment=PASEKA_CONFIG=<PASEKA_HOME>/.config/paseka/paseka.toml XDG_RUNTIME_DIR=/run/user/<PASEKA_UID>
+StateDirectory=paseka-system-alert
+StateDirectoryMode=0700
+# The manager sets MONITOR_SERVICE_RESULT for a unit OnFailure= starts; a start by hand has none.
+ExecStart=/bin/sh -c 'result=$${MONITOR_SERVICE_RESULT:?not started by the OnFailure= of a unit}; "$$4" inbox unit-failed "$$1" --system && exit 0; day=$$(date -u +%%F); sent="$$STATE_DIRECTORY/$$1.$$result"; if [ "$$(cat "$$sent" 2>/dev/null)" = "$$day" ]; then echo "paseka: the notice of $$1, Result $$result, went out on $$day already"; exit 0; fi; { echo "paseka: $$1 failed on $$2, Result $$result."; echo "The owner inbox could not take its event."; echo "Its journal: journalctl -u $$1 -n 50 --no-pager"; } | "$$3" notify && echo "$$day" > "$$sent"' paseka-system-alert %i.service %H <PASEKA_HOME>/.local/bin/paseka-tg <PASEKA_HOME>/.local/bin/paseka
+# The journal's tail and one C1 call, or a notice of three lines per owner chat with its retries.
+TimeoutStartSec=5min
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+# Read-only, not hidden: the binaries and the config lie in the home, the inbox's socket under
+# /run/user, which "yes" would empty.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+UMask=0077
+MemoryMax=32M
+TasksMax=8

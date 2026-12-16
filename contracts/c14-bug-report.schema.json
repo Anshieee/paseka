@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c14-bug-report.schema.json",
   "title": "Bug report",
-  "description": "C14 (draft): a bug report of `paseka-feedback` (ADR-0127 section 8, ADR-0131): one case told in words for a developer to reproduce. The `story` is the owner's model's draft after the guards, `owner_words` the owner's own description, `context` assembled by code, `messages` only those the owner picked. It leaves only after the owner approved exactly these bytes by their sha256; it is untrusted text for whoever reads it.",
+  "description": "C14 (draft): a bug report of `paseka-feedback` (ADR-0127 section 8, ADR-0131): one case told in words for a developer to reproduce, or one failure of a paseka unit. The `story` is the owner's model's draft after the guards, `owner_words` the owner's own description, `context` assembled by code, `messages` only those the owner picked. It leaves only after the owner approved exactly these bytes by their sha256; it is untrusted text for whoever reads it.",
   "$defs": {
     "Build": {
       "type": "string",
@@ -145,14 +145,17 @@
     },
     "Context": {
       "type": "object",
-      "description": "The technical context, assembled by code, never by the model.",
+      "description": "The technical context, assembled by code, never by the model: a turn's `case` or a paseka unit's failure `unit`, exactly one of them.",
       "properties": {
         "case": {
           "$ref": "#/$defs/Case"
         },
+        "unit": {
+          "$ref": "#/$defs/UnitFailure"
+        },
         "journal": {
           "type": "array",
-          "description": "The turn's journal lines and those of the two turns before it, projected through `outward.rs`: kinds and fields of the event journal only, tool names and route aliases mapped, at most 200.",
+          "description": "The turn's journal lines and those of the two turns before it, projected through `outward.rs`: kinds and fields of the event journal only, tool names and route aliases mapped, at most 200; empty for a unit failure.",
           "items": {
             "type": "object",
             "description": "One projected journal line."
@@ -161,7 +164,7 @@
         },
         "errors": {
           "type": "array",
-          "description": "Per failed request or tool, its class and its scrubbed message.",
+          "description": "Per failed request or tool, its class and its scrubbed message; empty for a unit failure.",
           "items": {
             "$ref": "#/$defs/ErrorDetail"
           },
@@ -169,9 +172,20 @@
         }
       },
       "required": [
-        "case",
         "journal",
         "errors"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "case"
+          ]
+        },
+        {
+          "required": [
+            "unit"
+          ]
+        }
       ],
       "additionalProperties": false
     },
@@ -434,7 +448,7 @@
     },
     "Story": {
       "type": "object",
-      "description": "The words of the report, each field plain text after the guards of ADR-0127 section 8.5.",
+      "description": "The words of the report, each field plain text after the guards of ADR-0127 section 8.5. For a unit failure code writes the title from `context.unit` and leaves the other words empty.",
       "properties": {
         "title": {
           "type": "string",
@@ -531,6 +545,71 @@
       "type": "string",
       "description": "One of paseka's own tool names compiled into `paseka-feedback`, `mcp` for any tool of an MCP server, `other` for any other name.",
       "pattern": "^(?!.*__)[a-z][a-z0-9_]{0,63}$"
+    },
+    "UnitErrorClass": {
+      "type": "string",
+      "description": "The class of a unit's failure, from its result and fixed phrases of its journal's last lines; `unknown` when none matches. No journal text.",
+      "enum": [
+        "panic",
+        "out_of_memory",
+        "address_in_use",
+        "permission",
+        "database_locked",
+        "connection_refused",
+        "missing_file",
+        "config",
+        "timeout",
+        "killed",
+        "unknown"
+      ]
+    },
+    "UnitFailure": {
+      "type": "object",
+      "description": "One failure of a paseka unit (ADR-0097 section 6, ADR-0127 section 8.10): its name, the service manager's result, the error class and their signature; nothing of the unit's journal, the host or the owner's data.",
+      "properties": {
+        "unit": {
+          "$ref": "#/$defs/UnitName"
+        },
+        "result": {
+          "$ref": "#/$defs/UnitResult"
+        },
+        "class": {
+          "$ref": "#/$defs/UnitErrorClass"
+        },
+        "signature": {
+          "type": "string",
+          "description": "The first 16 hex digits of the sha256 of `unit`, `result` and `class` joined by line feeds: the same failure on every install and version.",
+          "pattern": "^[0-9a-f]{16}$"
+        }
+      },
+      "required": [
+        "unit",
+        "result",
+        "class",
+        "signature"
+      ],
+      "additionalProperties": false
+    },
+    "UnitName": {
+      "type": "string",
+      "description": "One of paseka's own service names compiled into `paseka-feedback`, `other` for any other name or any template instance.",
+      "pattern": "^(other|paseka-[a-z0-9-]{1,64}\\.service)$"
+    },
+    "UnitResult": {
+      "type": "string",
+      "description": "The service manager's result of the failure (`MONITOR_SERVICE_RESULT`), `other` for a value outside this set.",
+      "enum": [
+        "resources",
+        "protocol",
+        "timeout",
+        "exit-code",
+        "signal",
+        "core-dump",
+        "watchdog",
+        "start-limit-hit",
+        "oom-kill",
+        "other"
+      ]
     },
     "Warning": {
       "type": "string",

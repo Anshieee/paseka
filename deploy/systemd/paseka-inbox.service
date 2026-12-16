@@ -2,6 +2,7 @@
 # hands events to the engine. Writes only inbox.root and the socket directory.
 [Unit]
 Description=paseka owner inbox
+OnFailure=paseka-alert@%N.service
 After=paseka-engine.service
 StartLimitIntervalSec=0
 

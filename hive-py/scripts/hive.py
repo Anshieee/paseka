@@ -9,7 +9,7 @@
                  [--every DURATION | --cron EXPR [--tz IANA] [--misfire skip|latest] [--start-window HH:MM-HH:MM]]
                  [--max-runs N] [--until TIMESTAMP] [--overlap skip|queue]
                  [--script PATH [--script-timeout SECONDS]] [--deliver owner-inbox|local] [--tag TAG]
-                 [--reminder TEXT] [--urgent] [--via NAME] [--wait SECONDS] [--json]
+                 [--reminder TEXT] [--urgent] [--via NAME] [--privileged] [--wait SECONDS] [--json]
   hive.py list [--state S ...] [--class C] [--parent EPIC] [--followup-of CARD] [--creator ACTOR]
                  [--placement board|hidden] [--query TEXT] [--limit N] [--json]
   hive.py board [--json] [--archive [--limit N]]   columns in progress, waiting (with a badge) and done;
@@ -37,6 +37,9 @@
   hive.py register-turn --turn TURN --title T --goal G --description D --details X --created-by ACTOR [--json]
                  register the engine's detached owner turn TURN, already running, as a `turn` card created running
                  that holds a head slot on the urgent lane; again with the same TURN: only a new title and description
+  hive.py turn-ended JOB    the engine's notice that the turn of the turn card whose job is JOB ended: its run is polled
+                 at the dispatcher's next pass, and the daemon wakes for it; exit 2 for a job of no turn card,
+                 3 when the run already ended; a repeat changes nothing
   hive.py accept-review CARD CRITERIA [--by ACTOR]   give a task card that has not reached its gate a judge
   hive.py cancel CARD [--reason TEXT] [--by OWNER|secretary]   cancel and wait for active heads to exit;
                  OWNER is config owner_actor
@@ -62,7 +65,7 @@
   hive.py steer CARD TEXT [--by ACTOR]   deliver a clarification into the live worker session;
                  restart only if unavailable; `show` prints delivery and the transport method
   hive.py tick              one dispatcher pass (the systemd service runs `daemon`)
-  hive.py daemon [--interval 10]
+  hive.py daemon [--interval 10]   a pass every INTERVAL seconds, or at once after a `turn-ended`
   hive.py observe           anomalies JSON for the 30-min observer cron (exit 0 always)
   hive.py ladder            the step -> heads table from the config
 """
@@ -75,7 +78,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hive import api, store, dispatcher, heads, liveness, delivery, inspect, reminder, watchdog  # noqa: E402
+from hive import api, store, dispatcher, heads, isolate, liveness, delivery, inspect, reminder, wake, watchdog  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=1))
 
@@ -298,6 +301,8 @@ def main(argv=None):
     c.add_argument('--tag', help='the user tag qb binds to a login: ^[a-z][a-z0-9_-]{0,63}$')
     c.add_argument('--via', help="the card's own access path of its heads, a [via.<name>] of the config (for example a "
                    'paid API key through the gateway): its heads run only on that path, never on the plain vendor')
+    c.add_argument('--privileged', action='store_true',
+                   help='its heads run without head isolation and may sudo; only the owner or the secretary sets it')
     c.add_argument('--reminder', help='a reminder: this text, verbatim, is due at --not-before or each period; '
                    'no head runs and the acceptance is optional')
     c.add_argument('--wait', type=float, default=0, help='block up to N seconds for done/blocked')
@@ -360,6 +365,8 @@ def main(argv=None):
     rt.add_argument('--details', required=True, help='the owner session and the turn')
     rt.add_argument('--created-by', required=True)
     rt.add_argument('--json', action='store_true')
+    te = sub.add_parser('turn-ended', help="the engine's notice that a turn card's turn ended: poll its run now")
+    te.add_argument('job', help="the turn's id, the run's job")
     ar = sub.add_parser('accept-review', help='give a task card that has not reached its gate a judge with these criteria')
     ar.add_argument('card')
     ar.add_argument('criteria')
@@ -489,7 +496,8 @@ def main(argv=None):
                                       every=a.every, max_runs=a.max_runs, until=a.until, overlap=a.overlap,
                                       cron=a.cron, tz=a.tz, misfire=a.misfire, start_window=a.start_window, script=a.script,
                                       script_timeout=a.script_timeout, deliver=a.deliver, gate_timeout=a.gate_timeout,
-                                      tag=a.tag, reminder=a.reminder, urgent=a.urgent, via=a.via)
+                                      tag=a.tag, reminder=a.reminder, urgent=a.urgent, via=a.via,
+                                      privileged=a.privileged)
         except api.CardError as e:
             print(f'hive: card rejected: {e}', file=sys.stderr)
             return 2
@@ -712,6 +720,23 @@ def main(argv=None):
             print(f"{cid} {'registered' if created else 'described'} state={card['state']}")
         return 0
 
+    if a.cmd == 'turn-ended':
+        try:
+            cid, rid, notice = api.note_turn_end(conn, a.job)
+        except api.TurnOver as e:
+            print(f'hive: turn-ended: {e}', file=sys.stderr)
+            return 3
+        except api.CardError as e:
+            print(f'hive: turn-ended refused: {e}', file=sys.stderr)
+            return 2
+        if notice == 'taken':
+            print(f'{cid} run {rid}: end already noted and polled')
+            return 0
+        woken = wake.send(cfg)
+        print(f"{cid} run {rid}: end {'noted' if notice == 'noted' else 'already noted'}, "
+              + ('the dispatcher is woken' if woken else 'no dispatcher listens: its next pass polls it'))
+        return 0
+
     if a.cmd == 'accept-review':
         try:
             changed = api.accept_review(conn, a.card, a.criteria, actor=a.by)
@@ -858,21 +883,33 @@ def main(argv=None):
             print(f'hive: watchdog: skipped: {skipped}', file=sys.stderr)
         return 1 if summary['errors'] else 0
 
+    if a.cmd in ('tick', 'daemon') and cfg['head_isolation']['enabled']:
+        try:
+            isolate.probe()
+        except isolate.Unavailable as e:
+            print(f'hive: head isolation needs Landlock: {e}; heads start only with it, or set [head_isolation] '
+                  f'enabled = false in the config', file=sys.stderr)
+            return 1
+
     if a.cmd == 'tick':
         print(json.dumps(dispatcher.Dispatcher(cfg, conn).tick(), ensure_ascii=False))
         return 0
 
     if a.cmd == 'daemon':
-        while True:
-            try:
-                cfg = store.load_config(a.config)   # ladder/limits edits apply without restart
-                d = dispatcher.Dispatcher(cfg, conn)
-                s = d.tick()
-                if s.get('launched') or s.get('advanced') or s.get('published') or s.get('reaped'):
-                    print(json.dumps(s, ensure_ascii=False), flush=True)
-            except Exception as e:  # keep the loop alive; the error is visible in the journal
-                print(f'tick error: {type(e).__name__}: {e}', file=sys.stderr, flush=True)
-            time.sleep(a.interval)
+        with wake.Listener(cfg) as listener:
+            while True:
+                soon = False
+                try:
+                    cfg = store.load_config(a.config)   # ladder/limits edits apply without restart
+                    d = dispatcher.Dispatcher(cfg, conn)
+                    s = d.tick()
+                    # A CLI write holding the lock skipped this pass: a due end notice must not wait an interval.
+                    soon = 'skipped' in s and api.turn_end_due(conn)
+                    if s.get('launched') or s.get('advanced') or s.get('published') or s.get('reaped'):
+                        print(json.dumps(s, ensure_ascii=False), flush=True)
+                except Exception as e:  # keep the loop alive; the error is visible in the journal
+                    print(f'tick error: {type(e).__name__}: {e}', file=sys.stderr, flush=True)
+                listener.wait(min(a.interval, wake.RETRY_S) if soon else a.interval)
 
     if a.cmd == 'observe':
         cards = {s: conn.execute('SELECT count(*) FROM cards WHERE state=?', (s,)).fetchone()[0] for s in store.STATES}

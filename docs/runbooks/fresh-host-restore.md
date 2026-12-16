@@ -127,6 +127,7 @@ As the same account name, with the same home path as the old host (`echo $HOME`)
 password and config in place first, and leave the age identity out until step 6:
 
 ```sh
+sudo apt-get install restic sqlite3
 install -d -m 0700 "$(dirname <KEY>)" <CONFIG_HOME>/paseka
 install -m 0600 "<KEEP_DIR>/keys/$(basename <KEY>)" <KEY>
 install -m 0600 <KEEP_DIR>/config/backup.toml <CONFIG_HOME>/paseka/backup.toml
@@ -141,10 +142,12 @@ Give it the old host's flags too: `--system-engine` when the old host's engine r
 unit (`docs/dev/runbooks/mvp-pilot-cutover.md` 6.3, case (b)). The `bootstrap.record` it writes beside
 `paseka.toml` is the one step 7's rerun reads.
 
-Expected: the bootstrap installs restic and sqlite3 when missing, Litestream into `~/.local/bin`
-(replication is on in the kept `backup.toml`), the units of profile full, and prints the line
-`skipped paseka-backup-replicate.service: no age key <AGE_KEY>; run $HOME/.local/bin/paseka-backup
-init, then rerun bootstrap.sh`, `$HOME` expanded. Do not run `init`, and do not put `<AGE_KEY>` in place yet: the
+Expected: the bootstrap installs Litestream into `~/.local/bin` (replication is on in the kept
+`backup.toml`) and the units of profile full, and its line `left out until what each lacks is there,
+then rerun bootstrap.sh: ...` names `paseka-backup-replicate.service`,
+`paseka-backup-replica-watch.timer` and `paseka-backup-replica-check.timer` with the reason `no age
+key <AGE_KEY>; run $HOME/.local/bin/paseka-backup init`, `$HOME` expanded. Run as the account it
+installs no package, hence the first command. Do not run `init`, and do not put `<AGE_KEY>` in place yet: the
 replicator would replicate this host's new, empty databases into the old replicas' paths as a newer
 generation, and `replica-restore` restores the newest one. The timer is stopped so that no run
 snapshots the new host's empty state into the old bucket as its newest nightly snapshot.
@@ -268,7 +271,8 @@ ls -l "$db"*
 rm -f "$db.replica-restore.tmp-wal" "$db.replica-restore.tmp-shm"
 ```
 
-Expected: `replica-restore: <DB> -> <DB>.replica-restore (latest): integrity_check ok`, exit 0;
+Expected: `replica-restore: <DB> -> <DB>.replica-restore (latest): integrity_check ok`, exit 0,
+with the restored WAL checkpointed into `<DB>.replica-restore` and no `-wal` or `-shm` beside it;
 then `<DB>` and the kept `.before-restore-<STAMP>` files, no `-wal` or `-shm` of `<DB>`, and
 `<DB>.replica-restore.tmp-wal` of 0 bytes with its `-shm`: Litestream applies the replica's WAL to
 a temporary file, checkpoints it and renames only the database, so these two are empty leftovers
@@ -278,8 +282,10 @@ Fail: `paseka-backup: replica-restore: <DB> is not a replicated database; plan l
 the restored `paseka.toml` does not name it; `paseka-backup: age key: ...` means `<AGE_KEY>` is
 missing or unreadable, and Litestream's last lines naming a decryption error that it is not the
 old one; `no matching backups found`
-means the bucket holds no replica of it. Remove `<DB>.replica-restore` before a retry. Roll back
-by step 8.
+means the bucket holds no replica of it; `wal_checkpoint was blocked by another connection` or
+`leaves <DB>.replica-restore-wal with <n> bytes after its checkpoint` means another process opened
+the output, which must not be moved into place. Remove `<DB>.replica-restore` and its `-wal` and
+`-shm` before a retry. Roll back by step 8.
 
 Last, write the units' drop-ins from `plan` on the restored config, as
 `docs/runbooks/backup-restore.md` parts 1 and 9 do, and compare them with the kept ones:
@@ -337,11 +343,12 @@ rm $HOME/replica-check.sqlite3
 
 Expected: the bootstrap's line `systemctl --user: enabled and started ...` naming
 `paseka-backup-replicate.service`, with any other unit the restored config now lets it start (for
-example the hive's, with the old `hive.toml`); `is-enabled` prints `enabled`; `status` shows the
+example `paseka-connectors.service`, with the old `[connectors]`); `is-enabled` prints `enabled`; `status` shows the
 replicator `active (running)`; each unit the old host's record lists prints `enabled`. The rerun
 enables every unit of the profile that its record lacks and whose needs are met, so a unit of the
-old record that prints otherwise was skipped: the bootstrap printed `skipped <unit>: <what it
-lacks>, then rerun bootstrap.sh`; supply that and rerun the bootstrap. Then part 7's `exit 0`
+old record that prints otherwise was left out: the bootstrap's line `left out until what each lacks
+is there, then rerun bootstrap.sh: ...` names it with what it lacks; supply that and rerun the
+bootstrap. Then part 7's `exit 0`
 lines; the replicator runs `litestream replicate` as its process: finding no shadow directory beside a database, Litestream starts a new generation
 with a full snapshot of it, beside the old host's generations under the same replica path; the run
 `Result=success`, which creates the first repository anew on this host when it is a local one and

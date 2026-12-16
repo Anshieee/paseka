@@ -3,6 +3,9 @@
 Status: accepted
 Date: 2026-11-24
 Affects: crates/engine
+Amended by: ADR-0117 (sections 1 and 2: the secret paths and the sandbox reach the engine only with
+`install.sh --sandbox`; the base units have none), ADR-0173 (installs from before v0.1.0-alpha.9
+are unsupported).
 
 ## Context
 

@@ -42,13 +42,17 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   without `secret_ref`, in `reconcile_queue` order. A row is `waiting`, then `hinted`; it leaves
   the queue when it is judged, or when its fact is no longer current.
 - A waiting fact gets its **hints** once (`Edge::hint`, `edge::HINTS` = 5, a named
-  constant): the current facts of its entity that hold at the fact's valid time, other than the
-  fact itself, other than facts queued after it (they are weighed when they are judged
-  themselves), other than a pair kept by an undo (section 5). With a vector of the helper's model
-  for the fact they are ranked **by cosine of the stored vectors, best first, ties by id**, with
-  **no threshold and no fusion with the lexical ranking** (`basis` `dense`). Without one they are
-  the entity-filtered lexical ranking (`basis` `lexical`): at once when the daemon runs without
-  an embedder, and after `edge::HINT_WAIT` (3,600 s after the fact was recorded) when the helper
+  constant): the current facts that hold at the fact's valid time of its entity and of its
+  **siblings**, the live entities of any kind that share a normalised name or alias with it
+  (`Store::find_entities` on its name and on each alias), other than the fact itself, other than
+  facts of its own entity queued after it (they are weighed when they are judged themselves),
+  other than a pair kept by an undo (section 5). The owner's facts end up split over entities
+  that share a name, so a duplicate or a superseded fact often sits on a sibling. Prefix and
+  token matches ("Ada Example" against "Ada Example Ltd") are not siblings. All candidates are ranked
+  together: with a vector of the helper's model for the fact **by cosine of the stored vectors,
+  best first, ties by id**, with **no threshold and no fusion with the lexical ranking**
+  (`basis` `dense`). Without one they are the lexical ranking over those entities (`basis`
+  `lexical`): at once when the daemon runs without an embedder, and after `edge::HINT_WAIT` (3,600 s after the fact was recorded) when the helper
   is down or the passage was skipped, so a broken helper delays the judge by an hour and no
   more. No per-model number remains. The worker computes the dense hints, after the fact's
   passage; the lexical ones are computed by `reconcile_take` when the night asks for its page
@@ -57,8 +61,13 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   hinted in the worker raised the daemon's VmHWM in `ci/garden_run.py` from about 3.7 to 4.4 MB,
   over ADR-0047's 4 MiB, and starved writes of the request path).
 - The hints go into `reconcile_hint (fact, rank, hint, basis, model, computed_at)` and the queue
-  row becomes `hinted`. A fact whose entity has no other candidate leaves the queue without
-  hints, and no model sees it.
+  row becomes `hinted`; a hint's entity is its fact's. A fact with no other candidate on its
+  entity or its siblings leaves the queue without hints, and no model sees it.
+- The judge sees where each fact comes from. `reconcile_take` gives every fact as `search` does,
+  with its `entity`, its `source_ref` and its stored `quote` (C7 0.17.0). Every `earlier`
+  and `new` line of the judge's prompt carries `entity` (so a hint from a sibling shows as one),
+  `source_ref`, and `quote` when one is stored, cut to 300 characters (`judge-v3`), so the
+  judge can tell a misattributed extraction from the sentence it was taken from.
 - The worker never writes a digest item. `EdgeConfig::reconcile_min_cosine` is gone (section 7).
 
 ### 2. C7 0.14.0 (additive): the judge's take and done
@@ -77,18 +86,25 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   - **contradiction**: an `edge_proposal` row `queued` / `contradiction` with `fact_id` the new
     fact, `conflicts_with` the hint and the judge's reason as `note`. It is **recorded, not
     pushed** (section 4).
-  - **supersedes**: the rank rule of ADR-0046 section 2 decides, in the order `judge::supersedes`
-    applies: the higher source rank wins, then the later `valid_from`, then the later
-    `recorded_at`, and a full tie goes to the new fact. When the new fact wins, the hint is
-    retracted in favour of it and stays believed outside its valid interval, as `resolve accept`
-    does; otherwise the verdict is applied as a contradiction.
+  - **supersedes**: `judge::supersedes` decides. The new fact wins by the rank rule of ADR-0046
+    section 2 (`judge::outranks`): the higher source rank wins, then the later `valid_from`,
+    then the later `recorded_at`, and a full tie goes to the new fact. It also wins, whatever the
+    hint's rank, when its source is `raw` or `owner`, its `valid_from` is strictly later than the
+    hint's and the hint is open-ended (no `valid_to`): a present-tense note goes stale, and only
+    a trusted later dated statement retires it; `internet` and `agent` facts never override a
+    higher-ranked one. When the new fact wins, the hint is retracted in favour of it and stays
+    believed outside its valid interval, as `resolve accept` does; otherwise the verdict is
+    applied as a contradiction.
   - **duplicate**: the new fact is retracted in favour of the hint, **the earlier wording is
     kept**, and the hint's `proof_count` rises by one through a `duplicate` proposal row with
     the new fact's `source_ref`, as for an intake duplicate.
   - Precedence inside one item: every contradiction is recorded; only without one are the
     supersedes applied; only without either is the first duplicate (by hint rank) applied. A
     verdict that does not apply is recorded `not_applied`, one whose hint or new fact is no
-    longer current `stale`. A new fact is never both merged and disputed.
+    longer current `stale`. A new fact is never both merged and disputed. A `duplicate` or
+    `supersedes` on a pair of different visibility (ADR-0181 section 6) neither merges nor
+    retracts: it links the two, is `not_applied` with a `change_id`, and its undo removes the
+    link.
 - `stats` (optional): the judge calls, failed calls (malformed twice, refused, too long),
   timeouts and tokens since the night's previous `reconcile_done`; `items` may be empty to send
   only them.
@@ -100,7 +116,7 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   whole entities up to `night.judge_batch` new facts (default 25, 1 to 100), cut earlier at
   `night.max_prompt_tokens`; an entity with more is cut into parts of `judge_batch`. A call is
   one C4G turn on `night.route` with no tools: the system prompt `night/judge.txt` (version
-  `judge-v1`) and JSON lines, per entity one `entity` line, the union of its items' hints once
+  `judge-v4`) and JSON lines, per entity one `entity` line, the union of its items' hints once
   as `earlier` lines and its items as `new` lines with the refs of their own hints. The strict
   answer names every new fact once with verdicts only for hints that are not compatible
   (unknown keys, refs, hints of another item or relations are malformed). A malformed answer is
@@ -209,8 +225,8 @@ and correct on their own initiative, and an agent may offer it, but no routine m
 
 - The digest gets contradictions only from a model's judgement, with its reason, and pushes
   nothing. Paraphrased duplicates, the common case after a history import (ADR-0081), are merged
-  silently and raise `proof_count`; supersedes follow the attribute rank rule. Both are audited
-  and reversible.
+  silently and raise `proof_count`; supersedes follow the source rank, and a later dated `raw`
+  or `owner` fact also supersedes an open-ended earlier one. Both are audited and reversible.
 - The garden stays free of model clients; the engine's night gains one stage, one prompt and one
   budget line. Cost about 180 to 270 input tokens per new fact at k = 5 (E15 estimate).
 - Recall is bounded by the hints: with k = 5 about 11 % (e5-small) and 3 % (bge-m3) of related

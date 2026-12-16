@@ -164,6 +164,36 @@ impl Matrix {
         private: bool,
         k: usize,
     ) -> Option<Vec<(FactId, f32)>> {
+        self.top(model, q, known_at, k, |m| {
+            (private || !m.private) && m.times.holds(valid_at, known_at)
+        })
+    }
+
+    /// [`Matrix::nearest`] over the rows of the facts in `among` alone: no other row is scored,
+    /// so the top `k` are taken among them.
+    pub fn nearest_among(
+        &self,
+        model: &str,
+        q: &[f32],
+        valid_at: UnixTime,
+        known_at: UnixTime,
+        among: &HashSet<FactId>,
+        k: usize,
+    ) -> Option<Vec<(FactId, f32)>> {
+        self.top(model, q, known_at, k, |m| {
+            among.contains(&m.fact) && m.times.holds(valid_at, known_at)
+        })
+    }
+
+    /// The `k` rows `keep` accepts most like `q`, as [`Matrix::nearest`] answers them.
+    fn top(
+        &self,
+        model: &str,
+        q: &[f32],
+        known_at: UnixTime,
+        k: usize,
+        keep: impl Fn(&ResidentVector) -> bool,
+    ) -> Option<Vec<(FactId, f32)>> {
         let guard = self.read();
         let rows = guard
             .as_ref()
@@ -172,7 +202,7 @@ impl Matrix {
             .meta
             .iter()
             .enumerate()
-            .filter(|(_, m)| (private || !m.private) && m.times.holds(valid_at, known_at))
+            .filter(|(_, m)| keep(m))
             .map(|(i, _)| (i, dot(q, &rows.values[i * rows.dim..(i + 1) * rows.dim])))
             .collect();
         let id = |i: usize| &rows.meta[i].fact;

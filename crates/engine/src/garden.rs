@@ -1,7 +1,7 @@
-//! Client of the garden's C7 `forget`, `pointers`, `propose`, `search`, `reconcile_review` and
+//! Client of the garden's C7 `forget`, `propose`, `search`, `reconcile_review` and
 //! `merge_review`: HTTP/1.1 with JSON bodies over its Unix socket, one request per connection,
-//! every connect, read and write within 5 s; a `pointers` call and the `search` of an owner turn's
-//! recall (ADR-0156) end within the deadline `garden.pointers_deadline_ms`, by default
+//! every connect, read and write within 5 s; the `search` of an owner turn's recall (ADR-0156)
+//! ends within the deadline `garden.pointers_deadline_ms`, by default
 //! [`DEFAULT_POINTERS_DEADLINE`] (ADR-0047 section 3b, ADR-0107). A `propose` that times out is
 //! sent once more with [`PROPOSE_RETRY_TIMEOUT`]: the garden serves one connection at a time, so a
 //! busy daemon can write the record and answer after the client gave up, and the seedbed answers
@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c7::{
     Error as GardenError, ForgetRequest, ForgetResponse, MergeReviewRequest, MergeReviewResponse,
-    PointersRequest, PointersResponse, ProposeRequest, ProposeResponse, ReconcileReviewRequest,
-    ReconcileReviewResponse, SearchRequest, SearchResponse,
+    ProposeRequest, ProposeResponse, ReconcileReviewRequest, ReconcileReviewResponse,
+    SearchRequest, SearchResponse,
 };
 
 use crate::config::{self, Config};
@@ -23,17 +23,17 @@ use crate::gateway::{self, Malformed};
 
 /// The C7 deadline of every read and write of a connection, used for the connect too.
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// The whole `pointers` call, connect to last byte, when `garden.pointers_deadline_ms` is unset:
-/// a later answer starts the turn without pointers (ADR-0047 section 3b, ADR-0107; 750 ms since
-/// the amendment of 2026-12-07: the reference host answers in 0.53 to 0.54 s, past the 400 ms
-/// and the 500 ms its owner had set).
+/// The whole recall of an owner turn, connect to last byte, when `garden.pointers_deadline_ms` is
+/// unset: a later answer starts the turn without recalled facts (ADR-0047 section 3b, ADR-0107;
+/// 750 ms since the amendment of 2026-12-07: the reference host answers in 0.53 to 0.54 s, past
+/// the 400 ms and the 500 ms its owner had set).
 pub const DEFAULT_POINTERS_DEADLINE: Duration = Duration::from_millis(750);
 /// The connect and every read and write of the second `propose` after the first timed out.
 pub const PROPOSE_RETRY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most bytes of a C7 body.
 const MAX_BODY: usize = 1024 * 1024;
 
-/// The `pointers` deadline `garden.pointers_deadline_ms` names: `env` when set, else the file's
+/// The recall deadline `garden.pointers_deadline_ms` names: `env` when set, else the file's
 /// integer, else [`DEFAULT_POINTERS_DEADLINE`]; milliseconds above 0, a value past 5 s cut to it.
 ///
 /// # Errors
@@ -89,7 +89,7 @@ pub struct Client {
     /// The same socket with the connect and every read and write bounded by
     /// `pointers_deadline`.
     quick: gateway::Client,
-    /// The whole `pointers` call.
+    /// The whole recall of an owner turn.
     pointers_deadline: Duration,
     /// The same socket with the connect and every read and write bounded by
     /// [`PROPOSE_RETRY_TIMEOUT`], for the second `propose`.
@@ -97,13 +97,13 @@ pub struct Client {
 }
 
 impl Client {
-    /// A client of the garden listening at `socket`, its `pointers` deadline
+    /// A client of the garden listening at `socket`, its recall deadline
     /// [`DEFAULT_POINTERS_DEADLINE`].
     pub fn new(socket: impl Into<PathBuf>) -> Self {
         Self::with_pointers_deadline(socket, DEFAULT_POINTERS_DEADLINE)
     }
 
-    /// A client of the garden listening at `socket` whose `pointers` calls end within
+    /// A client of the garden listening at `socket` whose recalls end within
     /// `deadline`, at most the 5 s of every C7 read and write.
     pub fn with_pointers_deadline(socket: impl Into<PathBuf>, deadline: Duration) -> Self {
         let socket = socket.into();
@@ -116,26 +116,8 @@ impl Client {
         }
     }
 
-    /// C7 `pointers`, the whole call within the client's deadline.
-    ///
-    /// # Errors
-    /// [`Error`]; a call past the deadline is [`Error::Unreachable`] with
-    /// [`gateway::Error::Timeout`].
-    pub fn pointers(&self, request: &PointersRequest) -> Result<PointersResponse, Error> {
-        let deadline = Instant::now() + self.pointers_deadline;
-        let body = serde_json::to_vec(request)
-            .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
-        let answer = answer(self.quick.exchange(
-            "POST /v1/pointers",
-            Some(&body),
-            Some(deadline),
-            MAX_BODY,
-        ))?;
-        serde_json::from_slice(&answer).map_err(|_| malformed("not a PointersResponse"))
-    }
-
     /// C7 `search` for the recall of an owner turn (ADR-0156): the same call as
-    /// [`Client::search`], the whole call within the client's `pointers` deadline.
+    /// [`Client::search`], the whole call within the client's recall deadline.
     ///
     /// # Errors
     /// [`Error`]; a call past the deadline is [`Error::Unreachable`] with

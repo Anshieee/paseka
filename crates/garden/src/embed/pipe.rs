@@ -377,7 +377,7 @@ pub fn refuse(mut output: impl Write, reason: &str, corrupted: bool) -> io::Resu
 
 /// The request of one line, or why it is refused.
 fn request(line: &str) -> Result<Value, String> {
-    serde_json::from_str(line).map_err(|e| format!("request: {e}"))
+    serde_json::from_slice(line.as_bytes()).map_err(|e| format!("request: {e}"))
 }
 
 /// The vectors of one request, `dim` long each, or the reason it is refused.
@@ -645,7 +645,7 @@ impl Helper {
         if first_line.is_empty() {
             return Err(StartError::Exited(reap(&mut child)));
         }
-        let first: Option<Value> = serde_json::from_str(&first_line).ok();
+        let first: Option<Value> = serde_json::from_slice(first_line.as_bytes()).ok();
         let refusal = first
             .as_ref()
             .and_then(|v| v.get("error"))
@@ -988,7 +988,7 @@ fn read_header(stdout: &mut impl BufRead) -> Result<Value, String> {
         Ok(_) => {}
         Err(e) => return Err(e.to_string()),
     }
-    serde_json::from_str(&header).map_err(|_| "malformed answer header".into())
+    serde_json::from_slice(header.as_bytes()).map_err(|_| "malformed answer header".into())
 }
 
 /// The `count` vectors of `dim` after `header`, which must name both.

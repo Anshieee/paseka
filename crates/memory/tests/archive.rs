@@ -3,6 +3,7 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod support {
+    pub(crate) mod codec;
     pub(crate) mod scratch;
 }
 
@@ -16,7 +17,7 @@ use paseka_memory::archive::{
 };
 use paseka_memory::wire::c10::{ErrorCode, ListRequest, ListResponse, PutStatus, SearchRequest};
 use rusqlite::Connection;
-use sha2::{Digest, Sha256};
+use support::codec::{self, sha};
 use support::scratch::{Scratch, own};
 
 const CALLER: Caller = Caller {
@@ -54,6 +55,7 @@ fn list(source: &str) -> ListRequest {
         after: None,
         limit: None,
         text_chars: None,
+        lengths: None,
     }
 }
 
@@ -83,15 +85,7 @@ fn names(listed: &[(u64, String)]) -> Vec<&str> {
 
 /// Bytes deflate cannot shorten.
 fn noise(len: usize) -> Vec<u8> {
-    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-    (0..len)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x.to_le_bytes()[0]
-        })
-        .collect()
+    codec::noise(len, 0x9e37_79b9_7f4a_7c15)
 }
 
 fn count(db: &Path, table: &str) -> i64 {
@@ -712,16 +706,6 @@ fn schema_dump(conn: &Connection) -> String {
     out
 }
 
-fn sha(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::new(), |mut out, b| {
-            use std::fmt::Write as _;
-            let _ = write!(out, "{b:02x}");
-            out
-        })
-}
-
 fn upload<'a>(external_id: &'a str, text: &'a str, original: &[u8], id: &'a str) -> Upload<'a> {
     Upload {
         source: "library",
@@ -1170,6 +1154,54 @@ fn list_cuts_each_text_to_its_characters_and_says_when_it_cut() {
         .unwrap();
     assert_eq!(page.entries[2].text, "orcha");
     assert_eq!(page.entries[2].text_truncated, Some(true));
+}
+
+#[test]
+fn sources_name_every_source_and_lengths_weigh_whole_texts() {
+    let dir = Scratch::new("sources");
+    let mut archive = Archive::open(&dir.file(), own()).unwrap();
+    assert_eq!(archive.sources().unwrap(), Vec::new());
+    for (source, name, text) in [
+        ("notes", "a", "orchard"),
+        ("chat", "s-1/m-1", "hello there"),
+        ("notes", "b", "pear tree"),
+    ] {
+        archive
+            .put(&item(
+                source,
+                name,
+                text,
+                format!("{source}{name}").as_bytes(),
+            ))
+            .unwrap();
+    }
+    let sources: Vec<_> = archive
+        .sources()
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.source, s.entries))
+        .collect();
+    assert_eq!(sources, [("chat".to_owned(), 1), ("notes".to_owned(), 2)]);
+    let last = archive.sources().unwrap()[1].last_seq;
+    assert_eq!(last, 3);
+    let page = archive
+        .list(&ListRequest {
+            text_chars: Some(4),
+            lengths: Some(true),
+            ..list("notes")
+        })
+        .unwrap();
+    let lens: Vec<_> = page
+        .entries
+        .iter()
+        .map(|e| (e.text.as_str(), e.text_len, e.text_truncated))
+        .collect();
+    assert_eq!(
+        lens,
+        [("orch", Some(7), Some(true)), ("pear", Some(9), Some(true))]
+    );
+    let plain = archive.list(&list("notes")).unwrap();
+    assert!(plain.entries.iter().all(|e| e.text_len.is_none()));
 }
 
 #[test]

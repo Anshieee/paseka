@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "unit_failed",
+  "id": "core:unit:paseka-example-bd7d596a:exit-code:2026-01-01",
+  "payload": "{\"host\":\"example-host\",\"journal\":\"2026-01-01T03:00:00+00:00 paseka-example[4242]: synthetic: database is locked\\n2026-01-01T03:00:00+00:00 systemd[777]: paseka-example.service: Main process exited, code=exited, status=1/FAILURE\\n2026-01-01T03:00:00+00:00 systemd[777]: paseka-example.service: Failed with result 'exit-code'.\",\"result\":\"exit-code\",\"unit\":\"paseka-example.service\"}",
+  "source_ts": 1767236400,
+  "trust": "untrusted-source-data",
+  "mac": "2ffdf3e1181fb12a69a13f94be6732845d212cc61e43eb6111680d44117c9cb3"
+}

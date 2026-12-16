@@ -5,8 +5,10 @@ name: gen
 # docs/dev/architecture/adr/, or a manual run naming such a branch, runs `cargo xtask
 # gen-contracts`, `cargo xtask module-map` and `cargo xtask adr-index` at the branch's head and
 # pushes what they change to the same branch as one commit "gen: regenerate from contracts". Any
-# other branch is refused. A push with the workflow token starts no workflow, so the summary tells
-# the worker to fetch the commit and add one of its own, whose push starts CI.
+# other branch is refused. The push is made with a token of the org's GitHub App paseka-bot
+# (variable PASEKA_BOT_CLIENT_ID, secret PASEKA_BOT_PRIVATE_KEY), scoped to this repository and
+# contents: write: a push with the workflow token started its pull request's workflows as
+# github-actions[bot], each awaiting a maintainer's approval; the App's push starts them as usual.
 on:
   push:
     branches: ['pipeline/**']
@@ -36,7 +38,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: write # push the regenerated commit to the triggering pipeline branch
+      contents: read # check out the branch; the push uses the App's token
     steps:
       - id: branch
         name: Resolve the pipeline branch
@@ -67,7 +69,7 @@ jobs:
         with:
           persist-credentials: false
           ref: refs/heads/${{ steps.branch.outputs.name }}
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: rustfmt
@@ -77,9 +79,17 @@ jobs:
       - run: cargo xtask gen-contracts
       - run: cargo xtask module-map
       - run: cargo xtask adr-index
+      - id: app
+        name: Token of the paseka-bot App
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PASEKA_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.PASEKA_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write # push the regenerated commit to the pipeline branch
       - name: Commit and push the regenerated files
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           BRANCH: ${{ steps.branch.outputs.name }}
         run: |
           set -euo pipefail
@@ -99,7 +109,6 @@ jobs:
           {
             echo "gen: pushed $(git rev-parse HEAD) \"gen: regenerate from contracts\" to \`$BRANCH\`."
             echo ""
-            echo "A push made with the workflow token starts no other workflow, so CI has not run on this commit."
-            echo "Next step for the worker: \`git fetch origin && git merge --ff-only origin/$BRANCH\`,"
-            echo "then add one commit of its own, so that the gate's push starts CI on the new head."
+            echo "The push was made with the paseka-bot App's token, so CI starts on this commit."
+            echo "Next step for the worker: \`git fetch origin && git merge --ff-only origin/$BRANCH\`."
           } >> "$GITHUB_STEP_SUMMARY"

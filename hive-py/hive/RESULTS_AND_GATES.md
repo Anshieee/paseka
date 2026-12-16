@@ -119,6 +119,7 @@ fresh worker/synthesis reports stop the card in failed `blocked`, with a
 attempts resets the comparison. The normal `task_blocked` event includes
 `loop_stopped=true` and goes to the secretary inbox even for local-delivery cards.
 The normal audited cancellation still closes such cards.
+A report that misses the same steers in two consecutive rounds loop-stops as well (`LIVE_STEER.md`).
 Cards with `recheck_every`, recurring containers, and their instances are exempt
 from both identical-result stops: unchanged results are expected while waiting.
 Normal retry limits, recheck bounds, cancellation and timeouts still apply.
@@ -129,11 +130,32 @@ runner's pid (popen). The board shows a `running` or `review` card in progress o
 such a run lives, and a `check` card only while its gate job runs.
 A run whose process is gone before its runner wrote the exit record
 and report has no result; the reaper ends it at once (a `starting` run after
-`spawn_grace_s`). A run `heartbeat_stale_s` (at least 120 s) past its step timeout is
-killed and ended as a `timeout` without a result, even when its runner caught the stop and
-recorded an exit; a head the runner itself stopped at the step timeout (status `timeout`)
-has no result either. Such a head run fails its round through the normal retry path, and
-the next worker's feedback is the break context: the reason, the run id and the last 20
+`spawn_grace_s`). A head run has no timeout: neither the reaper nor the runner ends a head
+because its step's `[timeouts]` passed. A dead head is stopped instead (`hive/head_liveness.py`,
+`Dispatcher.stop_quiet_heads`): at most once a minute the dispatcher samples every running head
+run with a unit (a worker, reviewer or panel run of a vendor head) through `inspect.Probe`: the
+size of its `head.log` and the summed CPU time (utime+stime of `/proc/<pid>/stat`) and I/O byte
+counts (`/proc/<pid>/io`) of its unit's processes but the runner, and the command in flight, the one
+`wait_nudge.longest` reports (`LIVE_STEER.md`, Wait nudge), with the CPU time of its process tree.
+Any change is activity, and so is every check that finds a command in flight: a head waiting on a
+command is never quiet, however long and silently the command runs, and its count starts when no
+command is in flight. The last sample, the activity time and the last check at which the command's
+CPU time or `head.log` grew are kept per run in `meta` (`head_activity:<run>`). With no activity
+for `[head_liveness] quiet_s` (default 1200, 0 = off) the card gets one `head_quiet` event (run,
+round, role, how long it was quiet, whether the run has a live channel, a text), which the runner
+hands to a live head as a wait nudge (`LIVE_STEER.md`); activity after it starts the count again.
+With still no activity `quiet_s` after that event the unit is stopped with
+`systemctl --user stop --no-block` and the run ends `crashed` with an error naming the inactivity,
+even when its runner caught the stop and recorded an exit; a stop that cannot be queued is a
+`head_quiet_stop_failed` event and is tried at the next check. A head of the popen launcher has
+no unit and ends only when its process is gone. A watch tick (`hive/watch.py`) whose child is
+past its lease keeps waiting while the child's worker run is running and the last check did not
+find its head quiet `quiet_s`; a child with no running worker run or a quiet head is cancelled and
+its items stay owed, so the dead-head stop bounds the wait. A script run `heartbeat_stale_s` (at least
+120 s) past its `script_timeout` is killed and ended as a `timeout` without a result, even when
+its runner caught the stop and recorded an exit; a script the runner itself stopped at its
+`script_timeout` (status `timeout`) has no result either. Such a run fails its round through
+the normal retry path, and the next worker's feedback is the break context: the reason, the run id and the last 20
 lines (at most 2000 characters each) of its `head.log` and of its last message. The second
 such round in a row, with no round that produced a result between them, blocks the card
 with `wait_reason` `stuck` instead, and its one `task_blocked` event carries `stuck`: the
@@ -142,8 +164,8 @@ two runs with their reasons. `hive.py cancel CARD` takes a card out of `stuck`.
 A worker head of a card without a panel that exits on its own may leave processes running,
 for example a long build. Its runner stays the main process of the run's unit until the
 unit's cgroup holds only the runner, so systemd, which kills the cgroup only when the main
-process exits or the unit is stopped, leaves them running, and no step timeout applies to
-them. Only a head that handed its work to such a process waits on it: by the workspace rule
+process exits or the unit is stopped, leaves them running, and no timeout or quiet stop applies
+to them. Only a head that handed its work to such a process waits on it: by the workspace rule
 for a long step, its report has no `RESULT:` first line (case, leading markdown marks and a BOM
 aside), or one whose status right after `RESULT:` is a placeholder (`RESULT: running in the
 background`); a finished line that names a process further on (`RESULT: done — the browser is
@@ -155,6 +177,10 @@ processes (pids and command lines) and `gate_passed`; a stop that could not be q
 `process_stop_failed` event with the error instead, and the gate tries again. When the
 dispatcher handles a run's exit record while the unit's `cgroup.procs` lists other processes:
 
+- a run that ended on a vendor error (a provider failure, or a non-zero exit after an error terminal
+  event; `AGENTS.md`, Provider failures), whatever its report: the unit is stopped (`gate_passed` null)
+  and the run is handled as a provider failure or a failed exit, a failed round getting the run's break
+  context as feedback; such a head never hands its work off;
 - a report with a `RESULT:` first line: the unit is stopped (`gate_passed` null) and the round
   goes on as if none were left: exit 0 to the gate, any other exit to the retry path;
 - no `RESULT:` first line and exit 0: the card goes on to its gate, which reads the leftovers
@@ -167,11 +193,15 @@ dispatcher handles a run's exit record while the unit's `cgroup.procs` lists oth
 - no `RESULT:` first line and another exit: the card waits as below.
 
 A waiting card is `blocked` with `wait_reason` `process` and a `process_wait` event with their
-pids and command lines (each cut to 500 characters). Once the unit holds none of them, the next tick
-queues the card for a new worker round with a `process_ended` event; its feedback names
-the processes, when the run exited, when they were seen ended, and the last 20 lines of
-the head's last message. That round spends no `max_rounds`, takes no backoff, and the
-stuck count skips the waited run. Cancel of a waiting card, or of a card whose last worker run
+pids and command lines (each cut to 500 characters). Once the unit's `cgroup.procs` lists none of
+those pids, the next tick queues the card for a new worker round with a `process_ended` event; its
+feedback names the processes, when the run exited, when they were seen ended, and the last 20 lines of
+the head's last message. A steer the waited run did not see queues the card on the next tick as well,
+whatever still runs, with a `steer_round` event; that round's prompt carries the steer. Either way
+the unit is stopped first when it still holds other processes (a polling loop forks a new child on
+every pass, which the wait never named), recorded as `process_stopped`; a stop that cannot be queued
+is a `process_stop_failed` event and the card waits on until a later tick's stop is queued. That
+round spends no `max_rounds`, takes no backoff, and the stuck count skips the waited run. Cancel of a waiting card, or of a card whose last worker run
 exited and still has its unit, stops the unit and with it the processes. The popen launcher
 has no unit, so its heads' processes are neither waited on nor stopped.
 
@@ -242,7 +272,24 @@ and stops no run; the overload rule above may stop it on the next tick. The card
 the owner's words verbatim, its body the description and the details (owner session and turn).
 Registering the same turn again changes only the title and the description (event
 `turn_described`). The dispatcher never sends a turn card and never starts a head for it: it
-polls the run with `get` like any external run, and the answer is the card's result. Its gate
+polls the run with `get` like any external run, and the answer is the card's result. When
+`get` marks its answer `failed`, the turn ended without an answer (ADR-0140 section 3: the
+engine's one run again on the owner's message gave none either, the turn failed, or an interrupt
+stopped it): the run ends `exited` with outcome `unanswered`, and the card blocks as for a failed
+round, published as `task_blocked` for the secretary. Its reason tells the secretary that the
+owner's request got no answer and the owner no reply, to answer the owner now (doing the request
+or saying plainly that it failed) and not to settle the event silently, and ends with the
+engine's text. The engine's notice that the turn ended, `hive.py turn-ended JOB`, takes no dispatch lock: it marks
+the active run of the turn card whose job is JOB due (`runs.end_notice`, event
+`turn_end_notice`, once per run) and wakes the daemon through the FIFO `dispatcher.wake` beside
+the store (`hive/wake.py`). The daemon waits `--interval` or until a byte arrives there, and a
+byte sent during a pass ends its next wait at once, so the next pass polls that run whatever
+`poll_s`, and the gate and the publication follow as for any polled answer. A pass skipped
+because a CLI write held the lock is retried after `wake.RETRY_S` (1 s) while a notice is
+due. A job of no turn card exits 2 and a run that already ended 3, each changing nothing; a
+repeat changes nothing and wakes the daemon again until the notice is polled. Without a
+listening daemon the notice waits for the next pass, and without a notice `poll_s` still
+polls the run. Its gate
 is `true` with no placeholder check, and it has no judge until `hive.py accept-review` (C2
 `hive_accept_review`) gives it criteria, after which the judge runs as for a head's round. A
 failed round, gate or judge blocks the card instead of a retry. The overload stop and `cancel`

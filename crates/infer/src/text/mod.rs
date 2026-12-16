@@ -277,11 +277,6 @@ impl<'f> Tokenizer<'f> {
         self.vocab_size
     }
 
-    /// The pipeline the section was written for.
-    pub fn pipeline(&self) -> Pipeline {
-        self.pipeline
-    }
-
     /// The token ids of `text` (already prefixed, if the model wants a prefix): `<s>`, at most
     /// `max_tokens - 2` piece ids, `</s>`. Only the first [`Tokenizer::max_text_bytes`] bytes
     /// of `text` are read, cut at a character boundary: for ordinary text the ids are those of

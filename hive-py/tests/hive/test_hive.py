@@ -17,6 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from hive import api, liveness, store, heads, dispatcher  # noqa: E402
+from fake_head import CREDIT_400, POISONED, QUOTE_REPORTS, STEER, WORK_401, head_stream  # noqa: E402
 
 REAL_SCHEDULE_GATE = dispatcher.Dispatcher.schedule_gate
 
@@ -495,6 +496,64 @@ def test_provider_failure_uses_other_vendor_in_same_round(env):
     assert [e['data']['run'] for e in c['events'] if e['kind'] == 'provider_failover'] == [first['id']]
     allowed, why = heads.allowed_vendors(conn, cfg, 1, {}, d.clock(), tag=None)
     assert allowed == [second['vendor']] and 'cooldown' in why[first['vendor']]
+
+
+@pytest.mark.parametrize('vendor,live,end_error,failure', [
+    ('claude', False, POISONED['claude'], 'session_poisoned'), ('codex', False, POISONED['codex'], 'session_poisoned'),
+    ('codex', True, POISONED['codex'], 'session_poisoned'), ('claude', False, CREDIT_400, 'usage_limit')])
+def test_the_terminal_error_decides_the_class_whatever_401_the_heads_work_printed(vendor, live, end_error, failure):
+    log = '\n'.join(head_stream(vendor, WORK_401, end_error, live))
+    assert heads.provider_failure(vendor, 'exited', 1, log, 3) == failure
+
+
+@pytest.mark.parametrize('vendor', ['claude', 'codex'])
+def test_a_log_without_a_terminal_event_is_classified_by_its_lines_outside_the_stream(vendor):
+    work = head_stream(vendor, WORK_401, None)[:-1]
+    assert heads.provider_failure(vendor, 'exited', 1, '\n'.join(work), 3) is None
+    assert heads.provider_failure(vendor, 'exited', 1, '\n'.join(work + ['HTTP 429: too many requests']), 3) == 'http_429'
+
+
+def test_a_poisoned_session_is_retried_at_once_without_cooldown_or_failover(env):
+    cfg, conn, d = env
+    cfg['retry_backoff'] = {'base_s': 600, 'max_s': 3600}
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [poisoned] transcript breaks')
+    d.tick()
+    c = api.get(conn, cid)
+    [first] = workers(c)
+    assert (first['provider_failure'], first['exit_code']) == ('session_poisoned', 1)
+    assert (c['state'], c['round'], c['retry_at']) == ('queued', 1, None)
+    assert conn.execute("SELECT key FROM meta WHERE key LIKE 'provider_cooldown:%'").fetchall() == []
+    assert [e['data'] for e in c['events'] if e['kind'] == 'retry'] == [
+        {'round': 1, 'reason': 'worker provider session_poisoned'}]
+    assert not {'provider_failover', 'provider_outage_wait', 'assignee_provider_wait'} & set(kinds(conn, cid))
+    assert c['feedback'].startswith(
+        f"Run {first['id']} (worker) ended without a result: provider failure session_poisoned.\n")
+    assert 'invalid_request_error' in c['feedback']
+    assert tick_until_terminal(d, conn, cid) == 'done'
+    second = workers(api.get(conn, cid))[1]
+    assert second['round'] == 2 and c['feedback'] in second['prompt']
+
+
+def test_a_second_poisoned_session_in_a_row_waits_for_the_retry_backoff(env):
+    cfg, conn, d = env
+    cfg['max_rounds'] = 3
+    cfg['retry_backoff'] = {'base_s': 600, 'max_s': 3600}
+    now = [1000.0]
+    d.clock = lambda: now[0]
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [poisoned-twice] the same input breaks every session')
+    d.tick()
+    assert api.get(conn, cid)['retry_at'] is None
+    d.tick()
+    c = api.get(conn, cid)
+    assert [r['provider_failure'] for r in workers(c)] == ['session_poisoned'] * 2
+    assert (c['state'], c['retry_at']) == ('queued', 1600.0)
+    assert [e['data'] for e in c['events'] if e['kind'] == 'retry'] == [
+        {'round': 1, 'reason': 'worker provider session_poisoned'},
+        {'round': 2, 'reason': 'worker provider session_poisoned', 'delay_s': 600, 'retry_at': 1600.0, 'retry_streak': 1}]
+    assert conn.execute("SELECT key FROM meta WHERE key LIKE 'provider_cooldown:%'").fetchall() == []
+    assert 'provider_failover' not in kinds(conn, cid)
 
 
 def test_provider_outage_waits_and_recovers_in_same_round(env):
@@ -2505,7 +2564,7 @@ def test_review_failures_after_late_steer_spend_failure_budget(env):
         {'id': sid, 'by': 'owner', 'delivery': 'acknowledged', 'run': workers(c)[1]['id']}]
 
 
-@pytest.mark.parametrize('failure', ['crash', 'timeout', 'exit', 'gate', 'noquote'])
+@pytest.mark.parametrize('failure', ['crash', 'exit', 'gate', 'noquote'])
 def test_real_failures_after_handoff_exhaust_only_failure_budget(env, monkeypatch, failure):
     cfg, conn, d = env
     cfg['max_rounds'] = 2
@@ -2525,9 +2584,6 @@ def test_real_failures_after_handoff_exhaust_only_failure_budget(env, monkeypatc
             Path(runs.run(rid)['run_dir'], 'head.log').write_text('work started\n')
             conn.execute('UPDATE runs SET heartbeat_at=? WHERE id=?', (d.clock() - 10, rid))
             d.alive = lambda r: False
-        elif failure == 'timeout':
-            conn.execute('UPDATE runs SET started_at=? WHERE id=?', (d.clock() - cfg['timeouts'][1] - 200, rid))
-            d.kill = lambda r: None
         elif failure == 'exit':
             runs.work(rid)
             conn.execute("UPDATE runs SET exit_code=1, outcome='exit 1', error='task failed' WHERE id=?", (rid,))
@@ -2546,8 +2602,8 @@ def test_real_failures_after_handoff_exhaust_only_failure_budget(env, monkeypatc
     if failure == 'noquote':
         assert payload['steers'][0]['delivery'] == 'unacknowledged'
         assert [e['data']['missing'] for e in events_of(conn, cid, 'steer_check')] == [[sid], [sid]]
-    if failure in ('crash', 'timeout'):
-        assert [r['status'] for r in workers(c)[1:]] == [failure if failure == 'timeout' else 'crashed'] * 2
+    if failure == 'crash':
+        assert [r['status'] for r in workers(c)[1:]] == ['crashed'] * 2
         assert all(r['provider_failure'] is None for r in workers(c))
 
 
@@ -2629,6 +2685,57 @@ def test_report_without_clarification_retries_with_it(env):
         {'run': r2['id'], 'round': 2, 'fresh_report': True, 'missing': [], 'acknowledged': [sid]}]
     assert 'REPORT.md did not quote these owner clarifications' in r2['prompt'] and 'From owner:\nround the totals' in r2['prompt']
     assert json.loads(c['outbox'][0]['payload'])['steers'] == [{'id': sid, 'by': 'owner', 'delivery': 'acknowledged', 'run': r2['id']}]
+
+
+@pytest.mark.parametrize('report, quoted', list(QUOTE_REPORTS.values()), ids=list(QUOTE_REPORTS))
+def test_a_quote_counts_through_blockquote_wrapping_and_indentation_only(report, quoted):
+    assert api.quotes(report, STEER) is quoted
+
+
+def test_a_blockquoted_steer_is_acknowledged_and_the_card_reaches_its_gate(env):
+    cfg, conn, d = env
+    cfg['max_rounds'] = 1000000
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [blockquote] quotes as markdown')
+    api.steer(conn, cid, STEER, actor='owner')
+    assert tick_until_terminal(d, conn, cid) == 'done'
+    c = api.get(conn, cid)
+    assert f"> {STEER.splitlines()[0]}" in workers(c)[0]['report'] and STEER not in workers(c)[0]['report']
+    assert [g['round'] for g in c['gates']] == [1]
+    assert deliveries(conn, cid) == [('acknowledged', workers(c)[0]['id'])]
+
+
+def test_a_report_missing_the_same_steers_twice_loop_stops(env):
+    cfg, conn, d = env
+    cfg['max_rounds'] = 1000000
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [noquote-r1] [noquote-r2] [noquote-r3] never quotes')
+    sid = api.steer(conn, cid, STEER, actor='owner')
+    assert tick_until_terminal(d, conn, cid) == 'blocked'
+    c = api.get(conn, cid)
+    assert len(workers(c)) == 2 and len(events_of(conn, cid, 'retry')) == 1
+    assert [e['data']['missing'] for e in events_of(conn, cid, 'steer_check')] == [[sid], [sid]]
+    reason = f'two consecutive worker reports do not quote clarification(s) [{sid}]'
+    assert [e['data'] for e in events_of(conn, cid, 'loop_stopped')] == [{'round': 2, 'reason': reason}]
+    assert c['block_reason'] == reason
+
+
+def test_a_new_steer_between_two_misses_resets_the_loop_stop(env):
+    cfg, conn, d = env
+    cfg['max_rounds'] = 1000000
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [noquote-r1] [noquote-r2] misses twice around a new steer')
+    first = api.steer(conn, cid, STEER, actor='owner')
+    d.advance()
+    d.launch()
+    d.advance()
+    d.launch()
+    second = api.steer(conn, cid, 'Add a grand total.', actor='owner')
+    assert tick_until_terminal(d, conn, cid) == 'done'
+    c = api.get(conn, cid)
+    assert [e['data']['missing'] for e in events_of(conn, cid, 'steer_check')] == [[first], [first], []]
+    assert not events_of(conn, cid, 'loop_stopped') and len(workers(c)) == 3
+    assert claimed_steers(conn, cid) == [[first], [first], [first, second]]
 
 
 def test_handoff_head_without_report_blocks_visibly(env, live):

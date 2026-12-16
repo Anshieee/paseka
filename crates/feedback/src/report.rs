@@ -23,11 +23,18 @@ use crate::store::{Store, sql};
 use crate::time;
 
 /// The C14 version this build writes.
-pub const C14_VERSION: &str = "0.1.0";
+pub const C14_VERSION: &str = "0.2.0";
+/// The C14 version of the turn reports an older build stored: valid as they are, so their
+/// approval and upload still pass the projection.
+pub const C14_TURN_STORED: &str = "0.1.0";
 /// Where the issue link of a report points.
 pub const ISSUE_URL: &str = "https://github.com/pasekahq/paseka/issues/new";
 /// Most characters of an issue link.
 pub const ISSUE_URL_CHARS: usize = 6000;
+/// What a unit failure's report is, above its technical context.
+const UNIT_NOTE_EN: &str = "A paseka service failed. This anonymous report can tell the developers; it holds only the paseka version, the service, its result and an error class, nothing of the service's journal, the host name or your data.";
+/// The Russian of [`UNIT_NOTE_EN`], a locale file.
+const UNIT_NOTE_RU: &str = include_str!("unit_report.ru.txt");
 
 /// The bytes of `report` as they are hashed and sent: compact JSON.
 pub fn report_bytes(report: &c14::Report) -> Result<Vec<u8>, String> {
@@ -373,7 +380,8 @@ pub fn draft(
             warnings,
         },
         context: c14::Context {
-            case: outward::report_case(&shape)?,
+            case: Some(outward::report_case(&shape)?),
+            unit: None,
             journal,
             errors,
         },
@@ -428,7 +436,24 @@ pub fn read_exact(path: &Path) -> Result<Vec<String>, String> {
 
 /// The summary lines of a report's technical context, for the preview and the issue body.
 fn context_lines(report: &c14::Report) -> Vec<String> {
-    let c = &report.context.case;
+    let mut out = vec![format!(
+        "paseka {} ({})",
+        report.header.paseka,
+        report.header.language.as_str()
+    )];
+    if let Some(u) = &report.context.unit {
+        out.push(format!(
+            "unit {}, result {}, class {}, signature {}",
+            u.unit,
+            u.result.as_str(),
+            u.class.as_str(),
+            u.signature
+        ));
+        return out;
+    }
+    let Some(c) = &report.context.case else {
+        return out;
+    };
     let signals: Vec<&str> = c.signals.iter().map(|s| s.as_str()).collect();
     let tools: Vec<String> = c
         .tools
@@ -442,12 +467,7 @@ fn context_lines(report: &c14::Report) -> Vec<String> {
             )
         })
         .collect();
-    let mut out = vec![
-        format!(
-            "paseka {} ({})",
-            report.header.paseka,
-            report.header.language.as_str()
-        ),
+    out.extend([
         format!("signals: {}", signals.join(", ")),
         format!(
             "route {}{}; {} steps, {} requests, {} tokens in, {} out; end {}{}",
@@ -465,7 +485,7 @@ fn context_lines(report: &c14::Report) -> Vec<String> {
                 .map(|e| format!(" ({})", e.as_str()))
                 .unwrap_or_default(),
         ),
-    ];
+    ]);
     if !tools.is_empty() {
         out.push(format!("tools: {}", tools.join(", ")));
     }
@@ -497,7 +517,12 @@ pub fn render(report: &c14::Report, sha256: &str, language: Language, to: Option
     } else {
         "The bug report as it will leave:".into()
     });
-    if s.warnings.contains(&c14::Warning::NotDrafted) {
+    if report.context.unit.is_some() {
+        line(match language {
+            Language::Ru => UNIT_NOTE_RU.trim_end().to_owned(),
+            Language::En => UNIT_NOTE_EN.to_owned(),
+        });
+    } else if s.warnings.contains(&c14::Warning::NotDrafted) {
         line(if ru {
             "(модель не составила описание; в отчёте ваши слова и технические данные)".into()
         } else {
@@ -609,10 +634,14 @@ fn percent(text: &str) -> String {
 }
 
 /// The link that opens a new issue filled from the approved report's bytes: the story and a
-/// short summary of the context, never the picked messages, at most [`ISSUE_URL_CHARS`].
-pub fn issue_url(bytes: &[u8]) -> Result<String, String> {
+/// short summary of the context, never the picked messages, at most [`ISSUE_URL_CHARS`]; none for
+/// a unit failure's report, which leaves only to `feedback.endpoint` (ADR-0127 section 8.10).
+pub fn issue_url(bytes: &[u8]) -> Result<Option<String>, String> {
     let report: c14::Report =
         serde_json::from_slice(bytes).map_err(|e| format!("not a C14 report: {e}"))?;
+    if report.context.unit.is_some() {
+        return Ok(None);
+    }
     let s = &report.story;
     let title = if s.title.is_empty() {
         format!("Bug report {}", &report.header.report_id[..8])
@@ -653,7 +682,7 @@ pub fn issue_url(bytes: &[u8]) -> Result<String, String> {
         let body: String = chars.iter().collect();
         let url = format!("{head}{}", percent(&body));
         if url.len() <= ISSUE_URL_CHARS || chars.is_empty() {
-            return Ok(url);
+            return Ok(Some(url));
         }
         let keep = chars.len() * 9 / 10;
         chars.truncate(keep.saturating_sub(1));

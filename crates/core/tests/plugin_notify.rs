@@ -22,24 +22,9 @@ use serde_json::{Map, Value, json};
 
 /// An in-process host under `scratch` publishing to the inbox served at `inbox`.
 fn host(scratch: &Scratch, inbox: (PathBuf, PathBuf)) -> Host {
-    let root = &scratch.0;
-    let launcher = Path::new(env!("CARGO_BIN_EXE_paseka-plugins")).to_path_buf();
     Host::open(Settings {
-        dir: root.join("plugins"),
-        state: root.join("state"),
-        socket: root.join("plugins.sock"),
-        listen: "127.0.0.1:0".parse().unwrap(),
-        env_file: root.join("state/mcp.env"),
-        skills_dir: None,
-        timezone: None,
-        day_start: 0,
-        lang: "en",
-        bin_dir: launcher.parent().unwrap().to_path_buf(),
-        launcher,
-        config: root.join("paseka.toml"),
-        hive: None,
         inbox: Some(inbox),
-        stash: None,
+        ..settings(scratch)
     })
     .unwrap()
 }

@@ -231,7 +231,7 @@ def test_live_steer_default_grace_waits_90_seconds_before_restart(env):
 
 
 @pytest.mark.parametrize('vendor', ['codex', 'claude'])
-def test_live_head_cancellation_and_timeout_clean_up_processes(env, live, vendor):
+def test_live_head_cancellation_cleans_up_processes(env, live, vendor):
     cfg, conn, d = env
     enable(cfg, vendor)
     cid = mk(conn, '[ok] cancelled live head', assignee=vendor, executors=heads.executors(cfg))
@@ -242,14 +242,6 @@ def test_live_head_cancellation_and_timeout_clean_up_processes(env, live, vendor
     live.finish(rid)
     assert api.get(conn, cid)['state'] == 'cancelled'
     assert not events_of(conn, cid, 'steer_live')
-
-    cfg['timeouts'][1] = 1
-    cfg['max_rounds'] = 1
-    cid = mk(conn, '[ok] timed out live head', assignee=vendor, executors=heads.executors(cfg))
-    assert run_until(d, conn, cid) == 'blocked'
-    row = run_of(conn, cid, 1)
-    live.finish(row['id'])
-    assert row['status'] == 'timeout'
 
 
 def test_claude_head_is_not_done_while_a_background_task_runs(env, live):

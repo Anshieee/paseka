@@ -27,8 +27,8 @@ prints `ok <name> <version>`, or the one line of what is wrong and exits 1. The 
 package that fails to load with that one line: a key C12 removed (`[evening]`, `[[prompt]]`,
 `[[event]]`, `[[on]]`, `events` in a `[[uses]]`, `[[input]]`, `[budget]`) names its replacement
 whatever the package's `contract` says, and a `contract` the host does not take names both versions
-(the host speaks C12 1.0.0: it takes 1.0.x and, in the one release after the break, 0.5.x; a later
-minor or another major is refused). A refused package stays installed: `paseka
+(the host speaks C12 1.1.0: it takes 1.0.x and 1.1.x and, in the one release after the break,
+0.5.x; a later minor or another major is refused). A refused package stays installed: `paseka
 plugin list` and `paseka doctor` show it as off with its line, the dashboard lists it as off,
 `paseka plugin enable` refuses it with the same line, it serves no tools even when it was on, and
 the other packages run. Fixed, it comes back on or off as it was.
@@ -97,6 +97,26 @@ has room. While the inbox is down the host tries a notify again for up to a day 
 id, so it arrives once. A notify of a call another plugin relays (`[[uses]]`) is dropped, and so is
 every notify while paseka has no inbox configured (`inbox.root` and `inbox.socket`) or once its
 plugin is turned off; each drop is a line of the plugin's audit.
+
+## A plugin's tab: sub-tabs and cards
+
+A package's `views/web.json` lists the components of its tab in order (C12 `View`). Since C12 1.1.0
+a tab may have sub-tabs: `tabs` names 2 to 6 of them (`id` and `title`), and a component with
+`"tab": "<id>"` shows only under that sub-tab, while one without a `tab`, such as the day's stats
+or the open questions, shows above the sub-tabs on each. The first sub-tab is open until you pick
+another; the dashboard remembers your pick in this browser and draws a sub-tab only when it is
+first opened.
+
+The component `cards` draws its tool's `items` as a grid of compact cards in the order the tool
+gives (C12 `CardItem`): a letter logo (`mark`, else the title's first letter), the title, a
+coloured status (`chip`), a progress bar with `value/max` (`progress`), short coloured `badges`
+and a highlighted due date (`due`), each label with a `tone` of `good`, `warn`, `bad` or
+`neutral`. An `urgent` card is marked red. A tap opens the card across the grid with its `steps`
+(each with a link to where it is done), its checklist `checks` (done, not done, or not known)
+and its `facts`, such as a rating, then the `url` and `copy` of the item. Items with
+`archived: true` wait in a folded archive after the grid. The dashboard ranks, counts and judges
+nothing: what is urgent, missing or late is the plugin's answer. A package using `tabs` or `cards`
+declares `contract = "1.1.0"`.
 
 ## Data types between packages
 

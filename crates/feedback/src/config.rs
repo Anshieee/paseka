@@ -1,5 +1,5 @@
 //! The settings of `paseka-feedback` from `paseka.toml` (C9 `[feedback]`, `engine.events_file`,
-//! `engine.language`), read only through `paseka_contracts::config`.
+//! `engine.language`, `inbox.root`), read only through `paseka_contracts::config`.
 
 use std::ffi::OsString;
 use std::io;
@@ -108,6 +108,8 @@ pub struct Settings {
     pub dir: PathBuf,
     /// `engine.events_file`: the engine's event journal; none when unset.
     pub events: Option<PathBuf>,
+    /// `inbox.root`: the owner inbox whose `unit_failed` events become reports; none when unset.
+    pub inbox: Option<PathBuf>,
     /// `engine.language`.
     pub language: Language,
     /// `feedback.collect`.
@@ -152,6 +154,7 @@ impl Settings {
         Self {
             dir,
             events: None,
+            inbox: None,
             language: Language::En,
             collect: true,
             share: Share::Ask,
@@ -205,6 +208,12 @@ impl Settings {
             && !v.is_empty()
         {
             s.events = Some(PathBuf::from(v));
+        }
+        if let Some(e) = config.get("inbox.root")
+            && let Value::String(v) = &e.value
+            && !v.is_empty()
+        {
+            s.inbox = Some(PathBuf::from(v));
         }
         if let Some(e) = config.get("engine.c6_socket")
             && let Value::String(v) = &e.value

@@ -320,6 +320,99 @@ pub struct Provenance {
     pub proof_count: u32,
 }
 
+/// A chat the bot is a participant in: a channel and the channel's chat id (ADR-0181 section 1).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Space {
+    /// The channel, such as `telegram` or `peer`.
+    pub channel: String,
+    /// The channel's opaque chat or thread id.
+    pub chat: String,
+}
+
+impl Space {
+    /// Fails unless both the channel and the chat are non-empty.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError`] naming the empty part.
+    pub fn validate(&self) -> Result<(), ModelError> {
+        if self.channel.trim().is_empty() || self.chat.trim().is_empty() {
+            return invalid(format!(
+                "space {}/{}: empty channel or chat",
+                self.channel, self.chat
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The message of a space a source resolves to: the space and when it was posted there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Posted {
+    /// The space the message was posted in.
+    pub space: Space,
+    /// When it was posted.
+    pub at: UnixTime,
+}
+
+/// One source of a fact. The writer resolves its space when it writes it; a source with none is
+/// visible to the owner only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// Locator of the evidence, as [`Provenance::source_ref`].
+    pub source_ref: String,
+    /// When the source was observed.
+    pub observed_at: UnixTime,
+    /// The message of a space it resolves to, if any.
+    pub posted: Option<Posted>,
+}
+
+impl Source {
+    /// Fails for an empty `source_ref` or an empty space.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError`] naming the source.
+    pub fn validate(&self) -> Result<(), ModelError> {
+        if self.source_ref.trim().is_empty() {
+            return invalid("source: empty source_ref".into());
+        }
+        match &self.posted {
+            Some(p) => p.space.validate(),
+            None => Ok(()),
+        }
+    }
+
+    /// The fact's own source with no space, the one every fact written without sources gets.
+    #[must_use]
+    pub fn unposted(p: &Provenance) -> Self {
+        Self {
+            source_ref: p.source_ref.clone(),
+            observed_at: p.observed_at,
+            posted: None,
+        }
+    }
+}
+
+/// Who a visibility check is for: the owner, or a person by the garden entity id of their
+/// person card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Viewer {
+    /// The owner sees every fact.
+    Owner,
+    /// A person other than the owner.
+    Person(EntityId),
+}
+
+/// What an owner's grant makes visible to its person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrantTarget {
+    /// One fact version.
+    Fact(FactId),
+    /// Every fact of one entity.
+    Entity(EntityId),
+}
+
 /// Type of a fact for its lifetime: how fast what it says goes stale in the world. Keys of the
 /// [`TtlTable`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

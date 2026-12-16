@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c7-garden.schema.json",
   "title": "Garden",
-  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts of its entity nearest to it by the stored vectors (lexical without them); the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055).",
+  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
   "x-methods": [
     {
       "name": "search",
@@ -157,6 +157,9 @@
         "no_miss": {
           "type": "boolean",
           "description": "True queues no miss for a query that finds nothing, so no `garden_miss` carries its words, as for the candidates of the owner's forget; absent = false."
+        },
+        "view": {
+          "$ref": "#/$defs/View"
         }
       },
       "required": [
@@ -178,17 +181,20 @@
         },
         "valid_from": {
           "type": "number",
-          "description": "Valid from (Unix time).",
-          "minimum": 0
+          "description": "Valid from (Unix time, negative before 1970)."
         },
         "valid_to": {
           "type": "number",
-          "description": "Valid until (Unix time); absent = still valid.",
-          "minimum": 0
+          "description": "Valid until (Unix time, negative before 1970); absent = still valid."
         },
         "source_ref": {
           "type": "string",
           "description": "Reference to the source."
+        },
+        "quote": {
+          "type": "string",
+          "description": "The words of the source the fact was taken from, as the garden stored them; absent when it stored none.",
+          "minLength": 1
         },
         "score": {
           "type": "number",
@@ -231,6 +237,10 @@
         "unprocessed": {
           "type": "boolean",
           "description": "A seedbed record the night has not processed yet; its `fact_id` is the record's ref `seed:<seq>`. Absent = false."
+        },
+        "passage": {
+          "type": "boolean",
+          "description": "A passage of a curated document the night already processed: its `fact_id` is the record's ref `seed:<seq>` and its `source_ref` the document's. Absent = false."
         },
         "disputed": {
           "type": "boolean",
@@ -288,7 +298,7 @@
         },
         "entity": {
           "type": "string",
-          "description": "Entity id, or a name or alias of an existing entity; an unknown one creates an entity of `kind`. Absent: the edge refuses the candidate as `invalid` when it decides it."
+          "description": "Entity id, or a name or alias of an existing entity; an unknown one creates an entity of `kind`. The id `owner` is the owner's entity, which the night names for every fact about the owner; a garden that keeps none creates it on first use, named `owner`. Absent: the edge refuses the candidate as `invalid` when it decides it."
         },
         "source_ref": {
           "type": "string",
@@ -296,8 +306,7 @@
         },
         "valid_from": {
           "type": "number",
-          "description": "Valid from.",
-          "minimum": 0
+          "description": "Valid from (Unix time, negative before 1970)."
         },
         "kind": {
           "$ref": "#/$defs/EntityKind"
@@ -314,16 +323,14 @@
         },
         "valid_to": {
           "type": "number",
-          "description": "Valid until (Unix time); absent = still valid.",
-          "minimum": 0
+          "description": "Valid until (Unix time, negative before 1970); absent = still valid."
         },
         "source_kind": {
           "$ref": "#/$defs/SourceKind"
         },
         "observed_at": {
           "type": "number",
-          "description": "When the source was observed (Unix time); absent = now.",
-          "minimum": 0
+          "description": "When the source was observed (Unix time, negative before 1970, as the dated section of an old log); absent = now."
         },
         "confidence": {
           "type": "number",
@@ -473,10 +480,28 @@
         "private": {
           "type": "boolean",
           "description": "Include private facts (only for the owner's own runtime)."
+        },
+        "view": {
+          "$ref": "#/$defs/View"
         }
       },
       "required": [
         "q"
+      ],
+      "additionalProperties": false
+    },
+    "View": {
+      "type": "object",
+      "description": "The view a `search` or `pointers` reads for: only the facts the person `person` may see by their sources, membership intervals and the owner's grants (ADR-0181 sections 5, 7 and 8); never a seedbed record or a passage. Absent = the owner's view. The engine sets it from the turn's principal (ADR-0181 section 11), never from the model's arguments; the garden trusts its caller on the socket for it, as for every other field.",
+      "properties": {
+        "person": {
+          "type": "string",
+          "description": "The garden entity id of the person's card.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "person"
       ],
       "additionalProperties": false
     },
@@ -1883,7 +1908,7 @@
     },
     "ReconcileTakeRequest": {
       "type": "object",
-      "description": "Night stage: unless `hint` is false, first gives lexical hints to the facts that wait for them without a vector (all of them in a garden without an embedder, else the ones an hour old the dense side cannot hint), then answers the facts that wait with their hints for the judge, in queue order; leases nothing.",
+      "description": "Night stage: unless `hint` is false, first gives lexical hints to the facts that wait for them without a vector (all of them in a garden without an embedder, else the ones an hour old the dense side cannot hint), then answers the facts that wait with their hints for the judge, in queue order, the hints taken from the fact's entity and from the entities that share a name or an alias with it; leases nothing.",
       "properties": {
         "limit": {
           "type": "integer",
@@ -1905,7 +1930,7 @@
     },
     "ReconcileItem": {
       "type": "object",
-      "description": "A new fact without an attribute and the earlier current facts of its entity nearest to it, which the judge compares it with.",
+      "description": "A new fact without an attribute and the earlier current facts nearest to it among those of its entity and of the entities that share a name or an alias with it, which the judge compares it with; each fact names its own `entity`.",
       "properties": {
         "seq": {
           "type": "integer",
@@ -2053,7 +2078,7 @@
     },
     "ReconcileDoneRequest": {
       "type": "object",
-      "description": "Night stage: apply the judge's verdicts, each item in its own unit of work. Contradictions are recorded for the digest; without one, supersedes are applied by source rank (a supersede the rank forbids is recorded as a contradiction); without either, the first duplicate merges the new fact into the earlier one. An item judged before answers its stored outcomes and changes nothing. A `fact_id` that neither waits with hints nor was judged fails the call with `not_found`, and a hint that is not one of the item's with `invalid_request`, before any item.",
+      "description": "Night stage: apply the judge's verdicts, each item in its own unit of work. Contradictions are recorded for the digest; without one, supersedes are applied by source rank, and a later dated `raw` or `owner` fact also supersedes an open-ended earlier fact (a supersede the rule forbids is recorded as a contradiction); without either, the first duplicate merges the new fact into the earlier one. An item judged before answers its stored outcomes and changes nothing. A `fact_id` that neither waits with hints nor was judged fails the call with `not_found`, and a hint that is not one of the item's with `invalid_request`, before any item.",
       "properties": {
         "judge": {
           "type": "string",
@@ -2782,7 +2807,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity or of two kinds or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500.",
+      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity or of two kinds or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
       "enum": [
         "invalid_request",
         "forbidden",
@@ -2790,7 +2815,8 @@
         "not_found",
         "replacement_refused",
         "too_large",
-        "store_failed"
+        "store_failed",
+        "busy"
       ]
     },
     "Error": {

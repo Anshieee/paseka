@@ -7,8 +7,9 @@ and C1 (`garden_miss`) to the owner inbox. Decisions: ADR-0043 to ADR-0051 and A
 [`AGENTS.md`](AGENTS.md).
 
 The model sees the garden through `paseka-engine` (ADR-0077): the core profile ends the system
-prompt of every turn, an owner turn carries the garden's pointers, and the tools `garden_search`
-and `garden_propose` call C7 `search` and `propose`. The second-level providers over the wire are
+prompt of every turn, an owner turn carries the text of the facts C7 `search` finds for its message
+(ADR-0156; the engine no longer calls `pointers`), and the tools `garden_search` and
+`garden_propose` call C7 `search` and `propose`. The second-level providers over the wire are
 not built (ADR-0047 section 9). The daemon serves C7 on its socket to local clients of its own
 uid. Both
 binaries are in the release and run under the user unit `paseka-garden.service` (ADR-0075; below).
@@ -37,10 +38,11 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
   wait in the digest until the owner settles them with `resolve`. A new fact without an
   attribute gets as hints the five earlier facts of its entity nearest to it, which the night's
   judge weighs it against (ADR-0096): duplicates are merged into the earlier fact and supersedes
-  applied by source rank silently, contradictions wait in the digest; `reconcile_review` lists
-  these changes on demand and `reconcile_undo` reverses one. The garden offers pairs of entities
-  that may be one to a judge (`merge_take`) and merges a pair judged `same` (`merge_done`,
-  ADR-0178); no night stage calls them yet. `merge_review` lists the merges on demand and
+  applied silently, by source rank or, for a later dated `raw` or `owner` fact, over an
+  open-ended earlier one; contradictions wait in the digest; `reconcile_review` lists these
+  changes on demand and `reconcile_undo` reverses one. The garden offers pairs of entities that
+  may be one to a judge (`merge_take`) and merges a pair judged `same` (`merge_done`,
+  ADR-0178); the night's stage e calls both. `merge_review` lists the merges on demand and
   `merge_undo` reverses one.
 - The places bed (ADR-0080): places as `place` entities with a status (`candidate`, `active`,
   `gone`) and the source that found them, typed attributes each with its own `checked_at`,
@@ -64,9 +66,13 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
 | Full facts with provenance, up to 50 | `search` | ADR-0047 section 3c, ADR-0045 |
 
 `search` and `pointers` fuse a lexical ranking (SQLite FTS5 bm25 over the text, the entity's
-names, Russian stems and transliteration) with a dense ranking (bge-m3 int8 cosine) by RRF.
+names, Russian stems and transliteration) with a dense ranking (the cosine of the embedder's
+vectors, e5-small's in an install of the release, ADR-0171) by RRF.
 Without the embedder (`health` answers `dense: off`) they are lexical; while its helper is down
-they answer lexical with `lexical_only: true`.
+they answer lexical with `lexical_only: true`. With a `view` they read for that person: only the
+facts the person may see by their sources, membership intervals and the owner's grants, filtered
+inside the store before ranking, and no seedbed record or passage (ADR-0181 section 7). Every
+other method is the owner's and refuses a `view`.
 
 The fusion is RRF with `rrf_k = 60`, dense weight 2 and lexical weight 1 (ADR-0045, amended
 2026-12-09). A fact or a record whose evidence is a history archive item (`source_ref` starting
@@ -85,6 +91,14 @@ forgotten and, when private, only with `private`. In `search` it is a fact `seed
 In `pointers` its hint is `there is an unprocessed record about <entity> (<kind>)`, or `(<kind>,
 disputed)`, one pointer per entity and none for a record without an entity. A `search` that finds
 only records is no miss.
+
+Once processed, a record from a curated document (a `source_ref` that names no conversation,
+archive item, session, import or internet page) stays in the lexical index as a passage, so an
+identifier the night's facts dropped (a URL, a path, a phone) is still found (ADR-0055,
+amendment of 2026-12-13). A passage answers a request at any valid time known at or after its
+processing, while it is not forgotten and, when private, only with `private`. In `search` it is
+a fact `seed:<seq>` with `passage: true` and the document's `source_ref`, ranked in the same
+list as facts; `pointers` never returns it.
 
 ## Running the daemon
 
@@ -106,7 +120,7 @@ socket = "<runtime>/paseka/inbox.sock"
 
 [garden]
 store = "<state>/paseka/garden/garden.sqlite3"
-socket = "<runtime>/paseka/garden/garden.sock"
+socket = "<runtime>/paseka/garden.sock"
 producer_key_file = "<inbox-root>/producer.key"
 core_file = "<state>/paseka/garden/core.md"
 ```
@@ -121,11 +135,13 @@ encoder engine (`native`). With `garden.embedder.enabled = true` the daemon star
 `garden.embedder.ort_library`, which C9 requires and the `native` backend ignores. A helper built
 with `onnx` instead runs `onnx/model_quantized.onnx` and `tokenizer.json` of bge-m3 in the model
 directory through the ONNX Runtime library `ort_library` names. The model stays outside the
-repository and the release; nothing is downloaded at run time (ADR-0045, ADR-0047 sections 1, 2
-and 10, ADR-0087). The `native` helper maps the engine's weight file `model.paseka-infer` in the
-model directory: replace it only by writing the new file beside it and renaming it into place,
-never by writing over it or truncating it in place (`cp` onto it, an editor saving in place),
-which changes or removes the pages the running helper reads (ADR-0087 section 8).
+repository and the release's archive: each release carries e5-small's weight file as an asset of its
+own, which `deploy/bootstrap.sh` installs in profile full (ADR-0171). Nothing is downloaded at run
+time (ADR-0045, ADR-0047 sections 1, 2 and 10, ADR-0087). The `native` helper maps the engine's
+weight file `model.paseka-infer` in the model directory: replace it only by writing the new file
+beside it and renaming it into place, never by writing over it or truncating it in place (`cp` onto
+it, an editor saving in place), which changes or removes the pages the running helper reads
+(ADR-0087 section 8).
 
 ## Places commands
 
@@ -159,12 +175,61 @@ A refused place, attribute or verdict writes nothing: `add-candidate` and `verdi
 rehearse their writes like the import first. The secretary's use of the three commands, with examples:
 [`docs/runbooks/places-import.md`](../../docs/runbooks/places-import.md#single-places-from-the-command-line).
 
+## Decision journal
+
+```sh
+paseka-garden decisions export STORE
+paseka-garden decisions apply --from OLD_STORE NEW_STORE
+```
+
+The garden keeps the owner's merges, unmerges, place verdicts and forgets in an append-only
+journal named by stable keys, written with each decision (ADR-0178 section 10). `export`
+opens the store file `STORE`, upgrading it as the daemon does, and writes the entries of the
+owner's decisions it already holds: the owner's merges, the unmerges, the live forget marks and
+forgotten refs, and the place verdicts. It prints one JSON object on stdout, exit 0: `written`
+and `present` (decisions an entry of the journal already covers) per kind, and every decision
+without a stable key under `unkeyed` and `unkeyed_decisions`. A second run writes nothing. A
+missing store or a failure is an error, exit 1.
+
+`apply` ends a rebuild of the garden from the archive: it runs `export` on `OLD_STORE`, then
+performs each entry of its journal again in `NEW_STORE`, in journal order, by stable keys. It
+prints `applied <n> present <n> pending <n> refused <n>` and one line per pending or refused
+entry (its id, kind and reason), exit 0. An entry whose effect already holds is `present`, so a
+second run applies nothing; one naming what `NEW_STORE` does not hold yet is `pending` until a
+later import brings it in. A store failure exits 1; bad arguments or a missing store exit 2.
+
+## Owner's namesakes
+
+```sh
+paseka-garden owner namesakes STORE [--apply] [--max-facts N]
+```
+
+The night proposes every fact about the owner on the entity `owner`, kind person. A garden
+filled before that may hold many entities named like the owner, each with a fact or two: people,
+and events, visits and preferences, the kinds a name does not identify. The command lists them:
+the live entities of those kinds, other than `owner`, whose name or an alias is alike (equal, an
+equal transliteration, or one edit apart) the name or an alias of `owner`. Places and items are
+never listed. `owner` and its names come from `[garden.owner]`: set it and restart the daemon
+once, which writes `owner` as a person, before the command can find a namesake named like the
+owner. A dry run, the default, changes nothing. `--apply` merges into `owner` each namesake with
+at most `N` current facts (default 1), whatever its kind, one row of the merge journal each,
+which C7 `merge_undo` reverses, giving the namesake back its own kind and facts; a larger
+namesake may be another person and is left. Each merge is also an entry of the owner's decision
+journal, which `decisions apply` performs again on a rebuilt garden. A merge the store refuses,
+such as one that would clash on a single-valued attribute, is reported and skipped. Stop the
+daemon before `--apply`. It prints
+`namesakes <n> mergeable <n> merged <n> refused <n> over_bound <n>` and one line per namesake,
+`<id> facts <n>` with `mergeable`, `over_bound`, `merged <merge id>` or `refused <reason>`, exit 0.
+A store failure exits 1, a store without `owner` included, and so does an `owner` of a kind other
+than person, whose one line names `[garden.owner]` as the fix, with or without `--apply` and
+before any merge. Bad arguments or a missing store exit 2.
+
 ## Release and unit
 
 The release holds `paseka-garden` and `paseka-garden-embed` with `native`, both static musl like the
-other binaries. On the host the helper needs the model directory with the engine's weight file;
-the release does not ship it, and the daemon needs neither while the embedder is off (ADR-0075,
-ADR-0104).
+other binaries. On the host the helper needs the model directory with the engine's weight file, an
+asset of the release beside the archive (ADR-0171); the daemon needs neither while the embedder is
+off (ADR-0075, ADR-0104).
 
 `deploy/install.sh` puts both binaries into `$HOME/.local/bin` and
 `deploy/systemd/paseka-garden.service` into the user's unit directory. The unit runs `paseka-garden
@@ -184,8 +249,8 @@ ADR-0047 section 2.
 
 | Method | Does |
 |---|---|
-| `search` | full facts for a query, with `as_of`, `private` and `k` |
-| `pointers` | at most three pointer lines for a prompt |
+| `search` | full facts for a query, with `as_of`, `private`, `k` and `view` |
+| `pointers` | at most three pointer lines for a prompt, with `view` |
 | `propose` | a candidate into the seedbed: `seeded` with its ref `seed:<seq>` and `conflicts_with` when disputed, or `rejected` by the refusal screen; a repeat of a stored record answers that record |
 | `digest` | the items waiting for the owner |
 | `resolve` | the owner's decision on a digest item |
@@ -196,11 +261,11 @@ ADR-0047 section 2.
 | `forget_take` | the night stage's batch of the forget queue: up to `limit` rows not taken with an `id` after `after`, by `id`; leases nothing |
 | `forget_done` | clears each row of `ids`: closes its fact if still current, with no new version, and marks the row taken; an unknown id is `404 not_found` before any row |
 | `reconcile_take` | the night judge's batch: up to `limit` facts with their hints after `after` by queue place; leases nothing |
-| `reconcile_done` | applies the judge's verdicts per fact: merges a duplicate into the earlier fact, applies a supersede by source rank, records a contradiction for the digest; an unknown fact is `404 not_found` and a hint of another fact `400 invalid_request` before any item |
+| `reconcile_done` | applies the judge's verdicts per fact: merges a duplicate into the earlier fact, applies a supersede by source rank or, for a later dated `raw` or `owner` fact, over an open-ended earlier one, records a contradiction for the digest; an unknown fact is `404 not_found` and a hint of another fact `400 invalid_request` before any item |
 | `reconcile_review` | the judge's changes, newest first, by entity, relation and open contradictions only |
 | `reconcile_undo` | reverses one change and keeps its pair from the judge |
 | `merge_take` | the night's batch of entity pairs that may be one: up to `limit` pairs without a verdict, each side with its newest current non-secret facts; reads only |
-| `merge_done` | applies the judge's verdict per pair: merges a pair judged `same` into the entity with more current facts, first retracting clashing facts by the judge's supersede rule, and records every verdict; an unknown entity is `404 not_found` and a pair of one entity or two kinds `400 invalid_request` before any pair |
+| `merge_done` | applies the judge's verdict per pair: merges a pair judged `same` into the entity with more current facts, first retracting clashing facts by the rank order of the judge's supersede rule, and records every verdict; an unknown entity is `404 not_found` and a pair of one entity or two kinds `400 invalid_request` before any pair |
 | `merge_review` | the entity merges, newest first, up to `limit` (at most 50) before `before`, each with both entities' names, who asked, the judge, the reason and whether it is undone; reads only |
 | `merge_undo` | reverses one merge as the owner and keeps its pair from the judge; an unknown merge is `404 not_found`, one already undone or whose surviving entity was merged away since `400 invalid_request` |
 | `places_search` | places of the bed by status, distance from `near` or the profile's `home`, cuisine, rating and price, without the latest verdict -1 or a banned cuisine, ranked by verdict, vibe, quality with stale demotion, distance and id; each with its attributes' age and staleness, its marks and `maps_url`; `open_now` answers `open: unknown` until `hours` are read |
@@ -237,7 +302,7 @@ after a `forget_done` that closed a fact, and the resident matrix, whose worker 
 failed row answers `500 store_failed` and leaves the rows before it cleared.
 
 ```sh
-curl -sS --unix-socket <runtime>/paseka/garden/garden.sock -d '{}' http://localhost/v1/health
+curl -sS --unix-socket <runtime>/paseka/garden.sock -d '{}' http://localhost/v1/health
 ```
 
 A `search` miss goes to the miss outbox and is published to the inbox as a C1 `garden_miss`
@@ -262,7 +327,7 @@ section 5) and `garden-onnx` (the ONNX path and the daemon with its real helper 
 model written at run time, ADR-0047 section 8); `release` ships both binaries and
 `systemd-units` starts the unit without the model and checks `health` and a `search` (ADR-0075).
 No model weights and no personal data enter
-the repository or CI.
+the repository, and no personal data enters CI; the jobs that need the real e5-small download it.
 
 ## The real gold set
 

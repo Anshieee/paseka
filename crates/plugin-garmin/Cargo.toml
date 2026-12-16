@@ -18,9 +18,10 @@ serde_json.workspace = true
 rusqlite.workspace = true
 # ADR-0151: the connected socket arrives from the host's broker by SCM_RIGHTS (C11 BrokerReply).
 rustix.workspace = true
-# ADR-0151: TLS over the brokered socket, the ADR-0015 stack (rustls with ring, bundled roots)
+# ADR-0151: TLS over the brokered socket, the ADR-0015 stack (rustls with aws-lc-rs, bundled
+# roots; ADR-0185)
 # without an HTTP client crate: GET/POST requests on one kept-alive connection a run.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = { version = "1", default-features = false }
 
 [lints]

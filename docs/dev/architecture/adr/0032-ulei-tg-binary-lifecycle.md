@@ -5,6 +5,8 @@ Date: 2026-11-19
 Affects: crates/channels, dep:signal-hook
 Amended by: ADR-0040 (the config path order and the shared decoder of `ulei.toml`), ADR-0097
 (the one-shot `ulei-tg notify`).
+Amended by: ADR-0159 and ADR-0172 (section 5: the speech key is the stash's `GROQ_API_KEY`;
+`telegram.stt_env_file` is no key of C9).
 
 ## Context
 
@@ -51,7 +53,7 @@ owner and exits, with the exit codes of ADR-0097 section 4.
   queued the thread sleeps in its channel's receive. The stop waits until every queued call is
   made. Each accepted turn is read by its chat's `follow` thread (ADR-0034).
 - `outbound`: `tg::Outbound` runs the `deliver` jobs of `tg::Outbox` handles in order on its
-  thread: chat, reply target, text, final or interim, executed as the `render::plan_reply` plan
+  thread: chat, reply target, text, final or silent, executed as the `render::plan_reply` plan
   through `Sender` (section 7). With nothing queued it sleeps in its channel's receive. The stop
   waits until every queued job is done.
 - `typing`: `turn_started` and `turn_ended` of `tg::Outbox` drive the typing indicator of a chat
@@ -89,7 +91,7 @@ The `typing` thread keeps one `TypingRefresh` per chat on the `Clock` of the sha
 `turn_started` starts it with the cooldown deadline the chat's previous turn left, `turn_ended`
 stops it and keeps the entry while that cooldown lasts. Cadence calls go through a client whose
 connect, read and write timeouts are `TYPING_SEND_TIMEOUT`, so a call that times out is abandoned as
-the reference cancels it. The `typing` after an interim reply goes through the shared client on
+the reference cancels it. The `typing` after a silent message goes through the shared client on
 the same thread before the `outbound` thread sends its next message, is skipped during the
 chat's cooldown and records its outcome, as the reference's `send` calls `send_typing`.
 
@@ -110,7 +112,7 @@ decoder's line before the keys below are read. Values come only from the file.
 | `telegram.base_url`, `telegram.file_base_url` | no | `http://` or `https://` bases of ADR-0017 section 2; defaults are the public Bot API, and a set `base_url` makes the file base follow it. |
 | `telegram.connect_timeout`, `read_timeout`, `write_timeout`, `media_read_timeout`, `poll_timeout` | no | Seconds, defaults 10, 20, 20, 60, 10 (ADR-0017 section 2); the write timeout bounds each write of an ordinary request body; the poll timeout is whole seconds. |
 | `telegram.coalesce_quiet`, `telegram.coalesce_max` | no | Turn coalescing windows in seconds, defaults 2 and 7 (ADR-0018 section 2); 0 quiet disables coalescing. |
-| `telegram.stt_env_file`, `telegram.stt_base_url`, `telegram.stt_model` | no | Speech to text of voice notes: the env-file with the key turns it on, the endpoint and model default to the reference's (ADR-0035 section 2). |
+| `telegram.stt_base_url`, `telegram.stt_model` | no | Speech to text of voice notes: the stash's `GROQ_API_KEY` turns it on (ADR-0159), the endpoint and model default to the reference's (ADR-0035 section 2). |
 | `telegram.stt_echo_transcripts` | no | Echo each voice transcript to the owner as `🎙️ "<transcript>"` before its turn, default `true` (ADR-0035 section 7). |
 | `engine.timezone` | no | IANA zone of the dates the agent sees, from the first of the four zoneinfo directories of ADR-0020 that holds it; the host's `/etc/localtime` (UTC without it) when unset, as the engine reads it. |
 | `telegram.reaction_wake_delay` | no | Seconds from the first owner reaction to the wake-up turn, default 15 (ADR-0018). |
@@ -150,7 +152,7 @@ it shows, which the ingress reads as its `MessageTexts`.
 
 ## Consequences
 
-- The reader of a turn's `turn_events` (ADR-0031) delivers its interim and final texts through
+- The reader of a turn's `turn_events` (ADR-0031) delivers its final text through
   an `Outbox`, calling `turn_started` and `turn_ended` around each turn; the STT client plugs
   in as the ingress's `Transcriber`.
 - `ci/budgets.sh` gets the `ulei-tg` row of ADR-0017 section 4 with its idle driver.

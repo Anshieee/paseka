@@ -5,6 +5,7 @@
 # them.
 [Unit]
 Description=paseka garden
+OnFailure=paseka-alert@%N.service
 # Ordered after the inbox, which creates garden.producer_key_file at its first start, but not pulled
 # in: misses wait in the outbox while the inbox is down.
 After=paseka-inbox.service

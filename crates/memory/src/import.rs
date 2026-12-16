@@ -19,7 +19,7 @@ use std::time::Duration;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::archive::{MAX_PART, MAX_UPLOAD_TEXT};
+use crate::archive::{MAX_PART, MAX_UPLOAD_TEXT, head, hex};
 use crate::serve::MAX_BODY;
 use crate::serve::base64::{self, Decoder};
 use crate::wire::c10::{self, ErrorCode, PutStatus};
@@ -855,26 +855,6 @@ const fn outcome_of(status: PutStatus) -> Outcome {
         PutStatus::Stored => Outcome::Stored,
         PutStatus::Duplicate => Outcome::Duplicate,
     }
-}
-
-/// The longest head of `text` of at most `max` bytes that ends at a character boundary.
-fn head(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
 }
 
 /// One `POST /v1/put` of `body` on its own connection.

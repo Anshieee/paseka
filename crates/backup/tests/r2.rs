@@ -8,7 +8,8 @@ mod common;
 use std::path::PathBuf;
 
 use common::{
-    KEY, Root, SNAPSHOT, backup_args, check_args, forget_args, s, state, stderr, stdout, write,
+    KEY, Root, SNAPSHOT, backup_args, check_args, forget_args, s, state, stderr, stdout,
+    unlock_args, write,
 };
 
 const ENDPOINT: &str = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com";
@@ -143,6 +144,7 @@ fn backup_probes_inits_and_copies_to_r2_with_its_keys_only_in_its_commands_envir
         [
             words(&["version"]),
             on(&near, backup_args(&root, "paseka")),
+            on(&near, unlock_args()),
             on(&near, forget_args("paseka", &[])),
             on(&near, check_args()),
             on(URL, words(&["cat", "config", "--retry-lock", "10m"])),
@@ -170,6 +172,7 @@ fn backup_probes_inits_and_copies_to_r2_with_its_keys_only_in_its_commands_envir
                     "10m",
                 ])
             ),
+            on(URL, unlock_args()),
             on(URL, forget_args("paseka", &[])),
             on(URL, check_args()),
         ]
@@ -224,6 +227,7 @@ fn a_malformed_entry_is_one_failure_line_and_the_other_repositories_still_run() 
         [
             words(&["version"]),
             on(&near, backup_args(&root, "paseka")),
+            on(&near, unlock_args()),
             on(&near, forget_args("paseka", &[])),
             on(&near, check_args()),
         ]

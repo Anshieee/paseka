@@ -602,7 +602,8 @@ pub fn sent(conn: &Connection) -> Result<Vec<String>, String> {
 }
 
 /// Deletes the cases and the pending documents; with `all` also the turns, the aggregates, the
-/// sent log, the marks and the install id. The journal's cursor stays, so nothing is read again.
+/// sent log, the marks, the offered unit failures and the install id. The cursors of the journal
+/// and the inbox stay, so nothing is read again.
 pub fn forget(store: &mut Store, all: bool) -> Result<(), String> {
     let tx = store.conn.transaction().map_err(sql)?;
     tx.execute_batch(
@@ -613,6 +614,7 @@ pub fn forget(store: &mut Store, all: bool) -> Result<(), String> {
     if all {
         tx.execute_batch(
             "DELETE FROM turn; DELETE FROM day; DELETE FROM sent; DELETE FROM doc;
+             DELETE FROM unit_offer;
              DELETE FROM meta WHERE key IN ('install_id', 'install_id_born');",
         )
         .map_err(sql)?;

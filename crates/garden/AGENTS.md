@@ -13,9 +13,9 @@ helper, the binary of the package `paseka-garden-embed` (`crates/garden-embed`, 
 released, installed and run by `deploy/systemd/paseka-garden.service` (ADR-0075). Of the other modules,
 only the engine calls the daemon today: its turns, and the night gardener `paseka-engine night`
 (ADR-0078), run by the user timer `paseka-night.timer`, which calls `seedbed_take`,
-`seedbed_done`, `forget_take`, `forget_done`, `reconcile_take` and `reconcile_done`; until it
-processes them, seedbed records do not become facts and the digest receives nothing new from
-them. The engine's tool `garden_review` reads `reconcile_review`.
+`seedbed_done`, `forget_take`, `forget_done`, `reconcile_take`, `reconcile_done`, `merge_take` and
+`merge_done`; until it processes them, seedbed records do not become facts and the digest receives
+nothing new from them. The engine's tool `garden_review` reads `reconcile_review` and `merge_review`.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -28,14 +28,58 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`Sensitivity::Secret`) and stays out of the index and of search.
 - Facts are never deleted or edited in place: a change closes the old row on the transaction
   axis and writes a new one, so every past answer can be reproduced (`as_of`).
+- Keep the daemon small (ADR-0027 section 2): sort through `crate::sort`, not the slice sorts or a
+  collected `BTreeSet`, except where `sort.rs` says otherwise, and parse JSON text with
+  `serde_json::from_slice(text.as_bytes())`, not `from_str`. Each slice sort and each type read
+  both ways links its own copy of the code.
 - `store` owns the SQLite schema (ADR-0044): `SCHEMA`, the one v0.1.0-alpha.9 writes at version
   17 (`tests/fixtures/store-v0.1.0-alpha.9.schema` pins it), then `SCHEMA_18` (the index on
   `facts(superseded_by)`, which `edge::PROOFS` joins by, and the merge journal and verdicts),
-  created whole in an empty database in one transaction; `SCHEMA_VERSION` is 18. A store of
-  version 17 is upgraded at open, in one immediate transaction, by the same `SCHEMA_18`, so it
-  ends with the schema a fresh store gets; an older or newer store is refused. Stores of
-  alpha.9 must keep opening: a later schema change bumps the version and upgrades stores of 17
-  and 18 the same way. Secret facts never reach `fact_fts` or `fact_vectors`.
+  `SCHEMA_19` (sources, membership intervals and grants, ADR-0181), `SCHEMA_20` (the decision
+  journal, ADR-0178 section 10) and `SCHEMA_21` (the links of facts of different visibility,
+  ADR-0181 section 6), created whole in an empty database in one transaction; `SCHEMA_VERSION`
+  is 21. A store of version 17, 18, 19 or 20 is upgraded at open, in one immediate transaction,
+  by the same `SCHEMA_18` to `SCHEMA_21`, so it ends with the schema a fresh store gets; an
+  older or newer store is refused. Stores of alpha.9 must keep opening: a
+  later schema change bumps the version and upgrades stores of 17 and every later version the
+  same way. Secret facts never reach `fact_fts` or `fact_vectors`.
+- `decision_journal` (`decisions`, ADR-0178 section 10) is append-only: one row per owner
+  decision, written in the decision's unit of work by `Store::merge_entities` (owner-asked or
+  owner-judged only), `Store::unmerge`, `places::Bed::verdict` (a new verdict only),
+  `Store::forget` and `Store::unforget` (`undo`). Its payload names entities by kind, name and
+  normalised aliases, places by that key with `osm_id` and `location`, and a `seed:` ref by its
+  record's `source_ref` and text, never by a row or entity id; a decision whose key cannot be
+  built is refused. `Store::export_decisions` (`paseka-garden decisions export STORE`) writes
+  the entries of the owner decisions a store holds without them, once.
+  `Store::apply_decisions` (`paseka-garden decisions apply --from OLD NEW`) exports `OLD`, then
+  performs each of its entries again in `NEW` through the same owner functions; an entry whose
+  effect holds is `present`, so it is idempotent.
+- `Store::merge_entities` never merges the owner's entity (`store::OWNER`) away: asked as
+  `from`, the other entity merges into it, and the night's survivor choice keeps it too.
+- Every fact version has at least one row of `fact_sources`, its own `source_ref` among them,
+  written in the unit of work that writes the fact; a copy (a slice, a merge, a restore) takes
+  the sources of its original. A source has a space (channel, chat, posted time) only when its
+  writer resolved one; `Store::insert_fact` writes none. `Store::visible` is the one visibility
+  check of ADR-0181 sections 5 and 8: the owner sees every fact; a person sees a public fact
+  whose every source was posted in a space during one of their membership intervals there
+  (`Store::join_space`, `Store::leave_space`), or one an owner's `Store::grant` names, by
+  itself or by its entity. C7 `search` and `pointers` with a `view` read for its person: the
+  rule's SQL (`store::visibility::view`, the one copy of the predicate) sits inside every candidate query,
+  lexical and stored vectors, and the resident matrix scores only `Store::visible_facts`, so a
+  fact outside the view is never a candidate and the top `k` are taken among visible facts; no
+  seedbed record or passage reaches a person. Without a view they read for the owner. Every
+  other C7 method is the owner's: its closed input refuses a `view`.
+- Facts of different visibility are never joined into one (ADR-0181 section 6):
+  `Store::same_visibility` is the one check (one sensitivity, and the same people among those
+  with a membership or a grant see both, by `SEEN_BY`). Where it fails, a `fact_links` row (an
+  unordered pair, `Store::links`) is written instead: the judge's `duplicate` and `supersedes`
+  retract nothing and are `not_applied` with the note `judge::LINKED` and a `change_id`, which
+  `reconcile_undo` reverses by removing the link; a proposal that duplicates a current fact
+  without an attribute is written as its own fact, not queued for the judge, instead of a proof
+  (the edge writes it on trial and rolls it back when the visibility is the same);
+  `Store::merge_entities` moves a clashing pair and links it instead of refusing. A judge's
+  merged duplicate adds the new fact's sources to the kept one. A link changes no visibility
+  and no C7 read returns it.
 - Every `Store::merge_entities` writes a row of `merge_journal` in its unit of work, with what
   `Store::unmerge` needs to reverse it. An unmerge is one unit of work: refused for an unknown,
   undone merge or one whose `into` was merged away since; it makes `from` live with its names,
@@ -48,9 +92,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `processed_at` and `outcome` once. A non-secret record is the row `-seq` of `fact_fts`, so
   `Store::lexical` ranks records among facts and filters them by both time axes (written to
   processed), expiry and sensitivity; its expiry is `TtlTable::expiry` of the edge's
-  `ttl_kind`. A record never gets a vector. While a record waits, its index row follows its
-  resolved entity's name, aliases and merge, as the facts' rows do; a processed record keeps
-  its names.
+  `ttl_kind`. After its processing a record whose `source_ref` names a curated document
+  (`store::seedbed::document_record`, the one place of that rule) stays in `Store::lexical` as a
+  passage at any valid time. A record never gets a vector. While a record waits, and while it
+  is a passage, its index row follows its resolved entity's name, aliases and merge, as the
+  facts' rows do; any other processed record keeps its names.
+- With `[garden.owner]` set, `serve::open` keeps the owner's entity (`Store::keep_owner`): id
+  `store::OWNER`, kind person, the configured name and every alias it was ever given, written
+  by `Store::upsert_entity_unresolved`. `Edge::name` checks it first: a candidate naming the
+  owner by name or alias (equal after `norm`, by `translit::key`, or one edit apart) lands on
+  it whatever its kind; other names resolve per kind (ADR-0046 section 2). Without the table
+  `Store::owner` is `None`.
 - `propose` is the seedbed write, `Edge::seed`, one unit of work (ADR-0055 sections 2 and 4):
   the edge's refusal screen runs, and a candidate it refuses or one already past its expiry is
   `rejected` with only its proposal row. A candidate equal to the one of a stored record not
@@ -86,9 +138,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `seedbed_take` only reads, the records after `after` by `seq` when given. `seedbed_done`
   checks every ref before it processes any, then runs `Edge::process_seed` per record, one
   unit of work each: the edge decides the given candidates, else the record's own, a candidate
-  without `valid_from` starting at the record's `written_at`; every `edge_proposal` row it
-  writes names the record in `seed`; the record is marked processed with the answers, and a
-  processed record answers them again and writes nothing (ADR-0055 section 5). A failed item
+  without `valid_from` starting at its `observed_at`, else the record's `written_at`; every
+  `edge_proposal` row it writes names the record in `seed`; the record is marked processed
+  with the answers, and a processed record answers them again and writes nothing (ADR-0055
+  section 5). A failed item
   leaves the items before it processed: the daemon answers `store_failed`, counts it in
   `health.failed_proposes` with one stderr line `garden: seedbed_done failed: <class>`, and
   still renders the core profile and wakes the worker for the facts the processed items wrote.
@@ -118,7 +171,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `places_search` (`places_search::search`) only reads the bed: one SQL query applies the status,
   the bounding box, the rating and price thresholds and the latest verdict, and Rust applies the
   haversine distance, cuisine and bans and the order of ADR-0080 section 5.
-- The bed's grooming is `places::Bed::groom`, run by the worker inside its recheck pass only
+- The bed's grooming is `places::groom`, run by the worker inside its recheck pass only
   with a `places::Recheck` source (`Worker::with_recheck`); `paseka-garden serve` has the source
   `none`, so it writes no `bed_recheck` row and adds no deadline (ADR-0080 section 6). A pass
   queues every attribute of a place not `gone` with `due_at` before now and drops every other
@@ -157,8 +210,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   real model on the owner's corpus and gold set runs only outside the repository, by
   `docs/dev/runbooks/garden-gold.md` against the targets of ADR-0050.
 - The daemon `paseka-garden serve` is the only process that opens the live store; other modules
-  reach the garden over C7 on its socket (ADR-0047 sections 1 and 2). Its settings come from
-  the `[garden]` keys of `paseka.toml` through `paseka_contracts::config`; a new key is a C9 change.
+  reach the garden over C7 on its socket (ADR-0047 sections 1 and 2). A store, edge or search
+  failure of class `sqlite_busy` answers `503 busy`, any other failure of the garden
+  `500 store_failed`. Its settings come from the `[garden]` keys of `paseka.toml` through
+  `paseka_contracts::config`; a new key is a C9 change.
 - The daemon is a static musl binary and links no ONNX Runtime, built without `onnx` at the
   release profile's `"s"` by `cargo build --release --locked -p paseka-garden --bin paseka-garden
   --target x86_64-unknown-linux-musl` and held to the `paseka-garden` section of `ci/budgets.sh`;
@@ -228,8 +283,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `garden.api.pointer_min_lexical` (ADR-0045 section 3, ADR-0047 section 4).
 - Hits and pointers of `search` are `store::Indexed`: a record enters RRF through the lexical
   ranking alone and passes the same `PointerGate`. `api` answers a record as a C7 `Fact` or
-  `Pointer` with `fact_id` its ref and `unprocessed`, never with `pinned`, `proof_count` or
-  `recheck_before_acting`; a record pointer is about its resolved entity as it stands after a
+  `Pointer` with `fact_id` its ref and `unprocessed`, a passage (`SeedRecord::processed_by` the
+  request's time) as a `Fact` with `passage` and as no pointer, never with `pinned`,
+  `proof_count` or `recheck_before_acting`; a record pointer is about its resolved entity as it stands after a
   merge, else its name as written, trimmed and keyed after `edge::normalise`, and a record with
   neither gets none (ADR-0055 section 3). `search::pointers` resolves the entity, name and kind
   of every pointer, for facts and records alike; `api` only formats them.
@@ -238,9 +294,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   so `embed::Embedder` is `Sync`), and never calls the second level or waits for the inbox;
   everything else, helper restarts and the passages of facts without a vector of the helper's
   model and the hints of new facts without an attribute (`Edge::hint`) included, runs on the
-  daemon's worker thread (`worker`), on its own store connection, which sleeps until its
-  nearest deadline. The worker embeds current versions first, then hints, then embeds the
-  closed versions an `as_of` search can reach.
+  daemon's worker thread (`worker`), which sleeps until its nearest deadline. The worker and
+  the request path write through the daemon's one `store::Writer`, each holding it for one
+  write, and read through read-only connections of their own (ADR-0108). The worker embeds
+  current versions first, then hints, then embeds the closed versions an `as_of` search can
+  reach.
   It sends one passage or gives one fact its dense hints per tick, only with the helper ready; with a
   helper of two lanes at once, as a query does not wait for the passage in flight, with one of
   a single lane after `worker::QUIET` seconds without a `search` or `pointers`, but never later
@@ -254,15 +312,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the others. The worker and the request path read time only through `worker::Clock`
   (ADR-0047 section 6).
 - A fact the edge accepts without `attribute` and `secret_ref` waits in `reconcile_queue`
-  (ADR-0096). `Edge::hint` gives it once its hints, the `edge::HINTS` (5) current facts of its
-  entity nearest to it by `search::nearest`, other than facts queued after it and pairs an undo
-  kept: by cosine of the stored vectors of the helper's model when the fact has one, with no
-  threshold and no lexical fusion (the worker, after the passage), else by the
-  entity-filtered lexical ranking, at once without an embedder and `edge::HINT_WAIT` after the
+  (ADR-0096). `Edge::hint` gives it once its hints, the `edge::HINTS` (5) current facts nearest
+  to it by `search::nearest` among those of its entity and of its siblings (the live entities
+  `Store::find_entities` finds by its name or an alias), other than facts of its own entity
+  queued after it and pairs an undo kept: by cosine of the stored vectors of the helper's model
+  when the fact has one, with no threshold and no lexical fusion (the worker, after the
+  passage), else by the lexical ranking over those entities, at once without an embedder and `edge::HINT_WAIT` after the
   fact's recording while no helper is ready or its passage is skipped, computed by
   `reconcile_take` (`judge::hint_lexically`), never in the background, so a garden without an
-  embedder idles as before. The hints go into
-  `reconcile_hint`, the row becomes `hinted`, and a fact alone in its entity leaves the queue.
+  embedder idles as before. The retrieval reads outside any unit of work; one unit then
+  re-checks that the row still waits and the fact is current, and only then the hints go into
+  `reconcile_hint`, the row becomes `hinted`, and a fact with no such other fact leaves the queue.
   The worker never decides anything and never writes a digest item; there is no cosine
   threshold of any model. The selection eval `tests/reconcile_eval.rs` runs the frozen
   synthetic set of `tests/fixtures/reconcile-eval/` (`ci/reconcile_eval/gen.py` writes and
@@ -326,7 +386,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   each: a pair with an entity merged away is `stale` and records nothing; every other verdict is
   a `merge_verdicts` row; `same` merges into the entity with more current facts, on a tie the
   smaller id. A merge refused for clashing current facts first retracts each loser by
-  `judge::supersedes`, the rule stage d applies, through `judge::supersede_for_merge` (a
+  `judge::outranks`, the rank order of stage d's rule, through `judge::supersede_for_merge` (a
   `reconcile_judgement` row that `reconcile_review` lists and `reconcile_undo` reverses), then
   is tried once more; a second refusal is `refused` and keeps the retractions. A call that
   merged or retracted renders the core profile and wakes the worker.

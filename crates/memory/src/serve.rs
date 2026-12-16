@@ -184,6 +184,7 @@ enum Method {
     PutEnd,
     Search,
     List,
+    Sources,
     Read,
     ForestPut,
     ForestSearch,
@@ -201,6 +202,7 @@ impl Method {
             "put_end" => Self::PutEnd,
             "search" => Self::Search,
             "list" => Self::List,
+            "sources" => Self::Sources,
             "read" => Self::Read,
             "forest_put" => Self::ForestPut,
             "forest_search" => Self::ForestSearch,
@@ -359,6 +361,11 @@ impl Server {
             Method::List => {
                 let req: c10::ListRequest = serde_json::from_slice(body).map_err(invalid)?;
                 serde_json::to_vec(&self.archive.list(&req).map_err(|e| failure(&e))?)
+            }
+            Method::Sources => {
+                let c10::SourcesRequest {} = serde_json::from_slice(body).map_err(invalid)?;
+                let sources = self.archive.sources().map_err(|e| failure(&e))?;
+                serde_json::to_vec(&c10::SourcesResponse { sources })
             }
             Method::Read => {
                 let req: c10::ReadRequest = serde_json::from_slice(body).map_err(invalid)?;

@@ -4,7 +4,16 @@ import io
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
-from ci.release_cycle import CycleError, branch, candidate, cut, main, nightly, sort_key
+from ci.release_cycle import (
+    CycleError,
+    branch,
+    candidate,
+    cut,
+    main,
+    nightly,
+    ref_failure,
+    sort_key,
+)
 
 # The tags of the repository before the first nightly (2026-12-08).
 ALPHAS = [f"v0.1.0-alpha.{n}" for n in range(1, 13)]
@@ -129,6 +138,81 @@ class Branch(unittest.TestCase):
             branch(["main"])
 
 
+COMMIT = "1f" * 20
+OBJECT = "a0" * 20
+
+
+class RefFailure(unittest.TestCase):
+    def test_a_branch_names_the_call_ref_and_sha_and_the_command_to_create_it(self):
+        lines = ref_failure(
+            "owner/repo", "git/refs", "refs/heads/release/0.2", COMMIT, "gh: Forbidden (HTTP 403)\n"
+        )
+        self.assertEqual(
+            lines,
+            [
+                "::error title=release ref git/refs::POST repos/owner/repo/git/refs of "
+                f"refs/heads/release/0.2 at {COMMIT} failed: gh: Forbidden (HTTP 403). Creating a "
+                "release ref needs the paseka-bot App's installation with Contents RW and "
+                "Workflows RW.",
+                "Create it by hand with a token that may write contents and workflows "
+                "(a maintainer's gh):",
+                f"gh api repos/owner/repo/git/refs -f ref=refs/heads/release/0.2 -f sha={COMMIT}",
+                "Then run cut.yml again: it opens the pull request.",
+            ],
+        )
+
+    def test_a_failed_tag_object_gives_both_calls_of_the_tag(self):
+        lines = ref_failure("owner/repo", "git/tags", "refs/tags/v0.2.0-rc.1", COMMIT, "HTTP 403")
+        self.assertIn(
+            f"git/tags of refs/tags/v0.2.0-rc.1 at commit {COMMIT} failed: HTTP 403.", lines[0]
+        )
+        self.assertEqual(
+            lines[2:],
+            [
+                "object=$(gh api repos/owner/repo/git/tags -f tag=v0.2.0-rc.1 "
+                f"-f message=v0.2.0-rc.1 -f object={COMMIT} -f type=commit --jq .sha)",
+                'gh api repos/owner/repo/git/refs -f ref=refs/tags/v0.2.0-rc.1 -f sha="$object"',
+                "Its push starts release.yml.",
+            ],
+        )
+
+    def test_a_failed_tag_ref_points_the_command_at_the_tag_object(self):
+        lines = ref_failure("owner/repo", "git/refs", "refs/tags/v0.2.0-rc.1", OBJECT)
+        self.assertIn(f"git/refs of refs/tags/v0.2.0-rc.1 at {OBJECT} failed. Creating", lines[0])
+        self.assertEqual(
+            lines[2],
+            f"gh api repos/owner/repo/git/refs -f ref=refs/tags/v0.2.0-rc.1 -f sha={OBJECT}",
+        )
+
+    def test_a_failed_token_says_what_the_installation_needs(self):
+        lines = ref_failure("owner/repo", "token", "refs/tags/v0.2.0-rc.1", COMMIT)
+        self.assertTrue(lines[0].startswith(
+            f"::error title=release ref token::no paseka-bot token to create refs/tags/v0.2.0-rc.1 "
+            f"at {COMMIT}. "
+        ))
+        self.assertIn("Contents RW and Workflows RW", lines[0])
+        self.assertEqual(len(lines), 5)
+
+    def test_the_answer_is_one_annotation_line(self):
+        lines = ref_failure(
+            "owner/repo", "git/refs", "refs/heads/release/0.2", COMMIT, "100%\r\n::x"
+        )
+        self.assertIn("failed: 100%25 ::x.", lines[0])
+
+    def test_anything_but_a_release_ref_and_a_full_sha_is_refused(self):
+        for repo, failed, ref, sha in [
+            ("owner/repo", "git/refs", "refs/heads/main", COMMIT),
+            ("owner/repo", "git/refs", "refs/tags/nightly", COMMIT),
+            ("owner/repo", "git/refs", "release/0.2", COMMIT),
+            ("owner/repo", "git/tags", "refs/heads/release/0.2", COMMIT),
+            ("owner/repo", "git/refs", "refs/heads/release/0.2", COMMIT[:12]),
+            ("owner/repo", "push", "refs/heads/release/0.2", COMMIT),
+            ("owner/repo; rm", "git/refs", "refs/heads/release/0.2", COMMIT),
+        ]:
+            with self.subTest(ref=ref, failed=failed), self.assertRaises(CycleError):
+                ref_failure(repo, failed, ref, sha)
+
+
 class Cli(unittest.TestCase):
     def run_main(self, argv, stdin):
         import sys
@@ -147,6 +231,14 @@ class Cli(unittest.TestCase):
         code, out, _ = self.run_main(["cut"], "\n".join(ALPHAS) + "\n")
         self.assertEqual(code, 0)
         self.assertEqual(out, "version=0.1.0\nbranch=release/0.1\nbase=v0.1.0-alpha.12\n")
+
+    def test_ref_failure_prints_its_lines(self):
+        argv = ["ref-failure", "--repo", "owner/repo", "--failed", "token",
+                "--ref", "refs/heads/release/0.2", "--sha", COMMIT]
+        code, out, _ = self.run_main(argv, "v0.1.0\n")
+        self.assertEqual(code, 0)
+        expected = ref_failure("owner/repo", "token", "refs/heads/release/0.2", COMMIT)
+        self.assertEqual(out, "\n".join(expected) + "\n")
 
     def test_an_error_is_one_line_and_exit_1(self):
         code, out, err = self.run_main(["nightly", "--date", "20261209"], "")

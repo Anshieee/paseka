@@ -5,10 +5,11 @@
 # OLD_UNIT is the user unit of the old runtime that the cutover stopped and disabled. Before it
 # changes anything the script checks ${XDG_CONFIG_HOME:-$HOME/.config}/paseka/paseka.toml, its
 # [inbox] root with events.sqlite3, that it can write both, that OLD_UNIT loads, and whether
-# paseka-hive-mcp.service is installed, so a refused run leaves the host as it was. Then, in order:
-# it stops and disables the three paseka units, which releases consumer.lock, and
-# paseka-hive-mcp.service, so nothing of paseka serves the hive tools (a host without that unit, its
-# LoadState not-found, gets a note and only the three); sets inbox.deliver = false; makes sure
+# paseka-hive-mcp.service and paseka-uncertain.timer are installed, so a refused run leaves the
+# host as it was. Then, in order: it stops and disables the three paseka units, which releases
+# consumer.lock, paseka-hive-mcp.service, so nothing of paseka serves the hive tools, and
+# paseka-uncertain.timer, so no alerter reads the stopped inbox (each of the two optional units
+# whose LoadState is not-found gets a note and is left out); sets inbox.deliver = false; makes sure
 # <root>/ENABLED exists; enables and starts OLD_UNIT, whose consumer takes the lock at its start.
 # It deletes nothing, and a second run changes nothing more. A failure exits 1 (2 for usage)
 # with one line naming the step.
@@ -33,6 +34,19 @@ value() {
     }' "$3"
 }
 
+# Succeeds when the user unit $1 is installed. A LoadState not-found appends a note to `notes` and
+# fails; an unreadable or empty LoadState refuses the run.
+installed() {
+  state=$(systemctl --user show -p LoadState --value -- "$1" 2>&1) || fail check "$state"
+  case "$state" in
+    not-found)
+      notes="${notes}skipped $1: not installed
+"
+      return 1 ;;
+    '') fail check "$1 has no LoadState" ;;
+  esac
+}
+
 if [ "$#" -ne 1 ]; then
   echo "usage: deploy/rollback.sh OLD_UNIT" >&2
   exit 2
@@ -44,7 +58,7 @@ case "$old" in
     exit 2 ;;
 esac
 set -- paseka-tg.service paseka-inbox.service paseka-engine.service
-hive=paseka-hive-mcp.service
+notes=
 umask 077
 
 [ "$(id -u)" -ne 0 ] || fail account "run as the account that owns the deployment, not root"
@@ -73,14 +87,13 @@ else
 fi
 state=$(systemctl --user show -p LoadState --value -- "$old" 2>&1) || fail check "$state"
 [ "$state" = loaded ] || fail check "$old is $state, not a loaded unit"
-state=$(systemctl --user show -p LoadState --value -- "$hive" 2>&1) || fail check "$state"
-case "$state" in
-  not-found) skipped="skipped $hive: not installed" ;;
-  '') fail check "$hive has no LoadState" ;;
-  *) skipped=; set -- "$@" "$hive" ;;
-esac
+for unit in paseka-hive-mcp.service paseka-uncertain.timer; do
+  if installed "$unit"; then
+    set -- "$@" "$unit"
+  fi
+done
 
-[ -z "$skipped" ] || echo "$skipped"
+printf '%s' "$notes"
 
 reason=$(systemctl --user disable --now "$@" 2>&1) || fail stop "$reason"
 echo "stopped and disabled $*"

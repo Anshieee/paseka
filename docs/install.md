@@ -42,6 +42,17 @@ The first two pre-releases, `v0.1.0-alpha` and `v0.1.0-alpha.2`, came out before
 and carry instead cosign signatures `<asset>.sigstore.json` of the archive and of its line, made
 after the fact; both are older than v0.1.0-alpha.9, which an upgrade starts from (ADR-0173).
 
+Also after publishing, job `metrics` (`ci/release_metrics.py`) appends the eval metrics table
+under "Eval metrics" to the release notes and attaches the release metrics file
+`paseka-evals-release-metrics.json` (ADR-0125). The pinned `./paseka-evals table` builds both
+from this release's profile reports, the artifact `evals-fast` of the `ci.yml` push run of the
+tagged commit and the artifact `evals-long` of the newest successful `assurance.yml` run of that
+commit or an ancestor, against the metrics file of the previous release: the newest earlier stable
+release for a stable tag, the newest earlier release of any kind for a pre-release. A profile
+without a report this release keeps its previous figures and shows the date and release of its last
+run; a previous release without the file means no comparison. A failure of the job leaves the
+release and its notes as published.
+
 On a fresh Ubuntu 24.04 host, as root, one command installs the newest stable release for the account
 that owns the deployment (`deploy/bootstrap.sh`, ADR-0114); put the account's name for `<account>`
 (from an account with sudo, pipe into `sudo sh -s -- --user <account>` instead):
@@ -232,7 +243,8 @@ never reads it; without that gateway config the line says the credential was not
 ADR-0121), the hive is of
 the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
 installed, no hive.toml` without either; a hive of another release, or a `hive.toml` without a
-hive, is a `FAIL` naming the install to run; ADR-0158), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+hive, is a `FAIL` naming the install to run; ADR-0158) and its services run that release (an
+`ok rollout` warning per one that does not, [Hive](#hive)), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token), whether a release newer than these binaries is out on the install's channel (`update`,
 ADR-0153: the channel `bootstrap.channel` beside `paseka.toml` records, `stable` without one;
 asked of GitHub's release API with `curl`, or of `PASEKA_GITHUB_API` when set; for stable the
@@ -241,7 +253,10 @@ line says; for nightly the newest release, pre-releases included): `ok update: v
 channel stable, newer than the installed v0.1.0; rerun the install command to upgrade
 (docs/install.md, Upgrade)`, else `ok update: v0.1.0 on channel stable, the newest release`; this
 line is always `ok`, also as `ok update: not checked: <why>` when the API cannot be reached, so
-neither an available release nor an offline host fails doctor, and, one line per connector of the registry named by the connector (ADR-0159 section 6),
+neither an available release nor an offline host fails doctor, a warning when `paseka.toml` has
+no `engine.web_helper`, without which the agent has no web tools (`ok web: engine.web_helper is
+unset, so the agent has no web_search and web_extract; run deploy/bootstrap.sh again, which sets
+it, or set engine.web_helper to the installed paseka-web`; none while it is set), and, one line per connector of the registry named by the connector (ADR-0159 section 6),
 the connector's key in the stash passes its live check (through `paseka-tg connector <name>`
 beside it, which sends the key only in the check's request), `garmin`, `exa`, `groq`, `github`,
 `cloudflare` and `google` in that order ([connectors](connectors.md#the-connector-registry)): `ok garmin: not connected: no
@@ -317,7 +332,12 @@ and the replication `enabled = true` in
 
 In every profile the owner's turns run on route `main`, compaction on `compact` and the night
 gardener on `small`; `paseka.toml` gives each route alias its context window in
-`[engine.routes.<alias>]`, of which compaction's threshold is a share. On a first install
+`[engine.routes.<alias>]`, of which compaction's threshold is a share. In every profile the agent
+has the web tools `web_search` and `web_extract`: `paseka.toml` gets `engine.web_helper` naming
+the installed `~/.local/bin/paseka-web`, `engine.web_base_url` Exa's `https://api.exa.ai` and
+`engine.web_store` `~/.local/state/paseka/engine/web`, where `web_extract` keeps the full text of a
+page it cut. A rerun adds those the file lacks and keeps the values it has. The tools answer once
+the owner sends `/secret EXA_API_KEY` ([connectors](connectors.md#the-connector-registry)). On a first install
 the run says `first install into <dir>`, prints one `info:` line on the IOPS caps and the engine's
 sandbox, and ends naming the CLI by its full path, `the CLI is <home>/.local/bin/paseka: ...`,
 which a shell without `~/.local/bin` on `PATH` needs. Before it restarts the engine, it waits up
@@ -360,9 +380,7 @@ also when the run fails after the stop.
 (ADR-0153, amendment of 2026-12-08). The install keeps its channel in
 `~/.config/paseka/bootstrap.channel`, so a rerun without `--channel` stays on it, and
 `paseka doctor` prints one `update` line naming a newer release of that channel when one is out.
-`--print-tag` prints the tag the command would install and installs nothing. There is no stable
-release yet: until the first one (`v0.1.0`), stable takes the newest release as nightly does and
-says so. Upgrades never go down: an install newer than its channel's newest release (a nightly
+`--print-tag` prints the tag the command would install and installs nothing. Upgrades never go down: an install newer than its channel's newest release (a nightly
 install switched to stable before the next stable release) is refused with one line naming
 `--channel nightly` and `--tag`; it stays as it is.
 
@@ -420,8 +438,35 @@ release's schema. The store changes only additively, so the dispatcher still run
 it until its restart. A store made before v0.1.0-alpha.9 is refused naming the file: run
 v0.1.0-alpha.9's `paseka-hive migrate` on it first, or remove it to start a new store. A refused
 config or store fails the install with one `install.sh: hive: ...` line before any file in use
-changes. Then it points `current` at the new release, `previous` at the old one, and the bootstrap
-script restarts `paseka-hive.service`.
-`paseka doctor`'s `hive` line says which release runs. Clients of the hive name the command, not a path into a release:
+changes. Then it points `current` at the new release and `previous` at the old one, and removes
+each other release unless a live process still runs from it. The bootstrap script takes that switch
+as a change and only then restarts the enabled services, so the dispatcher `paseka-hive.service`
+starts from the new `current` and the hive's tools `paseka-hive-mcp.service` from the installed
+binary. The timers of the steward and the rotation are not restarted: each start of their services
+runs `~/.local/bin/paseka-hive`, which resolves through `current`, and a run under way at the switch
+ends on the old release, kept as `previous`. A head ends on the release it started from.
+`paseka doctor`'s `hive` line says which release is current; while `paseka-hive.service` still
+runs another release, or `paseka-hive-mcp.service` a binary no longer installed, an `ok rollout`
+line names the unit, its release, the current one and the `systemctl --user restart` to run. Clients of the hive name the command, not a path into a release:
 `hive_command = "<home>/.local/bin/paseka-hive"` of `[hive_mcp]` in `paseka.toml`, `HIVE_CLI=<home>/.local/bin/paseka-hive` in
 `~/.config/paseka/hive-watchdog.env`, and `card_show_command = "<home>/.local/bin/paseka-hive show"` in `hive.toml`.
+
+### Head isolation
+
+Every head of the hive runs isolated while `enabled` under `[head_isolation]` of `hive.toml` is true, the
+default. It runs with no_new_privs, so it cannot `sudo` or gain root through any setuid program; a head that
+needs root reports the command as a blocker. It also runs under a Landlock ruleset that refuses listing the
+cards directory (`workspaces` of `hive.toml`): a head lists its own card's directory and the directories
+outside the cards directory, and reads another card's file only by its exact path. The ruleset is made when
+the head starts, so a head cannot list the directories above the cards directory (such as
+`~/.local/state/paseka/hive`), nor a directory created beside one of them after its start.
+
+A card whose heads need root is made privileged when it is created: `paseka-hive create --privileged ...`
+by the owner, or `privileged: true` in the secretary's `hive_create`. Its heads run without isolation, the
+board labels the card, and each start of its head is a `privileged_head` event of the card. Nothing else
+gives a head `sudo`.
+
+`paseka-hive tick` and `daemon`, so `paseka-hive.service`, refuse to start with one line naming the cause
+when the kernel has no Landlock or does not enable it. Landlock needs Linux 5.13 or later with `landlock`
+among the security modules of `/sys/kernel/security/lsm`, as on Ubuntu 24.04. Enable it, or set
+`enabled = false` to run every head without isolation.

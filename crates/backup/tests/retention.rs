@@ -6,7 +6,9 @@ mod common;
 
 use std::ffi::OsString;
 
-use common::{Root, backup_args, check_args, forget_args, on_repo, state, stderr, stdout, write};
+use common::{
+    Root, backup_args, check_args, forget_args, on_repo, state, stderr, stdout, unlock_args, write,
+};
 use paseka_backup::day::Day;
 use paseka_backup::{config, run};
 
@@ -77,6 +79,7 @@ fn off_the_prune_day_forget_keeps_by_the_retention_and_each_keep_tag_then_one_ch
         [
             owned(&["version"]),
             on_repo(&root, &backup_args(&root, "example-host")),
+            on_repo(&root, &unlock_args()),
             on_repo(&root, &forget),
             on_repo(&root, &check_args()),
         ]
@@ -112,6 +115,7 @@ fn on_the_prune_day_forget_prunes_and_a_second_check_reads_the_iso_weeks_part_of
         assert_eq!(
             root.restic_calls()[2..],
             [
+                on_repo(&root, &unlock_args()),
                 on_repo(&root, &forget),
                 on_repo(&root, &check_args()),
                 on_repo(&root, &sampled),
@@ -130,8 +134,53 @@ fn a_failed_check_on_the_prune_day_fails_the_run_and_skips_the_data_check() {
         1
     );
     let calls = root.restic_calls();
-    assert_eq!(calls.len(), 4);
-    assert_eq!(calls[3], on_repo(&root, &check_args()));
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls[4], on_repo(&root, &check_args()));
+}
+
+#[test]
+fn unlock_removes_only_stale_locks_before_forget_and_its_failure_is_one_warning_line() {
+    let root = Root::new();
+    configure(&root, "", "");
+    let calls = |root: &Root| {
+        [
+            owned(&["version"]),
+            on_repo(root, &backup_args(root, "paseka")),
+            on_repo(root, &unlock_args()),
+            on_repo(root, &forget_args("paseka", &[])),
+            on_repo(root, &check_args()),
+        ]
+    };
+
+    let out = root.run(&["backup"]);
+    assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
+    assert!(
+        stdout(&out).contains(&"unlock local restic: successfully removed 1 locks".to_owned()),
+        "{:?}",
+        stdout(&out)
+    );
+
+    let out = root.run_with(&["backup"], &[("FAKE_RESTIC_UNLOCK_EXIT", "1")]);
+    assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
+    let warnings: Vec<String> = stdout(&out)
+        .into_iter()
+        .filter(|l| l.starts_with("warning: "))
+        .collect();
+    assert_eq!(
+        warnings,
+        ["warning: unlock local: restic exited 1; forget runs anyway"]
+    );
+    assert_eq!(
+        root.restic_calls_any_day(),
+        [calls(&root), calls(&root)].concat()
+    );
+    assert!(
+        !root
+            .restic_calls()
+            .iter()
+            .flatten()
+            .any(|arg| arg == "--remove-all")
+    );
 }
 
 #[test]
@@ -151,6 +200,7 @@ fn a_failed_forget_fails_the_run_and_skips_that_repositorys_check() {
         [
             owned(&["version"]),
             on_repo(&root, &backup_args(&root, "paseka")),
+            on_repo(&root, &unlock_args()),
             on_repo(&root, &forget_args("paseka", &[])),
         ]
     );

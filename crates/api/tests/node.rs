@@ -122,3 +122,19 @@ fn text_settings_are_a_line_and_a_multiline_field_saved_as_typed() {
 fn a_tab_is_the_days_summary_records_and_week_with_brief_tables() {
     node("tab_order_node.mjs");
 }
+
+/// The page of a card of the agents' board: a head's action of another day than the one the card was made on names its
+/// day, so it never reads as earlier than the card's "created".
+#[test]
+fn a_cards_actions_name_their_day_when_it_is_not_the_day_the_card_was_made() {
+    node("card_times_node.mjs");
+}
+
+/// Sub-tabs and cards: a view with `tabs` draws its components without a `tab` above the bar and a sub-tab's own only
+/// when it is opened, remembering the pick; a `cards` grid keeps the plugin's order and shows each card's status,
+/// progress, badges and due date with their tones, opens its steps, checklist and facts on a tap, links only `https://`
+/// and folds the archived cards.
+#[test]
+fn sub_tabs_draw_their_own_blocks_and_cards_show_what_is_missing_at_a_glance() {
+    node("cards_node.mjs");
+}

@@ -11,7 +11,8 @@ use paseka_contracts::generated::c1::Kind;
 use paseka_contracts::generated::c12::{EventOut, Refusal, RequestFace};
 use serde_json::{Map, Value, json};
 
-use super::{Host, internal, lock, publish_event};
+use super::{Host, internal, lock};
+use crate::inbox::publish_event;
 use crate::plugins::manifest;
 use crate::plugins::registry::Due;
 

@@ -1,0 +1,4 @@
+# The owner of the garden by name and aliases.
+[garden.owner]
+name = "Ada Example"
+aliases = ["Ada", "A. Example"]

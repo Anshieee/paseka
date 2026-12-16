@@ -656,7 +656,9 @@ fn paseka_inbox_never_runs_paseka_inbox_from_path() {
     for dir in [&bin, &decoys] {
         fs::DirBuilder::new().mode(0o700).create(dir).expect("dir");
     }
-    fs::copy(PASEKA, bin.join("paseka")).expect("copy paseka");
+    // A copy leaves a write descriptor that a parallel test's fork can inherit, so exec could
+    // fail with `ExecutableFileBusy`; a link to the finished binary opens nothing for writing.
+    fs::hard_link(PASEKA, bin.join("paseka")).expect("link paseka");
     let marker = scratch.0.join("decoy-ran");
     let decoy = decoys.join("paseka-inbox");
     fs::write(&decoy, format!("#!/bin/sh\n: > '{}'\n", marker.display())).expect("decoy");

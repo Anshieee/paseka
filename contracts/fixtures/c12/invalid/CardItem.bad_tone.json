@@ -1,0 +1,9 @@
+{
+  "title": "Example Market",
+  "badges": [
+    {
+      "text": "no ID",
+      "tone": "red"
+    }
+  ]
+}

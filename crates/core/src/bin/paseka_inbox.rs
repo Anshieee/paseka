@@ -1,6 +1,7 @@
 //! `paseka-inbox`: everything that opens `events.sqlite3` (ADR-0007): the `serve` daemon and
-//! the `shadow` pass; `status` and `reconcile`, which open no database and talk C1 to the
-//! daemon (ADR-0040 section 5, ADR-0099); and `doctor`, the post-install checks.
+//! the `shadow` pass; `status`, `reconcile` and `unit-failed`, which open no database and talk C1
+//! to the daemon (ADR-0040 section 5, ADR-0099, ADR-0097 section 6); and `doctor`, the
+//! post-install checks.
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +26,7 @@ use paseka_core::inbox::{Inbox, own_uid};
 use paseka_core::reconcile;
 use paseka_core::serve::{READ_TIMEOUT, Server, bind};
 use paseka_core::status;
+use paseka_core::unit_failed::{Failed, Manager};
 
 const USAGE: &str = "usage: paseka-inbox --version
        paseka-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] \
@@ -33,6 +35,7 @@ const USAGE: &str = "usage: paseka-inbox --version
        paseka-inbox status [--config PATH]
        paseka-inbox doctor [--config PATH]
        paseka-inbox reconcile ID --outcome reconciled-delivered --note TEXT [--config PATH]
+       paseka-inbox unit-failed NAME.service [--system] [--config PATH]
 ";
 /// Exit status of a usage error or of a config `status` cannot use.
 const USAGE_ERROR: u8 = 2;
@@ -84,6 +87,23 @@ fn main() -> ExitCode {
                 (Some(id), Some([config, outcome, note])) => {
                     run_reconcile(&id, config.as_deref(), outcome.as_deref(), note.as_deref())
                 }
+                _ => usage(),
+            }
+        }
+        Some("unit-failed") => {
+            let unit = args.next();
+            let mut rest: Vec<_> = args.collect();
+            let system = rest
+                .iter()
+                .position(|a| a == "--system")
+                .map(|at| rest.remove(at));
+            let manager = if system.is_some() {
+                Manager::System
+            } else {
+                Manager::User
+            };
+            match (unit, flags(rest.into_iter(), ["--config"])) {
+                (Some(unit), Some([config])) => run_unit_failed(&unit, manager, config.as_deref()),
                 _ => usage(),
             }
         }
@@ -235,6 +255,52 @@ fn run_reconcile(
     match writeln!(out, "{}", reconcile::confirmation(&audit)).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(&format!("stdout: {e}")),
+    }
+}
+
+/// Publishes the C1 `unit_failed` event of `unit` of `manager`, its result the manager's
+/// `MONITOR_SERVICE_RESULT`, through the daemon of the config `flag` names: exit 0 and the event
+/// id; 2 with one stderr line and nothing sent when the variable is unset or an argument or the
+/// config is unusable; 1 with one stderr line when the host name cannot be read or the inbox
+/// cannot be reached or refuses.
+fn run_unit_failed(unit: &OsStr, manager: Manager, flag: Option<&Path>) -> ExitCode {
+    let refuse = |reason: &str| {
+        let _ = writeln!(std::io::stderr(), "paseka-inbox unit-failed: {reason}");
+        ExitCode::from(USAGE_ERROR)
+    };
+    let Some(result) = std::env::var_os("MONITOR_SERVICE_RESULT") else {
+        return refuse(
+            "MONITOR_SERVICE_RESULT is not set: not started by the OnFailure= of a unit",
+        );
+    };
+    let (Some(unit), Some(result)) = (unit.to_str(), result.to_str()) else {
+        return refuse("the unit and MONITOR_SERVICE_RESULT must be UTF-8");
+    };
+    let failed = match Failed::new(unit, result, manager) {
+        Ok(failed) => failed,
+        Err(reason) => return refuse(&reason),
+    };
+    let paths = Config::read(flag)
+        .map_err(|e| e.to_string())
+        .and_then(|config| {
+            Ok((
+                PathBuf::from(string(&config, "inbox.root")?),
+                PathBuf::from(string(&config, "inbox.socket")?),
+            ))
+        });
+    let (root, socket) = match paths {
+        Ok(paths) => paths,
+        Err(e) => return refuse(&e),
+    };
+    match failed.publish(&root, &socket) {
+        Ok(id) => {
+            let mut out = std::io::stdout().lock();
+            match writeln!(out, "{id}").and_then(|()| out.flush()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(&format!("stdout: {e}")),
+            }
+        }
+        Err(reason) => fail(&format!("unit-failed: {unit}: {reason}")),
     }
 }
 

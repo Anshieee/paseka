@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-29
 Affects: deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/install_run.py, ci/units_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml
+Takes over: ADR-0111 (the last section).
 Amends: ADR-0042 section 8 (the user unit's hardening), ADR-0069 section 2 (the system unit's
 sandbox), ADR-0073 (root only through `paseka-priv`), ADR-0111 (the system unit's drop-ins),
 ADR-0114 (`--profile system`)
@@ -107,3 +108,28 @@ Amended by: ADR-0173 (section 3 and the CI of section 5: `--system` no longer re
   a `10-deny-secrets.conf` left by runbook part 6.2, which still puts the engine into a user
   namespace until removed. An upgrade of a system-unit install of before this change stops at the
   refusal of decision 3 until the owner chooses. With `--sandbox` either unit is as before.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0111: `deploy/install.sh --system` installs the engine's system unit with its drop-in templates
+
+- Decision 1, the drop-ins of the system unit, installed only with `--sandbox` (decision above) and
+  read in name order. `10-host.conf` denies more paths of the host, the parameter
+  `PASEKA_HOST_DENY`. `20-home-allowlist.conf` hides the home behind a read-only tmpfs and binds
+  back the engine's binary, its web helper, the config, the state directory and the attachments.
+  `30-secretary-health.conf` binds the data of the owner's assistant. `40-owner-full-access.conf`,
+  only with `--owner-full-access`, resets the tmpfs and the denials of 10 to 30 and sets the
+  runtime directory's tmpfs and the Docker socket's denial again; it keeps the binds, so what 20
+  and 30 make writable stays writable.
+- Decision 2: `deploy/install.sh --system ACCOUNT` fills the templates from the account's name, uid
+  and home and from the `KEY=VALUE` lines of `--params FILE`, a host file outside the checkout. The
+  values are absolute paths of `[A-Za-z0-9._/@+-]`, and an unknown key fails. A drop-in with a
+  placeholder no input fills is skipped with one line. The same bytes stay, other bytes are
+  replaced and named, nothing is removed, and no `systemctl` is called.
+- The parameters are the root's input and no C9 keys. They hold the host's paths, which hard rule 7
+  keeps out of the repository: so the drop-ins are templates.
+- Decision 3: `cargo xtask personal` fails on a file under `deploy/` that holds a word, or a
+  `/home/<word>` path, whose FNV-1a 64 hash is in its list. The list holds only hashes, so the
+  check names no fragment.

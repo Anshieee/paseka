@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: crates/engine, crates/core, crates/channels, crates/hive-mcp, hive-py, contract:C2, contract:C6, contract:C8, contract:C9
+Takes over: ADR-0149 (the last section).
 Relates to: ADR-0028 (C6 session methods: one turn at a time, no steer), ADR-0102 (the owner call
 budget and the engine's background jobs), ADR-0068 and ADR-0071 (the hive and its typed tools),
 ADR-0036 and ADR-0135 (the owner inbox's delivery into the session), ADR-0093 (remote MCP servers),
@@ -36,7 +37,8 @@ The owner's design (2026-11-27 and 2026-11-30):
      a new head grows in its place, with the full context and a message that the task went to the
      hive; the new head says that the task is running and that it will report when it is done.
 - N, the time after which a turn goes to the background, is a setting; the owner's value is
-  25 to 30 seconds, enough for a lookup or a small config change.
+  90 seconds: a turn that finishes within a minute answers inline, and only genuinely long work
+  is detached.
 - N counts from the turn's start (the assistant answers nothing at the start, so the start of the
   turn and the start of the wait are the same moment).
 - The card is created with a proper description of what it does, and the hive's standard handles
@@ -75,7 +77,8 @@ What the code has today, and what a detach has to respect:
 - The channel reads each accepted turn's `turn_events` in acceptance order, one turn after the other
   (`crates/channels/src/tg/follow.rs`): a reply of a newer turn is not shown before the older turn's
   `end`.
-- Reactions are emitted at the turn's end; interim texts go to the chat while the turn runs.
+- Reactions are emitted at the turn's end; interim texts stay in the turn's events and only its
+  final text goes to the chat (ADR-0034 section 2).
 - C6 has no steer (ADR-0028 section 8); `interrupt` stops the session's running turn only.
 - The hive starts every run itself; an external executor is sent a job by the dispatcher and polled,
   and its run holds no slot. There is no way to register a run that is already running, and a card
@@ -95,7 +98,7 @@ on the owner's delegation as listed in Context. This section fixes the mechanism
 ### 1. Which turns go to the background, and when
 
 - A turn goes to the background (is *detached*) when it is still running N seconds after its start.
-  N is the C9 key `engine.detach_after`, seconds, default 30; 0 turns the detach off and keeps
+  N is the C9 key `engine.detach_after`, seconds, default 90; 0 turns the detach off and keeps
   today's behaviour.
 - Only top-level owner turns detach: origin `TopLevelOwner` in `paseka-engine serve`. Turns of inbox
   events (a card result being retold among them), of other channels and of `paseka-engine run` keep
@@ -174,6 +177,15 @@ is it going" from it and steers the turn through the card (section 6).
   and its record that text as its answer. That result is delivered as any other, through the
   executor's `get`, so the owner always hears of it. A lost turn is never run again
   automatically: `rerun` refuses it.
+- A run of a detached turn that ends `completed` without an answer (none, a blank one, or the
+  `(empty)` stand-in of a model that kept answering nothing) does not end the turn. The engine runs
+  the turn once more, as a new turn of its background session with the owner's original message as
+  its input, and the turn stays running meanwhile, so the executor's `get` keeps exiting 2. The
+  turn's journal record keeps that it had this run (column `unanswered_rerun`, beside the fields of
+  C8 `Detached`), so a turn gets it once whatever restarts. When a run ends so a second time, the
+  turn ends `failed` with a fixed line saying the model gave no answer twice. `get` marks every
+  ended turn without an answer `failed`, and the hive ends its `turn` card as a failure, never
+  done (`hive-py/hive/RESULTS_AND_GATES.md`, Turn cards).
 
 ### 4. The card
 
@@ -198,8 +210,9 @@ is it going" from it and steers the turn through the card (section 6).
   second `hive_register_turn` of the same turn sets them; without that route the first words stay.
 - The hive's executor `engine` runs `paseka-engine turn [--config PATH] VERB JOB [--json]`, JOB the
   detached turn's id, over C6: `get` exits 2 while the turn runs and, once it ended, 0 with
-  `{"text", "files": []}`, the answer or a fixed line of its outcome; `status` prints `state`,
-  `step`, `elapsed_s`, `last_tool`, `card` and `session`; `cancel` is `interrupt` with the turn;
+  `{"text", "files": [], "failed"}`, the answer, or a fixed line of its outcome with `failed` true
+  when the turn ended without an answer; `status` prints `state`, `step`, `elapsed_s`,
+  `last_tool`, `card` and `session`; `cancel` is `interrupt` with the turn;
   `rerun` is `rerun_detached`; `steer` reads the steer's text on stdin and is `steer_turn`
   (section 6), exit 0 once the text is queued or the turn holds it already and 1 when it is
   refused; `answer` reads the owner's answer on stdin and is `answer_detached` (section 11), exit 0
@@ -209,6 +222,19 @@ is it going" from it and steers the turn through the card (section 6).
 - The dispatcher never starts or re-dispatches a `turn` card's run itself; it learns the run's
   state from the engine (C6) and journals it as for any run. After an overload stop (section 3) it
   asks the engine to run the card again when a slot frees.
+- When a detached turn ends, the engine tells the hive with `hive_turn_ended` (C2, `turn_id` the
+  turn's id; `hive.py turn-ended JOB`): the hive marks the active run of the `turn` card whose job
+  is JOB due and wakes its dispatcher, whose next pass polls that run with `get` at once. A repeat
+  changes nothing; a job of no `turn` card and a run that already ended are refused. The engine
+  calls it once per end, on the thread that ran the turn, right after the end is recorded in memory
+  and the journal, so `get` already answers the end, and outside the lanes lock; a run without an
+  answer that the engine runs once more (section 3) is no end and sends none. The turns the engine
+  ends `lost` at its start are told on a thread of their own, so the server starts without waiting.
+  Connecting to the hive and its answer each wait at most 5 s (`hive::TURN_ENDED_TIMEOUT`); the
+  call holds up no journal write, no turn of any session and no drain. A runtime without the `hive`
+  server, a refused call and a failed one each write one stderr line and change nothing else.
+  Polling stays the fallback: without the notice (a failed call, no listening dispatcher) the
+  dispatcher still polls the run every `poll_s`.
 - The standard handles reach the card, through the engine:
   - inspect shows the detached turn's state, step, elapsed time and last tool;
   - cancel interrupts the detached turn by its id (C6 `interrupt` gains a target turn) and the card
@@ -222,6 +248,9 @@ is it going" from it and steers the turn through the card (section 6).
 - When the detached turn ends, its final answer (or its `interrupted`, failed or `lost` outcome) is
   written as the card's result, and the hive delivers it to the owner inbox as one event, by the
   existing card-result path (kind `task_result`, idempotent by its event id).
+- The hive reads the result with the executor's `get` on the pass that follows the engine's end
+  notice (section 4), sent for every end including `lost`, or, without one, on its next poll of the
+  run within `poll_s`.
 - The owner session's current head receives the event when the session is free and tells the owner
   the result, as it does for every card today. It does not run the task again unasked.
 - A result is delivered once: the card's result is written once, and a re-published event with the
@@ -277,6 +306,7 @@ Every contract change of this record is additive. The versions, as `contracts/in
 | C2 0.8.1 | Descriptions only: `hive_create`'s `urgent` takes a free head slot or the urgent headroom; `hive_health` and `hive_inspect` describe version 3 of the hive's `health --json` and `inspect --json`, whose `slots` give `concurrency`, `headroom` and `used`, the one count | 3 |
 | C2 0.9.0 | `hive_register_turn` (`hive.py register-turn`) registers the running turn as a card of class `turn` on the external executor `engine`; `hive_accept_review` (`hive.py accept-review`) assigns its judge after creation; `hive_list` filters the class | 4 |
 | C2 0.11.0 | `hive_ask` and `hive_answer`, the owner question | 11 |
+| C2 0.13.0 | `hive_turn_ended` (`hive.py turn-ended`), the engine's notice that a detached turn ended | 4, 5 |
 | C6 0.18.0 | The terminal turn event `detached` with the hand-off in `text` and an optional `card` | 2 |
 | C6 0.19.0 | `interrupt` gains `turn`, a detached turn of the session to stop alone; `detached_turn` reads one detached turn by its id (state, step, elapsed seconds, last tool, card, and its outcome and answer once ended); `rerun_detached` runs a turn an `interrupt` stopped again under the same id | 4 |
 | C6 0.20.0 | `TurnOutcome` gains `lost`; `DetachedTurn.answer` of a `lost` turn is its fixed text; `detached_turn` answers from the journal a turn memory no longer holds; `rerun_detached` refuses a `lost` turn and one held only in the journal | 3 |
@@ -366,3 +396,26 @@ an id of the core prompt store (ADR-0138), not a contract.
   for the background work to be a card on the board, not a new entity.
 - **Only the per-call offload of ADR-0102.** It frees the chat when one tool is long, not when the
   turn is long for other reasons.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0149: A running turn's journal home moves to a background child session
+
+- Decision 1: C8 `Session` has two optional fields, present on a background session only: `parent`,
+  the session it was started from, and `detached_turn`, the C6 id of the turn it holds.
+- Decision 2: a session with a `parent` is never the current session of its key. The current one
+  has the highest id among the key's sessions without a parent, so the owner's next turn still
+  resolves to the owner session, and the key's last stored turn is that session's.
+- Decision 3: `Journal::background_session` creates the child in one transaction, only while the
+  turn is still the session's next one (else `StaleTurn`). The child has the owner's key, system
+  prompt and route, and starts with a copy of the owner's live set as its turn 1 with origin
+  `compaction`, outside the history index, so a search never finds a message twice.
+- Decision 4: a running turn writes through `journal::Home`, the turn it took at its start, until
+  `Home::rehome` moves it to the child session's next turn. The final append and a compaction go
+  through it; a write and a re-home never interleave. The re-homed append signs the marks of the
+  turn's start with the child's turn, and its steps keep their request ids.
+- Decision 5: the detach of section 2 calls `Home::detach`: the re-home and, in the same
+  transaction, the turn's request and hand-off appended to the owner session under the turn's start
+  number, without signing the turn's marks.

@@ -8,10 +8,12 @@ name: Backport
 # its first parent, a rebase merge is its commits in order. A conflict, or a commit the branch
 # already has, opens no pull request: it opens an issue naming the conflicting files and says so
 # on the original pull request. A backport whose branch exists already is a line, not a failure.
-# A pull request opened with the workflow token starts no workflow, so this run starts ci.yml and
-# assurance.yml at the backport branch by workflow_dispatch: their checks are on its head commit,
-# which the pull request shows. A pull request from a fork gets a read-only token here: a
-# maintainer runs this workflow by hand with its number. Nothing is fixed only on the branch.
+# The branch is pushed and its pull request opened with a token of the org's GitHub App paseka-bot
+# (variable PASEKA_BOT_CLIENT_ID, secret PASEKA_BOT_PRIVATE_KEY, scoped to this repository), so
+# the pull request starts its workflows, ci.yml among them, as any other does; this run starts
+# assurance.yml, which has no pull_request trigger, at the backport branch by workflow_dispatch.
+# A pull request from a fork gets no secrets here: a maintainer runs this workflow by hand with
+# its number. Nothing is fixed only on the branch.
 on:
   pull_request:
     types: [closed, labeled]
@@ -38,19 +40,29 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: write # push the backport branch
-      pull-requests: write # open the backport's pull request, comment on the original
+      contents: read # check out main; the push uses the App's token
+      pull-requests: write # comment on the original pull request
       issues: write # open an issue on a conflict
-      actions: write # start ci.yml and assurance.yml at the backport branch
+      actions: write # start assurance.yml at the backport branch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: main
           fetch-depth: 0
+      - id: app
+        name: Token of the paseka-bot App
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PASEKA_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.PASEKA_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write # push the backport branch
+          permission-pull-requests: write # open the backport's pull request
       - name: Cherry-pick and open the pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number || inputs.pr }}
           SERVER: ${{ github.server_url }}
@@ -110,18 +122,17 @@ jobs:
             fi
             failed "the cherry-pick stopped without a conflict, e.g. the branch has the change already"
           fi
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+          auth=$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w 0)
           if ! git -c "http.extraheader=AUTHORIZATION: basic $auth" push -q origin "HEAD:refs/heads/$target"; then
-            # The workflow token may not push a change of .github/workflows.
+            # The App has no workflows permission: it may not push a change of .github/workflows.
             failed "the push of $target was refused, e.g. for a change of .github/workflows"
           fi
           body=$(printf '%s\n' \
             "Backport of $url into \`$branch\`: \`git cherry-pick -x ${picks[*]}\`." \
             "" \
-            "CI (ci.yml) and the heavy checks (assurance.yml) were started at \`$target\` by the backport run; their checks are on this head. After the merge, release-gate.yml tags the next candidate.")
-          new=$(gh pr create --repo "$REPO" --base "$branch" --head "$target" \
+            "CI runs on this pull request; the heavy checks (assurance.yml) were started at \`$target\` by the backport run, their checks are on this head. After the merge, release-gate.yml tags the next candidate.")
+          new=$(GH_TOKEN=$APP_TOKEN gh pr create --repo "$REPO" --base "$branch" --head "$target" \
             --title "backport: $title (#$PR)" --body "$body")
-          gh workflow run ci.yml --repo "$REPO" --ref "$target"
           gh workflow run assurance.yml --repo "$REPO" --ref "$target"
           gh pr comment "$PR" --repo "$REPO" --body "Backport into \`$branch\`: $new"
           say "opened $new"

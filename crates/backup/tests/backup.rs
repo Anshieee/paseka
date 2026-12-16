@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     KEY, Root, SNAPSHOT, SUMMARY, backup_args, check_args, forget_args, make_db, on_repo, s, state,
-    stderr, stdout, write,
+    stderr, stdout, unlock_args, write,
 };
 use paseka_backup::spool::Spool;
 use serde_json::{Value, json};
@@ -63,6 +63,7 @@ fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_fina
         [
             vec!["version".to_owned()],
             backup_argv(&root, "example-host"),
+            on_repo(&root, &unlock_args()),
             on_repo(&root, &forget_args("example-host", &[])),
             on_repo(&root, &check_args()),
         ]
@@ -122,7 +123,7 @@ fn restic_gets_the_password_only_as_a_file_and_none_of_the_parents_restic_variab
     ];
     let out = root.run_with(&["backup"], &parent);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(root.restic_calls_any_day().len(), 4);
+    assert_eq!(root.restic_calls_any_day().len(), 5);
     for n in 1..=root.restic_calls().len() {
         let env = root.recorded_lines("env", n);
         assert!(env.contains(&format!("RESTIC_PASSWORD_FILE={}", s(&root.password()))));
@@ -172,6 +173,7 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
             vec!["version".to_owned()],
             vec!["--repo".to_owned(), s(&root.repo()), "init".to_owned()],
             backup_argv(&root, "paseka"),
+            on_repo(&root, &unlock_args()),
             on_repo(&root, &forget_args("paseka", &[])),
             on_repo(&root, &check_args()),
         ]
@@ -198,10 +200,11 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
     assert_eq!(fs::read_to_string(root.password()).expect("key"), key);
     let calls = root.restic_calls_any_day();
     assert_eq!(
-        calls[5..],
+        calls[6..],
         [
             vec!["version".to_owned()],
             backup_argv(&root, "paseka"),
+            on_repo(&root, &unlock_args()),
             on_repo(&root, &forget_args("paseka", &[])),
             on_repo(&root, &check_args()),
         ]
@@ -352,6 +355,7 @@ fn restic_exit_3_is_a_failure_whose_snapshot_counts_and_another_exit_a_failure()
     assert_eq!(
         root.restic_calls_any_day()[2..],
         [
+            on_repo(&root, &unlock_args()),
             on_repo(&root, &forget_args("paseka", &[])),
             on_repo(&root, &check_args())
         ]
@@ -366,7 +370,7 @@ fn restic_exit_3_is_a_failure_whose_snapshot_counts_and_another_exit_a_failure()
         )
     );
     assert_eq!(
-        root.restic_calls_any_day()[4..],
+        root.restic_calls_any_day()[5..],
         [vec!["version".to_owned()], backup_argv(&root, "paseka")]
     );
     assert!(!root.spool().join(".excludes").exists());
@@ -606,5 +610,5 @@ fn a_closed_stdout_is_one_failure_line_and_exit_1() {
             "{command}"
         );
     }
-    assert_eq!(root.restic_calls_any_day().len(), 4);
+    assert_eq!(root.restic_calls_any_day().len(), 5);
 }

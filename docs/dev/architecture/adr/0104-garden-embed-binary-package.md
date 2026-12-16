@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-27
 Affects: crates/garden-embed, crates/garden, crates/infer, xtask, dep:ulei-garden, dep:ulei-infer, dep:serde_json, dep:sha2
+Amended by: ADR-0109 (the helper depends on `paseka-contracts` for the git build identity).
 
 Amends ADR-0001 (section 3: a fourth crate class `"bin"`; section 8: the release profile; the
 budget table: a row for the helper), ADR-0047 sections 1 and 7 (where the helper is built and

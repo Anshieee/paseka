@@ -92,8 +92,8 @@ fn digits(text: &str, len: usize) -> Option<i64> {
         .flatten()
 }
 
-/// `restic snapshots` of repository `name`, by default the first, its output passed through;
-/// returns the exit code.
+/// `restic snapshots` of repository `name`, by default the first, its output passed through; it
+/// waits for a held lock as `restore` does. Returns the exit code.
 pub fn snapshots(
     config: &Config,
     dirs: &Dirs,
@@ -120,7 +120,7 @@ pub fn snapshots(
     };
     report.flush();
     let mut command = restic.command(Some(repository));
-    command.arg("snapshots");
+    command.arg("snapshots").args(RETRY_LOCK);
     match command.status() {
         Ok(status) if status.success() => 0,
         Ok(status) => {

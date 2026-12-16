@@ -26,7 +26,7 @@ export class Element extends Node {
     this.listeners = {};
     this.disabled = false;
     this.hidden = false;
-    this.style = {};
+    this.style = { setProperty: function (k, v) { this[k] = String(v); } };
     const own = new Set();
     this.classList = {
       add: function () { for (const c of arguments) own.add(c); },

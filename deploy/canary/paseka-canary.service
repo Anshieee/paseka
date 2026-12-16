@@ -5,6 +5,7 @@
 # its paths and, with canary.bootstrap = "root", runs the install command through sudo.
 [Unit]
 Description=paseka canary update (snapshot, update, doctor, restore when red)
+OnFailure=paseka-alert@%N.service
 After=network-online.target
 
 [Service]

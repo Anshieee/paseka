@@ -2,10 +2,12 @@
 
 `python3 -m hive.runner --db DB --run-id N [--config PATH]` reads <run_dir>/job.json, takes the run
 with a compare-and-swap starting->running (a duplicate launcher loses and exits),
-heartbeats into the runs row, enforces the timeout on the whole process group and
-records exit/tokens/report, with outcome `tag_refused` for a tagged head's launcher refusal. After a worker head of
+heartbeats into the runs row, enforces a script's timeout on the whole process group (a head has none: it ends on its
+own or by a stop) and records exit/tokens/report, with outcome `tag_refused` for a tagged head's launcher refusal. After a worker head of
 a card without a panel exits on its own, the runner stays the main process of its systemd unit until the processes the
 head left in the unit's cgroup end.
+A head of a job with `isolation` starts through the exec shim `isolate.py` (no_new_privs, Landlock); the head of a
+privileged card starts without it and journals one `privileged_head` event.
 A report file left in the workspace by an earlier run is moved into
 <run_dir> before the head starts, so a `run_report` event with source 'file' means this head wrote it.
 It never moves the card: that is the dispatcher's job.
@@ -27,7 +29,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = 'hive'
 
-from hive import heads, liveness, store  # noqa: E402
+from hive import heads, isolate, liveness, store  # noqa: E402
 
 HEARTBEAT_S = 15
 REPORT_LIMIT = 60000
@@ -148,12 +150,17 @@ def main(argv=None):
             else:
                 env = dict(job['env'], **read_env_files(job.get('env_files') or {}))
             env = with_tmpdir(env, tmpdir)
-            proc = subprocess.Popen(job['argv'], cwd=job['cwd'], env=env, stdin=subprocess.PIPE,
+            argv = (job['argv'] if is_script or job['isolation'] is None
+                    else isolate.command(job['isolation'], job['cwd'], job['argv']))
+            proc = subprocess.Popen(argv, cwd=job['cwd'], env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE if job.get('live_input') else log,
                                     stderr=stderr_log if is_script else subprocess.STDOUT, start_new_session=True)
         except OSError as e:
             status, err = 'failed_launch', f'{type(e).__name__}: {e}'
         else:
+            if not is_script and job['privileged']:
+                with store.tx(conn):
+                    store.event(conn, row['card_id'], 'privileged_head', {'run': a.run_id}, actor='runner')
             if stopping.is_set():
                 term()
             try:
@@ -166,14 +173,18 @@ def main(argv=None):
                         proc.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         os.killpg(proc.pid, signal.SIGTERM)
-                        proc.wait(timeout=10)
+                        try:
+                            proc.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                            proc.wait()
                 else:
                     try:
                         proc.stdin.write(job['prompt'].encode())
                         proc.stdin.close()
                     except BrokenPipeError:
                         pass
-                    code = proc.wait(timeout=job['timeout'])
+                    code = proc.wait(timeout=job['timeout'] if is_script else None)
                 if stopping.is_set():
                     err = 'stopped by SIGTERM'
             except subprocess.TimeoutExpired:
@@ -198,8 +209,7 @@ def main(argv=None):
         refusal = (heads.tag_refusal(proc.returncode, text, job['env'][heads.TAG_ENV])
                    if status == 'exited' and not is_script and heads.TAG_ENV in job['env'] and not stopping.is_set()
                    else None)
-        provider_failure = (heads.provider_failure(status, code, text, tout, stopping.is_set(),
-                                                   bool(detail and detail.get('is_error')))
+        provider_failure = (heads.provider_failure(job['vendor'], status, code, text, tout, stopping.is_set())
                             if job['role'] == 'worker' and not is_script and refusal is None else None)
         if is_script:
             source, report = 'stdout', text

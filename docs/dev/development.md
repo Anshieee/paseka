@@ -4,6 +4,8 @@
 
 - Rust stable with `rustfmt` and `clippy` (MSRV 1.89), target `x86_64-unknown-linux-musl` for
   release binaries.
+- `cargo-nextest` (`cargo install --locked cargo-nextest`), with which `ci/broad_check.py` runs the
+  tests.
 - Python 3.9+ only to run `ci/broad_check.py` (standard library); CPython 3.12 for `hive-py/`.
 
 ## Quick start
@@ -15,11 +17,11 @@ python3 -m ci.broad_check     # fmt, clippy, tests, architecture and contract ch
 cargo run -p paseka-core --bin paseka -- contracts
 ```
 
-Release build and budgets: `ci/budgets.sh` measures the static musl binaries `paseka`,
-`paseka-inbox`, `paseka-engine`, `paseka-web` (and its `web-loopback-http` test build), `paseka-tg`,
-`paseka-garden`, `paseka-memory`, `paseka-connectors`, the backup `paseka-backup` and the garden's helper `paseka-garden-embed`, and that
-helper's glibc build with `onnx`, which is not released. The builds and the call are the last
-lines of [AGENTS.md, Commands](../../AGENTS.md#commands-all-must-pass-before-you-push).
+Release build and budgets: `ci/budgets.sh` holds the release builds to their limits; its header names
+each binary, its limits and the path it is read from. Every build it needs is in the jobs `budgets-1`
+and `budgets-2` of [`ci.yml`](../../.github/workflows/ci.yml), most of them in [AGENTS.md,
+Commands](../../AGENTS.md#commands-all-must-pass-before-you-push); `PASEKA_BUDGETS_ONLY` runs only the
+sections it names.
 
 ## Tooling
 
@@ -31,6 +33,11 @@ lines of [AGENTS.md, Commands](../../AGENTS.md#commands-all-must-pass-before-you
 - `module-map [--check]` — regenerate the module map;
 - `adr [--base REV]` — ADR format and "architecture changes need an ADR";
 - `adr-index` — regenerate `docs/dev/architecture/adr/INDEX.md`, which `adr` checks;
+- `units` — every user service of `deploy/systemd/` sets a class slice;
+- `personal` — no path fragment of the owner's host under `deploy/`;
+- `names` — no old name of the core outside its allowlist;
+- `lang [--base REV]` — no Cyrillic outside the locales and `xtask/lang-allowlist.txt`;
+- `routes` — every route alias of the code and the templates is a route of the gateway template;
 - `check` — all of the above in check mode.
 
 ## Python hive (`hive-py/`)

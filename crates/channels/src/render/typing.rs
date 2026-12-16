@@ -107,7 +107,7 @@ impl TypingRefresh {
     }
 
     /// True while chat actions are suppressed after a transient failure. An extra chat action
-    /// outside the cadence (after an intermediate reply, [`super::SendPlan::retrigger_typing`])
+    /// outside the cadence (after a silent message, [`super::SendPlan::retrigger_typing`])
     /// is skipped while this holds.
     pub fn in_cooldown(&self, now: Instant) -> bool {
         self.cooldown_until.is_some_and(|until| now < until)
@@ -137,8 +137,8 @@ impl TypingRefresh {
         }
     }
 
-    /// Records the outcome of a chat action sent outside the cadence (the extra one after an
-    /// intermediate reply, [`super::SendPlan::retrigger_typing`]): updates the cooldown only and
+    /// Records the outcome of a chat action sent outside the cadence (the extra one after a
+    /// silent message, [`super::SendPlan::retrigger_typing`]): updates the cooldown only and
     /// leaves the next tick where it is. In the reference that call goes through the same
     /// `send_typing`, which records a transient cooldown.
     pub fn record(&mut self, now: Instant, outcome: Result<(), &TypingFailure>) {

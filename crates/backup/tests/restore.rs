@@ -502,7 +502,7 @@ fn a_manifest_path_that_leaves_the_target_is_refused() {
 }
 
 #[test]
-fn snapshots_lists_one_repository_by_default_the_first() {
+fn snapshots_lists_one_repository_by_default_the_first_waiting_for_a_held_lock() {
     let root = Root::new();
     root.initialised();
     let second = root.path.join("repos/second");
@@ -526,9 +526,15 @@ fn snapshots_lists_one_repository_by_default_the_first() {
         root.restic_calls(),
         [
             vec!["version".to_owned()],
-            args(&["--repo", &s(&root.repo()), "snapshots"]),
+            args(&[
+                "--repo",
+                &s(&root.repo()),
+                "snapshots",
+                "--retry-lock",
+                "10m"
+            ]),
             vec!["version".to_owned()],
-            args(&["--repo", &s(&second), "snapshots"]),
+            args(&["--repo", &s(&second), "snapshots", "--retry-lock", "10m"]),
         ]
     );
     let out = root.run(&["snapshots", "third"]);

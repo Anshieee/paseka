@@ -16,7 +16,7 @@ use paseka_backup::config::duration_seconds;
 use paseka_backup::replicate::OFF;
 use paseka_backup::spool::Spool;
 
-use common::{Core, Root, core, s, stderr, stdout};
+use common::{Core, Root, core, s, side, stderr, stdout};
 
 /// The end of the fake litestream's generation, 2026-01-02T01:00:00Z.
 const END: u64 = 1_767_315_600;
@@ -42,12 +42,6 @@ fn touch(path: &Path, seconds: u64) {
         .open(path)
         .and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_secs(seconds)))
         .expect("set mtime");
-}
-
-fn wal(db: &Path) -> PathBuf {
-    let mut wal = db.as_os_str().to_owned();
-    wal.push("-wal");
-    PathBuf::from(wal)
 }
 
 fn watch(root: &Root) -> Output {
@@ -83,9 +77,9 @@ fn the_lag_is_the_newer_mtime_of_the_database_and_its_wal_after_the_replicas_end
     root.fake_systemctl("active", 0);
 
     let synced = watch(&root);
-    touch(&wal(&core.journal), END + 95);
+    touch(&side(&core.journal, "-wal"), END + 95);
     let behind = watch(&root);
-    touch(&wal(&core.journal), END - 600);
+    touch(&side(&core.journal, "-wal"), END - 600);
     let wal_older = watch(&root);
 
     assert_eq!(

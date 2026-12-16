@@ -1,5 +1,9 @@
 # Encoder engine: assurance
 
+Archived: a log of measurements of November and December 2026, not updated; the rule of section
+10.1 is in ADR-0087 section 10, and the checks are `.github/workflows/assurance.yml`, `encoder.yml`
+and the job `aarch64`.
+
 ADR-0087 section 10, E12a, with section 10.1. Section numbers in the text are those of [ADR-0087](../adr/0087-encoder-engine.md).
 
 ### 10. E12a — assurance (no human review before the release; evidence instead)

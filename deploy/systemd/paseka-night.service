@@ -5,6 +5,7 @@
 # directory: the cursor and the run reports. paseka-night.timer starts it; it has no [Install].
 [Unit]
 Description=paseka night gardener
+OnFailure=paseka-alert@%N.service
 # Ordered after the daemons it calls when they start together, but none is pulled in: a run with
 # a daemon down stops at its first call with exit 1 and the next night goes on.
 After=paseka-garden.service paseka-memory.service

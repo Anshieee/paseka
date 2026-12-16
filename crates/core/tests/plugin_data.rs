@@ -12,31 +12,16 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use common::Scratch;
-use common::packages::{audit, stage};
+use common::packages::{audit, head, settings, stage, tool, write_package};
 use paseka_contracts::generated::c12::{DataType, Event, Face};
 use paseka_contracts::plugin_client::ClientRequest;
 use paseka_core::plugins::host::now;
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
-use paseka_core::plugins::{Host, Settings, client};
+use paseka_core::plugins::{Host, client};
 use serde_json::{Map, Value, json};
-
-fn head(name: &str, class: &str) -> String {
-    format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"1.0.0\"\nclass = \"{class}\"\n\
-         default_enabled = false\ntitle_en = \"{name}\"\nsummary_en = \"A test package.\"\n\
-         program = \"paseka-plugin-fake\"\n"
-    )
-}
-
-fn tool(name: &str, kind: &str) -> String {
-    format!(
-        "\n[[tool]]\nname = \"{name}\"\nkind = \"{kind}\"\nfaces = [\"client\"]\n\
-         description_en = \"A tool.\"\ninput = \"schema/tools.json#/any\"\n"
-    )
-}
 
 fn writes(ty: &str, replay: &str) -> String {
     format!("\n[[writes]]\ntype = \"{ty}\"\nreplay = \"{replay}\"\n")
@@ -63,43 +48,13 @@ fn moves() -> String {
         + &reads("steps_day", "fake_keep")
 }
 
-fn write_package(dir: &Path, name: &str, toml: &str) {
-    let package = dir.join(name);
-    fs::create_dir_all(package.join("schema")).unwrap();
-    fs::write(package.join("plugin.toml"), toml).unwrap();
-    fs::write(
-        package.join("schema/tools.json"),
-        r#"{"any": {"type": "object"}}"#,
-    )
-    .unwrap();
-}
-
 /// A host over the packages `(name, plugin.toml)` in a scratch install.
 fn host(scratch: &Scratch, packages: &[(&str, String)]) -> Host {
-    let root = &scratch.0;
-    let dir = root.join("plugins");
+    let dir = scratch.0.join("plugins");
     for (name, toml) in packages {
         write_package(&dir, name, toml);
     }
-    let fake = PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugin-fake"));
-    let settings = Settings {
-        dir,
-        state: root.join("state"),
-        socket: root.join("plugins.sock"),
-        listen: "127.0.0.1:0".parse().unwrap(),
-        env_file: root.join("state/mcp.env"),
-        skills_dir: None,
-        timezone: None,
-        day_start: 0,
-        lang: "en",
-        launcher: PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugins")),
-        config: root.join("paseka.toml"),
-        bin_dir: fake.parent().unwrap().to_path_buf(),
-        hive: None,
-        inbox: None,
-        stash: None,
-    };
-    Host::open(settings).unwrap()
+    Host::open(settings(scratch)).unwrap()
 }
 
 /// The lines `fake_keep` kept in `plugin`'s store.

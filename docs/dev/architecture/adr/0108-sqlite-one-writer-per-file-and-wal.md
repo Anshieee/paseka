@@ -67,15 +67,19 @@ of either process are never blocked. That bound is accepted instead of IPC to `s
 | File | Mode | Writers |
 |---|---|---|
 | engine `journal.sqlite3` (C8) | WAL, `FULL` (this ADR) | one writer per engine process; `ulei-engine run` as above |
-| garden store (`crates/garden/src/store.rs`, C7) | WAL, `NORMAL`, busy 5 s | `ulei-garden serve`: the server's `Store` and the background worker's `Store` (`src/main.rs`), two read-write connections in one process |
+| garden store (`crates/garden/src/store.rs`, C7) | WAL checked at open, `NORMAL`, busy 5 s | `ulei-garden serve`'s one `store::Writer`, shared by the server and the background worker, each write holding it for one operation; their reads that write nothing go through read-only connections (`Store::open_read_only`); `ulei-garden decisions` and `ulei-garden owner namesakes` as second processes |
 | archive (`crates/memory/src/archive.rs`, C10) | WAL, `NORMAL`, busy 5 s | `ulei-memory serve`'s one `Archive`; `ulei-memory delete` as a second process |
 | owner inbox `events.sqlite3` (`crates/core/src/inbox.rs`, C1) | rollback journal, `FULL` (ADR-0007, byte-compatible with the Python inbox) | `ulei-inbox serve`'s `Inbox` and its delivery consumer's own `Inbox` (`src/deliver.rs`), `ulei-inbox shadow`'s store; on the pilot the secretary's Python inbox writes the same file |
 | inbox shadow store (`crates/core/src/inbox/shadow.rs`) | rollback journal, as the inbox | `ulei-inbox shadow` only; its live reads are read-only |
 | hive `hive.db` (`hive-py/hive/store.py`, Python) | WAL | the hive's processes, each its own connection |
 
-Follow-ups, not done here: the garden's two read-write connections become one writer; the owner
-inbox moves to WAL and one writer per process once the Python inbox no longer shares the file
-(the mode is a file property, so it changes for both sides at once, ADR-0007).
+Stores added since follow the same rule, one writer connection per file and process, and are
+described by their own ADRs: the plugins' registry and stores (ADR-0129), feedback and the intake
+(ADR-0127, ADR-0137), the core prompts (ADR-0138).
+
+Follow-up, not done: the owner inbox moves to WAL and one writer per process. It waited for the
+Python inbox to stop sharing the file (the mode is a file property, so it changes for both sides at
+once, ADR-0007).
 
 ## Consequences
 

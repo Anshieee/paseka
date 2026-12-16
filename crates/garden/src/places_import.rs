@@ -166,7 +166,7 @@ pub fn check(text: &str, file_name: &str, now: UnixTime) -> Result<Plan, ImportE
     if refused.is_empty() {
         return Ok(plan);
     }
-    refused.sort_by_key(|r| r.line);
+    crate::sort::sort_by(&mut refused, |a, b| a.line.cmp(&b.line));
     Err(ImportError::Refused(refused))
 }
 

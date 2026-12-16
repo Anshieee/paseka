@@ -4,14 +4,14 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use common::{Root, add_rows, make_db, s, state, stderr, stdout, write};
+use common::{Root, add_rows, make_db, s, side, state, stderr, stdout, write};
 use paseka_backup::config::{self, Check};
 use paseka_backup::copy::{Copies, copy_databases};
 use paseka_backup::pattern::escape;
@@ -29,13 +29,6 @@ fn rows(path: &Path) -> (i64, i64, i64) {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )
     .expect("rows")
-}
-
-/// `path` with `suffix` appended to its file name.
-fn side(path: &Path, suffix: &str) -> PathBuf {
-    let mut side = path.as_os_str().to_owned();
-    side.push(suffix);
-    PathBuf::from(side)
 }
 
 /// Makes the entry of row 5 in the index `items_body` disagree with its row, a damage

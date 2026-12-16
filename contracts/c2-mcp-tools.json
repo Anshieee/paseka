@@ -65,6 +65,11 @@
       "output": "#/$defs/HiveCreateOutput"
     },
     {
+      "name": "hive_turn_ended",
+      "input": "#/$defs/HiveTurnEndedInput",
+      "output": "#/$defs/Ack"
+    },
+    {
       "name": "hive_accept_review",
       "input": "#/$defs/HiveAcceptReviewInput",
       "output": "#/$defs/Ack"
@@ -235,6 +240,10 @@
         "urgent": {
           "type": "boolean",
           "description": "The owner waits for this result now (`--urgent`): the card runs on the hive's urgent lane, first in its queue and past its IO gate, in a free head slot or in the hive's urgent headroom above its concurrency, which ordinary cards never use. Only for a card of the owner's own request on the main chat; the engine refuses it on any other turn (ADR-0103). Only with kind `owner_task` (the default) and a head: not with `every`, `cron` or `reminder`."
+        },
+        "privileged": {
+          "type": "boolean",
+          "description": "Run the card's heads without the hive's head isolation (`--privileged`), so they may `sudo` and list every card's workspace. Default false. Set only at create and only by the owner or the secretary; not with `reminder`."
         },
         "via": {
           "type": "string",
@@ -797,6 +806,21 @@
         "goal",
         "description",
         "details"
+      ],
+      "additionalProperties": false
+    },
+    "HiveTurnEndedInput": {
+      "type": "object",
+      "description": "Tell the hive that an owner turn the engine detached and registered with `hive_register_turn` has ended (`hive.py turn-ended`, ADR-0140 section 4): the hive marks the active run of the `turn` card whose job is the turn's id due and wakes its dispatcher, whose next pass polls that run for the turn's answer without waiting for `poll_s`. A repeat changes nothing. Refused for a turn id that is the job of no `turn` card and for a run that already ended. The answer's `message` is the hive's line.",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "description": "The ended turn's C6 `TurnId`, the job of its turn card's run.",
+          "pattern": "^[a-zA-Z0-9:._-]{1,128}$"
+        }
+      },
+      "required": [
+        "turn_id"
       ],
       "additionalProperties": false
     },

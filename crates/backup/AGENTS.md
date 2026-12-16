@@ -18,7 +18,8 @@ commands, the plan, the copies and the command states, `manifest.json` and the s
 the two lists, then per repository in order its init when it is a new local one, a `restic copy`
 of the snapshot its `copy_from` source got this run, or a direct `restic backup` when it names no
 source, the source got none, its init with the source's chunker parameters or the copy fails, and
-after its snapshot `forget` and `check`, then the night against `[budget]` (ADR-0176):
+after its snapshot `unlock` of its stale locks, `forget` and `check`, then the night against
+`[budget]` (ADR-0176):
 `src/budget.rs` turns what each direct backup added (with `--verbose=2`, `restic.rs` sums each
 `verbose_status` message's bytes under the deepest path of the run's list) and the run's duration
 into the warning lines and the C1 `backup_warning`, which `src/inbox.rs` signs with the producer key
@@ -41,9 +42,10 @@ replicas' directory, and prints the age key's line and the lines of the drop-in 
 `paseka-backup-replicate.service`. `src/age.rs` writes and reads the replicas' age identity beside the password
 file and computes its recipient (X25519 and Bech32 in Rust, no age package); `src/litestream.rs`
 is `replicate`, which checks each database's WAL header and replaces itself with
-`litestream replicate`, and `replica-restore`, which runs `litestream restore` and checks the
-output; `src/replica.rs` is `replica-watch`, the lag of each replica from `litestream generations`
-and the replicate unit's state from `systemctl --user show`, alerting once per episode through its
+`litestream replicate`, and `replica-restore`, which runs `litestream restore`, checks the output
+and checkpoints its WAL into it, leaving no `-wal` or `-shm` beside it; `src/replica.rs` is
+`replica-watch`, the lag of each replica from `litestream generations` and the replicate unit's
+state from `systemctl --user show`, alerting once per episode through its
 state file in the cache directory, and `replica-check`, which restores each replica after the
 spool's lock and checks the copy as `src/sqlite.rs` checks one. They find Litestream as restic
 is found, require v0.3.14 or a later 0.3, write the config 0600 under the cache directory and give

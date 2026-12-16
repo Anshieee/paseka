@@ -16,6 +16,8 @@ EXAMPLE = HERE.parents[1] / 'config.example.toml'
 # stopped), with their events and links; its times are moved to synthetic ones.
 ALPHA9_STORE = json.loads((HERE / 'alpha9_store.json').read_text())
 NARROW_CHECK = "CHECK(card_class IN ('owner_task','series_run','system','followup'))"
+# What this release's connect adds to a store of v0.1.0-alpha.9.
+ADDED = [f'ALTER TABLE {table} ADD COLUMN {column} {definition}' for table, column, definition in store.ADDED_COLUMNS]
 
 
 def schema(path):
@@ -103,13 +105,16 @@ def test_statistics_of_analyze_are_not_a_schema_change(tmp_path):
     store.connect_readonly(db).close()
 
 
-def test_a_store_of_alpha9_opens_unchanged_and_its_cards_read_and_take_new_ones(tmp_path):
+def test_a_store_of_alpha9_gains_the_added_columns_and_its_cards_read_and_take_new_ones(tmp_path):
     db = alpha9_store(tmp_path / 'hive.db')
-    before = schema(db)
-    store.connect_readonly(db).close()
+    with pytest.raises(store.OldStore, match=f"^store {re.escape(str(db))} lacks cards.privileged, runs.end_notice of "
+                                             "this release: open it once with this release's paseka-hive migrate$"):
+        store.connect_readonly(db)
     conn = store.connect(db)
-    assert schema(db) == before
+    assert store.lacking(conn) == []
+    store.connect_readonly(db).close()
     cards = ALPHA9_STORE['cards']
+    assert {api.get(conn, cid)['privileged'] for cid in cards.values()} == {0}
     assert {c['id'] for c in api.listing(conn)} == set(cards.values())
     assert all(api.get(conn, cid)['id'] == cid for cid in cards.values())
     board = api.board(conn, 2_000_000_000.0)
@@ -127,7 +132,7 @@ def test_a_store_of_alpha9_opens_unchanged_and_its_cards_read_and_take_new_ones(
     ('ALTER TABLE cards ADD COLUMN extra TEXT', 'CREATE INDEX cards_extra ON cards(title)', 'CREATE TABLE extra(x)'),
 ])
 def test_a_store_holding_the_schema_in_another_order_or_with_more_opens_as_it_is(tmp_path, changes):
-    db = alpha9_store(tmp_path / 'hive.db', *changes)
+    db = alpha9_store(tmp_path / 'hive.db', *ADDED, *changes)
     before = schema(db)
     store.connect_readonly(db).close()
     store.connect(db).close()
@@ -294,8 +299,8 @@ def cli(name):
 
 def test_migrate_command_makes_the_store_opens_one_of_alpha9_and_refuses_an_older_one(tmp_path, monkeypatch, capsys):
     """`hive.py migrate`, which deploy/install.sh runs with a new release's code before it switches to it
-    (ADR-0158): it makes a new store and a second run changes nothing; a store of v0.1.0-alpha.9 passes as it is; an
-    older store is refused with one stderr line naming it and left as it is."""
+    (ADR-0158): it makes a new store and a second run changes nothing; a store of v0.1.0-alpha.9 gains the columns
+    added since; an older store is refused with one stderr line naming it and left as it is."""
     monkeypatch.setenv('HIVE_CONFIG', str(example_with(tmp_path, 'drop')))
     migrate = cli('hive_cli_migrate')
     new, alpha9, old = tmp_path / 'new.db', tmp_path / 'alpha9.db', tmp_path / 'old.db'
@@ -306,7 +311,10 @@ def test_migrate_command_makes_the_store_opens_one_of_alpha9_and_refuses_an_olde
         before = schema(db) if db.exists() else None
         assert migrate.main(['migrate']) == 0
         assert capsys.readouterr().out == f'migrated {db}: the store has the schema of this release\n'
-        assert before in (None, schema(db))
+        assert before in (None, schema(db)) or db == alpha9
+    added = sqlite3.connect(alpha9)
+    assert store.lacking(added) == []
+    added.close()
     monkeypatch.setenv('HIVE_DB', str(old))
     before = schema(old)
     assert migrate.main(['migrate']) == 1

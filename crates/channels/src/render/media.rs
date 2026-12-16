@@ -112,23 +112,6 @@ pub fn extract_media(
 /// The part of a tag after `MEDIA:` and its spaces: the path range and the match end.
 type TagMatcher = fn(&[char], usize) -> Option<(Range<usize>, usize)>;
 
-/// `text` as the reference's `strip_media_directives_for_display` shows it, for a text whose
-/// files are not delivered: the directives and the tags of deliverable files removed, runs of
-/// blank lines collapsed and trailing spaces trimmed.
-pub fn strip_media_for_display(text: &str, deliverable: &dyn Fn(&str) -> Option<String>) -> String {
-    if !text.contains(TAG) && !text.contains(VOICE_DIRECTIVE) && !text.contains(DOCUMENT_DIRECTIVE)
-    {
-        return text.to_owned();
-    }
-    let cleaned = text
-        .replace(VOICE_DIRECTIVE, "")
-        .replace(DOCUMENT_DIRECTIVE, "");
-    let stripped = without_tags(&cleaned, deliverable).unwrap_or(cleaned);
-    collapse_blank_lines(&stripped)
-        .trim_end_matches(is_space)
-        .to_owned()
-}
-
 /// `cleaned` without its tags, located on a masked copy; `None` when it has none.
 fn without_tags(cleaned: &str, deliverable: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let mut chars: Vec<char> = cleaned.chars().collect();

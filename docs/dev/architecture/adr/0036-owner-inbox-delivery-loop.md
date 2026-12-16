@@ -4,6 +4,10 @@ Status: accepted
 Date: 2026-11-19
 Affects: crates/core, crates/engine, crates/channels, crates/runtime-adapters, contract:C6
 Amended by: ADR-0037 (the engine answers a recorded event with its recorded turn, the due time of an orphaned `processing` row, the delivery time scale), ADR-0052 (the files of an inbox answer are parts of its delivery), ADR-0169 (a claimed `garden_miss` is settled `silent` without an `inject`).
+Amended by: ADR-0135 (sections 5, 6 and 11: an inbox turn taken without a delivery report is handed
+over again, at most three times), ADR-0143 and ADR-0139 (kinds with a policy of their own in
+section 4), ADR-0170 (section 11: the engine drains at a stop).
+Takes over: ADR-0084, ADR-0169 (the last section).
 
 ## Context
 
@@ -136,6 +140,10 @@ body therefore carries the prompt instead of the payload (section 8).
 
 ### 5. The injected turn in the engine
 
+Amended by ADR-0135 section 1: `inbox_turns` first offers the oldest turn a channel took and never
+reported, running or ended, at most `serve::MAX_HANDOVERS` (3) times in all, and only then the
+oldest turn not yet handed over.
+
 - `inject` and `is_idle` see the owner session free when no turn runs, none is queued, a
   channel holds `inbox_turns` for it, and the owner key has a session in the journal; an
   `inject` that finds it not free answers `accepted: false` with `retry_after_s` 15
@@ -159,6 +167,10 @@ body therefore carries the prompt instead of the payload (section 8).
   `status` shows it as `TurnReport.delivery`, kept as long as the report.
 
 ### 6. The quiet turn in `ulei-tg`
+
+Amended by ADR-0135 section 1: a turn whose read ended without a report is handed over again and
+its answer is sent by the next reader; an event that still ends `uncertain` goes to the agent first
+(ADR-0135 section 3).
 
 - An `inbox` thread holds `inbox_turns` for the direct-chat key of each `telegram.owner_ids` id
   (ADR-0033 section 3), so only the owner's direct chat can take an inbox turn. One stderr line
@@ -301,7 +313,7 @@ port them.
 | The turn starts at the `inject` accept and C1 `start` follows; a row whose `start` never ran (a failed `start`, a consumer killed after the accept) is offered again after its lease, and the engine answers that later claim with the turn it recorded for the event, so the turn runs once (ADR-0037 section 3) | `Receipt.begin` marks the row `processing` before the agent runs and stops the turn when the lease is no longer owned; a crash kills consumer and agent together, so a row back in `pending` never had a turn | `inject` names the session only in its answer, and consumer and agent die separately. With one consumer and a 120 s lease, `start` fails only on a store failure. |
 | Identity checks: the owner session is `engine.owner_session`; `ulei-tg` holds `inbox_turns` only for the direct chats of `telegram.owner_ids` and the engine refuses other keys; no multi-profile refusal, thread or profile check | `Bridge.tick` checks `multiplex_profiles`, the entry's origin (telegram, owner chat and user, direct chat, no thread, profile), the session key and `_is_user_authorized` | One engine serves one owner session from its configuration; `ulei-tg` has no topics or profiles, and its owner ids are its authorization (ADR-0033). |
 | Owner input that `ulei-tg` still holds (the turn coalescer's window, up to `telegram.coalesce_max`; an owner turn's final reply being sent) does not block a claim | `Bridge.blocked` checks `_text_debounce_buffers` and `_active_sessions` | The engine does not see the channel's buffers. Such input reaches the engine as a prompt queued behind the inbox turn and runs as its own turn right after it. |
-| No drain, startup-restore, emergency-stop or session-cap condition | `Bridge.blocked` checks `_draining`, `_external_drain_active`, `_startup_restore_in_progress`, `agent.estop.is_engaged` and `_active_session_limit_message` | The engine has no drain or restore (ADR-0028 section 8, ADR-0029 section 3), no emergency-stop switch (the owner's emergency path is `interrupt`, port map R4) and no session cap; a stopping engine refuses connections, which step 3 treats as busy. |
+| No drain, startup-restore, emergency-stop or session-cap condition | `Bridge.blocked` checks `_draining`, `_external_drain_active`, `_startup_restore_in_progress`, `agent.estop.is_engaged` and `_active_session_limit_message` | The engine refuses new turns while it drains (ADR-0170) and restores nothing (ADR-0028 section 8), it has no emergency-stop switch (the owner's emergency path is `interrupt`, port map R4) and no session cap; a stopping engine refuses connections, which step 3 treats as busy. |
 | `inbox_turn_active` has no code of its own | `inbox_turn_active`, through which the `run.py` hunk `@@ -29370` skips `_dequeue_pending_event` in an inbox turn | The engine never merges a queued prompt into a running turn (ADR-0028 section 2). |
 | `owns_recovery` has no code of its own | `owns_recovery`, through which the `session.py` hunk `@@ -3326` excludes inbox turns from the `restart_interrupted` resume | The engine resumes nothing after a restart (ADR-0028 section 8); the C1 `recover` marks an unsettled turn `expired-processing`. |
 | The root comes from `inbox.root`; no profile-home check | `start` runs only in one profile's home | ulei has no profiles; the deployment names the root. |
@@ -332,3 +344,49 @@ Each card merges alone with the workspace green.
 - `ulei-tg` gains an `inbox` thread; `ulei-inbox serve` gains a `deliver` thread.
 - The kill test of the loop and the idle VmHWM line of `serve` with `inbox.deliver` are ADR-0037
   sections 6 and 7; the idle budgets of section 9 stay at 0.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0084: the delivery loop wakes on every writer of the root, and an unreachable engine is logged
+
+- Decision 1, one more wake source for section 3 above: `serve` with `inbox.deliver` runs a third
+  thread, `watch`, that blocks on an inotify watch (`IN_MODIFY`) of the root directory. Each batch
+  of events that names `events.sqlite3` sends one `()` into the channel a publish signals. The
+  store's journal mode is `DELETE`, so every commit of every writer writes that file: a row the
+  Python library writes without the socket is taken within milliseconds, and an idle root still
+  costs 0 wake-ups.
+- Decision 2: when the watch cannot be set up (the account's inotify limits are spent), `serve`
+  writes `paseka-inbox: owner inbox watch off (<error kind>); polling every 5 s`, and the loop
+  waits at most that long where it would wait for a publish. The idle wake-up budget does not hold
+  on such a host; it is the only such case.
+- Decision 3: a failed `is_idle` claims nothing (section 2 step 3). When its category differs from
+  the last one written, the loop writes one line `paseka-inbox: engine unreachable: <category>`:
+  the I/O error kind with `connect` or `io`, `timeout`, `engine runs as another uid`, `request too
+  large`, `malformed answer`, `invalid answer` or `error <C6 code>`, never a message. The first
+  answer after it writes `paseka-inbox: engine reachable again`. A failing engine costs two lines,
+  not one per tick.
+- Decision 4: on a host whose engine is the system unit, `paseka-inbox.service` gets no drop-in
+  with a non-empty `ReadWritePaths=`: it brings back the user namespace in which AppArmor refuses
+  the `connect` to the engine's socket (`docs/dev/runbooks/mvp-pilot-cutover.md`, part 6).
+
+### From ADR-0169: A `garden_miss` is settled in the owner inbox without an agent turn
+
+- Decision 1: when the packet the loop claims has the kind `garden_miss` (`deliver::takes_turn`),
+  the loop builds no model text and calls no engine method. `Inbox::settle_without_turn` moves the
+  leased row that holds the claim's lease to `done` with outcome `silent` in one statement, and the
+  loop goes on at once. The row keeps its packet, `attempts` 1 and no `session_id`; it is the
+  record of the miss.
+- Why: the turn that searched already had the empty answer, so a turn for the event told the agent
+  nothing new and cost a model call; another silence marker than `NO_REPLY_DONE` even brought the
+  event back.
+- Decision 2: `settle_without_turn` has no C1 wire operation and no counterpart in the Python
+  store. For a stale lease or a row that is not `leased` it changes nothing and the loop counts a
+  failed step (section 1); `recover` returns the row to `pending`, and the next claim settles it.
+- Decisions 3 and 4: the garden still signs and publishes every miss (ADR-0047 section 5). Misses
+  are not collected into the next owner turn: the engine never reads the inbox, and nothing in that
+  turn would act on them.
+- The busy check still comes before the claim, so a miss waits as `pending` while the owner session
+  is busy; then the loop settles the waiting ones one after another without a tick between them. A
+  `garden_miss` never ends `uncertain` through a turn.

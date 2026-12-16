@@ -21,6 +21,7 @@ STEER_CHARS = 4000
 CMDLINE_CHARS = 1500     # a command line as the snapshot shows it, after its preamble
 SCAN_CHARS = 16384        # the part of a command line searched for units, pull requests and workflow runs
 MAX_PROCS = 64            # processes listed per unit
+IO_BYTES = ('rchar', 'wchar', 'read_bytes', 'write_bytes')  # the byte counts of /proc/<pid>/io
 MAX_LINKED_UNITS = 8      # other units a head's command lines name
 MAX_PULLS = 3             # pull requests looked up per snapshot
 GH_TIMEOUT_S = 20
@@ -33,7 +34,7 @@ SECRET_NAME = re.compile(r'(^|[._-])(env|secrets?|token|credentials?|passwords?|
                          re.IGNORECASE)
 # The events whose `data` explains a round's outcome.
 ROUND_EVENTS = ('gate', 'judge', 'review_requested', 'retry', 'blocked', 'done', 'cancelled', 'rework', 'process_wait',
-                'run_reaped', 'launch_error', 'steer_restart', 'disputed', 'dispute_resolved', 'wait_nudge',
+                'run_reaped', 'launch_error', 'steer_restart', 'disputed', 'dispute_resolved', 'wait_nudge', 'head_quiet',
                 'owner_question', 'owner_answered')
 PULL = [re.compile(r'\bgh\s+pr\s+(?:checks|view|merge|ready|diff)\s+(?:(?:-R|--repo)[= ]?\S+\s+)?#?(\d+)\b'),
         re.compile(r'github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)')]
@@ -188,6 +189,23 @@ class Probe:
         shown = redact(unwrap(full))
         return {'pid': pid, 'ppid': int(rest[1]), 'cmdline': shown[:CMDLINE_CHARS], 'scan': full, 'age_s': age,
                 'cwd': cwd}
+
+    def usage(self, pid):
+        """(CPU ticks, I/O bytes) of a process: utime+stime of its stat and the sum of the byte counts of its io (0
+        when this user may not read them, as of a set-user-ID process); None when it is gone."""
+        base = self.proc_root / str(pid)
+        try:
+            rest = (base / 'stat').read_text().rsplit(')', 1)[1].split()
+        except OSError:
+            return None
+        try:
+            fields = dict(line.split(':', 1) for line in (base / 'io').read_text().splitlines() if ':' in line)
+            io = sum(int(fields[k]) for k in IO_BYTES)
+        except PermissionError:
+            io = 0
+        except OSError:
+            return None
+        return int(rest[11]) + int(rest[12]), io
 
     def pull(self, number, repo, cwd):
         """The pull request's state and checks through `gh pr view`; {'error': ...} when it cannot be read."""

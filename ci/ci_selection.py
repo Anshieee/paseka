@@ -1,9 +1,11 @@
-"""Docs-only selection of the CI workflow (issue 344).
+"""Path selection of the CI workflow: docs-only runs and the snapshot evals.
 
 A pull request whose old and new paths are all documentation runs only the fast jobs; anything
 else runs in full: a push, a manual run, an empty diff, an unknown or unsafe path, an unparsable
-diff or a git error. Stdlib only. Writes `docs_only=true|false` to `GITHUB_OUTPUT`, the plan as
-JSON to the path given as the only argument and a summary to `GITHUB_STEP_SUMMARY`.
+diff or a git error. The snapshot evals run when a pull request or a push touches the garden,
+the memory or a paseka-evals pin, and on any doubt as above. Stdlib only. Writes
+`docs_only=true|false` and `evals=true|false` to `GITHUB_OUTPUT`, the plan as JSON to the path
+given as the only argument and a summary to `GITHUB_STEP_SUMMARY`.
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ import sys
 DOCS = re.compile(
     r"docs/(?:[^/]+/)*[^/]+\.md|[^/]+\.md|crates/[^/]+/(?:AGENTS|README)\.md|LICENSE"
 )
+EVALS = re.compile(r"crates/(?:garden|memory)/.+|ci/paseka-evals(?:-snapshots)?\.pin")
+DIFFED = ("pull_request", "push")
 
 
 class SelectionError(ValueError):
@@ -60,10 +64,15 @@ def documentation(path: str) -> bool:
     return DOCS.fullmatch(path) is not None
 
 
+def evals_path(path: str) -> bool:
+    return EVALS.fullmatch(path) is not None
+
+
 def select(event: str, base_sha: str, run_git=git) -> dict:
-    """The plan: `docs_only` true only for a pull request whose every path is documentation."""
-    plan = {"event": event, "base_sha": base_sha, "docs_only": False, "paths": []}
-    if event != "pull_request":
+    """The plan: `docs_only` true only for a pull request whose every path is documentation;
+    `evals` false only for a pull request or push whose diff has paths and none of the evals."""
+    plan = {"event": event, "base_sha": base_sha, "docs_only": False, "evals": True, "paths": []}
+    if event not in DIFFED:
         plan["reason"] = f"event {event or 'unknown'} runs in full"
         return plan
     try:
@@ -77,7 +86,10 @@ def select(event: str, base_sha: str, run_git=git) -> dict:
         return plan
     paths = sorted({p for _, items in changes for p in items})
     plan["paths"] = paths
-    if not paths:
+    plan["evals"] = not paths or any(evals_path(p) for p in paths)
+    if event != "pull_request":
+        plan["reason"] = f"event {event} runs in full"
+    elif not paths:
         plan["reason"] = "empty diff runs in full"
     elif not all(documentation(p) for p in paths):
         plan["reason"] = "a path outside the docs allowlist"
@@ -89,9 +101,12 @@ def select(event: str, base_sha: str, run_git=git) -> dict:
 
 def summary(plan: dict) -> str:
     mode = "docs-only: heavy jobs skipped" if plan["docs_only"] else "full"
-    lines = ["## CI selection", "", f"- Mode: {mode}", f"- Reason: {plan['reason']}"]
+    evals = "run" if plan["evals"] else "skipped: no path of the garden, the memory or an evals pin"
+    lines = ["## CI selection", "", f"- Mode: {mode}", f"- Reason: {plan['reason']}",
+             f"- Snapshot evals: {evals}"]
     lines += [
         f"- `{p}`{'' if documentation(p) else ' (not documentation)'}"
+        f"{' (snapshot evals)' if evals_path(p) else ''}"
         for p in plan["paths"][:200]
     ]
     return "\n".join(lines) + "\n"
@@ -101,13 +116,15 @@ def main(argv: list[str]) -> int:
     try:
         plan = select(os.environ.get("GITHUB_EVENT_NAME", ""), os.environ.get("BASE_SHA", ""))
     except Exception as exc:  # any surprise is a full run, never a skipped check
-        plan = {"docs_only": False, "paths": [], "reason": f"full run: selector error {exc}"}
+        plan = {"docs_only": False, "evals": True, "paths": [],
+                "reason": f"full run: selector error {exc}"}
     value = "true" if plan["docs_only"] else "false"
-    print(f"docs_only={value}: {plan['reason']}")
+    evals = "true" if plan["evals"] else "false"
+    print(f"docs_only={value} evals={evals}: {plan['reason']}")
     if len(argv) > 1:
         with open(argv[1], "w", encoding="utf-8") as f:
             json.dump(plan, f, indent=2)
-    for name, text in (("GITHUB_OUTPUT", f"docs_only={value}\n"),
+    for name, text in (("GITHUB_OUTPUT", f"docs_only={value}\nevals={evals}\n"),
                        ("GITHUB_STEP_SUMMARY", summary(plan))):
         if os.environ.get(name):
             with open(os.environ[name], "a", encoding="utf-8") as f:

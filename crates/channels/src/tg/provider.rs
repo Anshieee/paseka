@@ -29,10 +29,14 @@ pub enum FailureReply {
     /// The engine was draining, restarting or not up yet and did not take a turn or a command
     /// within the hold of the engine thread (ADR-0033, amendment of 2026-12-06).
     EngineRestarting,
+    /// The local model gateway refused the turn because it is busy, after the engine's resends.
+    GatewayBusy,
 }
 
 /// The Russian of [`FailureReply::EngineRestarting`], a locale file.
 const RESTARTING_RU: &str = include_str!("restarting.ru.txt");
+/// The Russian of [`FailureReply::GatewayBusy`], a locale file.
+const GATEWAY_BUSY_RU: &str = include_str!("gateway_busy.ru.txt");
 
 impl FailureReply {
     /// The reply's text in `language`.
@@ -94,6 +98,11 @@ impl FailureReply {
             (Self::EngineRestarting, Language::En) => {
                 "⏳ The paseka engine is restarting or unavailable, so this message did not reach \
                  it. Send it again in a minute; if this repeats, run `paseka doctor` on the server."
+            }
+            (Self::GatewayBusy, Language::Ru) => GATEWAY_BUSY_RU.trim_end(),
+            (Self::GatewayBusy, Language::En) => {
+                "⏳ The local model gateway is busy with other requests, so this message got no \
+                 answer. Send it again in a minute."
             }
         }
     }

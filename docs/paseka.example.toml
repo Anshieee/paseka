@@ -5,7 +5,8 @@
 #
 # Found from `--config PATH`, else PASEKA_CONFIG, else $XDG_CONFIG_HOME/paseka/paseka.toml, else
 # $HOME/.config/paseka/paseka.toml. Syntax: section headers, `key = "string"` without escapes,
-# `key = integer`, `key = true` or `false`, comments and blank lines.
+# `key = integer`, `key = true` or `false`, `key = ["string", ...]` on one line, comments and blank
+# lines.
 
 # paseka-inbox serve; `socket` also paseka status and paseka-engine serve, which calls its `pull` when
 # a background job ended (ADR-0102).
@@ -37,7 +38,8 @@ skills_dir = "/srv/example/skills"
 disabled_skills = "alpha, beta"
 # The skills index in the system prompt: off by default.
 skills_index = false
-# Named by the task-delegation meta-skill of the core; unset, it says no task board is configured.
+# Named by the task-delegation meta-skill of the core; unset, it points to the hive's tools when
+# the hive is connected, else says no task board is configured.
 task_board_file = "/srv/example/brain/task-board.md"
 terminal_output = "/srv/example/engine/terminal"
 # A tool result over spill_result_chars characters (an MCP tool's over spill_mcp_result_chars),
@@ -56,7 +58,7 @@ concurrent_tool_timeout = 60
 owner_call_budget = 45
 # Seconds after its start at which an owner turn on the main channel that still runs goes on
 # in the background, not stopped, and the chat takes the next message (ADR-0140). 0 turns it off.
-detach_after = 30
+# detach_after = 90
 max_steps = 90
 # The qb prompt cache mode of every request: auto_1h (default), auto or off.
 prompt_cache = "auto_1h"
@@ -187,10 +189,10 @@ redact_secrets = true
 # stands for $XDG_STATE_HOME/paseka and /run/example for $XDG_RUNTIME_DIR/paseka. `producer_key_file`
 # is the `producer.key` the inbox creates in `inbox.root`. Setup: docs/dev/runbooks/garden-service.md.
 # paseka-engine reads `socket` for its tools `forget`, `archive_search`, `garden_search` and
-# `garden_propose` and the pointers of an owner turn, `pointers_deadline_ms` for the deadline of
-# that `pointers` call (milliseconds above 0, at most 5000, default 750; a later answer starts the
-# turn without pointers, ADR-0107), and `core_file` and `core_char_limit` for the core profile
-# block that ends the system prompt (ADR-0077).
+# `garden_propose` and the facts recalled for an owner turn, `pointers_deadline_ms` for the deadline
+# of that recall, a `search` call (milliseconds above 0, at most 5000, default 750; a later answer
+# starts the turn without the facts, ADR-0107, ADR-0156), and `core_file` and `core_char_limit` for
+# the core profile block that ends the system prompt (ADR-0077).
 [garden]
 store = "/srv/example/state/garden/garden.sqlite3"
 socket = "/run/example/garden.sock"
@@ -201,6 +203,13 @@ pointers_deadline_ms = 750
 domains_file = "/srv/example/garden/domains.json"
 reranker = "none"
 second_level = "none"
+
+# The owner (ADR-0046 section 2): the garden keeps one entity of id `owner` with this name and
+# aliases, and a fact naming the owner by any of them lands on it. An alias removed here stays on
+# the entity. Without the table the garden knows no owner.
+[garden.owner]
+name = "Ada Example"
+aliases = ["Ada", "A. Example"]
 
 [garden.edge]
 min_confidence = "0.6"
@@ -265,6 +274,10 @@ sources = "dialogue,old-runtime"
 separator = "/"
 roles = "user,assistant"
 message_chars = 3000
+# With sources = "*" (ADR-0186): extraction calls in flight at once, one budget for all.
+concurrency = 4
+# With sources = "*": facts about a person held before the person gets a card (ADR-0186 section 8).
+person_min_facts = 3
 
 # paseka-memory serve: the archive and, in the same file, the forest of session summaries the night
 # writes (ADR-0079); it also reads `engine.c6_socket` to pull the dialogue. paseka-engine reads
@@ -300,7 +313,7 @@ key_file = "/srv/example/secrets/tracker.env"
 network = "direct"
 landlock = "off"
 
-# paseka-hive-mcp: the hive's five typed tools for the engine (ADR-0071). The engine reaches it as
+# paseka-hive-mcp: the hive's typed tools for the engine (ADR-0071). The engine reaches it as
 # one `[engine.mcp.<name>]` whose env-file holds `Authorization=Bearer <the token of token_file>`.
 # hive_command is the hive of the release, <home>/.local/bin/paseka-hive (ADR-0158).
 [hive_mcp]

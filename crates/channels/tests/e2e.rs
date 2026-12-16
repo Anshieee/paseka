@@ -164,8 +164,22 @@ fn a_photo_is_saved_privately_and_reaches_the_model_as_an_image() {
     let path = saved(&stack.inbox(), JPEG);
     let mode = fs::metadata(&path).expect("meta").permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+    // The engine labels the pointer in its requests only (ADR-0184): attached on the photo's
+    // own turn, to open with view_image on the next.
+    let caption = "что тут?";
     let text = with_id(
-        &format!("что тут?\n\n[Image attached at: {}]", path.display()),
+        &format!(
+            "{caption}\n\n[Image img1: attached below; saved at {}]",
+            path.display()
+        ),
+        5,
+    );
+    let earlier = with_id(
+        &format!(
+            "{caption}\n\n[Image img1: sent by the owner earlier; not shown here, \
+             view_image(\"img1\") shows it; saved at {}]",
+            path.display()
+        ),
         5,
     );
     let image = json!({ "type": "image", "media_type": "image/jpeg", "base64": "/9j/4GpwZWc=" });
@@ -183,7 +197,7 @@ fn a_photo_is_saved_privately_and_reaches_the_model_as_an_image() {
     );
     let second = serde_json::to_string(&turns[1]).expect("json");
     assert!(!second.contains("/9j/4GpwZWc="), "{second}");
-    assert_eq!(user_texts(&turns[1]), [text, with_id("спасибо", 6)]);
+    assert_eq!(user_texts(&turns[1]), [earlier, with_id("спасибо", 6)]);
     assert_eq!(texts(&sent(&stack)), [ANSWER, ANSWER]);
 }
 

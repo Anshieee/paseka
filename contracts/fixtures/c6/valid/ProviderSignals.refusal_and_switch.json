@@ -1,0 +1,7 @@
+{
+  "refusal": {},
+  "model_switch": {
+    "requested": "claude-opus-4-8",
+    "answered": "claude-sonnet-4-6-20260115"
+  }
+}

@@ -1,4 +1,4 @@
-//! `turn-reminder`: a configured text appended to the request copy of the owner's input on a
+//! `turn-reminder`: a configured text in the turn context that ends every request of a
 //! top-level owner turn of the main channel; the journal and the system prompt never carry it.
 
 use super::{Origin, Policy};

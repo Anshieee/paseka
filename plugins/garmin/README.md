@@ -51,7 +51,7 @@ Garmin's daily sleep has no nap list: `napTimeSeconds`, a total without an inter
 garmin writes no nap. A night Garmin scores again is sent again; the layer keeps it as a revision of
 Garmin's path.
 
-- `plugin.toml`: the manifest (C12 0.5.0): `rights.network` (one host), `rights.secrets`, the
+- `plugin.toml`: the manifest (C12 1.0.0): `rights.network` (one host), `rights.secrets`, the
   hourly job, the settings `history_days` and `weight`, `[[writes]]` `steps_day`, `workout`,
   `weight` and `sleep`.
 - `locale.json`: the Russian of the texts the program builds that are not in the manifest.

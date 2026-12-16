@@ -53,7 +53,7 @@ with the rest of case (b).
 
 ## 2. `[night]` in `paseka.toml`
 
-Add the section of `docs/paseka.example.toml`, with the history sources and a small first budget:
+Add the section of `docs/paseka.example.toml`, with a small first budget:
 
 ```toml
 [night]
@@ -64,9 +64,15 @@ price_input = "<input price>"
 price_output = "<output price>"
 price_cache_read = "<cache read price>"
 price_cache_write = "<cache write price>"
-sources = "dialogue,<SOURCE>"
+sources = "*"
 ```
 
+`sources = "*"` takes stock of every source of the archive and sends the groups that matter most
+first, the rest staying as a queue in `state` (ADR-0186); the template of a new install writes it.
+A list such as `"dialogue,<SOURCE>"` walks only those sources, session by session (ADR-0078): an
+install made before ADR-0186 keeps the list it has, since a rerun of `deploy/bootstrap.sh` keeps
+every key. To move such an install to the queue, set `sources = "*"` in its `[night]`; the next
+night takes stock. The walk's cursors stay in `state`, so putting the list back resumes the walk.
 `state` is the unit's state directory; the unit also sets `PASEKA_NIGHT_STATE` to it. An archive
 whose `external_id` has another separator than `/` between session and message sets `separator`.
 Tool output and system text stay out of the transcripts unless `roles` names them; a message is
@@ -84,10 +90,14 @@ Expected: exit 0 and one JSON line per stage: `b` the forget rows waiting, `a` t
 records and the calls they make, `c` the sessions (or parts), messages and calls of the history
 not yet sorted, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
 `c` also counts in `waiting` the sessions among them that failed before and are tried again;
-`d` the hinted facts waiting for the judge and its calls (ADR-0096); `e` the pairs of entities
+`d` the facts already hinted for the judge and its calls (ADR-0096), with no wait for the
+hints of new facts (section 6); `e` the pairs of entities
 one `merge_take` offers and the merge judge's calls over them (ADR-0178).
-Nothing is sent to the model and nothing is written. The sum of `usd` is what a full pass costs at
-`<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only.
+Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
+counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
+`<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only. The summary
+line on stderr ends with the source segments of section 4, counting as taken what a run would
+send. With `sources = "*"` the line of `c` is empty: the queue has no dry run (ADR-0186).
 
 Roll back: nothing to undo.
 
@@ -100,11 +110,37 @@ journalctl --user -u paseka-night -n 5
 
 Expected: the start returns once the run ends; the journal's last line is
 `paseka-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
-cleared <n> sessions <n> waiting <n> tokens <in>/<out> usd <x> in <s> s; report <file>`. `<stop>`
-is `done`; `done_with_failures` when every stage ran to its end but `waiting` sessions or parts
-of the history failed and are tried again on the next runs; or `spend_limit` when the budget ran
-out first. All three are clean ends with exit 0. `failed` (exit 1) names the daemon or the
-gateway error; what was done before it stays done.
+dropped <n> cleared <n> sessions <n> waiting <n> judged <n> tokens <in>/<out> usd <x> in <s> s`,
+then one segment per source of `night.sources` and `; report <file>`. `<stop>` is `done`;
+`done_with_failures` when every stage ran to its end but `waiting`
+sessions or parts of the history failed and are tried again on the next runs; or `spend_limit`
+when the budget ran out first. All three are clean ends with exit 0. A garden answer `busy` and a
+connection to the garden, the archive or the gateway lost before the answer are sent again, at
+most 6 tries within 31 s (ADR-0078 section 3); the line then shows `repeated <n>` after the USD.
+`failed` (exit 1) names the daemon or the gateway error after `in <s> s`, with `after <n> tries`
+when the tries ran out; what was done before it stays done.
+
+Before it reads the history, stage c asks the archive to pull the engine's dialogue, so it sees
+the dialogue up to the run's start. When that pull fails (the archive answers `synced` false, or
+the call fails after its tries), `; archive pull failed: <error>` follows, before the source
+segments, naming the call's failure and the archive's `sync_error`; the run goes on with the
+archive as it is and keeps its `<stop>`. Check the engine's C6 socket the archive pulls from
+(`docs/dev/runbooks/memory-archive.md`).
+
+When stage d's wait for the hints of the run's facts ran out (section 6), `; hint wait timed out
+after <s> s with <n> waiting` follows, before the source segments: the judge took what the
+garden had hinted, and the `<n>` facts wait for a later night.
+
+Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`, with only
+`taken <n>` when nothing was skipped and ` stopped` at its end when the run stopped inside the
+source; `; <source> empty` when the archive listed nothing new for it; `; <source> not_reached`
+when the run stopped before it. The reasons (ADR-0078 section 5): `role` (a role outside
+`night.roles` or blank text), `no_session` (no session key in `external_id`), `given_up`,
+`waiting`, `earlier` (done by a run that stopped inside its window) and `not_reached`. A source
+that reads `empty` night after night while it should have new history is a misspelt name in
+`night.sources` or a source the archive no longer imports: the archive answers both as it answers
+a source with nothing new. A source whose entries all land in `role` or `no_session` has a
+`night.roles` or `night.separator` that does not match its entries.
 
 To try a few sessions first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
 night --stage c --limit-sessions 5`.
@@ -130,8 +166,20 @@ last `total` line:
   failed nights (the cursor drops it; its items stay in the archive). A `left` session does not
   stop the run: the walk goes on with the next session, and the session is tried again first on
   each later run.
+- `dropped` on a `seedbed` or `session` line: the candidates of its answer dropped for breaking
+  their schema, each with `why`, `key` and `value` (a number or a short word such as
+  an unknown kind, never the fact's text); the rest of the answer went on (ADR-0078 section 3).
 - `total`: the run's counts, `stop`, tokens and `usd`; `split` counts the batches split,
-  `given_up` the sessions given up in this run and `waiting` the sessions still left to try again.
+  `dropped` the candidates dropped for breaking their schema,
+  `given_up` the sessions given up in this run and `waiting` the sessions still left to try again;
+  `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
+  holds why that pull failed (`null` when it did not); `sources` holds the source segments'
+  counts, one object per source with `source`, `state`, `taken`, `skipped` and `reasons`;
+  `hint_wait` the seconds stage d waited for the hints of the run's facts, `hint_wait_timed_out`
+  whether that wait ran out and `hint_waiting` the facts still waiting then (else 0);
+  `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
+  because the model classed them as about the assistant's own operation or about a person outside
+  the owner's life (ADR-0078 section 3).
 
 ```sh
 tail -n 1 <STATE_HOME>/paseka/night/runs/*.jsonl | tail -n 1
@@ -185,9 +233,9 @@ Expected: the open items with their reasons. The owner settles each with C7 `res
 night never decides them.
 
 Stage d also merges a new fact into an earlier one that says the same (the earlier wording stays
-and its `proof_count` rises) and applies a supersede the source rank allows, silently. Each
-change is recorded with both facts, the judge's model and reason and the embedder's model, and
-can be listed and reversed:
+and its `proof_count` rises) and applies a supersede its rule allows (ADR-0096 section 2),
+silently. Each change is recorded with both facts, the judge's model and reason and the
+embedder's model, and can be listed and reversed:
 
 ```sh
 curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"limit": 20}' \
@@ -221,6 +269,15 @@ facts are applied. The `judge` line counts such facts in `dropped`, the totals i
 `judge_dropped`; nothing is reported to the owner. Only an answer with no JSON object of items,
 or one that decides no fact, is malformed: asked once more, then the call's facts wait
 (`judge_failures`).
+
+Before its first take, stage d waits for the hints of the facts the run's stages a and c had
+accepted, so the judge sees them whatever the speed of the garden's embedding (ADR-0078 section
+2): the night reads the garden's `health` once before its first stage and polls it every second
+until `reconcile.waiting` falls back to that count, for at most 600 s. A garden without an
+embedder (`dense` `off`) is not waited for. A wait that ends in time shows only in the total's
+`hint_wait`; one that runs out is named on the summary line (section 4). A timeout every night
+points at the embedder: check the garden's `health` for `dense`, `vectors_missing` and
+`passages_skipped` (`docs/dev/runbooks/garden-service.md` section 5).
 
 The judge spends from `night.judge_max_usd` (default 0.5 USD), apart from `night.max_usd`, and
 runs after stage a or c met their limit; facts it leaves wait for the next night. A run with
@@ -303,8 +360,8 @@ be one (`merge_take`, 100 pairs per take), asks the "same entity?" judge in call
 (fewer when the prompt would pass `night.max_prompt_tokens`), and hands every verdict with its
 one-line reason to `merge_done`. The garden merges a pair judged `same` into the entity with more
 current facts; when current facts of one attribute keep the pair apart, it first settles them by
-the supersede rule of stage d and tries once more. `different` and `unsure` are only recorded.
-Every verdict handed over is recorded, so the garden never offers that pair again.
+the rank order of stage d's supersede rule and tries once more. `different` and `unsure` are only
+recorded. Every verdict handed over is recorded, so the garden never offers that pair again.
 
 A pair the answer leaves out, names twice or names with a defective item stays undecided; an
 answer that decides no pair is malformed, asked once more, then its pairs are left. A left pair
@@ -400,6 +457,23 @@ shrinks to the history still unsorted.
 
 Roll back: stop the run (`systemctl --user stop paseka-night.service`); the cursor stays consistent.
 Deleting `cursor.json` would send the history again.
+
+A garden rebuilt from the archive (a new store, then this pass) ends with the owner's decisions of
+the old store applied again (ADR-0178 section 10). The daemon is the one process that opens its
+store, so stop it for the apply:
+
+```sh
+systemctl --user stop paseka-garden.service
+~/.local/bin/paseka-garden decisions apply \
+  --from <STATE_HOME>/paseka/garden/garden-old.sqlite3 <STATE_HOME>/paseka/garden/garden.sqlite3
+systemctl --user start paseka-garden.service
+```
+
+The first line counts the old journal's entries: `applied`, `present`, `pending` and `refused`.
+Each pending or refused entry follows on its own line with its id, kind and reason. Check the
+`pending` count: an entry naming an entity, place or record the new garden does not hold yet stays
+pending, and the same command applies it after a later import brings that in. A second run
+applies nothing new.
 
 ## 8. Enable the timer
 

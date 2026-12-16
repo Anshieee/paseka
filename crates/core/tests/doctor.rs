@@ -1,6 +1,7 @@
 //! `paseka-inbox doctor`: the version checks, the units and sockets checks, the update check with
-//! its semver order and the connector lines through their public functions, the user runtime directory of `systemctl --user`, and
-//! the binary on a fake `systemctl` with an unusable config.
+//! its semver order, the rollout warning on a fake process tree and the connector lines through
+//! their public functions, the user runtime directory of `systemctl --user`, and the binary on a
+//! fake `systemctl` with an unusable config.
 
 mod common;
 
@@ -617,6 +618,123 @@ fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
             "FAIL hive: /x/VERSION: Permission denied, run deploy/install.sh of the release again"
         )
     );
+}
+
+/// The warning of a config without `engine.web_helper`.
+const WEB_WARNING: &str = "ok web: engine.web_helper is unset, so the agent has no web_search and \
+                           web_extract; run deploy/bootstrap.sh again, which sets it, or set \
+                           engine.web_helper to the installed paseka-web";
+
+#[test]
+fn a_config_without_the_web_helper_gets_a_warning_naming_it_and_the_same_exit_code() {
+    let dir = Scratch::new();
+    let without = "[engine]\ndefault_route = \"main\"\n";
+    let with = "[engine]\ndefault_route = \"main\"\nweb_helper = \"/opt/example/bin/paseka-web\"\n";
+    assert_eq!(doctor::web(&config(&dir.0, without)), Some(ok(WEB_WARNING)));
+    assert_eq!(doctor::web(&config(&dir.0, with)), None);
+
+    let path = dir.0.join("paseka.toml");
+    fs::write(&path, without).expect("config");
+    let (code_without, stdout) = doctor_on(&dir.0, &path, None);
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|l| l.starts_with("ok web:"))
+            .collect::<Vec<_>>(),
+        [WEB_WARNING],
+        "{stdout}"
+    );
+    fs::write(&path, with).expect("config");
+    let (code_with, stdout) = doctor_on(&dir.0, &path, None);
+    assert_eq!(
+        stdout.lines().filter(|l| l.starts_with("ok web:")).count(),
+        0,
+        "{stdout}"
+    );
+    assert_eq!(code_without, code_with);
+}
+
+/// The process `pid` in the cgroup of `unit` under the fake process tree `proc`: its executable
+/// link to `exe` and its command line `args`.
+fn process(proc: &Path, pid: u32, unit: &str, exe: &str, args: &[&str]) {
+    let dir = proc.join(pid.to_string());
+    fs::create_dir_all(&dir).expect("process dir");
+    fs::write(
+        dir.join("cgroup"),
+        format!("0::/user.slice/user-1000.slice/user@1000.service/paseka.slice/{unit}\n"),
+    )
+    .expect("cgroup");
+    fs::write(dir.join("cmdline"), args.join("\0") + "\0").expect("cmdline");
+    std::os::unix::fs::symlink(exe, dir.join("exe")).expect("exe link");
+}
+
+/// The hive's units at `dispatcher` (a release under `hive/releases`) and with `tools` as the
+/// executable of `paseka-hive-mcp`, `hive/current` at release `v2`; an engine process naming
+/// release `v1` beside them. Returns the rollout lines.
+fn rollout_on(dir: &Path, dispatcher: &str, tools: &str) -> Vec<Line> {
+    let hive = dir.join("hive");
+    for release in ["v1", "v2"] {
+        fs::create_dir_all(hive.join("releases").join(release)).expect("release dir");
+    }
+    std::os::unix::fs::symlink("releases/v2", hive.join("current")).expect("current");
+    let proc = dir.join("proc");
+    fs::create_dir_all(proc.join("sys")).expect("proc");
+    let root = hive.join("releases").join(dispatcher);
+    let python = root.join("venv/bin/python").display().to_string();
+    let script = root.join("scripts/hive.py").display().to_string();
+    process(
+        &proc,
+        41,
+        "paseka-hive.service",
+        "/usr/bin/python3.12",
+        &[&python, &script, "daemon", "--interval", "10"],
+    );
+    process(
+        &proc,
+        42,
+        "paseka-hive-mcp.service",
+        tools,
+        &["paseka-hive-mcp", "serve"],
+    );
+    let old = hive
+        .join("releases/v1/venv/bin/python")
+        .display()
+        .to_string();
+    process(&proc, 43, "paseka-engine.service", &old, &[&old]);
+    let uid = fs::metadata(dir).expect("scratch").uid();
+    doctor::rollout(&proc, uid, &hive, "v2")
+}
+
+#[test]
+fn a_hive_unit_still_running_another_release_gets_a_warning_naming_its_restart() {
+    let dir = Scratch::new();
+    let tools = dir.0.join("bin/paseka-hive-mcp (deleted)");
+    let tools = tools.display().to_string();
+
+    let lines = rollout_on(&dir.0, "v1", &tools);
+
+    assert_eq!(
+        lines,
+        [
+            ok(
+                "ok rollout: paseka-hive.service runs the hive release v1 (pid 41), but current \
+                 is v2; restart it: systemctl --user restart paseka-hive.service"
+            ),
+            ok(&format!(
+                "ok rollout: paseka-hive-mcp.service runs {tools} (pid 42), a binary no longer \
+                 installed, but the installed release is v2; restart it: systemctl --user \
+                 restart paseka-hive-mcp.service"
+            )),
+        ]
+    );
+}
+
+#[test]
+fn hive_units_running_the_current_release_get_no_warning() {
+    let dir = Scratch::new();
+    let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
+
+    assert_eq!(rollout_on(&dir.0, "v2", &tools), []);
 }
 
 #[test]

@@ -12,7 +12,9 @@ use paseka_garden::api::{ApiError, Garden};
 use paseka_garden::model::{EntityKind, Fact, FactId, Sensitivity, SourceKind};
 use paseka_garden::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness};
 use paseka_garden::wire::c7;
-use support::{attributed, entity, entity_id, fact, lexical_garden};
+use support::{
+    OWNER_ALIASES, OWNER_NAME, attributed, entity, entity_id, fact, lexical_garden, owner_garden,
+};
 
 const T: i64 = 1_800_000_000;
 const NOW: i64 = T + 1_000;
@@ -166,6 +168,47 @@ fn same_merges_into_the_entity_with_more_facts_and_is_not_offered_again() {
             .all(|(a, b)| a != "p-sasha" && b != "p-sasha"),
         "{offered:?}"
     );
+}
+
+#[test]
+fn same_keeps_the_owner_as_the_survivor_even_with_fewer_current_facts() {
+    let mut g = owner_garden();
+    let mut s = g.store_mut();
+    s.upsert_entity(&entity("p-bob", EntityKind::Person, "Bob", &[]))
+        .unwrap();
+    s.insert_facts(&[
+        fact("f-sail", "owner", "Sails on weekends.", T, T),
+        fact("f-mill", "p-bob", "Works at the mill.", T + 10, T + 10),
+        fact("f-boat", "p-bob", "Owns a small boat.", T + 20, T + 20),
+    ])
+    .unwrap();
+    drop(s);
+    let answer = done(
+        &mut g,
+        vec![judged("p-bob", "owner", c7::MergeDecision::Same)],
+    );
+    assert_eq!(answer[0].outcome, c7::MergeOutcome::Merged);
+    assert_eq!(answer[0].into.as_deref(), Some("owner"));
+    assert!(live(&g, "owner"));
+    assert!(!live(&g, "p-bob"));
+    let held: Vec<String> = g
+        .store()
+        .facts_of(&entity_id("owner"), NOW, NOW)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.text)
+        .collect();
+    assert_eq!(
+        held,
+        [
+            "Sails on weekends.",
+            "Works at the mill.",
+            "Owns a small boat."
+        ]
+    );
+    g.store_mut()
+        .keep_owner(OWNER_NAME, &OWNER_ALIASES.map(String::from))
+        .unwrap();
 }
 
 #[test]

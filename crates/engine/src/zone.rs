@@ -2,17 +2,28 @@
 
 use paseka_civil::{civil_from_days, days_from_civil, month_len};
 
-/// `unix` as an RFC 3339 date-time in UTC, `YYYY-MM-DDTHH:MM:SSZ`.
+/// `unix` as an RFC 3339 date-time in UTC, `YYYY-MM-DDTHH:MM:SSZ`; a negative time is before
+/// 1970.
 #[must_use]
-pub fn rfc3339(unix: u64) -> String {
-    let (days, seconds) = (unix / 86_400, unix % 86_400);
-    let (year, month, day) = civil_from_days(days.cast_signed());
+pub fn rfc3339(unix: i64) -> String {
+    let (days, seconds) = (unix.div_euclid(86_400), unix.rem_euclid(86_400));
+    let (year, month, day) = civil_from_days(days);
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         seconds / 3_600,
         seconds % 3_600 / 60,
         seconds % 60
     )
+}
+
+/// [`rfc3339`] of the second `at` falls in; `NaN` is 1970-01-01.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the cast saturates far outside any date a fact holds"
+)]
+pub fn rfc3339_f64(at: f64) -> String {
+    rfc3339(at.floor() as i64)
 }
 
 /// Unix seconds of `text`, an RFC 3339 date-time or a `YYYY-MM-DD` date in UTC; a date stands
@@ -66,4 +77,20 @@ pub fn parse_utc(text: &str, end_of_day: bool) -> Option<i64> {
         _ => return None,
     };
     Some(day + hh * 3_600 + mm * 60 + ss - offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_before_the_epoch_formats_back_to_its_day() {
+        let birth = parse_utc("1931-05-14", false).unwrap();
+        assert_eq!(birth, -1_219_276_800);
+        assert_eq!(rfc3339(birth), "1931-05-14T00:00:00Z");
+        let end = parse_utc("1931-05-14", true).unwrap();
+        assert_eq!(rfc3339(end), "1931-05-14T23:59:59Z");
+        assert_eq!(rfc3339_f64(-0.5), "1969-12-31T23:59:59Z");
+        assert_eq!(rfc3339_f64(1_714_521_600.0), "2024-05-01T00:00:00Z");
+    }
 }

@@ -3,6 +3,10 @@
 Status: accepted
 Date: 2026-11-22
 Affects: crates/garden, contract:C7
+Amended by: the amendment of 2026-12-13 below (passages of curated documents, C7 0.18.0).
+Amended by: ADR-0156 (section 2: no candidate is refused for looking like a secret), ADR-0078 and
+ADR-0096 (section 5: the night process and its judge exist), ADR-0178 (section 8: the binary's size
+limit).
 
 ## Context
 
@@ -83,8 +87,8 @@ name and aliases), their Russian stems and their transliteration. The index row 
 a query filters records by both time axes and their expiry (section 3). While a record is
 unprocessed, a rename or a new alias of its resolved entity rewrites its row with the entity's
 current names, and a merge with the survivor's, as they rewrite the rows of the entity's facts,
-so one name finds both; a processed record keeps its names, since it answers only requests
-before its processing. No vector is ever written for a record: `missing_vectors` and the worker
+so one name finds both. A passage (the amendment of 2026-12-13) is rewritten the same way; any
+other processed record keeps its names, since it answers only requests before its processing. No vector is ever written for a record: `missing_vectors` and the worker
 list facts only. A secret-pointer record gets no index row, as a secret fact gets none
 (ADR-0044 section 6).
 
@@ -116,12 +120,13 @@ found and task results (`agent`), the second level's answers to a miss (`interne
 section 5), rechecks of expired facts (the source's kind, ADR-0047 section 6), and archive hits
 lifted by the engine (`raw`, section 6). `propose` now:
 
-1. runs the edge's refusal screen, unchanged (an empty text or `source_ref`, an empty `entity`
-   when one is given, a blank `attribute`, an inverted interval, an unknown domain, a
-   `never_cache` kind, a `pin` from another source than the owner or on a secret pointer, a value
-   that looks secret, a `secret_ref` that is no vault reference), and refuses as `invalid` a
-   candidate already past its expiry (section 3). A refused candidate is answered `rejected` with
-   its reason and leaves only the proposal row with the reason, as today; no record is written;
+1. runs the edge's refusal screen, unchanged (an empty text or `source_ref`, an empty `entity` when
+   one is given, a blank `attribute`, an inverted interval, an unknown domain, a `never_cache`
+   kind, a `pin` from another source than the owner or on a secret pointer, a `secret_ref` that is
+   no vault reference; since ADR-0156 no value is refused for looking secret), and refuses as
+   `invalid` a candidate already past its expiry (section 3). A refused candidate is answered
+   `rejected` with its reason and leaves only the proposal row with the reason, as today; no record
+   is written;
 2. otherwise writes one record (section 1) with the disputed check of section 4, and answers
    `seeded` with `proposal_id` the record's ref `seed:<seq>` and `conflicts_with` when the record
    is disputed;
@@ -152,8 +157,7 @@ handle's C7 method).
 
 Reasons: the owner's decision of 11:04 names reconciliation with the garden and contradictions
 into the digest as night work, so the edge's decision moves to the night; the refusal screen
-stays at write time because no secret value may be stored anywhere in the garden, the seedbed
-included (`crates/garden/AGENTS.md`, ADR-0044 section 5).
+stays at write time, since a malformed candidate has no use for the night.
 
 Rejected:
 - The edge at write time and a copy in the seedbed: two parallel write paths into the garden for
@@ -175,7 +179,8 @@ negative rowid is the record `-rowid`. A record answers a request whose time (`a
 is at or after its `written_at` and before its `processed_at`, within its valid interval
 (`valid_from` at or before that time, `valid_to` absent or after it, as `Fact::holds` filters a
 fact) and before its `expires_at`; a private record only with `private`; a secret-pointer record
-never (it has no index row). Records have no vectors, so they enter RRF through the lexical
+never (it has no index row). After its processing only a passage answers (the amendment of
+2026-12-13). Records have no vectors, so they enter RRF through the lexical
 ranking alone, then the reranker and the cut to `k` as any hit. A `search` that finds only
 records is no miss.
 
@@ -271,8 +276,8 @@ records again. `seedbed_done` processes each item in its own unit of work of the
 `candidates` it decides those instead (the night's dedup drops a record with an empty array, its
 placement gives an entity-less record its facts); then `processed_at` and `outcome` are set. The
 edge decides as ADR-0046 section 2 says, with two inputs from the record: an absent `valid_from`
-defaults to the record's `written_at` (the day the fact was said, not the night), while what it
-writes is recorded at the processing time; each `edge_proposal` row it writes names the record in
+defaults to the candidate's `observed_at`, else the record's `written_at` (when the fact was said,
+not the night), while what it writes is recorded at the processing time; each `edge_proposal` row it writes names the record in
 a new column `seed`. A record already processed answers its stored `outcome` and writes nothing,
 so a retried call is idempotent. An unknown ref fails the call with `404 not_found` before any
 item is processed. After `seedbed_done` the daemon renders the core profile and wakes the worker,
@@ -351,7 +356,7 @@ measure the seedbed, driven by `ci/garden_run.py`:
 | `search` over facts and records | p50, connect to last byte, on 2,000 facts and the unprocessed records the request loop writes | `ULEI_GARDEN_MAX_SEARCH_P50_US` 20,000 us |
 | `pointers` over facts and records | as above | `ULEI_GARDEN_MAX_POINTERS_P50_US` 10,000 us |
 | Peak RSS | VmHWM after 10^4 requests (`pointers`, `search`, `propose` into the seedbed) | `ULEI_GARDEN_MAX_RSS_KB` 4,352 kB (ADR-0047 section 7) |
-| Size, ready, idle | the daemon with the seedbed code; ready on the filled store; the seedbed adds no deadline, so idle stays 0 | 2,621,440 B, 10,000 us, 0 |
+| Size, ready, idle | the daemon with the seedbed code; ready on the filled store; the seedbed adds no deadline, so idle stays 0 | 2,883,584 B (raised by ADR-0178), 10,000 us, 0 |
 
 The driver fills the 2,000 facts through `propose`, `seedbed_take` and `seedbed_done` (the night
 path), and its request loop's `propose` calls leave their records unprocessed, so `search` and
@@ -434,8 +439,8 @@ card 3.
 
 - One write path: every candidate of the day is a seedbed record; `facts` grow only when the
   night stage processes records, and the digest receives contradictions and doubts only then.
-- Until the night process (issue:509d9dc62473f22ed7d7) calls `seedbed_take` and `seedbed_done`,
-  nothing new enters `facts` and the digest stays empty; the day's records are found by
+- Until the night process (ADR-0078) calls `seedbed_take` and `seedbed_done`, nothing new enters
+  `facts` and the digest stays empty; the day's records are found by
   `search` and `pointers` as unprocessed for as long as they wait.
 - A pin and a recheck's new version take effect at the night's processing: the core profile
   shows a fact pinned today after the night.
@@ -443,3 +448,26 @@ card 3.
   its processing, the fact enters it, and an `as_of` of the day still answers with the record.
 - The disputed flag covers single-valued attributes only; a contradiction without an attribute
   is found at night by the top-k reconciliation of ADR-0046, once the fact has a vector.
+
+## Amendment 2026-12-13: passages of curated documents (C7 0.18.0)
+
+The night lifts facts from a section of a curated document and drops the identifiers in it (a
+URL, a path, a phone, a sum, opening hours), so once the record was processed its exact text
+answered no request. A processed record now stays in the lexical query as a passage when it is
+not forgotten, not secret (a private one only with `private`, as section 3) and its candidate's
+`source_ref` names a curated document: one that starts with none of `archive:`, `c8:`, `seed:`,
+`msg:`, `chat:`, `import:`, `http:` and `https:` (`store::seedbed::document_record`, the one place of the
+rule). A conversation, the agent's session, the history archive, an import and an internet
+page are no curated document: their facts carry them, and an internet answer keeps its expiry.
+
+A passage answers a request whose time is at or after its `processed_at`, at any valid time and
+whatever its `expires_at`; before the processing the record answers as section 3 says. In
+`search` it is the C7 `Fact` of section 3 with `passage: true` instead of `unprocessed`, no
+`disputed` and no `conflicts_with` (the night has judged it), `fact` its text and `source_ref`
+the document's. It ranks in the same fused list as facts and records at weight 1, through the
+lexical side alone: an identifier is a lexical match, and no vector is written for it.
+`pointers` never returns a passage, so the passive tier never surfaces document text.
+
+Reasons: of the remedies the issue measured, a passage beside the facts keeps every identifier
+verbatim under the same `source_ref` with no change of the night's extraction, no schema change
+and one lexical query.

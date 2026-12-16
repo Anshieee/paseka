@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 from test_hive import env  # noqa: F401
-from hive import api, dispatcher, heads, store, watch
+from test_inspect import running, unit, UPTIME
+from test_wait_nudge import head, uptime
+from hive import api, heads, store, watch
 from hive import watch_gate as wg
 
 JOB = 'job1'
@@ -319,6 +321,75 @@ def test_failed_child_leaves_items_owed_and_next_tick_retries_once(world, failur
     assert len(world.live_children(job)) == 1
 
 
+def head_run(world, monkeypatch, child):
+    """The child's worker head runs `sleep 3600` in a unit under a fake cgroup and /proc tree, its dispatcher on the
+    tick's clock with a stop that succeeds."""
+    tmp = world.tmp
+    head(tmp, age=0, argv=('sleep', '3600'))
+    rid = running(world.conn, child['id'], 'hive-run-9', 500)
+    run_dir = tmp / 'run'
+    run_dir.mkdir()
+    (run_dir / 'head.log').write_text('')
+    world.conn.execute('UPDATE runs SET run_dir=? WHERE id=?', (str(run_dir), rid))
+    for name, value in (('cgroup_root', tmp / 'cg'), ('proc_root', tmp / 'proc'), ('clock', lambda: world.now),
+                        ('stop_unit', lambda r: None)):
+        monkeypatch.setattr(world.d, name, value, raising=False)
+    return rid
+
+
+def checks(world, seconds, start):
+    """The dispatcher's activity checks each minute for `seconds`, the fake uptime moving with the tick's clock."""
+    for _ in range(seconds // 60):
+        world.now += 60
+        uptime(world.tmp, UPTIME + world.now - start)
+        world.d.stop_quiet_heads()
+
+
+def test_a_child_whose_head_works_past_the_lease_stays_active_until_the_dead_head_stop_ends_it(world, monkeypatch):
+    job = world.job()
+    world.start(job, ('upstream:issue', 'open'))
+    world.emit(('upstream:issue', 'closed'))
+    world.tick(job)
+    [first] = world.children(job)
+    rid = head_run(world, monkeypatch, first)
+    start = world.now
+    checks(world, 4200, start)                         # past the 4000 s lease, the head waits on its command
+    summary = world.tick(job)
+    assert (summary['settled']['outcome'], summary['action']) == ('active', 'wait-active')
+    assert api.card_row(world.conn, first['id'])['state'] == 'running'
+    unit(world.tmp, 'hive-run-9', [500, 501])          # the command ends and the head goes quiet for good
+    checks(world, 2460, start)
+    run = world.conn.execute('SELECT status, error FROM runs WHERE id=?', (rid,)).fetchone()
+    assert run['status'] == 'crashed' and 'after a head_quiet nudge' in run['error']
+    summary = world.tick(job)
+    assert (summary['settled']['outcome'], summary['action']) == ('abandoned', 'wake')
+    assert api.card_row(world.conn, first['id'])['state'] == 'cancelled'
+    [second] = world.live_children(job)
+    assert world.handed(second) == [('upstream:issue', 'changed', 'news')]
+
+
+def test_a_child_whose_head_is_quiet_at_lease_expiry_is_abandoned_and_its_head_stopped(world, monkeypatch):
+    from hive.dispatcher import Dispatcher
+    stopped = []
+    monkeypatch.setattr(Dispatcher, 'kill', lambda self, r: stopped.append(r['id']))
+    monkeypatch.setattr(Dispatcher, 'alive', lambda self, r: r['id'] not in stopped)
+    job = world.job()
+    world.start(job, ('upstream:issue', 'open'))
+    world.emit(('upstream:issue', 'closed'))
+    world.tick(job)
+    [first] = world.children(job)
+    rid = head_run(world, monkeypatch, first)
+    start = world.now
+    checks(world, 2400, start)
+    unit(world.tmp, 'hive-run-9', [500, 501])          # no command, no activity: head_quiet, the stop not yet due
+    checks(world, 1800, start)
+    assert [e['data']['run'] for e in api.get(world.conn, first['id'])['events'] if e['kind'] == 'head_quiet'] == [rid]
+    assert world.conn.execute('SELECT status FROM runs WHERE id=?', (rid,)).fetchone()['status'] == 'running'
+    summary = world.tick(job)
+    assert (summary['settled']['outcome'], summary['action']) == ('abandoned', 'wake')
+    assert api.card_row(world.conn, first['id'])['state'] == 'cancelled' and stopped == [rid]
+
+
 def test_child_done_between_expiry_and_cancel_settles_instead_of_failing_tick(world, monkeypatch):
     """The lease expires while the finished worker waits for its gate; the gate passes just before the tick's
     cancel, which must settle the handoff instead of raising CardError (already final) out of the tick."""
@@ -380,9 +451,9 @@ def test_failed_tick_switches_its_own_card_to_owner_inbox(world, monkeypatch):
     assert api.card_row(world.conn, world.tick_card)['deliver'] == 'owner-inbox'
 
 
-def test_live_step_timeout_is_the_lease_floor_and_the_head_run_timeout(world, monkeypatch, capsys):
+def test_live_step_timeout_is_the_lease_floor(world, monkeypatch, capsys):
     """The live config's `[timeouts]` for the child's step, plus `gate_timeout_s`, is the floor a tick's lease must
-    exceed, and the dispatcher gives a head run of that step the same timeout."""
+    exceed."""
     config = Path(os.environ['HIVE_CONFIG'])
     config.write_text(config.read_text().replace('[timeouts]\n1 = 1200\n', '[timeouts]\n1 = 10800\n', 1))
     live = store.load_config()
@@ -397,15 +468,6 @@ def test_live_step_timeout_is_the_lease_floor_and_the_head_run_timeout(world, mo
     capsys.readouterr()
     assert watch.main(['tick', str(world.job(lease=floor + 1).path)]) == 0
     assert json.loads(capsys.readouterr().out)['action'] == 'silent'
-
-    live['budget']['limits_command'] = None
-    d = dispatcher.Dispatcher(live, world.conn, limits_fetcher=lambda c: {})
-    monkeypatch.setattr(d, 'spawn', lambda *args: None)
-    cid = api.create(world.conn, title='step one head', goal='g', acceptance='true', step=1, source='system:test',
-                     created_by='secretary')[0]
-    d.tick()
-    run = api.get(world.conn, cid)['runs'][0]
-    assert json.loads((Path(run['run_dir']) / 'job.json').read_text())['timeout'] == 10800
 
 
 def test_quiet_policy_cleared_only_and_flapping_error_ticks_start_no_child(world):

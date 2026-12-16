@@ -84,9 +84,8 @@ pub trait Policy {
     /// Called once before the first step of a turn of `origin` with its `input`.
     fn on_turn_start(&mut self, _origin: Origin, _input: &Message) {}
 
-    /// Called once before the first step of a turn of `origin` whose input is a user message of
-    /// one text block; text appended in place to the request copy of that block, none when
-    /// empty.
+    /// Called once before the first step of a turn of `origin` whose input is a user message;
+    /// text for the turn context that ends every request of the turn, none when empty.
     #[allow(
         clippy::unnecessary_literal_bound,
         reason = "implementations return text they own"
@@ -135,19 +134,19 @@ impl Chain {
         }
     }
 
-    /// Appends `first`, then the context of every policy in order, to `input`, the text of a
-    /// user message of one text block, each non-empty one after a blank line.
-    pub fn turn_context(&self, origin: Origin, first: Option<&str>, input: &mut String) {
+    /// The turn context of a turn of `origin`: `first`, then the context of every policy in
+    /// order, the non-empty ones joined with a blank line; empty when all are.
+    pub fn turn_context(&self, origin: Origin, first: Option<&str>) -> String {
         let policies = self
             .policies
             .iter()
             .map(|policy| policy.turn_context(origin));
-        for part in first.into_iter().chain(policies) {
-            if !part.is_empty() {
-                input.push_str("\n\n");
-                input.push_str(part);
-            }
-        }
+        let parts: Vec<&str> = first
+            .into_iter()
+            .chain(policies)
+            .filter(|part| !part.is_empty())
+            .collect();
+        parts.join("\n\n")
     }
 
     /// The first refusal: a denial with its reason prefixed with the policy name, or a

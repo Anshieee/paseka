@@ -1,6 +1,8 @@
 //! The night gardener (ADR-0078) through `night::run` on a scripted gateway, a fake C7 garden
 //! that keeps a seedbed and a forget queue in memory, and a fake C10 archive of synthetic
-//! history: the seedbed into `seedbed_done`, a malformed answer leaving its batch, a batch whose
+//! history: the seedbed into `seedbed_done`, a malformed answer asked again with its parse error
+//! and then leaving its batch, a candidate that breaks its schema dropped alone, the screen
+//! dropping candidates about the assistant or an outsider in stages a and c, a batch whose
 //! answer hits `max_tokens` split in halves down to one record, the forget
 //! queue cleared, three sessions into candidates and forest records with a rerun sending nothing
 //! and a rerun of a session replacing its record, a failed session not stopping the walk and
@@ -11,7 +13,15 @@
 //! and the merge judge of stage e (ADR-0178): pairs of entities from `merge_take` in calls of
 //! `MERGE_BATCH` into `merge_done`, the garden's outcomes counted, a malformed answer leaving its
 //! pairs, a budget of its own, its own model label and timeouts, and its dry run; and the merge
-//! pass over stage e's walk with its report of every pair, judging only or applying.
+//! pass over stage e's walk with its report of every pair, judging only or applying; and a call
+//! answered `busy` or whose connection was lost sent again with a bounded backoff where a repeat
+//! applies nothing twice; and the archive's pull before stage c, its dialogue read by the walk and
+//! a failed pull named in the summary while the walk goes on; and stage c's counts per source in
+//! the summary line and the `total` line, an empty source and one a session limit left unreached;
+//! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over the
+//! whole archive with parallel calls on groups of their own under one budget, packs of a
+//! group's small units, and two parallel callers stating one fact in different words leaving
+//! one fact once the judge merged them.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -28,7 +38,7 @@ use fake_gateway::{
     usage_of,
 };
 use paseka_engine::gateway::Client;
-use paseka_engine::night::extract::Gateway;
+use paseka_engine::night::extract::{self, About, Gateway};
 use paseka_engine::night::spend::Prices;
 use paseka_engine::night::{self, GIVE_UP_AFTER, Options, Pass, PassTotals, Settings, Stage, Stop};
 use paseka_engine::wire::c4g::StopReason;
@@ -41,6 +51,23 @@ struct Seed {
     seq: u64,
     candidate: c7::ProposeRequest,
     done: Option<Vec<c7::ProposeRequest>>,
+}
+
+/// The fake garden's dense side.
+#[derive(Clone, Copy, Default)]
+enum Hinting {
+    /// `off`: the take hints every fact the edge accepts.
+    #[default]
+    Off,
+    /// `ready`: the facts the edge accepts wait for their hints through this many more polls of
+    /// `health`.
+    After(u32),
+    /// `ready`, never hinting the facts the edge accepts.
+    Never,
+    /// `off`, and the garden keeps the facts the edge accepts: one of an entity that already
+    /// has facts waits for the judge with them as its hints, and a `duplicate` verdict merges it
+    /// away, as the garden's own dense hints and `reconcile_done` do.
+    Entity,
 }
 
 #[derive(Default)]
@@ -63,6 +90,18 @@ struct GardenState {
     merge_outcomes: VecDeque<&'static str>,
     /// Every `merge_done` request.
     merges: Vec<c7::MergeDoneRequest>,
+    /// How the facts the edge accepts get their hints.
+    hinting: Hinting,
+    /// Facts of earlier runs that wait for hints and never get them in a run.
+    earlier_waiting: u64,
+    /// What the facts the next `seedbed_done` accepts become for the judge once hinted.
+    incoming: Vec<c7::ReconcileItem>,
+    /// The facts the edge accepted that wait for their hints.
+    unhinted: Vec<c7::ReconcileItem>,
+    /// Under `Hinting::Entity`, the live facts: id, entity and text.
+    live: Vec<(String, String, String)>,
+    /// Under `Hinting::Entity`, the facts the edge accepted.
+    facts: u64,
 }
 
 fn candidate(fact: &str, source_ref: &str) -> c7::ProposeRequest {
@@ -127,7 +166,44 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
                     .enumerate()
                     .map(|(n, c)| edge(c, n))
                     .collect();
-                seed.done.get_or_insert(candidates);
+                seed.done.get_or_insert(candidates.clone());
+                if matches!(state.hinting, Hinting::Entity) {
+                    for (c, o) in candidates.iter().zip(&outcomes) {
+                        if o["status"] != "accepted" {
+                            continue;
+                        }
+                        state.facts += 1;
+                        let id = format!("f-{}", state.facts);
+                        let entity = c.entity.clone().unwrap_or_default();
+                        let hints: Vec<c7::Fact> = state
+                            .live
+                            .iter()
+                            .filter(|f| f.1 == entity)
+                            .map(|f| garden_fact(&f.0, &f.2))
+                            .collect();
+                        if !hints.is_empty() {
+                            let seq = state.hinted.len() as u64 + 1;
+                            state.hinted.push(c7::ReconcileItem {
+                                seq,
+                                entity: "ada-example".to_owned(),
+                                entity_name: entity.clone(),
+                                fact: garden_fact(&id, &c.fact),
+                                hints,
+                                basis: c7::HintBasis::Dense,
+                                embedder: Some("e5".to_owned()),
+                            });
+                        }
+                        state.live.push((id, entity, c.fact.clone()));
+                    }
+                }
+                if outcomes.iter().any(|o| o["status"] == "accepted") {
+                    let arrived = std::mem::take(&mut state.incoming);
+                    let hinting = state.hinting;
+                    match hinting {
+                        Hinting::Off | Hinting::Entity => state.hinted.extend(arrived),
+                        Hinting::After(_) | Hinting::Never => state.unhinted.extend(arrived),
+                    }
+                }
                 items.push(json!({"ref": item.r#ref, "outcomes": outcomes}));
             }
             json_bytes(200, &serde_json::to_vec(&json!({"items": items})).unwrap())
@@ -184,6 +260,13 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
                 state
                     .hinted
                     .retain(|h| h.fact.fact_id.as_deref() != Some(item.fact_id.as_str()));
+                if item
+                    .verdicts
+                    .iter()
+                    .any(|v| v.relation == c7::ReconcileRelation::Duplicate)
+                {
+                    state.live.retain(|f| f.0 != item.fact_id);
+                }
                 let outcomes: Vec<Value> = item
                     .verdicts
                     .iter()
@@ -204,6 +287,7 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
         }),
     );
     merge_responders(&fake, state);
+    health_responder(&fake, state);
     let s = Arc::clone(state);
     fake.respond(
         "POST /v1/forget_take",
@@ -296,11 +380,69 @@ fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
     );
 }
 
-/// An archive serving `entries` of the source `old-runtime` by `seq`, whose forest keeps every
-/// `forest_put` and replaces a current record of the same session sharing a link, as the archive
-/// does.
-fn fake_archive(entries: Vec<c10::Listed>) -> FakeGateway {
+/// `health` with the facts waiting for hints, hinting those of `Hinting::After` once its polls
+/// are spent.
+fn health_responder(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
+    let s = Arc::clone(state);
+    fake.respond(
+        "POST /v1/health",
+        Box::new(move |_| {
+            let mut state = s.lock().unwrap();
+            let hinting = state.hinting;
+            if let Hinting::After(polls) = hinting
+                && !state.unhinted.is_empty()
+            {
+                if polls == 0 {
+                    let ready = std::mem::take(&mut state.unhinted);
+                    state.hinted.extend(ready);
+                } else {
+                    state.hinting = Hinting::After(polls - 1);
+                }
+            }
+            let dense = match state.hinting {
+                Hinting::Off | Hinting::Entity => "off",
+                Hinting::After(_) | Hinting::Never => "ready",
+            };
+            let none = json!({"duplicate": 0, "supersedes": 0, "contradiction": 0});
+            let reconcile = json!({"waiting": state.earlier_waiting + state.unhinted.len() as u64,
+                "hinted": state.hinted.len(), "hinted_dense": 0, "hinted_lexical": 0,
+                "without_hints": 0, "hints_offered": 0, "judged": 0, "judged_lexical": 0,
+                "verdicts": none, "compatible": 0, "applied": none, "stale": 0,
+                "not_applied": 0, "undone": none, "judge_calls": 0, "judge_failures": 0,
+                "judge_timeouts": 0, "judge_tokens_in": 0, "judge_tokens_out": 0,
+                "latency": []});
+            let answer = json!({"version": "paseka-garden 0.0.0", "dense": dense,
+                "failed_proposes": 0, "unpublished_misses": 0, "reconcile": reconcile});
+            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
+        }),
+    );
+}
+
+/// An archive serving `listed` of the source `old-runtime` by `seq` and `pending` of the source
+/// `dialogue` once a `sync` pulled them, whose forest keeps every `forest_put` and replaces a
+/// current record of the same session sharing a link, as the archive does.
+fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGateway {
     let fake = FakeGateway::start(vec![]);
+    let entries: Arc<Mutex<Vec<(&str, c10::Listed)>>> = Arc::new(Mutex::new(
+        listed.into_iter().map(|e| ("old-runtime", e)).collect(),
+    ));
+    let pending = Mutex::new(pending);
+    let pulled = Arc::clone(&entries);
+    fake.respond(
+        "POST /v1/sync",
+        Box::new(move |_| {
+            let put = std::mem::take(&mut *pending.lock().unwrap());
+            let answer = c10::SyncResponse {
+                put: put.len() as u64,
+                synced: true,
+            };
+            pulled
+                .lock()
+                .unwrap()
+                .extend(put.into_iter().map(|e| ("dialogue", e)));
+            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
+        }),
+    );
     let forest: Mutex<Vec<(c10::ForestPutRequest, bool)>> = Mutex::default();
     fake.respond(
         "POST /v1/forest_put",
@@ -324,15 +466,41 @@ fn fake_archive(entries: Vec<c10::Listed>) -> FakeGateway {
             json_bytes(200, &serde_json::to_vec(&answer).unwrap())
         }),
     );
+    let named = Arc::clone(&entries);
+    fake.respond(
+        "POST /v1/sources",
+        Box::new(move |_| {
+            let entries = named.lock().unwrap();
+            let mut sources: Vec<c10::SourceStats> = Vec::new();
+            for (source, e) in entries.iter() {
+                match sources.iter_mut().find(|s| s.source == *source) {
+                    Some(s) => {
+                        s.entries += 1;
+                        s.last_seq = s.last_seq.max(e.seq);
+                    }
+                    None => sources.push(c10::SourceStats {
+                        source: (*source).to_owned(),
+                        entries: 1,
+                        last_seq: e.seq,
+                    }),
+                }
+            }
+            sources.sort_by(|a, b| a.source.cmp(&b.source));
+            let answer = c10::SourcesResponse { sources };
+            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
+        }),
+    );
     fake.respond(
         "POST /v1/list",
         Box::new(move |request| {
             let list: c10::ListRequest = serde_json::from_slice(&request.body).unwrap();
             let after = list.after.unwrap_or(0);
             let limit = usize::try_from(list.limit.unwrap_or(100)).unwrap();
+            let entries = entries.lock().unwrap();
             let rest: Vec<&c10::Listed> = entries
                 .iter()
-                .filter(|e| list.source == "old-runtime" && e.seq > after)
+                .filter(|(source, e)| list.source == *source && e.seq > after)
+                .map(|(_, e)| e)
                 .collect();
             let page: Vec<&c10::Listed> = rest.iter().take(limit).copied().collect();
             let answer = json!({"entries": page, "more": rest.len() > limit});
@@ -353,6 +521,7 @@ fn entry(seq: u64, external_id: &str, who: &str, at: f64, text: &str) -> c10::Li
         put_at: 1.0,
         text: text.to_owned(),
         text_truncated: None,
+        text_len: None,
     }
 }
 
@@ -387,7 +556,7 @@ fn history_answer(n: u32) -> String {
     json!({"summary": format!("Session {n}: Ada's town."),
         "candidates": [{"entity": "Ada Example", "kind": "person",
             "fact": format!("Ada Example lives in Town {n}."), "message": 1,
-            "attribute": "home_city", "confidence": 0.9}]})
+            "attribute": "home_city", "confidence": 0.9, "about": "person"}]})
     .to_string()
 }
 
@@ -401,11 +570,15 @@ struct Rig {
 
 impl Rig {
     fn new(script: Vec<Answer>, entries: Vec<c10::Listed>) -> Self {
+        Self::with_archive(script, fake_archive(entries, Vec::new()))
+    }
+
+    fn with_archive(script: Vec<Answer>, archive: FakeGateway) -> Self {
         let state = Arc::new(Mutex::new(GardenState::default()));
         Self {
             gateway: FakeGateway::start(script),
             garden: fake_garden(&state),
-            archive: fake_archive(entries),
+            archive,
             state,
             dir: Scratch::new(),
         }
@@ -430,6 +603,15 @@ impl Rig {
             separator: "/".to_owned(),
             roles: vec!["user".to_owned(), "assistant".to_owned()],
             message_chars: 3_000,
+            retry_base: Duration::from_millis(1),
+            hint_wait: Duration::from_secs(10),
+            concurrency: 1,
+            pack_tokens: 0,
+            judge_reserve_tokens: 0,
+            judge_min_cosine: 0.0,
+            judge_backlog_first: false,
+            person_min_facts: 1,
+            min_matters: (0, 0),
         }
     }
 
@@ -522,9 +704,9 @@ fn seedbed_records_go_through_the_model_to_seedbed_done_with_their_evidence() {
     let answer = json!({"records": [
         {"ref": "seed:1", "candidates": [{"entity": "Ada Example", "kind": "person",
             "fact": "Ada Example lives at 9 Sample Road.", "attribute": "address",
-            "confidence": 0.9}]},
+            "confidence": 0.9, "about": "person"}]},
         {"ref": "seed:2", "candidates": [{"entity": "Cafe Moss", "kind": "place",
-            "fact": "Cafe Moss closes at 18:00.", "confidence": 0.3}]},
+            "fact": "Cafe Moss closes at 18:00.", "confidence": 0.3, "about": "world"}]},
         {"ref": "seed:3", "candidates": []}]})
     .to_string();
     let rig = Rig::new(vec![turn(&answer, 2_000, 300)], Vec::new());
@@ -602,7 +784,7 @@ fn a_record_of_a_dated_log_section_keeps_its_section_date_and_the_subject_rule()
     let answer = json!({"records": [
         {"ref": "seed:1", "candidates": [{"entity": "Bellingcat", "kind": "event",
             "fact": "Bellingcat offers an AI Engineer contract of 20 or 40 h/week.",
-            "confidence": 0.7}]}]})
+            "confidence": 0.7, "about": "world"}]}]})
     .to_string();
     let rig = Rig::new(vec![turn(&answer, 500, 100)], Vec::new());
     rig.state.lock().unwrap().seeds.push(Seed {
@@ -635,12 +817,13 @@ fn a_record_of_a_dated_log_section_keeps_its_section_date_and_the_subject_rule()
     assert_eq!(done.observed_at, Some(section));
 }
 
-#[test]
-fn a_malformed_answer_is_asked_once_more_then_its_batch_waits_for_the_next_night() {
+/// Stage a on one record whose first two answers are `first` and `second`, both malformed: the
+/// batch is asked once more, then waits, and the next night's valid answer takes it.
+fn a_malformed_pair_leaves_its_batch_for_the_next_night(first: &str, second: &str) {
     let rig = Rig::new(
         vec![
-            turn("not json", 100, 10),
-            turn("{\"records\": []}", 100, 10),
+            turn(first, 100, 10),
+            turn(second, 100, 10),
             turn(
                 &json!({"records": [{"ref": "seed:1", "candidates": []}]}).to_string(),
                 100,
@@ -660,6 +843,455 @@ fn a_malformed_answer_is_asked_once_more_then_its_batch_waits_for_the_next_night
     assert_eq!(rig.turns(), 3);
     assert_eq!((totals.malformed, totals.taken), (0, 1));
     assert!(rig.state.lock().unwrap().seeds[0].done.is_some());
+}
+
+#[test]
+fn a_malformed_answer_is_asked_once_more_then_its_batch_waits_for_the_next_night() {
+    a_malformed_pair_leaves_its_batch_for_the_next_night("not json", "{\"records\": []}");
+}
+
+/// A candidate of Ada Example with `fact` and `about` `person`, in stage c from `message`.
+fn ada(fact: &str, message: Option<u32>) -> Value {
+    let mut candidate = json!({"entity": "Ada Example", "kind": "person", "fact": fact,
+        "confidence": 0.9, "about": "person"});
+    if let Some(message) = message {
+        candidate["message"] = message.into();
+    }
+    candidate
+}
+
+#[test]
+fn a_candidate_without_about_or_with_an_unknown_about_is_dropped_and_its_batch_taken() {
+    let mut no_about = ada("Ada Example likes coffee.", None);
+    no_about.as_object_mut().unwrap().remove("about");
+    let mut colleague = ada("Ada Example likes cocoa.", None);
+    colleague["about"] = "colleague".into();
+    let answer = json!({"records": [{"ref": "seed:1",
+        "candidates": [no_about, ada("Ada Example likes tea.", None), colleague]}]})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 100, 10)], Vec::new());
+    seed(&rig.state, "Ada likes tea.", "c8:1");
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (
+            totals.malformed,
+            totals.taken,
+            totals.proposed,
+            totals.dropped
+        ),
+        (0, 1, 1, 2)
+    );
+    let done = rig.state.lock().unwrap().seeds[0].done.clone().unwrap();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].fact, "Ada Example likes tea.");
+    let batch = report(path.as_ref().unwrap())
+        .into_iter()
+        .find(|l| l["type"] == "seedbed")
+        .unwrap();
+    assert_eq!(
+        batch["dropped"],
+        json!([{"why": "candidate lacks about", "key": "about", "value": null},
+            {"why": "candidate about is unknown", "key": "about", "value": "colleague"}])
+    );
+}
+
+#[test]
+fn stage_c_proposes_the_valid_candidates_and_drops_and_counts_the_others() {
+    let entries = vec![
+        entry(1, "s-1", "system", 0.0, "session row"),
+        entry(
+            2,
+            "s-1/m-1",
+            "user",
+            1_700_000_001.0,
+            "Ada lives in Sample Town and works at Cafe Moss.",
+        ),
+    ];
+    let mut robot = ada("Ada Example is a robot.", Some(1));
+    robot["kind"] = "robot".into();
+    let answer = json!({"summary": "The owner spoke of Ada.", "candidates": [
+        ada("Ada Example lives in Sample Town.", Some(1)),
+        robot,
+        ada("Ada Example works at Cafe Moss.", Some(99)),
+        ada("Ada Example works at Cafe Moss.", Some(1)),
+    ]})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 1);
+    let proposed: Vec<String> = rig
+        .state
+        .lock()
+        .unwrap()
+        .proposed
+        .iter()
+        .map(|p| p.fact.clone())
+        .collect();
+    assert_eq!(
+        proposed,
+        [
+            "Ada Example lives in Sample Town.",
+            "Ada Example works at Cafe Moss."
+        ]
+    );
+    assert_eq!(
+        (totals.sessions, totals.malformed, totals.dropped),
+        (1, 0, 2)
+    );
+    assert!(totals.line(&stop, 1.0).contains(" malformed 0 dropped 2 "));
+    let lines = report(path.as_ref().unwrap());
+    assert_eq!(lines.last().unwrap()["dropped"], 2);
+    let session = lines.iter().find(|l| l["type"] == "session").unwrap();
+    assert_eq!(session["outcome"], "done");
+    assert_eq!(session["candidates"], 2);
+    assert_eq!(
+        session["dropped"],
+        json!([{"why": "candidate kind is unknown", "key": "kind", "value": "robot"},
+            {"why": "candidate names a message not in the transcript", "key": "message",
+                "value": 99}])
+    );
+    assert!(!session.to_string().contains("Ada Example"));
+}
+
+#[test]
+fn an_unknown_ttl_kind_is_proposed_without_a_ttl_kind() {
+    let mut bogus = ada("Ada Example's phone is on the card.", None);
+    bogus["ttl_kind"] = "bogus".into();
+    let answer = json!({"records": [{"ref": "seed:1", "candidates": [bogus]}]}).to_string();
+    let rig = Rig::new(vec![turn(&answer, 100, 10)], Vec::new());
+    seed(&rig.state, "Ada's new phone is on the card.", "c8:1");
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.proposed, totals.dropped), (1, 0));
+    let done = rig.state.lock().unwrap().seeds[0].done.clone().unwrap();
+    assert_eq!(done[0].fact, "Ada Example's phone is on the card.");
+    assert_eq!(done[0].ttl_kind, None);
+}
+
+/// 1931-05-14 as Unix time.
+const BIRTH: f64 = -1_219_276_800.0;
+
+#[test]
+fn a_birth_date_before_the_epoch_and_a_yearless_anniversary_both_reach_the_garden() {
+    let entries = vec![
+        entry(1, "s-1", "system", 0.0, "session row"),
+        entry(
+            2,
+            "s-1/m-1",
+            "user",
+            1_700_000_001.0,
+            "Grandma Ada was born on 14 May 1931; her wedding anniversary is on 2 June.",
+        ),
+    ];
+    let mut birth = ada("Ada Example was born on 14 May 1931.", Some(1));
+    birth["attribute"] = "birthday".into();
+    birth["valid_from"] = "1931-05-14".into();
+    let mut anniversary = ada("Ada Example's wedding anniversary is on 2 June.", Some(1));
+    anniversary["valid_from"] = "06-02".into();
+    let answer = json!({"summary": "The owner spoke of Ada's dates.",
+        "candidates": [birth, anniversary]})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.dropped, 0);
+    let proposed: Vec<(String, Option<f64>)> = rig
+        .state
+        .lock()
+        .unwrap()
+        .proposed
+        .iter()
+        .map(|p| (p.fact.clone(), p.valid_from))
+        .collect();
+    assert_eq!(
+        proposed,
+        [
+            (
+                "Ada Example was born on 14 May 1931.".to_owned(),
+                Some(BIRTH)
+            ),
+            (
+                "Ada Example's wedding anniversary is on 2 June.".to_owned(),
+                None
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_record_of_a_section_before_the_epoch_starts_and_is_observed_on_that_day() {
+    let answer = json!({"records": [{"ref": "seed:1",
+        "candidates": [ada("Ada Example was born in Sample Town.", None)]}]})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 100, 10)], Vec::new());
+    seed(
+        &rig.state,
+        "Ada was born in Sample Town.",
+        "family/tree.md#1931-05-14 birth",
+    );
+    let (stop, _, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let turn: Value = serde_json::from_slice(&rig.gateway.requests()[0].body).unwrap();
+    let prompt = turn["messages"][0]["content"][0]["text"].as_str().unwrap();
+    let line: Value = serde_json::from_str(prompt.lines().next().unwrap()).unwrap();
+    assert_eq!(line["section_date"], "1931-05-14");
+    let done = rig.state.lock().unwrap().seeds[0].done.clone().unwrap();
+    assert_eq!(done[0].valid_from, Some(BIRTH));
+    assert_eq!(done[0].observed_at, Some(BIRTH));
+}
+
+#[test]
+fn a_malformed_answer_is_asked_again_with_its_parse_error_in_the_prompt() {
+    let answer = json!({"records": [{"ref": "seed:1",
+        "candidates": [ada("Ada Example likes tea.", None)]}]})
+    .to_string();
+    let rig = Rig::new(
+        vec![turn("not json", 100, 10), turn(&answer, 100, 10)],
+        Vec::new(),
+    );
+    seed(&rig.state, "Ada likes tea.", "c8:1");
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.malformed, totals.proposed), (0, 1));
+    let turns: Vec<Value> = rig
+        .gateway
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/model/turn")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["system"], turns[1]["system"]);
+    let prompt = |t: &Value| {
+        t["messages"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (first, second) = (prompt(&turns[0]), prompt(&turns[1]));
+    let added = second.strip_prefix(first.as_str()).unwrap();
+    assert_eq!(added.lines().count(), 1, "{added}");
+    assert!(added.contains("answer is not JSON"), "{added}");
+    assert!(added.contains("JSON object in the schema"), "{added}");
+}
+
+/// The rows of `stage` (`seedbed` or `history`) of the synthetic screen fixture: the text a
+/// candidate comes from and the candidate the model gives for it, with `about` `owner`, `person`,
+/// `world`, `assistant` and `outsider` in this order.
+fn about_screen(stage: &str) -> Vec<(String, Value)> {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/night/about-screen.json")).unwrap();
+    fixture[stage]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["text"].as_str().unwrap().to_owned(),
+                row["candidate"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The example answer of the system prompt of the first turn `gateway` received, the text after
+/// its last `using no other keys:` line, once the prompt is checked to define `about`.
+fn about_example(gateway: &FakeGateway) -> String {
+    let turn: Value = serde_json::from_slice(&gateway.requests()[0].body).unwrap();
+    let system = turn["system"].as_str().unwrap();
+    assert!(system.contains("about: one of owner, person, world, assistant, outsider"));
+    assert!(system.contains("outsider for a person or family the owner only discussed"));
+    assert!(system.contains("relatives, age or plans is written on that person's entity"));
+    assert!(system.contains("never on the owner's entity"));
+    system
+        .rsplit_once("using no other keys:\n")
+        .unwrap()
+        .1
+        .to_owned()
+}
+
+/// The screen's two counts in `totals` and in the report's `total` line at `path`.
+fn assert_screened(totals: &night::Totals, path: Option<&PathBuf>) {
+    assert_eq!(
+        (totals.screened_assistant, totals.screened_outsider),
+        (1, 1)
+    );
+    let lines = report(path.unwrap());
+    let total = lines.last().unwrap();
+    assert_eq!(total["type"], "total");
+    assert_eq!(total["screened_assistant"], 1);
+    assert_eq!(total["screened_outsider"], 1);
+}
+
+#[test]
+fn stage_a_drops_candidates_about_the_assistant_or_an_outsider_before_the_garden() {
+    let rows = about_screen("seedbed");
+    let records: Vec<Value> = rows
+        .iter()
+        .zip(1u32..)
+        .map(|((_, c), n)| json!({"ref": format!("seed:{n}"), "candidates": [c]}))
+        .collect();
+    let answer = json!({ "records": records }).to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], Vec::new());
+    for ((text, _), n) in rows.iter().zip(1u32..) {
+        seed(&rig.state, text, &format!("c8:{n}"));
+    }
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let example = about_example(&rig.gateway);
+    let example = extract::parse_seed(&example, &["seed:1".to_owned()]).unwrap();
+    assert_eq!(example.records[0][0].about, About::Person);
+    let state = rig.state.lock().unwrap();
+    let done: Vec<Vec<&str>> = state
+        .seeds
+        .iter()
+        .map(|s| {
+            s.done
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|c| c.fact.as_str())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        done,
+        vec![
+            vec!["The owner runs every Sunday morning."],
+            vec!["Ada Example lives in Sample Town."],
+            vec!["Cafe Moss serves oat milk."],
+            vec![],
+            vec![],
+        ]
+    );
+    assert_eq!((totals.taken, totals.proposed), (5, 3));
+    assert_screened(&totals, path.as_ref());
+}
+
+#[test]
+fn stage_c_drops_candidates_about_the_assistant_or_an_outsider_before_propose() {
+    let rows = about_screen("history");
+    let mut entries = vec![entry(1, "s-1", "system", 0.0, "session row")];
+    let mut candidates = Vec::new();
+    for ((text, candidate), m) in rows.iter().zip(1u32..) {
+        let at = f64::from(1_700_000_000 + m);
+        entries.push(entry(
+            u64::from(m) + 1,
+            &format!("s-1/m-{m}"),
+            "user",
+            at,
+            text,
+        ));
+        let mut candidate = candidate.clone();
+        candidate["message"] = m.into();
+        candidates.push(candidate);
+    }
+    let answer = json!({"summary": "The owner spoke of trains, a colleague's dog and a library.",
+        "candidates": candidates})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let example = about_example(&rig.gateway);
+    let example = extract::parse_history(&example, 3).unwrap();
+    assert_eq!(example.candidates[0].about, About::Person);
+    let state = rig.state.lock().unwrap();
+    let proposed: Vec<&str> = state.proposed.iter().map(|p| p.fact.as_str()).collect();
+    assert_eq!(
+        proposed,
+        [
+            "The owner prefers window seats on trains.",
+            "Tobin Marsh has a dog called Biscuit.",
+            "The Linden Town library opens at 9:00.",
+        ]
+    );
+    assert_eq!((totals.sessions, totals.proposed), (1, 3));
+    assert_screened(&totals, path.as_ref());
+}
+
+/// Names a model gives the owner's entity: the name, an alias, letter cases, a transliteration
+/// with a typo, and names alike none of them.
+const OWNER_FORMS: [&str; 8] = [
+    "Ada Example",
+    "ADA",
+    "A. Example",
+    "\u{c0}da Exampel",
+    "Owner",
+    "the user",
+    "me",
+    "Mira Stone",
+];
+
+/// Kinds a model gives facts about the owner.
+const OWNER_KINDS: [&str; 4] = ["preference", "event", "person", "visit"];
+
+/// `n` candidates about the owner under every form of [`OWNER_FORMS`] and kind of
+/// [`OWNER_KINDS`], then one about another person who shares the owner's first name.
+fn owner_candidates(n: usize) -> Vec<Value> {
+    let mut out: Vec<Value> = (0..n)
+        .map(|i| {
+            json!({"entity": OWNER_FORMS[i % OWNER_FORMS.len()],
+                "kind": OWNER_KINDS[i % OWNER_KINDS.len()],
+                "fact": format!("The owner noted detail number {i}."),
+                "confidence": 0.9, "about": "owner"})
+        })
+        .collect();
+    out.push(json!({"entity": "Ada Quill", "kind": "person",
+        "fact": "Ada Quill plays the cello.", "confidence": 0.9, "about": "person"}));
+    out
+}
+
+/// The entity and kind of each proposal in `sent`.
+fn named_as(sent: &[c7::ProposeRequest]) -> Vec<(String, c7::EntityKind)> {
+    sent.iter()
+        .map(|p| (p.entity.clone().unwrap(), p.kind.unwrap()))
+        .collect()
+}
+
+/// What [`owner_candidates`] of `n` must reach the garden as: every owner fact on entity `owner`
+/// as a person, the other person under the model's name and kind.
+fn owner_named(n: usize) -> Vec<(String, c7::EntityKind)> {
+    let mut want = vec![("owner".to_owned(), c7::EntityKind::Person); n];
+    want.push(("Ada Quill".to_owned(), c7::EntityKind::Person));
+    want
+}
+
+#[test]
+fn stage_c_proposes_every_fact_about_the_owner_on_the_owner_entity_whatever_its_name() {
+    const N: usize = 24;
+    let mut candidates = owner_candidates(N);
+    for c in &mut candidates {
+        c["message"] = 1.into();
+    }
+    let entries = vec![
+        entry(1, "s-1", "system", 0.0, "session row"),
+        entry(2, "s-1/m-1", "user", 1_700_000_001.0, "I said a lot."),
+    ];
+    let answer =
+        json!({"summary": "The owner spoke of themself.", "candidates": candidates}).to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.proposed, u64::try_from(N + 1).unwrap());
+    let state = rig.state.lock().unwrap();
+    assert_eq!(named_as(&state.proposed), owner_named(N));
+}
+
+#[test]
+fn stage_a_hands_every_fact_about_the_owner_to_the_owner_entity_whatever_its_name() {
+    const N: usize = 20;
+    let answer = json!({"records": [{"ref": "seed:1", "candidates": owner_candidates(N)}]});
+    let rig = Rig::new(vec![turn(&answer.to_string(), 500, 100)], Vec::new());
+    seed(&rig.state, "I said a lot.", "c8:1");
+    let (stop, _, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let state = rig.state.lock().unwrap();
+    assert_eq!(
+        named_as(state.seeds[0].done.as_ref().unwrap()),
+        owner_named(N)
+    );
 }
 
 /// The seedbed refs of a turn request's prompt, in order.
@@ -687,7 +1319,7 @@ fn overflow_model(gateway: &FakeGateway, input: u64, fits: fn(&[String]) -> bool
                     .map(|r| {
                         json!({"ref": r, "candidates": [{"entity": "Ada Example",
                             "kind": "person", "fact": format!("Ada Example noted {r}."),
-                            "confidence": 0.9}]})
+                            "confidence": 0.9, "about": "person"}]})
                     })
                     .collect();
                 vec![
@@ -945,6 +1577,694 @@ fn three_sessions_become_candidates_and_summaries_and_a_rerun_sends_nothing() {
 }
 
 #[test]
+fn every_source_takes_stock_screens_service_rows_and_keeps_its_queue() {
+    let rig = Rig::new(
+        (1..=3).map(|n| turn(&history_answer(n), 500, 80)).collect(),
+        history(),
+    );
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    assert!(settings.every_source());
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        rig.turns(),
+        3,
+        "three sessions, no label call for a group this small"
+    );
+    assert_eq!((totals.sessions, totals.messages), (3, 6));
+    assert_eq!((totals.stock_entries, totals.stock_groups), (12, 1));
+    let requests = rig.gateway.requests();
+    let first: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let transcript = first["messages"][0]["content"][0]["text"].as_str().unwrap();
+    assert!(transcript.contains("Group: chat:old-runtime"));
+    assert!(transcript.contains("user: session 1 message 1"));
+    assert!(!transcript.contains("message 2"), "tool output is screened");
+    assert_eq!(rig.state.lock().unwrap().proposed.len(), 3);
+    let dir = rig.dir.path("night");
+    let entries = std::fs::read_to_string(dir.join("entries.tsv")).unwrap();
+    assert_eq!(entries.matches("\tservice\t").count(), 6, "{entries}");
+    assert_eq!(entries.matches("\tsent\t").count(), 6, "{entries}");
+    let queue: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("queue.json")).unwrap()).unwrap();
+    assert_eq!(queue["groups"][0]["group"], "chat:old-runtime");
+    assert_eq!(queue["units_done"], 3);
+    let lines = report(path.as_ref().unwrap());
+    assert!(
+        lines
+            .iter()
+            .any(|l| l["type"] == "stock" && l["entries"] == 12)
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (rig.turns(), totals.sessions),
+        (3, 0),
+        "a rerun sends nothing"
+    );
+}
+
+/// `conversations` conversations of `sessions` sessions of one owner's message each, the id of
+/// each `c-<c>/s-<s>/m-1`: a group per conversation, a small unit per session.
+fn conversations(conversations: u32, sessions: u32) -> Vec<c10::Listed> {
+    let mut entries = Vec::new();
+    for c in 1..=conversations {
+        for s in 1..=sessions {
+            let seq = entries.len() as u64 + 1;
+            let at = f64::from(1_700_000_000 + c * 100_000 + s * 1_000);
+            let text = format!("conversation {c} session {s}: Ada Example lives in Town {c}.");
+            entries.push(entry(seq, &format!("c-{c}/s-{s}/m-1"), "user", at, &text));
+        }
+    }
+    entries
+}
+
+/// The text of a model turn's system prompt and first message.
+fn turn_texts(request: &Request) -> (String, String) {
+    let turn: Value = serde_json::from_slice(&request.body).unwrap();
+    let system = turn["system"].as_str().unwrap_or_default().to_owned();
+    let prompt = turn["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (system, prompt)
+}
+
+/// The bytes of a streamed turn answering `answer` with `input` and 50 output tokens.
+fn streamed(answer: &str, input: u64) -> Vec<u8> {
+    let events = [
+        route(),
+        text(answer),
+        usage_of(input, 50),
+        stop(StopReason::End),
+    ];
+    let mut bytes = STREAM_HEAD.to_vec();
+    for event in &events {
+        bytes.extend(chunk(&line(event)));
+    }
+    bytes.extend_from_slice(b"0\r\n\r\n");
+    bytes
+}
+
+/// Calls of stage c in flight now and at most, counted by the fake model.
+#[derive(Default)]
+struct InFlight {
+    now: u32,
+    most: u32,
+}
+
+/// A model answering stage c with `fact(prompt)` on line 1, its first calls waiting up to two
+/// seconds until `wait_for` calls were in flight at once, and the judge of stage d with `duplicate` for
+/// every new fact and its first hint; each turn reports `input` input tokens.
+fn parallel_model(
+    gateway: &FakeGateway,
+    input: u64,
+    wait_for: u32,
+    fact: fn(&str) -> String,
+) -> Arc<(Mutex<InFlight>, std::sync::Condvar)> {
+    let flight = Arc::new((Mutex::new(InFlight::default()), std::sync::Condvar::new()));
+    let seen = Arc::clone(&flight);
+    gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(move |request| {
+            let (system, prompt) = turn_texts(request);
+            if system.starts_with("You check new facts") {
+                let items: Vec<Value> = prompt
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .filter_map(|l| l.get("new").cloned())
+                    .map(|new| {
+                        json!({"ref": new["ref"], "verdicts": [
+                            {"hint": new["hints"][0], "relation": "duplicate"}]})
+                    })
+                    .collect();
+                return streamed(&json!({ "items": items }).to_string(), input);
+            }
+            let (lock, wake) = &*seen;
+            let mut count = lock.lock().unwrap();
+            count.now += 1;
+            count.most = count.most.max(count.now);
+            wake.notify_all();
+            let (mut count, _) = wake
+                .wait_timeout_while(count, Duration::from_secs(2), |c| c.most < wait_for)
+                .unwrap();
+            count.now -= 1;
+            drop(count);
+            let answer = json!({"summary": "A conversation.", "candidates": [
+                {"entity": "Ada Example", "kind": "person", "fact": fact(&prompt),
+                 "message": 1, "confidence": 0.9, "about": "person"}]});
+            streamed(&answer.to_string(), input)
+        }),
+    );
+    flight
+}
+
+fn town_of(prompt: &str) -> String {
+    let town = prompt
+        .split("Town ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .unwrap_or("0");
+    format!("Ada Example lives in Town {town}.")
+}
+
+/// Stage c over the whole archive keeps `night.concurrency` calls in flight, each on a group
+/// of its own, and one budget stops them all: no call starts once the spend and the calls in
+/// flight reach it, every call that started is charged and stored, and the next run sends the
+/// rest.
+#[test]
+fn every_source_sends_groups_in_parallel_and_one_budget_stops_them_all() {
+    let rig = Rig::new(Vec::new(), conversations(4, 3));
+    let flight = parallel_model(&rig.gateway, 100_000, 4, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.concurrency = 4;
+    // One call charges 0.1 USD of input and 0.00025 of output: past 0.35 no call starts.
+    settings.max_usd = 0.35;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert_eq!(flight.0.lock().unwrap().most, 4, "four groups at once");
+    let turns = rig.turns();
+    assert!((4..12).contains(&turns), "{turns} calls");
+    assert_eq!(
+        totals.calls, turns as u64,
+        "every call that started is charged"
+    );
+    assert_eq!(totals.tokens_in, turns as u64 * 100_000);
+    assert_eq!(totals.sessions, turns as u64, "and stored");
+    assert_eq!(forest_puts(&rig.archive).len(), turns);
+    let lines = report(path.as_ref().unwrap());
+    let groups: std::collections::HashSet<&str> = lines
+        .iter()
+        .filter(|l| l["type"] == "session")
+        .map(|l| l["group"].as_str().unwrap())
+        .collect();
+    assert_eq!(groups.len(), 4, "{groups:?}");
+    settings.max_usd = 10.0;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 12, "the next run sends the rest");
+    assert_eq!(totals.sessions, 12 - turns as u64);
+}
+
+/// A group's small units go in one call as a pack, each opened by its own line, and each is
+/// done with a forest record of its own.
+#[test]
+fn every_source_packs_a_groups_small_units_into_one_call() {
+    let rig = Rig::new(Vec::new(), conversations(1, 5));
+    parallel_model(&rig.gateway, 2_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 1, "five small units, one call");
+    let (_, prompt) = turn_texts(&rig.gateway.requests()[0]);
+    assert!(prompt.contains("Units: 5 short units"), "{prompt}");
+    assert_eq!(prompt.matches("\nUnit: c-1/s-").count(), 5, "{prompt}");
+    for n in 1..=5 {
+        assert!(prompt.contains(&format!("[{n}] ")), "{prompt}");
+    }
+    assert_eq!((totals.sessions, totals.messages), (5, 5));
+    let sessions: Vec<String> = forest_puts(&rig.archive)
+        .into_iter()
+        .map(|p| p.session)
+        .collect();
+    assert_eq!(sessions.len(), 5, "{sessions:?}");
+    let line = report(path.as_ref().unwrap())
+        .into_iter()
+        .find(|l| l["type"] == "session")
+        .unwrap();
+    assert_eq!(line["units"], 5);
+    let queue: Value =
+        serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("queue.json")).unwrap())
+            .unwrap();
+    assert_eq!(queue["units_done"], 5);
+}
+
+/// Two parallel callers propose the same fact in different words: the callers only call the
+/// model, both proposals reach the garden through the night's one thread, and the judge of
+/// stage d finds the second a duplicate of the first, so the garden keeps one.
+#[test]
+fn two_parallel_callers_stating_one_fact_in_different_words_leave_one_fact() {
+    let rig = Rig::new(Vec::new(), conversations(2, 1));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    let flight = parallel_model(&rig.gateway, 1_000, 2, |prompt| {
+        if prompt.contains("conversation 1") {
+            "Ada Example lives in Town 1.".to_owned()
+        } else {
+            "Ada Example's home is in Town 1.".to_owned()
+        }
+    });
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.concurrency = 2;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(flight.0.lock().unwrap().most, 2, "both callers at once");
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.proposed.len(), 2, "both proposals reached the garden");
+    assert_eq!(state.facts, 2);
+    assert_eq!(state.judged.len(), 1, "one reconcile_done");
+    assert_eq!(totals.judged, 1);
+    assert_eq!(totals.merged, 1);
+    assert_eq!(state.live.len(), 1, "{:?}", state.live);
+    let counts = state.judged[0].stats.as_ref().unwrap();
+    assert_eq!(counts.calls, Some(1), "the judge's calls reach the garden");
+}
+
+/// A failure of stage c (the gateway out of quota) still lets stage d judge what the run
+/// proposed before it, and the run reports the failure.
+#[test]
+fn a_failed_extraction_still_runs_the_judge_and_reports_the_failure() {
+    let quota = fake_gateway::error_event(fake_gateway::gateway_error(
+        paseka_engine::wire::c4g::ErrorClass::QuotaExhausted,
+    ));
+    let rig = Rig::new(
+        vec![
+            turn(&history_answer(1), 100, 10),
+            Answer::Events(vec![route(), quota]),
+            turn(&judge_answer(), 1_200, 90),
+        ],
+        history(),
+    );
+    three_hinted(&rig);
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History, Stage::Judge], None);
+    let Stop::Failed(why) = stop else {
+        panic!("{stop:?}")
+    };
+    assert!(why.contains("quota_exhausted"), "{why}");
+    assert_eq!(totals.sessions, 1);
+    assert_eq!(rig.turns(), 3, "the judge called after the failure");
+    assert_eq!(totals.judged, 3);
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.judged.len(), 1);
+    assert_eq!(state.judged[0].stats.as_ref().unwrap().calls, Some(1));
+}
+
+#[test]
+fn every_source_drops_passing_states_and_marks_retold_facts() {
+    let answer = json!({"summary": "A day.", "candidates": [
+        {"entity": "Ada Example", "kind": "person", "fact": "Ada Example did 40 push-ups today.",
+         "message": 1, "confidence": 0.9, "about": "moment"},
+        {"entity": "Ada Example", "kind": "person", "fact": "Ada Example lives in Town 1.",
+         "message": 1, "confidence": 0.9, "about": "person", "retold": true}]})
+    .to_string();
+    let entries: Vec<c10::Listed> = history().into_iter().take(4).collect();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.screened_moment, totals.retold), (1, 1));
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.proposed.len(), 1);
+    assert_eq!(state.proposed[0].source_kind, Some(c7::SourceKind::Agent));
+}
+
+/// A model answering the judge of stage d with `duplicate` of each new fact's first hint, the
+/// label calls with a label for every group of the call, and stage c with `history(prompt)`;
+/// each turn reports `input` input tokens and 50 output tokens.
+fn answering(gateway: &FakeGateway, input: u64, history: fn(&str) -> String) {
+    gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(move |request| {
+            let (system, prompt) = turn_texts(request);
+            if system.starts_with("You check new facts") {
+                let items: Vec<Value> = prompt
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .filter_map(|l| l.get("new").cloned())
+                    .map(|new| {
+                        json!({"ref": new["ref"], "verdicts": [
+                            {"hint": new["hints"][0], "relation": "duplicate"}]})
+                    })
+                    .collect();
+                return streamed(&json!({ "items": items }).to_string(), input);
+            }
+            if system.starts_with("You take stock") {
+                let groups: Vec<Value> = prompt
+                    .lines()
+                    .filter_map(|l| l.strip_prefix('#'))
+                    .filter_map(|l| l.split(' ').next()?.parse::<u64>().ok())
+                    .map(|g| {
+                        json!({"g": g, "what": "a chat", "kind": "chat", "personal": 3,
+                            "primary": 3, "owner": 2, "lasting": 3})
+                    })
+                    .collect();
+                return streamed(&json!({ "groups": groups }).to_string(), input);
+            }
+            streamed(&history(&prompt), input)
+        }),
+    );
+}
+
+/// A fact the garden hinted with `score`, the cosine of a dense hint.
+fn scored(id: &str, text: &str, score: f64) -> c7::Fact {
+    let mut fact = garden_fact(id, text);
+    fact.score = score;
+    fact
+}
+
+/// The judge of stage d asks the model only about the dense hints at `judge_min_cosine` or
+/// closer; a new fact none of whose hints is that close is compatible without a call.
+#[test]
+fn the_judge_asks_only_about_close_hints_and_passes_far_facts_without_a_call() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    answering(&rig.gateway, 1_000, |_| String::new());
+    {
+        let mut state = rig.state.lock().unwrap();
+        for (seq, new, hints) in [
+            (
+                1,
+                ("f9", "Ada keeps a dog named Biscuit."),
+                vec![
+                    scored("f1", "Ada has a dog called Biscuit.", 0.96),
+                    scored("f2", "Ada drinks coffee.", 0.85),
+                ],
+            ),
+            (
+                2,
+                ("f10", "Ada plays chess."),
+                vec![scored("f2", "Ada drinks coffee.", 0.84)],
+            ),
+        ] {
+            state.hinted.push(c7::ReconcileItem {
+                seq,
+                entity: "ada".to_owned(),
+                entity_name: "Ada".to_owned(),
+                fact: garden_fact(new.0, new.1),
+                hints,
+                basis: c7::HintBasis::Dense,
+                embedder: Some("e5".to_owned()),
+            });
+        }
+    }
+    let mut settings = rig.settings();
+    settings.judge_min_cosine = 0.9;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 1, "one call, for the close pair only");
+    let (_, prompt) = turn_texts(&rig.gateway.requests()[0]);
+    assert!(
+        prompt.contains("\"f9\"") && prompt.contains("\"f1\""),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("\"f2\"") && !prompt.contains("\"f10\""),
+        "{prompt}"
+    );
+    assert_eq!(
+        (totals.judge_screened, totals.judged, totals.merged),
+        (1, 1, 1)
+    );
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.judged.len(), 2);
+    assert_eq!(state.judged[0].judge, "cosine<0.90 e5");
+    assert_eq!(state.judged[0].items.len(), 1);
+    assert_eq!(state.judged[0].items[0].fact_id, "f10");
+    assert_eq!(
+        state.judged[0].items[0].verdicts,
+        Vec::<c7::ReconcileVerdict>::new()
+    );
+    assert_eq!(
+        state.hinted,
+        Vec::<c7::ReconcileItem>::new(),
+        "nothing left for the next night"
+    );
+}
+
+/// Every fact the garden accepts moves a judge's reserve from the extraction's budget to the
+/// judge's: the extraction stops sooner, and the judge works on the reserve even with no budget
+/// of its own.
+#[test]
+fn accepted_facts_reserve_the_judge_from_the_extraction_budget() {
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.max_usd = 0.012;
+    settings.judge_max_usd = 0.0;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::SpendLimit, "the judge has no budget of its own");
+    assert_eq!(totals.sessions, 6, "without a reserve every unit fits");
+    assert_eq!(totals.judged, 0);
+
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    settings.archive = Some(rig.archive.socket().to_owned());
+    settings.garden = Some(rig.garden.socket().to_owned());
+    settings.gateway = Some(rig.gateway.socket().to_owned());
+    settings.state = Some(rig.dir.path("night"));
+    settings.judge_reserve_tokens = 2_000;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert!(
+        (1..6).contains(&totals.sessions),
+        "the reserve stops the extraction sooner: {}",
+        totals.sessions
+    );
+    assert!(totals.judge_reserved > 0.0);
+    assert!(totals.judged >= 1, "the judge works on the reserve");
+    assert!(
+        totals.usd <= 0.012 + 1e-9,
+        "one budget in all: {}",
+        totals.usd
+    );
+
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    settings.archive = Some(rig.archive.socket().to_owned());
+    settings.garden = Some(rig.garden.socket().to_owned());
+    settings.gateway = Some(rig.gateway.socket().to_owned());
+    settings.state = Some(rig.dir.path("night"));
+    settings.judge_max_usd = 1.0;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.sessions, 6);
+    assert!(
+        totals.judge_reserved.abs() < f64::EPSILON,
+        "a judge's budget that covers the load takes nothing from the extraction"
+    );
+}
+
+/// The facts an earlier night left hinted are judged first, before any extraction call.
+#[test]
+fn the_tail_an_earlier_night_left_is_judged_first() {
+    let rig = Rig::new(Vec::new(), history());
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    three_hinted(&rig);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.judge_backlog_first = true;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    let (system, _) = turn_texts(&rig.gateway.requests()[0]);
+    assert!(system.starts_with("You check new facts"), "{system}");
+    assert_eq!(totals.judge_backlog, 3);
+    assert_eq!(totals.sessions, 3);
+    let lines = report(path.as_ref().unwrap());
+    let backlog = lines
+        .iter()
+        .position(|l| l["type"] == "judge_backlog")
+        .unwrap();
+    let first = lines.iter().position(|l| l["type"] == "session").unwrap();
+    assert!(backlog < first);
+}
+
+/// The fact-level screen of the extraction call: facts that concern neither the owner nor a
+/// close person, that will not matter in a month (a stricter bar for a retold one) and
+/// descriptions of code never reach the garden; the prompt asks for the owner's preferences,
+/// decisions and ties to people.
+#[test]
+fn foreign_minor_retold_and_code_facts_never_reach_the_garden() {
+    let answer = json!({"summary": "A day.", "candidates": [
+        {"entity": "Owner", "kind": "person", "fact": "The owner avoids flying.",
+         "message": 1, "type": "preference", "mine": true, "matters": 3, "about": "owner"},
+        {"entity": "Lecture", "kind": "event", "fact": "A lecture on Bayes is on Friday.",
+         "message": 1, "type": "event", "mine": false, "matters": 2, "about": "world"},
+        {"entity": "Owner", "kind": "person", "fact": "The owner must print the visa.",
+         "message": 1, "type": "event", "mine": true, "matters": 0, "about": "owner"},
+        {"entity": "Owner", "kind": "person", "fact": "The owner switched to tea.",
+         "message": 1, "type": "preference", "mine": true, "matters": 1, "about": "owner",
+         "retold": true},
+        {"entity": "Owner", "kind": "person", "fact": "The owner moved to Town 2.",
+         "message": 1, "type": "milestone", "mine": true, "matters": 2, "about": "owner",
+         "retold": true},
+        {"entity": "sync.py", "kind": "item", "fact": "sync.py copies the backups nightly.",
+         "message": 1, "type": "other", "mine": true, "matters": 2, "about": "code"}]})
+    .to_string();
+    let entries: Vec<c10::Listed> = history().into_iter().take(4).collect();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.min_matters = (
+        night::DEFAULT_MIN_MATTERS,
+        night::DEFAULT_MIN_MATTERS_RETOLD,
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (
+            totals.screened_foreign,
+            totals.screened_minor,
+            totals.screened_code
+        ),
+        (1, 2, 1)
+    );
+    let state = rig.state.lock().unwrap();
+    let facts: Vec<&str> = state.proposed.iter().map(|p| p.fact.as_str()).collect();
+    assert_eq!(
+        facts,
+        ["The owner avoids flying.", "The owner moved to Town 2."]
+    );
+    let (system, _) = turn_texts(&rig.gateway.requests()[0]);
+    for asked in [
+        "their preferences and",
+        "their decisions and why",
+        "how they relate to people",
+        "will still matter in a month",
+    ] {
+        assert!(system.contains(asked), "{asked}");
+    }
+}
+
+/// A person gets a card in the garden at once when a fact marks them close to the owner, else
+/// only once `person_min_facts` facts about them gathered, counted again at the end of the
+/// night; until then their facts wait in the ledger, a repeat in the same words once. An old
+/// preference is dated into the past and weighed down.
+#[test]
+fn a_person_gets_a_card_when_close_or_when_enough_facts_gathered() {
+    let person = |entity: &str, fact: &str, close: bool| {
+        json!({"entity": entity, "kind": "person", "fact": fact, "message": 1,
+            "type": "relation", "mine": true, "matters": 3, "close": close,
+            "confidence": 0.9, "about": "person"})
+    };
+    let mut eclairs = person("Di Example", "Di Example loved eclairs.", false);
+    eclairs["type"] = "preference".into();
+    eclairs["valid_from"] = "2012-05-01".into();
+    let mut retold = person("Ed Example", "Ed Example is the owner's cousin.", true);
+    retold["retold"] = true.into();
+    let answer = json!({"summary": "People.", "candidates": [
+        retold,
+        person("Bo Example", "Bo Example is a neighbour of the owner.", false),
+        person("Cy Example", "Cy Example is the owner's sister.", true),
+        person("Di Example", "Di Example works at Acme.", false),
+        person("di example", "Di Example works at ACME!", false),
+        person("Di Example", "Di Example studied in Town 1.", false),
+        eclairs]})
+    .to_string();
+    let entries: Vec<c10::Listed> = history().into_iter().take(4).collect();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.person_min_facts = 3;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (
+            totals.people_cards,
+            totals.people_held,
+            totals.people_released,
+            totals.people_aged
+        ),
+        (2, 6, 3, 1)
+    );
+    let state = rig.state.lock().unwrap();
+    let named: Vec<&str> = state
+        .proposed
+        .iter()
+        .map(|p| p.entity.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        named,
+        ["Cy Example", "Di Example", "Di Example", "Di Example"],
+        "Bo waits without a card"
+    );
+    let eclairs = state
+        .proposed
+        .iter()
+        .find(|p| p.fact.contains("eclairs"))
+        .unwrap();
+    let from = eclairs.valid_from.unwrap();
+    let to = eclairs.valid_to.unwrap();
+    assert!(
+        (to - from - 2.0 * 365.25 * 86_400.0).abs() < 1.0,
+        "ended two years on"
+    );
+    assert_eq!(eclairs.confidence, Some(0.6));
+    let ledger: Value =
+        serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("people.json")).unwrap())
+            .unwrap();
+    let people = &ledger["people"];
+    assert_eq!(people["bo example"]["card"], false);
+    assert_eq!(
+        people["ed example"]["card"], false,
+        "a retold fact gives no card at once"
+    );
+    assert_eq!(people["bo example"]["held"].as_array().unwrap().len(), 1);
+    assert_eq!(people["cy example"]["why"], "close");
+    assert_eq!(people["di example"]["why"], "facts");
+    assert_eq!(people["di example"]["proposed"]["relation"], 2);
+    assert_eq!(people["di example"]["proposed"]["preference"], 1);
+}
+
+/// When the archive does not fit the budget every group with kept text gets a label: a full
+/// card for a group with enough text, a short card of one sample for the others.
+#[test]
+fn every_group_with_text_gets_a_label_when_the_archive_does_not_fit() {
+    let mut entries = Vec::new();
+    for c in 1..=4u32 {
+        let sessions = if c == 1 { 30 } else { 1 };
+        for s in 1..=sessions {
+            let seq = entries.len() as u64 + 1;
+            let at = f64::from(1_700_000_000 + c * 100_000 + s * 1_000);
+            let text = format!(
+                "conversation {c} session {s}: {}",
+                "Ada Example lives in Town. ".repeat(8)
+            );
+            entries.push(entry(seq, &format!("c-{c}/s-{s}/m-1"), "user", at, &text));
+        }
+    }
+    let rig = Rig::new(Vec::new(), entries);
+    answering(&rig.gateway, 100, |_| {
+        json!({"summary": "A conversation.", "candidates": []}).to_string()
+    });
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.max_usd = 0.002;
+    settings.prices = Prices {
+        output: 0.0,
+        ..Prices::DEFAULT
+    };
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert_eq!((totals.labelled_groups, totals.labelled_short), (1, 3));
+    let queue: Value =
+        serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("queue.json")).unwrap())
+            .unwrap();
+    let froms: Vec<&str> = queue["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["label"]["from"].as_str().unwrap_or("none"))
+        .collect();
+    assert_eq!(
+        froms.iter().filter(|f| **f == "card").count(),
+        1,
+        "{froms:?}"
+    );
+    assert_eq!(
+        froms.iter().filter(|f| **f == "short").count(),
+        3,
+        "{froms:?}"
+    );
+}
+
+#[test]
 fn the_spend_limit_stops_a_run_mid_way_and_the_next_run_resumes() {
     let rig = Rig::new(
         (1..=3)
@@ -990,6 +2310,65 @@ fn limit_sessions_ends_the_history_after_n_sessions() {
     assert_eq!(rig.turns(), 1);
 }
 
+/// A `sources` item of the `total` line: `source`, `state`, `taken`, and the reasons
+/// `role`, `no_session` and `not_reached` with every other reason at 0.
+fn source_counts(source: &str, state: &str, taken: u64, skipped: [u64; 3]) -> Value {
+    let [role, no_session, not_reached] = skipped;
+    json!({"source": source, "state": state, "taken": taken,
+        "skipped": role + no_session + not_reached,
+        "reasons": {"role": role, "no_session": no_session, "given_up": 0, "waiting": 0,
+            "earlier": 0, "not_reached": not_reached}})
+}
+
+#[test]
+fn stage_c_counts_per_source_what_it_took_and_skipped_and_names_an_empty_source() {
+    let rig = Rig::new(three_answers(), history());
+    let mut settings = rig.settings();
+    settings.sources = vec!["old-runtime".to_owned(), "nowhere".to_owned()];
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(
+            " in 1 s; old-runtime taken 6 skipped 6 (role 3, no_session 3); nowhere empty"
+        ),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        total["sources"],
+        json!([
+            source_counts("old-runtime", "walked", 6, [3, 3, 0]),
+            source_counts("nowhere", "empty", 0, [0, 0, 0]),
+        ])
+    );
+}
+
+#[test]
+fn a_session_limit_in_the_first_source_leaves_its_rest_and_the_second_not_reached() {
+    let rig = Rig::new(vec![turn(&history_answer(1), 100, 10)], history());
+    let mut settings = rig.settings();
+    settings.sources = vec!["old-runtime".to_owned(), "nowhere".to_owned()];
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], Some(1));
+    assert_eq!(stop, Stop::SessionLimit);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(
+            " in 1 s; old-runtime taken 2 skipped 10 (role 3, no_session 3, not_reached 4) \
+             stopped; nowhere not_reached"
+        ),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        total["sources"],
+        json!([
+            source_counts("old-runtime", "stopped", 2, [3, 3, 4]),
+            source_counts("nowhere", "not_reached", 0, [0, 0, 0]),
+        ])
+    );
+}
+
 #[test]
 fn a_dry_run_sends_nothing_and_writes_nothing() {
     let rig = Rig::new(Vec::new(), history());
@@ -1005,7 +2384,18 @@ fn a_dry_run_sends_nothing_and_writes_nothing() {
     let (stop, totals, path) = night::run(&settings, &options, None, &mut out);
     assert_eq!(stop, Stop::Done);
     assert_eq!(path, None);
-    assert_eq!(totals, night::Totals::default());
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(" in 1 s; old-runtime taken 6 skipped 6 (role 3, no_session 3)"),
+        "{line}"
+    );
+    assert_eq!(
+        night::Totals {
+            sources: Vec::new(),
+            ..totals
+        },
+        night::Totals::default()
+    );
     assert!(!settings.state.as_ref().unwrap().exists());
     let lines: Vec<Value> = String::from_utf8(out)
         .unwrap()
@@ -1031,6 +2421,11 @@ fn a_dry_run_sends_nothing_and_writes_nothing() {
     assert!(state.seeds[0].done.is_none() && !state.queue[0].2 && state.proposed.is_empty());
     drop(state);
     assert_eq!(rig.gateway.requests().len(), 0);
+    assert_eq!(
+        sent(&rig.archive, "POST /v1/sync"),
+        0,
+        "a dry run asks for no pull"
+    );
 }
 
 #[test]
@@ -1248,7 +2643,7 @@ fn the_judge_sends_hinted_facts_by_entity_and_hands_the_verdicts_and_its_counts_
     let state = rig.state.lock().unwrap();
     assert_eq!(state.judged.len(), 1);
     let done = &state.judged[0];
-    assert_eq!(done.judge, "model-a judge-v2");
+    assert_eq!(done.judge, "model-a judge-v4");
     let verdicts: Vec<(&str, usize)> = done
         .items
         .iter()
@@ -1376,6 +2771,149 @@ fn the_judge_has_a_budget_of_its_own() {
     assert_eq!(rig.state.lock().unwrap().hinted.len(), 3);
 }
 
+/// The prompt of every model turn, in order.
+fn prompts(rig: &Rig) -> Vec<String> {
+    rig.gateway
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/model/turn")
+        .map(|r| {
+            let turn: Value = serde_json::from_slice(&r.body).unwrap();
+            turn["messages"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Stages a and d under `hint_wait` on a garden hinting as `hinting` says, where four facts of
+/// earlier runs wait for hints and the one seedbed record gives an accepted fact; once hinted,
+/// the facts of `three_hinted` wait for the judge.
+fn hinting_run(hinting: Hinting, hint_wait: Duration) -> (Rig, night::Totals, Vec<Value>) {
+    let seeded = json!({"records": [{"ref": "seed:1", "candidates": [{"entity": "Ada Example",
+        "kind": "person", "fact": "Ada Example keeps a dog named Biscuit.", "confidence": 0.9,
+        "about": "person"}]}]})
+    .to_string();
+    let rig = Rig::new(
+        vec![turn(&seeded, 500, 50), turn(&judge_answer(), 1_200, 90)],
+        Vec::new(),
+    );
+    seed(&rig.state, "Ada has a dog called Biscuit.", "c8:1");
+    three_hinted(&rig);
+    {
+        let mut state = rig.state.lock().unwrap();
+        state.incoming = std::mem::take(&mut state.hinted);
+        state.hinting = hinting;
+        state.earlier_waiting = 4;
+    }
+    let settings = Settings {
+        hint_wait,
+        ..rig.settings()
+    };
+    let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    (rig, totals, report(path.as_ref().unwrap()))
+}
+
+/// Stage d waits until the facts the run proposed have their hints, so a garden that hints them
+/// after two polls gives the same model turns as one that hints them at once; the facts of
+/// earlier runs still waiting do not hold the wait, and a garden whose dense side is `off` is
+/// not polled. Without the wait the judge takes nothing.
+#[test]
+fn stage_d_waits_for_the_hints_of_the_facts_the_run_proposed() {
+    let (at_once, totals, _) = hinting_run(Hinting::After(0), Duration::from_secs(10));
+    assert_eq!(
+        prompts(&at_once).len(),
+        2,
+        "one extraction and one judge call"
+    );
+    assert_eq!(totals.judged, 3);
+    assert_eq!(sent(&at_once.garden, "POST /v1/health"), 2);
+
+    let (slow, totals, lines) = hinting_run(Hinting::After(2), Duration::from_secs(10));
+    assert_eq!(prompts(&slow), prompts(&at_once));
+    assert_eq!(
+        sent(&slow.garden, "POST /v1/health"),
+        4,
+        "the baseline, two polls with the run's fact waiting, one without"
+    );
+    assert_eq!((totals.judged, totals.hint_timeout), (3, None));
+    assert!(totals.hint_wait >= 2.0, "two poll intervals");
+    assert!(!totals.line(&Stop::Done, 1.0).contains("hint"));
+    let total = lines.last().unwrap();
+    assert_eq!(
+        (&total["hint_wait_timed_out"], &total["hint_waiting"]),
+        (&json!(false), &json!(0))
+    );
+    assert!(total["hint_wait"].as_f64().unwrap() >= 2.0);
+
+    let (off, totals, _) = hinting_run(Hinting::Off, Duration::from_secs(10));
+    assert_eq!(prompts(&off), prompts(&at_once));
+    assert_eq!(totals.judged, 3);
+    assert_eq!(sent(&off.garden, "POST /v1/health"), 1, "the baseline only");
+
+    let (unwaited, totals, _) = hinting_run(Hinting::After(2), Duration::ZERO);
+    assert_eq!(prompts(&unwaited).len(), 1, "no judge call");
+    assert_eq!((totals.judged, totals.hint_timeout), (0, Some(3)));
+}
+
+/// A garden that never hints the run's fact holds stage d up to `hint_wait`; the judge then
+/// takes what the garden hinted, and the summary line and the total name the timed-out wait and
+/// the facts still waiting.
+#[test]
+fn a_garden_that_never_hints_holds_stage_d_up_to_the_bound_and_the_timeout_is_named() {
+    let seeded = json!({"records": [{"ref": "seed:1", "candidates": [{"entity": "Cat Example",
+        "kind": "person", "fact": "Cat Example plays the cello.", "confidence": 0.9,
+        "about": "person"}]}]})
+    .to_string();
+    let rig = Rig::new(
+        vec![turn(&seeded, 500, 50), turn(&judge_answer(), 1_200, 90)],
+        Vec::new(),
+    );
+    seed(&rig.state, "Cat plays the cello.", "c8:1");
+    three_hinted(&rig);
+    hinted(
+        &rig.state,
+        "cat",
+        ("f12", "Cat plays the cello."),
+        &[("f4", "Cat plays the violin.")],
+    );
+    {
+        let mut state = rig.state.lock().unwrap();
+        let new = state.hinted.pop().unwrap();
+        state.incoming = vec![new];
+        state.hinting = Hinting::Never;
+        state.earlier_waiting = 4;
+    }
+    let settings = Settings {
+        hint_wait: Duration::from_millis(300),
+        ..rig.settings()
+    };
+    let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert!(totals.hint_wait >= 0.3, "waited up to the bound");
+    assert_eq!(totals.hint_timeout, Some(1));
+    assert_eq!(
+        sent(&rig.garden, "POST /v1/health"),
+        3,
+        "the baseline, a poll at the start and one when the bound runs out"
+    );
+    assert_eq!(rig.turns(), 2);
+    assert_eq!(totals.judged, 3, "the facts the garden hinted are judged");
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains("; hint wait timed out after ") && line.ends_with(" s with 1 waiting"),
+        "{line}"
+    );
+    let lines = report(path.as_ref().unwrap());
+    let total = lines.last().unwrap();
+    assert_eq!(
+        (&total["hint_wait_timed_out"], &total["hint_waiting"]),
+        (&json!(true), &json!(1))
+    );
+}
+
 #[test]
 fn a_dry_run_estimates_the_judge_and_sends_nothing() {
     let rig = Rig::new(vec![], Vec::new());
@@ -1408,10 +2946,12 @@ fn the_judge_prompt_matches_the_eval_runners_golden_file() {
         "earlier" => 1_740_787_200.0,
         _ => 1_795_132_800.0,
     };
-    let fact = |id: &str, text: &str, side: &str| -> c7::Fact {
-        serde_json::from_value(json!({"fact": text, "entity": "x", "valid_from": at(side),
+    let fact = |id: &str, text: &str, side: &str, entity: &str| -> c7::Fact {
+        serde_json::from_value(
+            json!({"fact": text, "entity": entity, "valid_from": at(side),
             "source_ref": "msg:1", "score": 0, "fact_id": id,
-            "source_kind": if side == "earlier" { "owner" } else { "raw" }}))
+            "source_kind": if side == "earlier" { "owner" } else { "raw" }}),
+        )
         .unwrap()
     };
     let item = |seq: u64, entity: &str, name: &str, new: (&str, &str), hints: &[(&str, &str)]| {
@@ -1419,13 +2959,16 @@ fn the_judge_prompt_matches_the_eval_runners_golden_file() {
             seq,
             entity: entity.to_owned(),
             entity_name: name.to_owned(),
-            fact: fact(new.0, new.1, "new"),
-            hints: hints.iter().map(|(i, t)| fact(i, t, "earlier")).collect(),
+            fact: fact(new.0, new.1, "new", entity),
+            hints: hints
+                .iter()
+                .map(|(i, t)| fact(i, t, "earlier", entity))
+                .collect(),
             basis: c7::HintBasis::Dense,
             embedder: None,
         }
     };
-    let items = [
+    let mut items = [
         item(
             1,
             "ada",
@@ -1451,6 +2994,10 @@ fn the_judge_prompt_matches_the_eval_runners_golden_file() {
             &[("f2", "Ада пьёт кофе.")],
         ),
     ];
+    let namesake = &mut items[0].hints[0];
+    namesake.entity = "a-example".to_owned();
+    namesake.source_ref = "chat:7".to_owned();
+    namesake.quote = Some("Ada: my dog Biscuit hates the rain.".to_owned());
     let golden = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/judge-prompt.txt"),
     )
@@ -1923,4 +3470,264 @@ fn a_merge_pass_ends_with_spend_limit_when_its_budget_is_spent() {
     assert_eq!(lines.len(), batch);
     assert_eq!(total["stop"], "spend_limit");
     assert!(printed.starts_with("paseka-engine merge-pass: spend_limit"));
+}
+
+/// The C7 answer of a busy or locked store.
+fn busy() -> Vec<u8> {
+    json_bytes(503, br#"{"code":"busy","message":"database is locked"}"#)
+}
+
+/// How many requests of `target` `fake` received.
+fn sent(fake: &FakeGateway, target: &str) -> usize {
+    fake.requests()
+        .iter()
+        .filter(|r| r.target() == target)
+        .count()
+}
+
+#[test]
+fn a_propose_answered_busy_twice_is_sent_again_and_each_fact_is_proposed_once() {
+    let rig = Rig::new(
+        (1..=3).map(|n| turn(&history_answer(n), 500, 80)).collect(),
+        history(),
+    );
+    rig.garden.answer_once("POST /v1/propose", busy());
+    rig.garden.answer_once("POST /v1/propose", busy());
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let facts: Vec<String> = rig
+        .state
+        .lock()
+        .unwrap()
+        .proposed
+        .iter()
+        .map(|p| p.fact.clone())
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            "Ada Example lives in Town 1.",
+            "Ada Example lives in Town 2.",
+            "Ada Example lives in Town 3."
+        ]
+    );
+    assert_eq!(sent(&rig.garden, "POST /v1/propose"), 5);
+    assert_eq!(
+        (totals.sessions, totals.accepted, totals.repeated),
+        (3, 3, 2)
+    );
+    assert!(totals.line(&stop, 1.0).contains(" repeated 2 in 1 s"));
+    let lines = report(path.as_ref().unwrap());
+    assert_eq!(lines.last().unwrap()["repeated"], 2);
+}
+
+#[test]
+fn a_garden_always_busy_fails_the_run_after_the_last_try_with_its_error() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    rig.state.lock().unwrap().queue = vec![(1, "f-1".to_owned(), false)];
+    for _ in 0..=night::TRIES {
+        rig.garden.answer_once("POST /v1/forget_take", busy());
+    }
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Forget], None);
+    let why = format!(
+        "garden refused the call: 503 busy: database is locked after {} tries",
+        night::TRIES
+    );
+    assert_eq!(stop, Stop::Failed(why.clone()));
+    assert_eq!(
+        sent(&rig.garden, "POST /v1/forget_take"),
+        usize::try_from(night::TRIES).unwrap()
+    );
+    assert_eq!(totals.repeated, u64::from(night::TRIES - 1));
+    assert_eq!(rig.state.lock().unwrap().closed, Vec::<String>::new());
+    assert!(
+        totals
+            .line(&stop, 1.0)
+            .ends_with(&format!(" repeated {} in 1 s: {why}", night::TRIES - 1))
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        (&total["stop"], &total["error"]),
+        (&json!("failed"), &json!(why))
+    );
+}
+
+#[test]
+fn a_gateway_connection_reset_before_the_answer_is_sent_again_and_charged_once() {
+    let rig = Rig::new(
+        (1..=3).map(|n| turn(&history_answer(n), 500, 80)).collect(),
+        history(),
+    );
+    rig.gateway.answer_after_head(Vec::new());
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 4);
+    assert_eq!((totals.sessions, totals.calls, totals.repeated), (3, 3, 1));
+    assert_eq!((totals.tokens_in, totals.tokens_out), (1_500, 240));
+    assert_eq!(rig.state.lock().unwrap().proposed.len(), 3);
+}
+
+#[test]
+fn a_reconcile_done_sent_again_carries_no_judge_counts() {
+    let rig = Rig::new(vec![turn(&judge_answer(), 1_200, 90)], Vec::new());
+    three_hinted(&rig);
+    rig.garden.answer_once("POST /v1/reconcile_done", busy());
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.judged, totals.repeated), (3, 1));
+    let stats: Vec<bool> = rig
+        .garden
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/reconcile_done")
+        .map(|r| {
+            let done: c7::ReconcileDoneRequest = serde_json::from_slice(&r.body).unwrap();
+            done.stats.is_some()
+        })
+        .collect();
+    assert_eq!(stats, [true, false]);
+}
+
+#[test]
+fn a_rejection_other_than_busy_and_a_busy_merge_done_end_the_run_at_once() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    rig.garden.answer_once(
+        "POST /v1/forget_take",
+        json_bytes(
+            500,
+            br#"{"code":"store_failed","message":"disk I/O error"}"#,
+        ),
+    );
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Forget], None);
+    assert_eq!(
+        stop,
+        Stop::Failed("garden refused the call: 500 store_failed: disk I/O error".to_owned())
+    );
+    assert_eq!(
+        (sent(&rig.garden, "POST /v1/forget_take"), totals.repeated),
+        (1, 0)
+    );
+
+    let rig = Rig::new(vec![turn(&merge_answer(0..2, "same"), 500, 50)], Vec::new());
+    pairs(&rig.state, 2);
+    rig.garden.answer_once("POST /v1/merge_done", busy());
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Merge], None);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(
+        (sent(&rig.garden, "POST /v1/merge_done"), totals.repeated),
+        (1, 0)
+    );
+    assert_eq!(rig.state.lock().unwrap().pairs.len(), 2);
+}
+
+/// Three history answers for the three sessions of [`history`].
+fn three_answers() -> Vec<Answer> {
+    (1..=3).map(|n| turn(&history_answer(n), 500, 80)).collect()
+}
+
+/// An archive's `health` answer naming `sync_error`.
+fn health(sync_error: Option<&'static str>) -> fake_gateway::Responder {
+    Box::new(move |_| {
+        let health = c10::Health {
+            version: "paseka-memory 0.0.0".to_owned(),
+            items: 12,
+            forest: None,
+            last_sync_at: None,
+            sync_error: sync_error.map(str::to_owned),
+            skipped: None,
+        };
+        json_bytes(200, &serde_json::to_vec(&health).unwrap())
+    })
+}
+
+#[test]
+fn stage_c_reads_the_dialogue_the_archive_pulls_before_its_first_window() {
+    let rig = Rig::with_archive(three_answers(), fake_archive(Vec::new(), history()));
+    let mut settings = rig.settings();
+    settings.sources = vec!["dialogue".to_owned()];
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let targets: Vec<String> = rig.archive.requests().iter().map(Request::target).collect();
+    assert_eq!(targets[..2], ["POST /v1/sync", "POST /v1/list"]);
+    assert_eq!(sent(&rig.archive, "POST /v1/sync"), 1);
+    let sessions: Vec<(String, String)> = forest_puts(&rig.archive)
+        .into_iter()
+        .map(|p| (p.source, p.session))
+        .collect();
+    assert_eq!(
+        sessions,
+        ["s-1", "s-2", "s-3"].map(|s| ("dialogue".to_owned(), s.to_owned()))
+    );
+    assert_eq!((totals.sessions, totals.pulled), (3, 12));
+    assert_eq!(totals.pull_error, None);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(" in 1 s; dialogue taken 6 skipped 6 (role 3, no_session 3)"),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        (&total["pulled"], &total["pull_error"]),
+        (&json!(12), &Value::Null)
+    );
+}
+
+#[test]
+fn a_pull_the_engine_did_not_finish_is_named_and_the_history_reads_the_archive_as_it_is() {
+    let rig = Rig::new(three_answers(), history());
+    let unsynced = c10::SyncResponse {
+        put: 2,
+        synced: false,
+    };
+    rig.archive.answer_once(
+        "POST /v1/sync",
+        json_bytes(200, &serde_json::to_vec(&unsynced).unwrap()),
+    );
+    rig.archive.respond(
+        "POST /v1/health",
+        health(Some("engine: connection refused")),
+    );
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.sessions, 3);
+    let why = "sync_error: engine: connection refused";
+    assert_eq!(
+        (totals.pulled, totals.pull_error.as_deref()),
+        (2, Some(why))
+    );
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(&format!(
+            " in 1 s; archive pull failed: {why}; old-runtime taken 6 skipped 6 (role 3, no_session 3)"
+        )),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        (&total["stop"], &total["pull_error"]),
+        (&json!("done"), &json!(why))
+    );
+}
+
+#[test]
+fn a_pull_busy_on_every_try_is_named_with_its_tries_and_the_history_goes_on() {
+    let rig = Rig::new(three_answers(), history());
+    for _ in 0..night::TRIES {
+        rig.archive.answer_once("POST /v1/sync", busy());
+    }
+    rig.archive.respond("POST /v1/health", health(None));
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        sent(&rig.archive, "POST /v1/sync"),
+        usize::try_from(night::TRIES).unwrap()
+    );
+    assert_eq!(totals.sessions, 3);
+    assert_eq!(
+        totals.pull_error,
+        Some(format!(
+            "archive refused the call: 503 busy: database is locked after {} tries",
+            night::TRIES
+        ))
+    );
 }

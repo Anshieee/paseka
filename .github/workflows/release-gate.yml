@@ -18,11 +18,16 @@ name: Release gate
 # clean install of their build (job systemd-units, shard root) and the upgrade from the
 # compatibility baseline v0.1.0-alpha.9 (job upgrade).
 # - `candidate` (a push only, after both jobs passed): tags the branch's head as its next release
-#   candidate v0.M.P-rc.N (ci/release_cycle.py candidate) unless a tag v* names it already, and
-#   starts release.yml at the tag by workflow_dispatch (a tag made with the workflow token starts
-#   no workflow by its push), which publishes it as a pre-release for the canary (ADR-0153,
-#   amendment of 2026-12-08, automation). A newer push cancels this run, so only the newest head
-#   of the branch becomes a candidate.
+#   candidate v0.M.P-rc.N (ci/release_cycle.py candidate) unless a tag v* names it already (so
+#   the push that creates the branch at a tag, made by cut.yml, tags nothing) or the branch moved
+#   on. The tag is made with a token of the org's GitHub App paseka-bot (variable
+#   PASEKA_BOT_CLIENT_ID, secret PASEKA_BOT_PRIVATE_KEY, scoped to this repository with contents
+#   and workflows write; the workflow token can never write a ref whose .github/workflows differ
+#   from main's), so the App's installation needs Contents RW and Workflows RW. The tag's push
+#   starts release.yml, which publishes it as a pre-release for the canary (ADR-0153, amendment of
+#   2026-12-08, automation). A failed token or ref call fails the run with the `gh api` commands
+#   that make the tag by hand (ci/release_cycle.py ref-failure). A newer push cancels this run, so
+#   only the newest head of the branch becomes a candidate.
 on:
   push:
     branches: ["release/**"]
@@ -96,7 +101,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -145,14 +150,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write # create the tag
-      actions: write # start release.yml at the tag
+      contents: read # the tag is created with the App's token
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Tag the release candidate
+      - name: The candidate's tag
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -172,8 +177,46 @@ jobs:
             exit 0
           fi
           tag=$(git tag -l 'v*' | python3 -I ci/release_cycle.py candidate --branch "$BRANCH")
-          object=$(gh api "repos/$REPO/git/tags" -f tag="$tag" -f message="$tag" -f object="$HEAD_SHA" \
-            -f type=commit --jq .sha)
-          gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$object" > /dev/null
-          gh workflow run release.yml --repo "$REPO" --ref "$tag"
-          say "tagged $HEAD_SHA of $BRANCH as $tag and started release.yml at it"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - id: app
+        name: Token of the paseka-bot App
+        if: steps.plan.outputs.tag != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PASEKA_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.PASEKA_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write # create the candidate's tag
+          permission-workflows: write # its commit's .github/workflows may differ from main's
+      - name: No paseka-bot token
+        if: failure() && steps.app.outcome == 'failure'
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 -I ci/release_cycle.py ref-failure --repo "$REPO" --failed token \
+            --ref "refs/tags/$TAG" --sha "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Tag the release candidate
+        if: steps.plan.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          fail() {
+            python3 -I ci/release_cycle.py ref-failure --repo "$REPO" --failed "$1" \
+              --ref "refs/tags/$TAG" --sha "$2" --error="$(cat "$RUNNER_TEMP/api.err")" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          object=$(gh api "repos/$REPO/git/tags" -f tag="$TAG" -f message="$TAG" \
+            -f object="$HEAD_SHA" -f type=commit --jq .sha 2> "$RUNNER_TEMP/api.err") ||
+            fail git/tags "$HEAD_SHA"
+          gh api "repos/$REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$object" \
+            > /dev/null 2> "$RUNNER_TEMP/api.err" || fail git/refs "$object"
+          echo "tagged $HEAD_SHA of $BRANCH as $TAG; its push starts release.yml" \
+            | tee -a "$GITHUB_STEP_SUMMARY"

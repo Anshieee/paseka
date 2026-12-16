@@ -19,7 +19,8 @@ allow = [
   "Unicode-3.0",
   "Unlicense",
   # TLS stack of ADR-0015: ring, rustls-webpki, untrusted (ISC); subtle (BSD-3-Clause);
-  # webpki-roots (CDLA-Permissive-2.0).
+  # webpki-roots (CDLA-Permissive-2.0); aws-lc-rs, aws-lc-sys (ISC, Apache-2.0, MIT,
+  # BSD-3-Clause; ADR-0185).
   "ISC",
   "BSD-3-Clause",
   "CDLA-Permissive-2.0",

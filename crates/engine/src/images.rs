@@ -3,13 +3,29 @@
 //! as an image block after the turn's text, as the reference attaches user images natively for a
 //! model that takes them (ADR-0085). The journal keeps the text alone; only the copy of the input
 //! each request of the turn sends carries the blocks.
+//!
+//! The requests label every image the owner's messages point to as `[Image imgN: …]`
+//! ([`label`]); only the turn's own images come as pixels, an earlier one the model opens with
+//! `view_image` (ADR-0184, a change on top of the reference).
 
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
 use crate::agent::block;
-use crate::wire::c4g::{Block, BlockType, MediaType};
+use crate::tools::VIEW_IMAGE;
+use crate::wire::c4g::{Block, BlockType, MediaType, Message, Role};
+
+/// How the channel points to an image of an owner message in its text, on a line of its own
+/// (ADR-0085): this prefix, the path, `]`.
+pub const POINTER: &str = "[Image attached at: ";
+
+/// The images a request points to, `(id, path)` in order of first appearance: `img1`, `img2`, …
+pub type Ids = Vec<(String, String)>;
+
+/// A text block [`label`] changed: the index of its message, its own index in that message and
+/// its text before the change.
+pub type Original = (usize, usize, String);
 
 /// Largest image file attached: its base64 stays within the 5 MiB a vendor takes per image.
 pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024 / 4 * 3;
@@ -32,6 +48,136 @@ pub fn blocks(paths: &[String]) -> Vec<Block> {
             )),
         })
         .collect()
+}
+
+/// The path of the image `id` among `ids`, the id taken without surrounding whitespace.
+#[must_use]
+pub fn path_of<'a>(ids: &'a [(String, String)], id: &str) -> Option<&'a str> {
+    let id = id.trim();
+    ids.iter()
+        .find(|(held, _)| held == id)
+        .map(|(_, path)| path.as_str())
+}
+
+/// Labels the owner's images in `messages`: each pointer line of a user message's text block
+/// becomes `[Image imgN: …]`, one id per path in order of first appearance. The pointers of the
+/// message at `current`, the turn's input whose images the request attaches, say the image is
+/// attached below; every other one says it is not shown and that `view_image` shows it. Each
+/// label keeps the path, so tools that take a path still reach the file. Gives the ids and the
+/// text blocks it changed as they were, for [`unlabel`].
+pub fn label(messages: &mut [Message], current: Option<usize>) -> (Ids, Vec<Original>) {
+    let mut ids = Ids::new();
+    let mut originals = Vec::new();
+    for (at, message) in messages.iter_mut().enumerate() {
+        if message.role != Role::User {
+            continue;
+        }
+        let attached = current == Some(at);
+        for (index, block) in message.content.iter_mut().enumerate() {
+            if block.r#type != BlockType::Text {
+                continue;
+            }
+            let Some(text) = block.text.as_mut() else {
+                continue;
+            };
+            if let Some(labelled) = label_text(text, attached, &mut ids) {
+                originals.push((at, index, std::mem::replace(text, labelled)));
+            }
+        }
+    }
+    (ids, originals)
+}
+
+/// Gives the text blocks [`label`] changed in `messages` their texts back.
+pub fn unlabel(messages: &mut [Message], originals: &[Original]) {
+    for (at, index, text) in originals {
+        if let Some(block) = messages
+            .get_mut(*at)
+            .and_then(|message| message.content.get_mut(*index))
+        {
+            block.text = Some(text.clone());
+        }
+    }
+}
+
+/// `text` with its pointer lines labelled, `None` when it has none.
+fn label_text(text: &str, attached: bool, ids: &mut Ids) -> Option<String> {
+    if !text.contains(POINTER) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + 128);
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let (body, end) = line
+            .strip_suffix('\n')
+            .map_or((line, ""), |body| (body, "\n"));
+        match pointed(body) {
+            Some(path) => {
+                let id = id_of(ids, path);
+                out.push_str(&label_line(&id, path, attached));
+                out.push_str(end);
+                changed = true;
+            }
+            None => out.push_str(line),
+        }
+    }
+    changed.then_some(out)
+}
+
+/// The path of a pointer line.
+fn pointed(line: &str) -> Option<&str> {
+    let path = line.trim().strip_prefix(POINTER)?.strip_suffix(']')?;
+    (!path.is_empty()).then_some(path)
+}
+
+/// The id of `path`, a new one when `ids` do not hold it yet.
+fn id_of(ids: &mut Ids, path: &str) -> String {
+    if let Some((id, _)) = ids.iter().find(|(_, held)| held == path) {
+        return id.clone();
+    }
+    let id = format!("img{}", ids.len() + 1);
+    ids.push((id.clone(), path.to_owned()));
+    id
+}
+
+/// The label of the image `id` at `path`.
+fn label_line(id: &str, path: &str, attached: bool) -> String {
+    if attached {
+        format!("[Image {id}: attached below; saved at {path}]")
+    } else {
+        format!(
+            "[Image {id}: sent by the owner earlier; not shown here, {VIEW_IMAGE}(\"{id}\") \
+             shows it; saved at {path}]"
+        )
+    }
+}
+
+/// Whether `message` carries an image block.
+#[must_use]
+pub fn has_image(message: &Message) -> bool {
+    message
+        .content
+        .iter()
+        .any(|block| block.r#type == BlockType::Image)
+}
+
+/// `message` without its image blocks.
+#[must_use]
+pub fn without_images(mut message: Message) -> Message {
+    if has_image(&message) {
+        message
+            .content
+            .retain(|block| block.r#type != BlockType::Image);
+    }
+    message
+}
+
+/// Whether the file at `path` can be attached as an image, else why not.
+///
+/// # Errors
+/// The reason, as [`blocks`] says it.
+pub fn check(path: &Path) -> Result<(), String> {
+    image(path).map(drop)
 }
 
 /// The image block of the file at `path`.
@@ -113,6 +259,88 @@ fn text(text: &str) -> Block {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn user(text: &str) -> Message {
+        crate::agent::text_message(Role::User, text)
+    }
+
+    fn texts(messages: &[Message]) -> Vec<&str> {
+        messages
+            .iter()
+            .map(|m| m.content[0].text.as_deref().unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn pointers_become_labels_with_ids_in_order_and_come_back() {
+        let stored = vec![
+            user("Receipt\n\n[Image attached at: /tmp/a.png]\n[Image attached at: /tmp/b.png]"),
+            crate::agent::text_message(Role::Assistant, "[Image attached at: /tmp/z.png]"),
+            user("Again\n[Image attached at: /tmp/a.png]"),
+            user("the path [Image attached at: /tmp/c.png] inline"),
+            user("New\n\n[Image attached at: /tmp/d.png]\n\n[message_id: 3]"),
+        ];
+        let mut messages = stored.clone();
+        let (ids, originals) = label(&mut messages, Some(4));
+        let earlier = |id: &str, path: &str| {
+            format!(
+                "[Image {id}: sent by the owner earlier; not shown here, view_image(\"{id}\") \
+                 shows it; saved at {path}]"
+            )
+        };
+        assert_eq!(
+            texts(&messages),
+            [
+                format!(
+                    "Receipt\n\n{}\n{}",
+                    earlier("img1", "/tmp/a.png"),
+                    earlier("img2", "/tmp/b.png")
+                )
+                .as_str(),
+                "[Image attached at: /tmp/z.png]",
+                format!("Again\n{}", earlier("img1", "/tmp/a.png")).as_str(),
+                "the path [Image attached at: /tmp/c.png] inline",
+                "New\n\n[Image img3: attached below; saved at /tmp/d.png]\n\n[message_id: 3]",
+            ]
+        );
+        assert_eq!(
+            ids,
+            [
+                ("img1".to_owned(), "/tmp/a.png".to_owned()),
+                ("img2".to_owned(), "/tmp/b.png".to_owned()),
+                ("img3".to_owned(), "/tmp/d.png".to_owned()),
+            ]
+        );
+        assert_eq!(path_of(&ids, " img2 "), Some("/tmp/b.png"));
+        assert_eq!(path_of(&ids, "img4"), None);
+        assert_eq!(originals.len(), 3);
+        unlabel(&mut messages, &originals);
+        assert_eq!(messages, stored);
+    }
+
+    #[test]
+    fn without_a_current_message_every_image_is_an_earlier_one() {
+        let mut messages = vec![user("[Image attached at: /tmp/a.png]")];
+        let (ids, _) = label(&mut messages, None);
+        assert_eq!(ids.len(), 1);
+        assert!(
+            texts(&messages)[0].contains("not shown here, view_image(\"img1\")"),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn a_message_keeps_its_text_without_its_images() {
+        let mut message = user("Look.");
+        let text = message.clone();
+        message.content.push(Block {
+            media_type: Some(MediaType::ImagePng),
+            base64: Some("AAAA".into()),
+            ..block(BlockType::Image)
+        });
+        assert!(has_image(&message));
+        assert_eq!(without_images(message), text);
+    }
 
     #[test]
     fn base64_matches_the_standard_vectors() {

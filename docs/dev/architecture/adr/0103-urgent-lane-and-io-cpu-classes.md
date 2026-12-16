@@ -3,6 +3,8 @@
 Status: accepted
 Date: 2026-11-27
 Affects: hive-py, crates/engine, crates/hive-mcp, crates/core, contract:C2, contract:C9
+Amended by: ADR-0140 (section 2: urgent runs are part of one count of head runs with a headroom,
+and an overload stops the newest urgent run).
 Amends: ADR-0042 section 11 (the scheduled units' slice)
 Amended by: ADR-0173 (the amendment of 2026-12-07 in section 2: a config naming a removed key is refused)
 
@@ -47,13 +49,18 @@ chain, not a port.
 - The class `urgent` is an `owner_task` created urgent in `queued` or `review`, at any step, and,
   as before, a card of `[admission] urgent_sources` or its `:conditional` child.
   `urgent_max_step` is gone: no step limit applies to owner cards.
-- An urgent run is extra: it counts against no ceiling (`concurrency`, `script_concurrency`,
-  `max_local_runs`) and holds no slot of the other classes, so the sixth card with `concurrency`
-  5 starts. At most two urgent cards (`api.URGENT_MAX`) hold active runs at once; a third waits.
+- Amended by ADR-0140 section 3: every run that holds a head slot is in one count, urgent runs and
+  the turns of detached owner turns included. An ordinary start needs the count below
+  `concurrency`; an urgent start needs it below `concurrency` plus `api.URGENT_HEADROOM` (2), so
+  the sixth card with `concurrency` 5 still starts. The earlier rule, at most two urgent cards
+  outside every ceiling (`api.URGENT_MAX`), is gone.
 - It passes the IO PSI gate and its cooldown. It keeps the hard floors: the host sample was read,
   `min_free_mb` of disk, and MemAvailable minus starting runs times `per_run_mb` at or above
   `[admission] urgent_floor_mb`, whether or not the gate is closed.
-- Nothing running is preempted, paused or frozen to make room.
+- Nothing running is preempted to make room for a start. An overload is settled afterwards
+  (ADR-0140 section 3): while the count is above `concurrency` plus the headroom, the newest head
+  that holds its slot through the urgent lane is stopped and its card goes back to the queue ahead
+  of ordinary cards, its context kept.
 - `urgent_reserve` is removed. A config that still names it, `urgent_max_step`,
   `head_io_read_max` or `head_io_write_max` loads without the key and with one stderr line naming
   it, once per process and config file (`store.OBSOLETE_KEYS`). Amended 2026-12-07: in the

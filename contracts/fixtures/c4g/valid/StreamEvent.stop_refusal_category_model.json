@@ -1,0 +1,6 @@
+{
+  "type": "stop",
+  "reason": "refusal",
+  "refusal_category": "category-a",
+  "model": "model-a-20260115"
+}

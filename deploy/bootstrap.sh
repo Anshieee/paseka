@@ -55,7 +55,8 @@
 # keys of the answers and adds the template's keys it lacks; a paseka.toml of other bytes is kept
 # as paseka.toml.bak.<UTC time> before it is replaced. It then enables and starts the units of the
 # profile with systemctl --user, restarts the enabled ones when a binary, a unit, paseka.toml or the
-# token changed or install.sh removed a file, disables those of another profile, and keeps the
+# token changed or install.sh removed a file or switched the hive's current release, disables those
+# of another profile, and keeps the
 # profile, what it enabled and the unit files and drop-ins it installed new in bootstrap.record
 # beside paseka.toml, and the sha256 of each paseka.toml it writes in bootstrap.sha256 beside it
 # (sha256sum's format; a release before this one reads no such file, so the record keeps its
@@ -77,7 +78,9 @@
 # the archive matches the pinned sha256, recorded like the unit files. In any profile, while
 # hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
 # paseka-hive.service, paseka-hive-steward.timer and paseka-hive-rotation.timer are among the units
-# it enables and restarts; install.sh has migrated the hive's store before that.
+# it enables and restarts; install.sh has migrated the hive's store and switched hive/current before
+# that, so the restart runs the dispatcher and paseka-hive-mcp.service on the new release
+# (docs/install.md, Hive).
 # Profile full sets the hive up while there is no hive.toml, the release ships the hive and python3
 # 3.12 or newer is on PATH: paseka.toml gets [engine.mcp.hive], [hive_mcp] and hive in
 # engine.mcp_servers; beside it go the token of paseka-hive-mcp and the env file the engine sends
@@ -1825,7 +1828,8 @@ read_root_record() {
       "linger on") rlinger=1 ;;
       "dir $dropdir") rdir=1 ;;
       "file /etc/systemd/system/paseka-engine.service" | "file /etc/systemd/system/paseka-qb-proxy.socket" | \
-        "file /etc/systemd/system/paseka-qb-proxy.service")
+        "file /etc/systemd/system/paseka-qb-proxy.service" | \
+        "file /etc/systemd/system/paseka-system-alert@.service")
         rfiles="$rfiles${line#file }$nl" ;;
       "file $dropdir/"[0-9][0-9]-*.conf)
         case "${line#file "$dropdir"/}" in

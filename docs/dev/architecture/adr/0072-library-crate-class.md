@@ -1,8 +1,9 @@
 # ADR-0072: Library crates: a third crate class for pure computation that named modules may link
 
-Status: proposed (draft, not for merge)
+Status: accepted
 Date: 2026-11-24
 Affects: xtask, AGENTS.md, crates/infer, crates/garden, dep:ulei-infer, dep:serde_json, dep:rustix
+Takes over: ADR-0166 (the last section).
 
 Amends ADR-0001 section 3 (and the class list of ADR-0001 section 2 and ADR-0002).
 
@@ -71,3 +72,21 @@ a speech-to-text port in another module. Under ADR-0001 neither may depend on it
   modules is unchanged because no library is shared state, only shared code.
 - The source bans are lexical: they keep honest code honest and are no sandbox. Review still
   reads a library's diff for hidden I/O.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0166: `paseka-civil` is the library crate of the TZif reader and the civil calendar
+
+- Decision 1: `crates/civil`, class `"lib"`, holds the one reader of compiled zone files (`TZif`,
+  RFC 8536) with its POSIX rule, and the calendar helpers `days_from_civil`, `civil_from_days`,
+  `weekday` and `month_len`. It has no dependency, reads no environment or configuration and opens
+  only the paths its caller hands it.
+- Decision 2: its `users` are the API, the core, the channels and the engine, which had drifting
+  copies of it; none of them holds a zone reader or a day count of its own. The small calendar
+  helpers of other modules stay theirs.
+- Decision 3: the reader is the checked form. A zone file whose header counts overflow or describe
+  more data than the file has is refused; a footer that is no valid POSIX rule leaves the zone
+  without a rule; a zone name holds only `[A-Za-z0-9/_+-]`; the rule's instants are computed in
+  `i128`. A zone error names the zone or its file.

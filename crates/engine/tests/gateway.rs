@@ -318,7 +318,11 @@ fn malformed_streams_are_distinct_typed_errors() {
             "{name}"
         );
     }
-    for name in ["payload_of_other_type", "two_payloads"] {
+    for name in [
+        "payload_of_other_type",
+        "two_payloads",
+        "model_on_text_delta",
+    ] {
         assert_eq!(
             malformed(
                 Answer::Chunks(vec![fixture_line(

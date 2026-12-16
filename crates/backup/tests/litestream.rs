@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 
 use paseka_backup::age::{read_key, write_key};
 use paseka_backup::replicate::OFF;
+use rusqlite::Connection;
 
 use common::{
-    Core, KEY_ID, Root, S3_SECRET, core, enable, make_db, put_r2_entry, s, stderr, stdout,
+    Core, KEY_ID, Root, S3_SECRET, add_rows, core, enable, make_db, put_r2_entry, s, side, stderr,
+    stdout,
 };
 
 /// The default age key, written.
@@ -262,6 +264,42 @@ fn replica_restore_gives_litestream_its_argv_and_checks_the_output() {
             .iter()
             .any(|l| l.starts_with("LITESTREAM_AGE_IDENTITY="))
     );
+}
+
+/// The rows of `items` in a copy of `db` without its side files.
+fn rows_alone(db: &Path, copy: &Path) -> i64 {
+    fs::copy(db, copy).expect("copy");
+    Connection::open(copy)
+        .expect("open")
+        .query_row("SELECT count(*) FROM items", [], |row| row.get(0))
+        .expect("count")
+}
+
+#[test]
+fn replica_restore_checkpoints_the_rows_of_the_outputs_wal_into_it_and_leaves_no_side_file() {
+    let root = Root::new();
+    let (core, _) = replicating(&root);
+    // While this connection is open without checkpoints, its last 3 rows are only in the `-wal`.
+    let live = Connection::open(&core.archive).expect("open");
+    live.execute_batch("PRAGMA wal_autocheckpoint = 0")
+        .expect("no checkpoint");
+    add_rows(&live, 3);
+    assert_eq!(rows_alone(&core.archive, &root.path.join("live.db")), 2);
+    let output = root.path.join("restored/archive.db");
+
+    let out = root.run(&["replica-restore", &s(&core.archive), &s(&output)]);
+    drop(live);
+
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (Some(0), String::new()),
+        "{:?}",
+        stdout(&out)
+    );
+    for suffix in ["-wal", "-shm"] {
+        assert!(!side(&output, suffix).exists(), "{suffix}");
+    }
+    assert_eq!(rows_alone(&output, &root.path.join("alone.db")), 5);
 }
 
 #[test]

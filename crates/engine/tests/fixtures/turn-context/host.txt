@@ -1,0 +1,3 @@
+system: Linux (6.8.0)
+home: /home/owner
+cwd: /home/owner

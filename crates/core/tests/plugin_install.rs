@@ -6,11 +6,14 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod common;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use common::packages::settings_in;
 use paseka_contracts::generated::c12::Face;
 use paseka_core::plugins::install::{self, OWN_DIR};
 use paseka_core::plugins::{Host, Settings};
@@ -79,21 +82,10 @@ fn settings(root: &Path, release: &str) -> Settings {
     let launcher = bin.join("paseka-plugins");
     fs::copy(env!("CARGO_BIN_EXE_paseka-plugins"), &launcher).unwrap();
     Settings {
-        dir: root.join("plugins"),
-        state: root.join("state"),
         socket: root.join("run/plugins.sock"),
-        listen: "127.0.0.1:0".parse().unwrap(),
-        env_file: root.join("state/mcp.env"),
-        skills_dir: None,
-        timezone: None,
-        day_start: 0,
-        lang: "en",
         launcher,
-        config: root.join("paseka.toml"),
         bin_dir: bin,
-        hive: None,
-        inbox: None,
-        stash: None,
+        ..settings_in(root)
     }
 }
 

@@ -1,8 +1,10 @@
 # ADR-0143: Goal nudges of the core: what is still missing today, blended into an ordinary reply
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: crates/core, crates/engine, crates/api, plugins/nutrition, plugins/activity, contract:C12, contract:C1
+Amended by: the amendments of 2026-12-01 and 2026-12-06 below; among them "no tone of its own"
+replaces what sections 4, 5, 6, 8 and 10 say about a tone.
 Relates to: ADR-0126 (product plugins; section 6 promised quiet hours as a core setting),
 ADR-0129 (C12 and the host, its amendment of 2026-11-30: schedules as hive series), ADR-0139
 (the core's settings and the one evening summary), ADR-0141 (the activity plugin; this record
@@ -114,7 +116,6 @@ The core's settings of ADR-0139 (`core_state`, `setting.<key>`, C12 `core_settin
 | `goal_nudges_intensity` | `rarely`, `normally`, `often` | `normally` | sets N and M: 1 and 6 h, 2 and 4 h, 3 and 2 h; and the slack `s` of section 3 |
 | `goal_nudges_max_per_day` | 1–6 or empty | empty | N, at most so many nudges per logical day; empty takes the intensity's |
 | `goal_nudges_min_gap_hours` | 1–12 or empty | empty | M, at least so many hours between two nudges; empty takes the intensity's |
-| `goal_nudges_tone` | `soft`, `straight`, `harsh` | `straight` | how the line sounds (section 6) |
 | `goal_nudges_exclude` | plugin names | none | plugins whose goals are never nudged about |
 | `goal_nudges_lone_message` | bool | off | the evening message of section 8 |
 
@@ -122,7 +123,6 @@ The web shows them in Settings → General, block "Goal nudges":
 
 - a switch «Подмешивать в ответы, чего не хватает до целей»;
 - «Как часто»: Редко / Обычно / Часто;
-- «Тон»: Мягко / Прямо / Жёстко, each value with one example line;
 - «Не напоминать про»: one checkbox per enabled plugin with `[goals]`;
 - «Писать отдельно, если я молчал весь день», off;
 - under «Подробнее»: «Не больше N в день» and «Не чаще раза в M ч», empty meaning "by the intensity".
@@ -188,6 +188,9 @@ stores the values the owner named, by the same path as `core_settings_set`. That
 health or grief topic (section 7).
 
 ### 6. The prompts
+
+There is no tone setting and there are no tone prompts: the line speaks in the agent's own voice
+(the amendment "no tone of its own" below). What this section says about a tone is replaced by it.
 
 Four new ids in the core prompt store (ADR-0138), owner-editable in «Настройки секретаря» with
 versions:

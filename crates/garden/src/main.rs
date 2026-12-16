@@ -12,6 +12,22 @@
 //! `paseka-garden places search|add-candidate|verdict ...`: clients of the daemon's socket over the
 //! bed (ADR-0080 section 7). Each prints one JSON object on stdout: the answer, exit 0; or an
 //! error, exit 1, or exit 2 for arguments that form no command.
+//!
+//! `paseka-garden decisions export STORE`: writes the journal entries of the owner's decisions
+//! already in the store file `STORE` (ADR-0178 section 10), after the upgrade every open does.
+//! It prints one JSON object on stdout: the counts per kind and each decision without a stable
+//! key, exit 0; or an error, exit 1.
+//!
+//! `paseka-garden decisions apply --from OLD_STORE NEW_STORE`: exports the journal of `OLD_STORE`
+//! and performs each of its entries again in `NEW_STORE` (ADR-0178 section 10). It prints the
+//! line `applied <n> present <n> pending <n> refused <n>` and one line per pending or refused
+//! entry on stdout, exit 0; a store failure is one stderr line, exit 1; bad arguments or a
+//! missing store, exit 2.
+//!
+//! `paseka-garden owner namesakes STORE [--apply] [--max-facts N]`: lists the people, events,
+//! visits and preferences named like the owner's entity in the store file `STORE` and, with
+//! `--apply`, merges those with at most `N` (default 1) current facts into it
+//! ([`namesakes::merge`]); the report and exit codes are in `README.md`.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +40,7 @@ use std::sync::Arc;
 use paseka_garden::embed::pipe::StartError;
 use paseka_garden::embed::supervisor::Supervisor;
 use paseka_garden::miss::Inbox;
+use paseka_garden::namesakes;
 use paseka_garden::places_cli;
 use paseka_garden::places_import::{self, ImportError};
 use paseka_garden::places_wire::Socket;
@@ -31,7 +48,7 @@ use paseka_garden::profile::Profile;
 use paseka_garden::serve::{Server, Settings, TIMEOUT, bind, open};
 use paseka_garden::store::{Store, StoreError};
 use paseka_garden::worker::{self, Clock, SystemClock, Wake, Worker};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const USAGE: &str = "\
 usage: paseka-garden serve [--config PATH]
@@ -45,11 +62,15 @@ usage: paseka-garden serve [--config PATH]
            [--checked-at UNIX] [--config PATH]
        paseka-garden places verdict (--id ID | --name NAME) --verdict -1|0|+1 --source-ref REF
            [--note TEXT] [--said-at UNIX] [--better-than ID] [--config PATH]
+       paseka-garden decisions export STORE
+       paseka-garden decisions apply --from OLD_STORE NEW_STORE
+       paseka-garden owner namesakes STORE [--apply] [--max-facts N]
 example: paseka-garden places search --cuisine noodles --near '0.5041, -25.0032' --limit 3
 example: paseka-garden places add-candidate 'Tidepool Kitchen' --source fixture-delivery-app \\
            --attr 'address=Harbour Row 9' --attr cuisine=seafood
 example: paseka-garden places verdict --name 'Tidepool Kitchen' --verdict +1 \\
            --source-ref chat:msg-9003 --note 'good chowder'
+example: paseka-garden owner namesakes /srv/example/state/garden/garden.sqlite3 --apply
 ";
 
 fn main() -> ExitCode {
@@ -72,6 +93,34 @@ fn main() -> ExitCode {
             return help();
         }
         return places_command(sub, rest);
+    }
+    if let [decisions, export, store] = args.as_slice()
+        && decisions == "decisions"
+        && export == "export"
+    {
+        return export_decisions(Path::new(store));
+    }
+    if let [decisions, apply, rest @ ..] = args.as_slice()
+        && decisions == "decisions"
+        && apply == "apply"
+    {
+        if let [flag, old, new] = rest
+            && flag == "--from"
+        {
+            return apply_decisions(Path::new(old), Path::new(new));
+        }
+        let _ = std::io::stderr().write_all(USAGE.as_bytes());
+        return ExitCode::from(2);
+    }
+    if let [owner, sub, rest @ ..] = args.as_slice()
+        && owner == "owner"
+        && sub == "namesakes"
+    {
+        let Some((store, apply, max_facts)) = namesake_args(rest) else {
+            let _ = std::io::stderr().write_all(USAGE.as_bytes());
+            return ExitCode::from(2);
+        };
+        return owner_namesakes(&store, apply, max_facts);
     }
     let flag = match args.as_slice() {
         [command] if command == "serve" => None,
@@ -179,6 +228,108 @@ fn places_command(sub: &str, args: &[OsString]) -> ExitCode {
     }
 }
 
+/// Writes the journal entries of the owner's decisions already in the existing store at `path`
+/// and prints the one JSON report.
+fn export_decisions(path: &Path) -> ExitCode {
+    let exported = if path.is_file() {
+        Store::open(path).and_then(|mut s| s.export_decisions())
+    } else {
+        Err(StoreError::NotFound(format!("store {}", path.display())))
+    };
+    let (code, value) = match exported {
+        Ok(report) => (0, report.to_json()),
+        Err(e) => (1, json!({"error": e.class(), "message": e.to_string()})),
+    };
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{value}").and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::from(code),
+        Err(_) => ExitCode::from(1),
+    }
+}
+
+/// Exports the journal of the existing store at `old`, performs its entries again in the
+/// existing store at `new` and prints the count line and each entry left pending or refused.
+fn apply_decisions(old: &Path, new: &Path) -> ExitCode {
+    if let Some(missing) = [old, new].into_iter().find(|p| !p.is_file()) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "garden: store {}: not found",
+            missing.display()
+        );
+        return ExitCode::from(2);
+    }
+    let applied = Store::open(old).and_then(|mut old| {
+        let mut new = Store::open(new)?;
+        new.apply_decisions(&mut old, SystemClock.now())
+    });
+    let report = match applied {
+        Ok(report) => report,
+        Err(e) => {
+            let _ = writeln!(std::io::stderr(), "garden: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut out = std::io::stdout().lock();
+    let written = report
+        .lines()
+        .iter()
+        .try_for_each(|line| writeln!(out, "{line}"))
+        .and_then(|()| out.flush());
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(1),
+    }
+}
+
+/// The store, `--apply` and the `--max-facts` bound of `owner namesakes`, in any order.
+fn namesake_args(args: &[OsString]) -> Option<(PathBuf, bool, usize)> {
+    let (mut store, mut apply, mut max_facts) = (None, false, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--apply" && !apply {
+            apply = true;
+        } else if arg == "--max-facts" && max_facts.is_none() {
+            max_facts = Some(args.next()?.to_str()?.parse::<usize>().ok()?);
+        } else if store.is_none() && !arg.to_string_lossy().starts_with("--") {
+            store = Some(PathBuf::from(arg));
+        } else {
+            return None;
+        }
+    }
+    Some((store?, apply, max_facts.unwrap_or(namesakes::MAX_FACTS)))
+}
+
+/// Lists the owner's namesakes in the existing store at `path` and, with `apply`, merges those
+/// with at most `max_facts` current facts into the owner; prints the report's lines.
+fn owner_namesakes(path: &Path, apply: bool, max_facts: usize) -> ExitCode {
+    if !path.is_file() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "garden: store {}: not found",
+            path.display()
+        );
+        return ExitCode::from(2);
+    }
+    let run = Store::open(path)
+        .and_then(|mut s| namesakes::merge(&mut s, max_facts, apply, SystemClock.now()));
+    let run = match run {
+        Ok(run) => run,
+        Err(e) => {
+            let _ = writeln!(std::io::stderr(), "garden: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut out = std::io::stdout().lock();
+    let written = namesakes::lines(&run)
+        .iter()
+        .try_for_each(|line| writeln!(out, "{line}"))
+        .and_then(|()| out.flush());
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(1),
+    }
+}
+
 /// One loud stderr line: the daemon starts lexical-only because the model file is corrupted.
 fn lexical_only(reason: &str) {
     let _ = writeln!(
@@ -253,10 +404,13 @@ fn serve(settings: &Settings) -> String {
         Err(e) => return format!("{}: {e}", settings.socket.display()),
     };
     let inbox = Inbox::new(settings.inbox_socket.clone(), settings.producer_key.clone());
-    let background = match Store::open(&settings.store).and_then(|mut s| {
-        s.set_ttl_table(settings.ttl.clone());
+    let shared = garden
+        .writer()
+        .cloned()
+        .ok_or_else(|| StoreError::Invalid("the garden shares no writer".into()));
+    let background = match shared.and_then(|writer| {
         let worker = Worker::new(
-            s,
+            writer,
             settings.schedule,
             SystemClock,
             inbox,

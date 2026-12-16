@@ -17,6 +17,7 @@ use common::Scratch;
 use common::checks::{
     CALENDAR, Checks, GMAIL, KEYS, SECRETS, google_scope, put, put_google, put_keys, tg_beside,
 };
+use common::packages::settings;
 use paseka_contracts::plugin_client::{
     ClientOp, ClientRequest, ClientResponse, ConnectorAuthorization, ConnectorCapability,
     ConnectorEntry, ConnectorGrant, ConnectorGrantReason, ConnectorGuideStep, ConnectorService,
@@ -730,26 +731,11 @@ fn a_failed_exchange_stores_nothing() {
 
 /// An in-process host whose stash under `scratch` holds the Google client.
 fn host(scratch: &Scratch) -> Host {
-    let root = &scratch.0;
-    let stash = root.join("stash");
+    let stash = scratch.0.join("stash");
     put_google(&stash, None);
-    let launcher = Path::new(env!("CARGO_BIN_EXE_paseka-plugins")).to_path_buf();
     let settings = Settings {
-        dir: root.join("plugins"),
-        state: root.join("state"),
-        socket: root.join("plugins.sock"),
-        listen: "127.0.0.1:0".parse().expect("address"),
-        env_file: root.join("state/mcp.env"),
-        skills_dir: None,
-        timezone: None,
-        day_start: 0,
-        lang: "en",
-        bin_dir: launcher.parent().expect("bin dir").to_path_buf(),
-        launcher,
-        config: root.join("paseka.toml"),
-        hive: None,
-        inbox: None,
         stash: Some(stash),
+        ..settings(scratch)
     };
     Host::open(settings).expect("host")
 }

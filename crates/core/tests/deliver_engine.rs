@@ -160,6 +160,8 @@ fn event(kind: EventType) -> StreamEvent {
         tool_call: None,
         usage: None,
         reason: None,
+        refusal_category: None,
+        model: None,
         error: None,
     }
 }

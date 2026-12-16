@@ -127,7 +127,8 @@ wait_on_finished = 3600
 base_s = 300
 max_s = 3600
 
-# Step timeouts (seconds) for one head run.
+# Expected seconds of one head run per step: `hive.py observe` lists a card running past 1.5 times it as stuck,
+# and a watch lease must exceed it. It stops no head; [head_liveness] stops a dead one.
 [timeouts]
 1 = 1200
 2 = 1800
@@ -230,6 +231,17 @@ urgent_floor_mb = 768      # an urgent start needs MemAvailable - starting x per
 interval_s = 1200
 # {minutes}: how long the command has run; {command}: its command line, redacted and cut. Default: an English text.
 text = "You have been waiting for a command for {minutes} minutes: {command}\nAre you sure it has not hung? Check its state and result; stop it if needed and go on."
+
+[head_liveness]
+# A running head with a unit that shows no activity (head.log growth, CPU time or I/O of its processes) this long
+# gets one head_quiet nudge; still none this long after it, its unit is stopped and the round ends crashed.
+# 0 = off. A head of the popen launcher ends only when its process is gone.
+quiet_s = 1200
+
+[head_isolation]
+# Heads of cards not created --privileged run with no_new_privs (no sudo) under a Landlock ruleset that refuses listing
+# `workspaces` beyond their own card. tick and daemon refuse to start without Landlock; false runs every head without it.
+enabled = true
 
 [resources]
 enabled = true

@@ -1,0 +1,47 @@
+{
+  "title": "Example Market",
+  "mark": "E",
+  "chip": {
+    "text": "active",
+    "tone": "good"
+  },
+  "progress": {
+    "value": 7,
+    "max": 10
+  },
+  "badges": [
+    {
+      "text": "no ID",
+      "tone": "bad"
+    }
+  ],
+  "due": {
+    "text": "Dec 21 · 9 d",
+    "tone": "warn"
+  },
+  "urgent": true,
+  "steps": [
+    {
+      "text": "Upload an ID",
+      "url": "https://example.org/verify",
+      "tone": "bad"
+    }
+  ],
+  "checks": [
+    {
+      "text": "e-mail",
+      "done": true
+    },
+    {
+      "text": "identity",
+      "done": null
+    }
+  ],
+  "facts": [
+    {
+      "label": "rating",
+      "value": "4.9, 12 reviews"
+    }
+  ],
+  "url": "https://example.org/profile"
+}

@@ -6,9 +6,10 @@ name: Release
 # pre-release, which only channel nightly installs; a plain v0.M.P is the weekly release, which
 # GitHub marks latest and channel stable installs. Job `installed` then installs the published
 # release clean on a fresh runner by the README's command. A tag that a workflow makes with its
-# token starts no workflow by its push, so workflows nightly.yml and release-gate.yml (job
-# `candidate`) start this one at their tag by workflow_dispatch; a run at a ref that is no tag v*
-# fails in the guard. Nothing else starts this workflow.
+# own token starts no workflow by its push, so nightly.yml starts this one at its tag by
+# workflow_dispatch; release-gate.yml (job `candidate`) makes its tag with the paseka-bot App's
+# token, whose push starts this one. A run at a ref that is no tag v* fails in the guard. Nothing
+# else starts this workflow.
 on:
   push:
     tags: ["v*"]
@@ -74,7 +75,7 @@ jobs:
             *) refuse "the build identity $identity does not name $commit, the commit of $TAG" ;;
           esac
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -249,6 +250,43 @@ jobs:
           out="$RUNNER_TEMP/paseka-x86_64-unknown-linux-musl.intoto.jsonl"
           jq -c . "$BUNDLE" > "$out"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$out"
+
+  # ADR-0125 (eval profiles in CI): the eval metrics table against the previous release appended to
+  # the notes, and the release metrics file as one more asset, by ci/release_metrics.py with the
+  # paseka-evals runner at ci/paseka-evals.pin. After `publish`, so a failure leaves the release
+  # and its notes as they are.
+  metrics:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          read -r sha < ci/paseka-evals.pin
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=release metrics::ci/paseka-evals.pin holds no 40-character commit SHA"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pasekahq/paseka-evals
+          ref: ${{ steps.pin.outputs.sha }}
+          path: paseka-evals
+          persist-credentials: false
+      - name: Eval metrics table in the notes, release metrics file as an asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: >-
+          python3 -m ci.release_metrics --repo "$GITHUB_REPOSITORY" --tag "$TAG"
+          --commit "$GITHUB_SHA" --evals paseka-evals --work "$RUNNER_TEMP/metrics"
 
   # ADR-0153 section 6 (amendment of 2026-12-08): the published release installed clean on a fresh
   # runner VM by the README's command, the tag's bootstrap.sh piped into sudo sh without --tag,

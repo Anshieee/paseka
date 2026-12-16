@@ -1,8 +1,9 @@
 //! `paseka-hive-mcp` on the real hive CLI of `hive-py/` with `hive-py/config.example.toml`, its
 //! paths moved into a scratch directory, on a fresh store and with no dispatcher: create, list,
 //! show, steer and cancel, an idempotent create, a card the hive itself refuses, and the reminder
-//! verbs on a reminder and on an alert of the real `hive.py watchdog`, and a cooldown cleared. Needs
-//! `python3` 3.11 or later on `PATH` (the hive's `tomllib`); the CI test job has 3.12.
+//! verbs on a reminder and on an alert of the real `hive.py watchdog`, a cooldown cleared, and a
+//! registered turn's end notice. Needs `python3` 3.11 or later on `PATH` (the hive's `tomllib`);
+//! the CI test job has 3.12.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 
@@ -1038,4 +1039,95 @@ fn a_cooldown_is_cleared_once_with_its_reason_on_the_real_hive() {
     let again = clear("again");
     assert_eq!(again["isError"], true);
     assert_eq!(again["content"][0]["text"], "no active cooldown of claude");
+}
+
+#[test]
+fn a_turn_end_notice_marks_its_turn_cards_run_due_once_on_the_real_hive() {
+    let dir = Scratch::new();
+    let command = format!(
+        "{} {}",
+        python().display(),
+        repo().join("hive-py/scripts/hive.py").display()
+    );
+    let server = Running::start(&write_config(
+        &dir.0,
+        &command,
+        &hive_config(&dir.0),
+        "timeout = 60\n",
+        0o600,
+    ));
+    let session = server.session();
+    let ended = || server.call(&session, "hive_turn_ended", &json!({"turn_id": "-t:7"}));
+    let notice = || {
+        store_python(
+            &dir.0,
+            "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(c.execute(\"SELECT end_notice FROM runs WHERE job='-t:7'\").fetchone())",
+            &[],
+        )
+    };
+
+    // No turn card has the job yet (the call also makes the fresh store): the CLI's exit 2.
+    let unknown = ended();
+    assert_eq!(unknown["isError"], true, "{unknown} {:?}", server.stderr());
+    assert_eq!(
+        unknown["content"][0]["text"],
+        "turn-ended refused: no card has a run whose job is -t:7"
+    );
+
+    // A registration records its urgent admission in the host gate's state, which the
+    // dispatcher's first tick writes; no dispatcher runs here, so the store gets that state.
+    store_python(
+        &dir.0,
+        "import json, sqlite3, sys, time; c = sqlite3.connect(sys.argv[1]); c.execute(\"INSERT INTO meta(key,value,at) VALUES('resource_gate',?,?)\", (json.dumps({'reason': None}), time.time())); c.commit()",
+        &[],
+    );
+    let registered = server.call(
+        &session,
+        "hive_register_turn",
+        &json!({"turn_id": "-t:7", "title": "Lisbon", "goal": "find a flight",
+                "description": "Compare fares", "details": "owner session s-1, turn -t:7"}),
+    );
+    assert_eq!(
+        registered["isError"],
+        false,
+        "{registered} {:?}",
+        server.stderr()
+    );
+    let id = registered["structuredContent"]["card_id"].as_str().unwrap();
+    assert_eq!(notice().trim(), "(None,)");
+
+    // No daemon listens on the scratch store: the notice waits for the next pass.
+    let noted = ended();
+    assert_eq!(noted["isError"], false, "{noted} {:?}", server.stderr());
+    let message = noted["structuredContent"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!("{id} run "))
+            && message.ends_with(": end noted, no dispatcher listens: its next pass polls it"),
+        "{message}"
+    );
+    assert_eq!(notice().trim(), "(1,)");
+    let again = ended();
+    assert_eq!(again["isError"], false, "{again}");
+    assert!(
+        again["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(": end already noted, "),
+        "{again}"
+    );
+
+    // The run ended: the CLI's exit 3, a refusal of its own.
+    store_python(
+        &dir.0,
+        "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(\"UPDATE runs SET status='done' WHERE job='-t:7'\"); c.commit()",
+        &[],
+    );
+    let over = ended();
+    assert_eq!(over["isError"], true, "{over}");
+    let text = over["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("turn-ended: run ")
+            && text.ends_with(&format!(" of turn card {id} has already ended (done)")),
+        "{text}"
+    );
 }

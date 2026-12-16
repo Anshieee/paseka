@@ -1,11 +1,17 @@
 //! The owner's texts of a batch in the install language (ADR-0127 section 7.2): one summary a
-//! non-technical owner reads in five seconds, with the commands of the answer.
+//! non-technical owner reads in five seconds, with the commands of the answer, and the whole
+//! answer of `digest`.
 
 use std::collections::BTreeMap;
 
 use paseka_contracts::generated::c13;
 
-use crate::config::Language;
+use crate::config::{Language, Settings, Share};
+use crate::store::Store;
+use crate::{batch, collect, report, unit};
+
+/// The start of the line that stands for the unit failures' reports when the inbox cannot be read.
+pub const UNIT_UNREAD: &str = "unit failures could not be read: ";
 
 /// Counts of a batch for its summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -113,6 +119,39 @@ pub fn summary(batch: &c13::Batch, sha256: &str, language: Language, to: Option<
             )
         }
     }
+}
+
+/// The answer of `digest`, the owner's `/feedback`: the pending batch's summary and the reports
+/// of new unit failures under build `paseka` (ADR-0127 section 8.10); an inbox that cannot be read
+/// is one [`UNIT_UNREAD`] line beside the summary, never the end of it.
+pub fn digest(
+    store: &mut Store,
+    settings: &Settings,
+    paseka: &str,
+    now_ms: i64,
+) -> Result<String, String> {
+    if settings.share == Share::Off {
+        collect::collect(store, settings, now_ms)?;
+        return Ok("feedback.share is off: nothing is offered\n".to_owned());
+    }
+    let to = settings.intake_host();
+    let mut parts = Vec::new();
+    if let Some(b) = batch::digest(store, settings, now_ms)? {
+        parts.push(summary(&b.batch, &b.sha256, settings.language, to));
+    }
+    match unit::offer(store, settings, paseka, now_ms) {
+        Ok(offered) => parts.extend(
+            offered
+                .iter()
+                .map(|(doc, r)| report::render(r, &doc.sha256, settings.language, to)),
+        ),
+        Err(e) => parts.push(format!("{UNIT_UNREAD}{}\n", e.replace('\n', " "))),
+    }
+    Ok(if parts.is_empty() {
+        "nothing new to offer\n".to_owned()
+    } else {
+        parts.join("\n")
+    })
 }
 
 /// The owner's line for a document the intake took as `id` (ADR-0137).

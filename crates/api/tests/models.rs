@@ -6,15 +6,18 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use std::collections::BTreeMap;
 
+use common::Scratch;
 use paseka_api::config::Settings;
 use paseka_api::engine::Engine;
 use paseka_api::host::{Refusal, Socket};
@@ -72,24 +75,6 @@ impl Engine for FakeEngine {
             }
             _ => Err(Refusal::new("internal", "no such method")),
         }
-    }
-}
-
-/// A directory removed on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("paseka-api-m-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -348,8 +333,8 @@ struct Bed {
 
 /// A server whose qb is the fakes; `edit` is `api.models_edit`, `bearer` whether
 /// `api.qbd_bearer_file` is set, `qb` whether `qb.socket` is.
-fn bed(name: &str, edit: bool, bearer: bool, qb: bool) -> Bed {
-    let dir = Scratch::new(name);
+fn bed(edit: bool, bearer: bool, qb: bool) -> Bed {
+    let dir = Scratch::new();
     let gateway_socket = dir.0.join("gateway.sock");
     let qbd_socket = dir.0.join("qbd.sock");
     let gateway = fake_gateway(&gateway_socket);
@@ -473,7 +458,7 @@ fn puts(bed: &Bed) -> Vec<Seen> {
 
 #[test]
 fn the_page_shows_routes_ladders_and_logins_by_name_only() {
-    let bed = bed("page", true, true, true);
+    let bed = bed(true, true, true);
     let cookie = sign_in(&bed);
     let session = body(
         &bed.server
@@ -575,7 +560,7 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
 
 #[test]
 fn the_page_shows_the_conversation_as_the_engine_keeps_it() {
-    let bed = bed("conversation", true, true, true);
+    let bed = bed(true, true, true);
     let cookie = sign_in(&bed);
     let page = body(
         &bed.server
@@ -626,7 +611,7 @@ fn the_page_shows_the_conversation_as_the_engine_keeps_it() {
 
 #[test]
 fn without_qbd_the_logins_are_named_from_the_gateway() {
-    let bed = bed("noqbd", true, false, true);
+    let bed = bed(true, false, true);
     let cookie = sign_in(&bed);
     let page = body(
         &bed.server
@@ -642,7 +627,7 @@ fn without_qbd_the_logins_are_named_from_the_gateway() {
 
 #[test]
 fn the_conversations_switch_is_the_engines_global_set_route_and_qb_is_never_written() {
-    let bed = bed("switch", true, true, true);
+    let bed = bed(true, true, true);
     let cookie = sign_in(&bed);
     let put = |target: &str, body: &Value| {
         bed.server
@@ -716,7 +701,7 @@ fn the_conversations_switch_is_the_engines_global_set_route_and_qb_is_never_writ
 
 #[test]
 fn without_the_engine_the_conversation_is_not_shown_and_not_switched() {
-    let bed = bed("noengine", true, true, true);
+    let bed = bed(true, true, true);
     let cookie = sign_in(&bed);
     let server = bed.server.with_engine(None);
     let page = body(&server.handle(&request("GET", "/api/models", &cookie, "")));
@@ -736,7 +721,7 @@ fn without_the_engine_the_conversation_is_not_shown_and_not_switched() {
 
 #[test]
 fn a_read_only_install_never_writes() {
-    let bed = bed("readonly", false, true, true);
+    let bed = bed(false, true, true);
     let cookie = sign_in(&bed);
     let page = body(
         &bed.server
@@ -768,7 +753,7 @@ fn a_read_only_install_never_writes() {
 
 #[test]
 fn without_qb_the_page_is_not_configured_and_a_gateway_down_is_unavailable() {
-    let bed_none = bed("noqb", true, true, false);
+    let bed_none = bed(true, true, false);
     let cookie = sign_in(&bed_none);
     let session = body(
         &bed_none
@@ -782,7 +767,7 @@ fn without_qb_the_page_is_not_configured_and_a_gateway_down_is_unavailable() {
     assert_eq!(answer.status, 404);
     assert_eq!(body(&answer)["refusal"]["code"], "not_configured");
 
-    let down = bed("down", true, true, true);
+    let down = bed(true, true, true);
     fs::remove_file(down.dir.0.join("gateway.sock")).unwrap();
     let cookie = sign_in(&down);
     let answer = down

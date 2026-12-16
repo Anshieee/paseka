@@ -1,0 +1,4 @@
+{
+  "code": "busy",
+  "message": "store: sqlite: database is locked"
+}

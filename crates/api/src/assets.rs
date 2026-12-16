@@ -73,7 +73,7 @@ pub const ASSETS: &[Asset] = &[
 /// The theme names, the suffix of their `theme-<name>.css`.
 pub const THEMES: &[&str] = &["tetrad", "schitok", "spisok"];
 
-/// The component types of a C12 view spec (ADR-0126 section 7) the client renders.
+/// The component types of a C12 view spec (ADR-0126 section 7, ADR-0130 section 13) the client renders.
 pub const COMPONENTS: &[&str] = &[
     "stat",
     "ledger",
@@ -82,6 +82,7 @@ pub const COMPONENTS: &[&str] = &[
     "list",
     "waiting",
     "form",
+    "cards",
     "catalogue",
     "settings",
 ];

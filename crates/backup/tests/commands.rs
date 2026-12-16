@@ -105,7 +105,7 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
         .collect();
     assert_eq!(output, ["pre output: /dev/null", "pre output: pre-err"]);
     assert!(copy.is_file());
-    assert_eq!(root.restic_calls_any_day().len(), 4);
+    assert_eq!(root.restic_calls_any_day().len(), 5);
     assert!(root.last_files_from().contains(&s(&copy)));
 
     root.without_core("", &pres(true).join("\n"));
@@ -126,8 +126,8 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
             .iter()
             .any(|l| l.starts_with(&format!("reused {} -> ", s(&db))))
     );
-    assert_eq!(root.restic_calls_any_day().len(), 8);
-    assert_eq!(root.restic_calls_any_day()[5][2], "backup");
+    assert_eq!(root.restic_calls_any_day().len(), 10);
+    assert_eq!(root.restic_calls_any_day()[6][2], "backup");
     assert!(
         stdout(&out)
             .last()
@@ -165,7 +165,7 @@ fn a_timed_out_child_ends_at_its_timeout_while_a_setsid_grandchild_holds_its_pip
             )
         )
     );
-    assert_eq!(root.restic_calls_any_day().len(), 4);
+    assert_eq!(root.restic_calls_any_day().len(), 5);
 }
 
 #[test]

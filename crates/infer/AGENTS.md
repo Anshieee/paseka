@@ -1,8 +1,8 @@
 # AGENTS.md — `paseka-infer`
 
 The inference stack (ADR-0087): the lower layers written once per CPU architecture, the models
-on top as feature-gated modules. Today it holds the encoder engine of the garden's embedders at
-milestone E5: the portable fp32 forward pass on a `safetensors` checkpoint (E1, on the heap) and
+on top as feature-gated modules. It holds the encoder engine of the garden's embedders: the
+portable fp32 forward pass on a `safetensors` checkpoint (E1, on the heap) and
 the int8 forward pass on the engine's own weight file (E3), mapped read-only (E4), with the
 int8 kernels per instruction set (E5), and text in through the tokenizer section of that file
 (E2).
@@ -30,8 +30,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
     - `neon` (`aarch64`, `SDOT` with `dotprod`, widening multiplies otherwise): executed on an
       Apple M3 Pro on 2026-11-26 (ADR-0087 E11m), bit-identical to `portable` (probe and golden
       vectors, long fuzz of both paths), and **the default of `best()` on `aarch64`** (owner's
-      decision, open question 17); Linux `aarch64` and a CPU without `dotprod` have not run it
-      natively.
+      decision, open question 17); CI runs it on Linux `aarch64` too (job `aarch64`, workflow
+      `encoder.yml`); a CPU without `dotprod` has not run it natively.
     A kernel computes integer block sums; their fp32 combination is `kernels::combine`
     (portable, NEON) or the same operations in the same order in the AVX2 kernel's registers. **Every kernel's output is bit-identical to `portable`**: `kernels::fuzz` checks
     the sums and the `f32` outputs on random shapes and extreme values (`fuzz_long`, ignored,
@@ -50,8 +50,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
     `file::seal`; `WeightFile::digest` hands it out unchecked, and nothing at open reads the
     blobs to check it (ADR-0087 E6c); `WeightFile::read` copies a file that is not
     on disk into an anonymous read-only mapping (tests); `file::write` writes it. The mapping
-    and the in-place view live in the private module `weights::map`, the crate's only
-    `unsafe` until E5.
+    and the in-place view live in the private module `weights::map`, one of the three modules
+    with `unsafe` (below).
   - `ops`: model-agnostic fp32 operations (`erf` / GELU, `LayerNorm`, softmax, L2 normalise).
     Two GELUs: `ops::gelu` (exact, `f64` `erf`) for the fp32 reference path, `ops::gelu_f32`
     (one fixed `f32` formula, within 6.1e-7 of the exact one over every `f32`) for the int8

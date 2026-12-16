@@ -5,8 +5,11 @@
 #   install -m 0755 paseka-intake ~/.local/bin/
 #   install -m 0644 paseka-intake.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload && systemctl --user enable --now paseka-intake.service
+# Its failure reaches an agent only on an account with a paseka install, whose paseka-alert@
+# OnFailure= starts (ADR-0097 section 6); elsewhere the manager logs that unit as not found.
 [Unit]
 Description=paseka intake of approved feedback
+OnFailure=paseka-alert@%N.service
 StartLimitIntervalSec=0
 
 [Service]

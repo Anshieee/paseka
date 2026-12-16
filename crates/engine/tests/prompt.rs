@@ -543,3 +543,44 @@ fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
     assert!(!with.contains("skill tool"), "{with}");
     assert!(!with.contains("Knowledge base index"), "{with}");
 }
+
+#[test]
+fn with_the_hive_and_no_task_board_file_task_delegation_points_to_the_hive_tools() {
+    let dir = Scratch::new();
+    let core = core_of(&dir, OFFERING, &|_| None).unwrap();
+    let text = core.text("task_delegation").unwrap();
+    assert!(!text.contains("no task board is configured"), "{text}");
+    assert!(text.contains("the hive is your task board"), "{text}");
+    assert!(text.contains("hive_create"), "{text}");
+}
+
+#[test]
+fn without_the_hive_or_a_task_board_file_task_delegation_says_no_task_board_is_configured() {
+    let dir = Scratch::new();
+    let web_only = "[engine]\nweb_helper = \"/srv/fixture/bin/paseka-web\"\n";
+    let core = core_of(&dir, web_only, &|_| None).unwrap();
+    assert_eq!(
+        core.text("task_delegation"),
+        Some(
+            "Task delegation: no task board is configured, so you cannot file a task or hand one \
+             out. Say so instead."
+        )
+    );
+}
+
+#[test]
+fn a_task_board_file_names_the_task_board_even_with_the_hive() {
+    let dir = Scratch::new();
+    let text = OFFERING.replace(
+        "[engine]\n",
+        "[engine]\ntask_board_file = \"/srv/fixture/board.md\"\n",
+    );
+    let core = core_of(&dir, &text, &|_| None).unwrap();
+    assert_eq!(
+        core.text("task_delegation"),
+        Some(
+            "Task delegation: to file a task or hand one out, read /srv/fixture/board.md with \
+             read_file. It gives the address of the task board and the commands to use."
+        )
+    );
+}

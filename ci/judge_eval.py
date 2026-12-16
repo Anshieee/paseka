@@ -81,7 +81,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SET = ROOT / "ci" / "reconcile_eval" / "judge-eval.jsonl"
 SYSTEM = ROOT / "crates" / "engine" / "src" / "night" / "judge.txt"
 GOLDEN = ROOT / "crates" / "engine" / "tests" / "fixtures" / "judge-prompt.txt"
-PROMPT_VERSION = "judge-v2"
+PROMPT_VERSION = "judge-v4"
 RELATIONS = ("duplicate", "supersedes", "contradiction")
 # Provisional thresholds of `--gate`, set from the first three-model run (report E19):
 # (metric, at least or at most, bound).
@@ -95,6 +95,8 @@ GATE = (
 )
 # The dates the night would show: the hints hold from before, the new fact from after.
 EARLIER_FROM, NEW_FROM = "2025-03-01", "2026-11-20"
+# The source of a fact the set gives none, and the characters of a quote a fact line keeps.
+SOURCE_REF, MAX_QUOTE_CHARS = "msg:1", 300
 
 
 class Malformed(Exception):
@@ -104,6 +106,17 @@ class Malformed(Exception):
 def line(value: dict) -> str:
     """One JSON line as the engine's serde_json writes it: sorted keys, no spaces, UTF-8."""
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def fact_fields(fact: dict, entity: str, valid_from: str, source: str) -> dict:
+    """The fields of a fact line: a fact without its own entity is about the case's entity, one
+    without a source_ref has `SOURCE_REF`, and a quote is cut to `MAX_QUOTE_CHARS`."""
+    fields = {"entity": fact.get("entity", entity), "ref": fact["ref"], "source": source,
+              "source_ref": fact.get("source_ref", SOURCE_REF), "text": fact["text"],
+              "valid_from": valid_from}
+    if "quote" in fact:
+        fields["quote"] = fact["quote"][:MAX_QUOTE_CHARS]
+    return fields
 
 
 def render(batch: list[dict]) -> str:
@@ -122,13 +135,12 @@ def render(batch: list[dict]) -> str:
             for hint in case["hints"]:
                 if hint["ref"] not in shown:
                     shown.add(hint["ref"])
-                    out.append(line({"earlier": {"ref": hint["ref"], "text": hint["text"],
-                                                 "valid_from": EARLIER_FROM,
-                                                 "source": "owner"}}))
+                    out.append(line({"earlier": fact_fields(hint, entity, EARLIER_FROM,
+                                                            "owner")}))
         for case in cases:
-            out.append(line({"new": {"ref": case["new"]["ref"], "text": case["new"]["text"],
-                                     "valid_from": NEW_FROM, "source": "raw",
-                                     "hints": [h["ref"] for h in case["hints"]]}}))
+            new = fact_fields(case["new"], entity, NEW_FROM, "raw")
+            new["hints"] = [h["ref"] for h in case["hints"]]
+            out.append(line({"new": new}))
     return "".join(f"{text}\n" for text in out)
 
 
@@ -609,7 +621,8 @@ def load(limit: int | None) -> list[dict]:
 SAMPLE = [
     {"id": "s1", "entity": {"id": "ada", "name": "Ada Example"},
      "new": {"ref": "f9", "text": "Ada keeps a dog named Biscuit."},
-     "hints": [{"ref": "f1", "text": "Ada has a dog called Biscuit."},
+     "hints": [{"ref": "f1", "text": "Ada has a dog called Biscuit.", "entity": "a-example",
+                "source_ref": "chat:7", "quote": "Ada: my dog Biscuit hates the rain."},
                {"ref": "f2", "text": "Ада пьёт кофе."}],
      "gold": {"relation": "duplicate", "ref": "f1", "in_hints": True}},
     {"id": "s2", "entity": {"id": "bob", "name": "Bob Example"},
@@ -772,7 +785,7 @@ def self_test() -> int:
             check(False, "a refused CLI call did not stop the run")
         except Refused as e:
             check("Not logged in" in str(e), f"the refusal's reason: {e}")
-    table = summary_md({"judge": "scripted judge-v2", "usage": {"calls": 1, "failed_calls": 0},
+    table = summary_md({"judge": "scripted judge-v4", "usage": {"calls": 1, "failed_calls": 0},
                         "scores": perfect})
     check("| recall_in_hints.supersedes | n/a | ≥ 0.75 | **FAIL** |" in table
           and "| duplicate | 1.000 | 1.000 |" in table, f"the summary table:\n{table}")

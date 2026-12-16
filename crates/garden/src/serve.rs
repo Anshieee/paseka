@@ -29,7 +29,7 @@ use crate::places;
 use crate::profile::{DEFAULT_CHAR_LIMIT, Profile};
 use crate::rerank;
 use crate::second::Provider;
-use crate::store::{Store, parse_domains, starting_domains};
+use crate::store::{Store, Writer, parse_domains, starting_domains};
 use crate::wire::c7::{self, ErrorCode};
 use crate::worker::{Clock, Schedule, SystemClock, Wake};
 
@@ -71,6 +71,17 @@ pub struct Settings {
     pub embedder: Option<EmbedderSettings>,
     /// `garden.core_file` with its budget; `None` renders no core profile.
     pub core: Option<CoreSettings>,
+    /// `[garden.owner]`; `None` keeps no owner entity.
+    pub owner: Option<OwnerSettings>,
+}
+
+/// The `garden.owner` keys: the owner's entity [`Store::keep_owner`] writes at [`open`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerSettings {
+    /// `garden.owner.name`, not blank.
+    pub name: String,
+    /// `garden.owner.aliases`, each not blank; empty when unset.
+    pub aliases: Vec<String>,
 }
 
 /// The core profile's keys when `garden.core_file` is set.
@@ -188,6 +199,7 @@ impl Settings {
             reranker: reranker(&config)?,
             embedder: embedder(&config)?,
             core: core(&config)?,
+            owner: owner(&config)?,
         })
     }
 }
@@ -341,8 +353,8 @@ fn api(config: &Config) -> Result<ApiConfig, String> {
 fn number(entry: &Entry, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
     match &entry.value {
         config::Value::Integer(n) => i32::try_from(*n).ok().map(f64::from),
-        config::Value::String(s) => decimal(s),
-        config::Value::Bool(_) => None,
+        config::Value::String(s) => places::decimal(s, false),
+        config::Value::Bool(_) | config::Value::Strings(_) => None,
     }
     .filter(|x| range.contains(x))
 }
@@ -420,6 +432,37 @@ fn reranker(config: &Config) -> Result<rerank::Choice, String> {
     }
 }
 
+/// The `garden.owner` keys when the table `[garden.owner]` is set: `name` required and, like
+/// each alias, not blank.
+fn owner(config: &Config) -> Result<Option<OwnerSettings>, String> {
+    if !config.sections.iter().any(|s| s.name == "garden.owner") {
+        return Ok(None);
+    }
+    let Some((entry, name)) = string(config, "garden.owner.name")? else {
+        return Err(format!(
+            "config {}: garden.owner.name is missing, [garden.owner] is set",
+            config.path.display()
+        ));
+    };
+    if name.trim().is_empty() {
+        return Err(refuse(config, entry, "is blank"));
+    }
+    let aliases = match config.get("garden.owner.aliases") {
+        None => Vec::new(),
+        Some(entry) => match &entry.value {
+            config::Value::Strings(list) if list.iter().any(|a| a.trim().is_empty()) => {
+                return Err(refuse(config, entry, "holds a blank alias"));
+            }
+            config::Value::Strings(list) => list.clone(),
+            _ => return Err(refuse(config, entry, "must be an array of strings")),
+        },
+    };
+    Ok(Some(OwnerSettings {
+        name: name.to_owned(),
+        aliases,
+    }))
+}
+
 /// `garden.core_file` with `garden.core_char_limit`, a count above 0, when the file is set.
 fn core(config: &Config) -> Result<Option<CoreSettings>, String> {
     let char_limit = match config.get("garden.core_char_limit") {
@@ -479,18 +522,11 @@ fn embedder(config: &Config) -> Result<Option<EmbedderSettings>, String> {
     }))
 }
 
-/// The value of plain decimal text: digits with at most one `.` between digits.
-fn decimal(text: &str) -> Option<f64> {
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    (digits(whole) && digits(fraction))
-        .then(|| text.parse().ok())
-        .flatten()
-}
-
 /// The garden of `settings`: the store created owner-only, migrated, with `settings.domains`
-/// seeded, the TTL table and API tunables of `settings`, and the hybrid retriever over `helper`
-/// (lexical only without one) behind the reranker of `settings`.
+/// seeded, the owner's entity of `settings.owner` kept, the TTL table and API tunables of
+/// `settings`, and the hybrid retriever over `helper` (lexical only without one) behind the
+/// reranker of `settings`. Its connection is the process's one writer of the store, which the
+/// worker shares ([`Garden::shared`]).
 ///
 /// # Errors
 /// [`OpenError`].
@@ -500,18 +536,25 @@ pub fn open(settings: &Settings, helper: Option<Arc<Supervisor>>) -> Result<Gard
     store
         .seed_domains(&settings.domains)
         .map_err(ApiError::Store)?;
+    if let Some(owner) = &settings.owner {
+        store
+            .keep_owner(&owner.name, &owner.aliases)
+            .map_err(ApiError::Store)?;
+    }
     store.set_ttl_table(settings.ttl.clone());
     let reranker = settings.reranker.reranker();
     let retriever = match helper {
         Some(helper) => Hybrid::with_helper(helper, reranker),
         None => Hybrid::new(None, reranker),
     };
-    Ok(Garden::new(
-        store,
+    let garden = Garden::shared(
+        Writer::new(store),
         retriever,
         settings.api,
         settings.producer_key.clone(),
-    ))
+    )
+    .map_err(ApiError::Store)?;
+    Ok(garden)
 }
 
 /// Creates the file at `path` with mode 0600, and its missing directories with mode 0700, or
@@ -1238,6 +1281,11 @@ fn failure(e: &ApiError) -> Reply {
         )
         | ApiError::Invalid(_)
         | ApiError::Refused(_) => ErrorCode::InvalidRequest,
+        ApiError::Store(_) | ApiError::Edge(_) | ApiError::Search(_)
+            if e.class() == "sqlite_busy" =>
+        {
+            ErrorCode::Busy
+        }
         ApiError::Store(_) | ApiError::Edge(_) | ApiError::Search(_) => ErrorCode::StoreFailed,
     };
     error(code, &e.to_string())
@@ -1252,6 +1300,7 @@ fn error(code: ErrorCode, message: &str) -> Reply {
         ErrorCode::ReplacementRefused => 409,
         ErrorCode::TooLarge => 413,
         ErrorCode::StoreFailed => 500,
+        ErrorCode::Busy => 503,
     };
     let body = format!(
         "{{\"code\":\"{}\",\"message\":{}}}",
@@ -1269,6 +1318,7 @@ fn response(status: u16, body: &[u8]) -> Vec<u8> {
         404 => "Not Found",
         409 => "Conflict",
         413 => "Content Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let mut out = format!(

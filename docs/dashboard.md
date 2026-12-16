@@ -23,7 +23,7 @@ bot gives it only in the owner's private chat; its token (32 random bytes) is af
 which the browser never sends to a server. The session cookie is HttpOnly, Secure and
 SameSite=Strict.
 
-### Caddy (the install's default)
+### Caddy (the hardening playbook's option)
 
 The hardening playbook's `paseka_hardening_dashboard_public=true`
 ([deploy/ansible/README.md](../deploy/ansible/README.md#the-dashboards-public-address)) puts
@@ -90,7 +90,8 @@ Connectors (ADR-0159 section 6, ADR-0160 section 6) lists every connector of the
 host's order with what it gives and the state its live check found: connected with the check's
 line, not connected with the `/secret <NAME>` to send the bot, or failing with what to do and the
 check's line. A connector whose entry has a guide (github, cloudflare) shows its numbered steps with the pages
-they open above the `/secret` line or what to do, while it is not connected or failing. The checks run on every visit and on "Check again" and may take up to half a minute.
+they open above the `/secret` line or what to do, while it is not connected or failing; google's guide opens
+when one of its services is pressed. The checks run on every visit and on "Check again" and may take up to half a minute.
 A plugin package of class `connector` (garmin) is not on Functions or in Settings → Plugins: its
 switch and its own settings are on its page, Settings → Connectors → its name.
 
@@ -99,7 +100,7 @@ protein, the other values small under it, red only when out of their target), th
 the week Monday to Sunday, then the rest folded. A table shows its main columns (on Nutrition the
 day, calories and protein) until "In detail"; every date names its month.
 
-A plugin that reads data types (Sport and movement reads steps, workouts and weight) has a block
+A plugin that reads data types (Sport and movement reads steps, workouts, weight and sleep) has a block
 "Sources" at the top of its settings page: one line per installed connector package
 that writes one of those types, with the same state words as Connectors, or "Off" while its switch is
 off. "Connect" opens the connector's page; "Disconnect" asks first, then turns the package off and

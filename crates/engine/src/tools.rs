@@ -2,7 +2,7 @@
 //! Tools the model may call: the [`Tool`] interface, the built-in tools, the [`Registry`] that
 //! dispatches a model tool call to them, and the error bodies the model sees.
 
-mod archive;
+pub(crate) mod archive;
 mod batch;
 mod difflib;
 mod files;
@@ -28,6 +28,7 @@ mod stash;
 mod terminal;
 mod tracker;
 mod v4a;
+mod view_image;
 mod walk;
 pub mod web;
 
@@ -70,6 +71,7 @@ pub use terminal::{
 };
 pub(crate) use terminal::{Running, rejected, strip_ansi};
 use tracker::Shared;
+pub use view_image::{Shown, ViewImage};
 pub use walk::MAX_SCAN_ENTRIES;
 
 use crate::skills::Skills;
@@ -114,6 +116,8 @@ pub const SECRETS_LIST: &str = "secrets_list";
 /// Name of the tool proposing a new text for a prompt of the core, pending until the owner
 /// confirms it (ADR-0138).
 pub const CORE_PROMPT_PROPOSE: &str = "core_prompt_propose";
+/// Name of the tool showing an image of the owner by the id of its label (ADR-0184).
+pub const VIEW_IMAGE: &str = "view_image";
 
 /// The result of a call whose turn was interrupted before it ran.
 pub(crate) const INTERRUPTED_BEFORE_RUN: &str = "interrupted before the tool ran";
@@ -297,6 +301,8 @@ pub struct Registry {
     /// The owner's stash: `{{secret:NAME}}` resolved in the calls, values redacted in every
     /// result (ADR-0128); none by default.
     stash: Stash,
+    /// The image ids `view_image` resolves, set for each step's calls (ADR-0184).
+    shown: Shown,
 }
 
 impl Registry {
@@ -362,7 +368,19 @@ impl Registry {
             spillover: Some(spill::spillover_dir(spill_dir)),
             budget: Budget::default(),
             stash: Stash::default(),
+            shown: Shown::default(),
         }
+    }
+
+    /// The tool `view_image` over the image ids [`Registry::show_images`] gives this registry.
+    #[must_use]
+    pub fn view_image(&self) -> ViewImage {
+        ViewImage::new(self.shown.clone())
+    }
+
+    /// Makes `ids` the images `view_image` shows in the calls run from now on.
+    pub fn show_images(&self, ids: &[(String, String)]) {
+        self.shown.set(ids);
     }
 
     /// Resolves `{{secret:NAME}}` in the calls of `terminal`, `write_file` and `patch` from
@@ -370,11 +388,6 @@ impl Registry {
     /// (ADR-0128).
     pub fn use_stash(&mut self, stash: Stash) {
         self.stash = stash;
-    }
-
-    /// Saves the results too large for the context to files under `spill_dir` from now on.
-    pub fn spill_to(&mut self, spill_dir: &Path) {
-        self.spillover = Some(spill::spillover_dir(spill_dir));
     }
 
     /// Saves results to files under the thresholds of `budget` from now on, which a route's

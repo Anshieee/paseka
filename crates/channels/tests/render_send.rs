@@ -72,7 +72,7 @@ fn reply_threading_follows_the_mode() {
 }
 
 #[test]
-fn intermediate_replies_are_silent_and_retrigger_typing() {
+fn a_silent_reply_does_not_ring_and_retriggers_typing() {
     let options = SendOptions {
         disable_link_previews: true,
         ..SendOptions::default()

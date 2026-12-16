@@ -4,11 +4,17 @@
 
 #![forbid(unsafe_code)]
 
+mod catalogue;
+mod dish;
 pub mod layer;
+mod meal;
+mod replay;
+mod report;
 pub mod store;
 pub mod time;
 pub mod tools;
 pub mod values;
+mod waiting;
 pub mod weight;
 
 use std::path::Path;

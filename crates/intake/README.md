@@ -22,7 +22,10 @@ systemctl --user daemon-reload && systemctl --user enable --now paseka-intake.se
 loginctl enable-linger "$USER"   # keep it running without a login
 ```
 
-It listens on plain HTTP/1.1 at `127.0.0.1:8793` (`--listen`). TLS is the front's job.
+It listens on plain HTTP/1.1 at `127.0.0.1:8793` (`--listen`). TLS is the front's job. A failed
+unit starts `paseka-alert@paseka-intake.service` through its `OnFailure=`, which reports it to
+the agent of a paseka install on the same account; without one the manager logs that unit as not
+found.
 
 ### Behind Tailscale Funnel
 

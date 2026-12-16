@@ -1,29 +1,30 @@
 //! The proactive prune of old tool results between compactions (ADR-0098): its trigger, the
 //! protected tail of rows, the result floor, the reclaim gate and the runway in memory, and a
 //! turn after tool calls whose route has no window, sending the pruned set without a model turn
-//! and storing it with its runway.
+//! and storing it with its runway; the placeholder of a long argument of an old call.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
+mod compaction_setup;
 mod fake_gateway;
 
 use std::path::Path;
 use std::time::Duration;
 
+use agent_setup::agent;
+use compaction_setup::{assistant, block, compressor_with, settings, user};
 use fake_gateway::{
     FakeGateway, Recorder, Scratch, request, search_step, text_block, text_step, turns,
 };
-use paseka_civil::Zone;
-use paseka_engine::agent::{
-    Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Step, Template,
-};
+use paseka_engine::agent::{Agent, Ended, Outcome, Step, Template};
 use paseka_engine::compress::{Compaction, Compressor, Prune, Settings};
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
-use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::policy::Chain;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
-use paseka_engine::wire::c4g::{Block, Message, Role, StopReason, TurnRequest, Usage};
+use paseka_engine::wire::c4g::{Message, Role, StopReason, TurnRequest, Usage};
 use serde_json::json;
 
 const SLOW: Duration = Duration::from_secs(2);
@@ -38,47 +39,12 @@ const PRUNE: Prune = Prune {
 /// Characters of a tool result the prune replaces.
 const BIG: usize = 12_000;
 
-fn user(text: &str) -> Message {
-    Message {
-        role: Role::User,
-        content: vec![text_block(text)],
-    }
-}
-
-fn assistant(content: Vec<Block>) -> Message {
-    Message {
-        role: Role::Assistant,
-        content,
-    }
-}
-
-fn block(value: serde_json::Value) -> Block {
-    serde_json::from_value(value).unwrap()
-}
-
-fn settings(prune: Prune) -> Settings {
-    Settings {
-        route: "compact".into(),
-        timeout: Some(SLOW),
-        max_tokens: 16_384,
-        cache: None,
-        protect_first_n: 3,
-        protect_last_n: 20,
-        target_ratio: 0.2,
-        threshold: 0.3,
-        threshold_tokens: Some(300_000),
-        prune,
-        structured_summary: false,
-    }
-}
-
 fn compressor(fake: &FakeGateway, prune: Prune) -> Compressor {
-    Compressor::new(
-        Client::new(fake.socket(), SLOW, SLOW),
-        settings(prune),
-        Redactor { enabled: true },
-        Zone::utc(),
-    )
+    let settings = Settings {
+        prune,
+        ..settings()
+    };
+    compressor_with(fake, settings)
 }
 
 /// The `terminal` output of call `n`: `chars` characters, distinct per call.
@@ -138,6 +104,7 @@ fn request_of(messages: &[Message]) -> TurnRequest {
         session_key: None,
         cache: None,
         request_id: String::new(),
+        tag: None,
     }
 }
 
@@ -265,6 +232,35 @@ fn an_equal_result_in_the_tail_leaves_a_back_reference_in_its_older_copy() {
     assert_eq!(result_of(&pruned, 10), output(10, BIG));
 }
 
+#[test]
+fn a_long_string_argument_of_an_old_call_becomes_a_placeholder_naming_its_length() {
+    let fake = FakeGateway::start(vec![]);
+    let mut compressor = reading(compressor(&fake, PRUNE), 130_000);
+    let mut messages = exchanges(1, 10, BIG);
+    let details = "0123456789".repeat(100);
+    messages[1] = assistant(vec![block(
+        json!({"type": "tool_use", "id": "c1", "name": "hive_create",
+        "input": {"title": "Synthetic card", "goal": "Synthetic goal", "details": details,
+        "acceptance": "true", "step": 1, "source": "manual"}}),
+    )]);
+
+    let pruned = compressor.prune(&request_of(&messages), &messages).unwrap();
+
+    let input = |m: &Message| m.content[0].input.clone().unwrap();
+    let call = &pruned[1].content[0];
+    assert_eq!(call.id.as_deref(), Some("c1"));
+    assert_eq!(call.name.as_deref(), Some("hive_create"));
+    let shrunk = input(&pruned[1]);
+    assert_eq!(
+        shrunk["details"],
+        "[argument elided by context compression: 1000 characters]"
+    );
+    assert_eq!(shrunk["goal"], "Synthetic goal");
+    let size = |m: &Message| serde_json::Value::Object(input(m)).to_string().len();
+    assert!(size(&pruned[1]) * 5 < size(&messages[1]));
+    assert!(result_of(&pruned, 1).starts_with("[hive_create]"));
+}
+
 /// Appends exchanges `from..=to` as one stored turn each.
 fn store(journal: &mut Journal, session: u64, from: usize, to: usize) {
     for n in from..=to {
@@ -274,6 +270,8 @@ fn store(journal: &mut Journal, session: u64, from: usize, to: usize) {
             messages: messages[1..].to_vec(),
             steps: vec![Step {
                 request_id: turn.request_ids().unwrap().step(0),
+                model: None,
+                refusal_category: None,
                 route: None,
                 usage: None,
             }],
@@ -291,6 +289,8 @@ fn store_usage(journal: &mut Journal, session: u64, input: u64) {
         messages: vec![assistant(vec![text_block("Fine.")])],
         steps: vec![Step {
             request_id: turn.request_ids().unwrap().step(0),
+            model: None,
+            refusal_category: None,
             route: None,
             usage: Some(usage(input)),
         }],
@@ -335,25 +335,13 @@ fn turn(journal: &mut Journal, fake: &FakeGateway, prompt: &str, cwd: &Path) -> 
     };
     let clock = || NOW;
     let out = Agent {
-        client: &client,
-        tools: &tools,
-        chain: &mut chain,
-        cwd,
-        template: &template,
-        batch_timeout: Some(DEFAULT_CONCURRENT_TOOL_TIMEOUT),
-        owner_budget: None,
-        empty_guard: true,
-        origin: Origin::Other,
         compaction: Some(Compaction {
             compressor: &mut compressor,
             window: None,
             clock: &clock,
+            detached: None,
         }),
-        context: None,
-        images: &[],
-        interim: None,
-        trace: None,
-        steers: None,
+        ..agent(&client, &tools, &mut chain, cwd, &template)
     }
     .run(
         &history,

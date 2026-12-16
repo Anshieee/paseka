@@ -3,6 +3,9 @@
 Status: accepted
 Date: 2026-11-26
 Affects: crates/engine, crates/garden, crates/memory, contract:C7, contract:C9, contract:C10, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/units_run.py, .github/workflows/ci.yml
+Amended by: ADR-0079 (the forest stage), ADR-0096 (stage d, the judge, with its own budget),
+ADR-0156 (section 2: the garden refuses no value for looking like a secret), ADR-0161 (section 3:
+the input and the rules of stages a and c), ADR-0178 (stage e, the merge of entities).
 
 ## Context
 
@@ -87,28 +90,91 @@ never sends them to the model again. The summary is a typed field of the extract
 the session's time span from the messages' `at`; it goes to the run report until the forest
 (ADR-0051 section 1) stores it.
 
+Before it reads its first window, stage c asks the archive once per run to pull the engine's
+dialogue (C10 `sync`), since `list` pulls nothing (section 4) and the archive pulls on its own only
+at its start and on `search`: the walk then sees the dialogue up to the run's start. `pulled` of
+the `total` line counts the items the pull put. When the pull answers `synced` false, or fails
+after its tries, the night reads `health` for its `sync_error` and walks the archive as it is:
+`pull_error` of the `total` line holds the failure with the `sync_error`, the summary line names
+it, and the run's stop does not change.
+
+Before stage d the night waits for the hints of the run's facts. The garden hints a fact its edge
+accepted in the background, after embedding it, and `reconcile_take` hints lexically only facts
+an hour old, or all of them in a garden without an embedder (ADR-0096 section 1). A run that is not
+a dry run and selects stage d with stage a or c reads C7 `health` before its first stage: with
+`dense` `off` stage d does not wait, since the take hints every waiting fact; otherwise
+`reconcile.waiting` is the run's baseline. Before stage d takes its first item, when the edge
+accepted a fact in the run, the night polls `health` every second until `reconcile.waiting` is
+no more than the baseline or `dense` is `off`, at most `Settings::hint_wait` (600 s, no
+`paseka.toml` key). The facts waiting at the run's start are earlier runs' facts that wait for
+the hour rule or have no vector, so they do not hold the wait; an earlier fact that leaves the
+queue during the run ends the wait one fact sooner, and a fact another writer proposes during the
+run holds it. When the bound runs out stage d takes what the garden hinted; the summary line
+names the timed-out wait (section 5). The `total` line has `hint_wait` (seconds waited),
+`hint_wait_timed_out` and `hint_waiting` (the facts still waiting over the baseline when the
+wait ran out, else 0).
+
 Every write goes through `propose` and `seedbed_done`, the garden's one write path (ADR-0055
-section 2). The prompt says that the garden refuses secret values and that a fact may only say a
-secret exists; the garden's refusal screen still refuses a value that looks secret.
+section 2). The prompt asks the model to keep passwords, tokens, keys and card numbers out of
+facts; the garden itself refuses no value for looking like a secret (ADR-0156 section 0.1).
 
 ### 3. The extraction call
 
 One C4G `turn` per batch, session or part on `night.route` (default `small`, the cheap alias of the
 example config), with `night.max_tokens` output tokens (default 8,192), no tools, no cache mode,
 within `night.timeout` seconds (default 600). The system prompt fixes a strict JSON answer: an
-object with exactly the keys of its stage, candidates with exactly `entity`, `kind`, `fact` and
-the optional `attribute`, `valid_from`, `valid_to` (dates `YYYY-MM-DD`), `ttl_kind`, `confidence`
-and, in stage c, `message`. A code fence around the object is accepted; anything else (no JSON,
-another key, a wrong type, an unknown kind, a ref or message number that is not in the request, a
-`max_tokens` stop) is malformed. A malformed answer is asked once more; a second malformed answer
-leaves the batch or session as it is: its records stay unprocessed, its session stays unsent, and
-the run goes on with the next. No record is marked done without an outcome.
+object with exactly the keys of its stage, candidates with exactly `entity`, `kind`, `fact`,
+`about` and the optional `attribute`, `valid_from`, `valid_to` (dates `YYYY-MM-DD`, a date before
+1970 proposed as a negative Unix time, C7 0.22.0), `ttl_kind`, `confidence` and, in stage c,
+`message`. A code fence around the object is accepted. The answer is malformed when it is no JSON
+object, has another top-level key, lacks its summary, gives `records` or `candidates` that is not a
+list, names a record ref that is missing, unknown or repeated, or stops at `max_tokens`. A
+candidate that breaks its own schema (another key, a wrong type, a missing required key, an unknown
+kind or `about`, a confidence outside 0 to 1, a message number not in the request) is dropped alone
+and the rest of the answer is kept; its batch's or session's report line lists each drop under
+`dropped` with its reason, key and value (a number or a short word, never the fact's text), and the
+`total` line counts them in `dropped`. An unknown `ttl_kind` is read as absent, and so is a
+`valid_from` or `valid_to` text that is no full date: a day without its year (`05-14`, `May 14`) or
+any other text. The prompts ask to leave such a day out of the dates and keep it in the fact as
+written, so a yearly date (a birthday, an anniversary) is a fact without a start, never a dropped
+candidate. A malformed answer is asked once more with the same system prompt and the prompt
+extended by one line that names the parse error and asks for an answer in the schema; a second
+malformed answer leaves the batch or session as it is: its records stay unprocessed, its session
+stays unsent, and the run goes on with the next. No record is marked done without an outcome.
+
+`about` says whom or what the fact is about: `owner`, the owner themself; `person`, someone in
+the owner's life named by the entity; `world`, a place, item, event or other thing of the owner's
+life; `assistant`, the assistant's own operation (its servers, deployments, code changes, cards,
+jobs, tokens, credentials' expiry, disk and backups); `outsider`, a person or family the owner only
+discussed, helped with a document or read about, with no stated tie to the owner. Both prompts
+define the five values and say that a fact about someone else's relatives, age or plans is never
+written on the owner's entity. The screen is deterministic and lives in the one function that
+turns a candidate into a `propose` request for both stages: a candidate with `about` `assistant`
+or `outsider` never reaches `propose` or `seedbed_done`, nothing else about it is written, and the
+report's `total` line counts it in `screened_assistant` or `screened_outsider`. The same function
+proposes a candidate with `about` `owner` on the entity of id `owner` as a person, whatever entity
+name and kind the model gave it (C7 0.21.0). The garden screens no text (ADR-0156 section 0.1).
 
 A session malformed in three runs is given up: the cursor passes it and the report names it, so
 one bad session cannot hold a source back forever; its items stay in the archive.
 
-A gateway error (`quota_exhausted`, `unavailable`, `overloaded`, a cut stream, a timeout) stops
-the run with exit 1; what was done stays done.
+A call the garden answers `503 busy`, and a call to the garden, the archive or the gateway whose
+connection is reset, breaks or ends before the whole answer, is sent again after 1, 2, 4, 8 and
+16 s: at most 6 tries and 31 s of waiting (the tests set a smaller base). A garden or archive
+call is sent again only where a repeat applies nothing twice: the reads (`seedbed_take`,
+`forget_take`, `reconcile_take`, `merge_take`, `list`, `health`), `sync` (a pull puts only what
+the archive lacks), `seedbed_done` (a processed record
+answers its stored outcomes), `forget_done` (a taken row changes nothing), `reconcile_done` (a
+judged fact answers its stored outcomes; the repeat leaves out the judge's counts, which the
+garden adds before the items, so they may be lost but never counted twice) and `forest_put` (an
+equal record answers `duplicate`) after either failure; `propose` after `busy` only, since a lost
+answer may have recorded a refusal; `merge_done` never, since each call adds a verdict row per
+pair. A failed try of a model call charges nothing. The `total` line counts the repeats in
+`repeated`, and the summary shows them when there are any. Any other gateway error
+(`quota_exhausted`, `unavailable`, `overloaded`, a timeout), any other failure of the garden or
+the archive, and the last failure of the tries stop the run with exit 1, except a failed pull
+before stage c (section 2), the error in the
+summary with the number of tries; what was done stays done.
 
 The prompt estimate is `ceil(ascii / 3.5 + other / 2)` characters, since Cyrillic text takes
 about two characters per token where English takes about four.
@@ -146,7 +212,38 @@ it to its `StateDirectory`), owner-only:
 Stages a and b keep no cursor: the garden's `processed_at` and `taken_at` are theirs.
 
 The one-line summary on stderr: `ulei-engine night: <stop> taken <n> proposed <n> accepted <n>
-digest <n> refused <n> malformed <n> cleared <n> sessions <n> tokens <in>/<out> usd <x> in <s> s`.
+digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> waiting <n> judged <n>
+tokens <in>/<out> usd <x> [repeated <n>] in <s> s`, then `: <error>` when the run failed,
+`; archive pull failed: <error>` when the pull before stage c failed (section 2),
+`; hint wait timed out after <s> s with <n> waiting` when the wait for hints before stage d ran
+out (section 2), and, when stage c is selected, one segment per configured source in
+configuration order:
+
+- `; <source> taken <n> [skipped <n> (<reason> <n>, ...)] [stopped]`: `taken` counts the entries
+  in a session or part stage c sent and the model answered; `skipped` the entries it listed and
+  did not take, by reason in the order below, a reason of 0 left out and the parenthesis absent
+  when nothing was skipped. `stopped` marks a source the run stopped inside; its entries after
+  the window being walked were not listed and are not counted.
+- `; <source> empty`: the walk read the source to its end and its `list` gave no entry after the
+  cursor and no failed part to try again.
+- `; <source> not_reached`: the run stopped before the source, or before stage c.
+
+The reasons:
+
+- `role`: the entry's role is not one of `night.roles`, or its text is blank;
+- `no_session`: its `external_id` has no session key (section 4), the session's own row among them;
+- `given_up`: in a part given up in this run;
+- `waiting`: in a part that failed in this run and is tried again on a later run;
+- `earlier`: in a part an earlier run did, listed again because that run stopped inside its window;
+- `not_reached`: in a part of the listed window the run stopped before (session limit, spend
+  limit, failure).
+
+A failed part tried again counts only its own messages; the rest of its closed window was counted
+by the run that walked it. C10 `list` answers a source name the archive does not hold as it
+answers a source with nothing after the cursor, so a misspelt name reads `empty` too. A dry run
+prints the same segments, counting as taken the parts it would send. The `total` line's `sources`
+holds the same per source: `source`, `state` (`walked`, `empty`, `stopped` or `not_reached`),
+`taken`, `skipped` and `reasons`, an object of every reason with its count.
 
 ### 6. Money
 
@@ -159,10 +256,12 @@ clean: the cursor and the garden hold exactly what was done, and the next run go
 C4G's `GET /v1/model/spend` answers only the gateway's own uid and counts per login, not per
 caller, so the night cannot use it. A call without a `usage` event is priced from its estimates.
 
-`--dry-run` calls no model and writes nothing to the garden, the archive or the state directory: it
-walks the same pages read only and prints per stage the records, sessions, messages and calls it
-would send, the estimated input tokens and the estimated cost, the output taken as a quarter of the
-input and at most `night.max_tokens` per call. `--limit-sessions N` ends stage c after N sessions
+`--dry-run` calls no model and writes nothing to the garden, the archive or the state directory,
+so it asks the archive for no pull, estimates stage c over the dialogue of the archive's last
+pull and stage d over the facts already hinted, without the wait for hints: it walks the same
+pages read only and prints per stage the records, sessions, messages and calls it would send, the
+estimated input tokens and the estimated cost, the output taken as a quarter of the input and at
+most `night.max_tokens` per call. `--limit-sessions N` ends stage c after N sessions
 or parts.
 
 ### 7. Unit and timer

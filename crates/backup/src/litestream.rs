@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
@@ -86,7 +86,8 @@ pub fn replicate(
 }
 
 /// `paseka-backup replica-restore DB OUTPUT [TIME]`: `litestream restore` of the replicated `db`
-/// into the absent `output`, at `time` or the latest position, then `integrity_check` of it.
+/// into the absent `output`, at `time` or the latest position, then `integrity_check` of it and its
+/// WAL checkpointed into it, leaving no `-wal` or `-shm` file.
 /// A time after the replica's last segment restores the latest position with one line.
 /// Returns the exit code.
 pub fn replica_restore(
@@ -161,18 +162,64 @@ fn restore_checked(
         }
         "latest".clone_into(&mut position);
     }
-    let conn = Connection::open_with_flags(
-        output,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| fail(format!("{} cannot be opened: {e}", shown(output))))?;
-    sqlite::checked(&conn, "integrity_check")
-        .map_err(|reason| fail(format!("{} integrity_check {reason}", shown(output))))?;
+    self_contained(output).map_err(|reason| fail(format!("{} {reason}", shown(output))))?;
     report.line(format_args!(
         "replica-restore: {} -> {} ({position}): integrity_check ok",
         shown(db),
         shown(output)
     ));
+    Ok(())
+}
+
+/// `integrity_check` of the restored `output`, then its WAL checkpointed into it and the connection
+/// closed. A `-wal` that still holds frames afterwards is an error; an empty one and the `-shm` are
+/// removed, so that `output` alone holds the database.
+fn self_contained(output: &Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(
+        output,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("cannot be opened: {e}"))?;
+    sqlite::checked(&conn, "integrity_check")
+        .map_err(|reason| format!("integrity_check {reason}"))?;
+    let busy: i64 = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .map_err(|e| format!("wal_checkpoint cannot run: {e}"))?;
+    if busy != 0 {
+        return Err("wal_checkpoint was blocked by another connection".to_owned());
+    }
+    conn.close()
+        .map_err(|(_, e)| format!("cannot be closed: {e}"))?;
+    let side = |suffix: &str| {
+        let mut path = output.as_os_str().to_owned();
+        path.push(suffix);
+        PathBuf::from(path)
+    };
+    let wal = side("-wal");
+    match wal.metadata() {
+        Ok(meta) if meta.len() > 0 => {
+            return Err(format!(
+                "leaves {} with {} bytes after its checkpoint",
+                shown(&wal),
+                meta.len()
+            ));
+        }
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            return Err(format!("leaves {} that cannot be read: {e}", shown(&wal)));
+        }
+        _ => {}
+    }
+    for path in [wal, side("-shm")] {
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                return Err(format!(
+                    "leaves {} that cannot be removed: {e}",
+                    shown(&path)
+                ));
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 

@@ -126,6 +126,7 @@ pub(crate) fn unreachable(call: &str, error: ureq::Error) -> Outcome {
 /// The agent of a connector's calls: HTTPS only, no redirect, every status an answer, bounded.
 pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .tls_config(crate::bot_api::tls())
         .https_only(!cfg!(feature = "connector-loopback-http"))
         .max_redirects(0)
         .http_status_as_error(false)

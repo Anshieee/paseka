@@ -24,6 +24,8 @@ use crate::render::{
 const FORMATTING_FAILED: &str = "(Response formatting failed, plain text:)\n\n";
 /// Characters of the reply the resend after a formatting failure carries.
 const FORMATTING_FALLBACK_CHARS: usize = 3500;
+/// The reaction set in place of an emoji Telegram refuses as a reaction.
+const FALLBACK_REACTION: &str = "👍";
 
 /// The delivery thread is gone; nothing more is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +60,7 @@ enum Typing {
     Started(i64),
     /// The turn's end; `done` is told once no more `typing` of the turn can be sent.
     Ended(i64, mpsc::Sender<()>),
-    /// The `typing` after an interim reply; `done` is told once it was sent or skipped.
+    /// The `typing` after a silent message; `done` is told once it was sent or skipped.
     Retrigger(i64, mpsc::Sender<()>),
 }
 
@@ -71,10 +73,9 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    /// Delivers `text` (the agent's Markdown) to `chat_id`, the first message replying to
-    /// `reply_to`. `notify` marks a turn's final answer: it rings, leaves the typing indicator
-    /// alone and sends its `MEDIA:` files after the text, each once; an interim text is silent,
-    /// shows no `MEDIA:` tags, sends no file and sends `typing` again. A blank text sends nothing.
+    /// Delivers `text` (the agent's Markdown) to `chat_id` as a ringing reply, the first message
+    /// replying to `reply_to`, then its `MEDIA:` files, each once; the typing indicator is left
+    /// alone. A blank text sends nothing.
     ///
     /// # Errors
     /// [`Closed`] when the delivery thread is gone.
@@ -83,14 +84,13 @@ impl Outbox {
         chat_id: i64,
         reply_to: Option<i64>,
         text: impl Into<String>,
-        notify: bool,
     ) -> Result<(), Closed> {
         self.deliveries
             .send(Delivery {
                 chat_id,
                 reply_to,
                 text: text.into(),
-                notify,
+                notify: true,
                 once: None,
                 react: None,
                 plain: false,
@@ -100,8 +100,8 @@ impl Outbox {
     }
 
     /// Sets `emoji` as the bot's reaction on message `message_id` of `chat_id`, after the
-    /// deliveries queued before it; a failure is one stderr line, as the reference's reaction
-    /// helper reports it and sends nothing to the chat.
+    /// deliveries queued before it, or 👍 when Telegram refuses that emoji; a failure is one
+    /// stderr line, as the reference's reaction helper reports it, and sends nothing to the chat.
     ///
     /// # Errors
     /// [`Closed`] when the delivery thread is gone.
@@ -268,7 +268,7 @@ impl Outbound {
                         continue;
                     }
                     match job.once {
-                        None => worker.deliver(job.chat_id, job.reply_to, &job.text, job.notify),
+                        None => worker.deliver(job.chat_id, job.reply_to, &job.text),
                         Some(done) => {
                             let sent =
                                 worker.send_once(job.chat_id, job.reply_to, &job.text, job.notify);
@@ -314,12 +314,12 @@ impl Outbound {
     }
 }
 
-/// The `typing` thread: the cadence of every running turn and the `typing` after an interim
-/// reply.
+/// The `typing` thread: the cadence of every running turn and the `typing` after a silent
+/// message.
 struct Cadence {
     /// Cadence calls, bounded by [`TYPING_SEND_TIMEOUT`].
     client: Client,
-    /// The client of the deliveries, for the `typing` after an interim reply.
+    /// The client of the deliveries, for the `typing` after a silent message.
     shared: Client,
     clock: Arc<dyn Clock>,
     /// Typing state per chat: running during a turn, kept stopped while its cooldown lasts.
@@ -440,22 +440,31 @@ struct Worker {
 }
 
 impl Worker {
-    /// `setMessageReaction` of `emoji` on message `message_id` of `chat_id`; the outcome is one
-    /// stderr line, so the journal shows a reaction Telegram took as well as one it refused.
+    /// `setMessageReaction` of `emoji` on message `message_id` of `chat_id`, and once of
+    /// [`FALLBACK_REACTION`] when Telegram refuses the emoji itself (`REACTION_INVALID`); each
+    /// outcome is one stderr line, so the journal shows a reaction taken as well as one refused.
     fn react(&self, chat_id: i64, message_id: i64, emoji: &str) {
-        match self
-            .sender
-            .client()
-            .set_message_reaction(chat_id, message_id, Some(emoji))
-        {
+        let client = self.sender.client();
+        let target = format!("message {message_id} of chat {chat_id}");
+        let Err(e) = client.set_message_reaction(chat_id, message_id, Some(emoji)) else {
+            eprintln!("paseka-tg: reaction {emoji} on {target} set");
+            return;
+        };
+        eprintln!("paseka-tg: reaction {emoji} on {target} failed: {e}");
+        let refused_emoji =
+            e.kind == ErrorKind::BadRequest && e.description.contains("REACTION_INVALID");
+        if !refused_emoji || emoji == FALLBACK_REACTION {
+            return;
+        }
+        match client.set_message_reaction(chat_id, message_id, Some(FALLBACK_REACTION)) {
             Ok(()) => {
                 eprintln!(
-                    "paseka-tg: reaction {emoji} on message {message_id} of chat {chat_id} set"
+                    "paseka-tg: reaction {FALLBACK_REACTION} on {target} set in place of {emoji}"
                 );
             }
             Err(e) => {
                 eprintln!(
-                    "paseka-tg: reaction on message {message_id} of chat {chat_id} failed: {e}"
+                    "paseka-tg: reaction {FALLBACK_REACTION} on {target} in place of {emoji} failed: {e}"
                 );
             }
         }
@@ -475,23 +484,18 @@ impl Worker {
         }
     }
 
-    /// [`Self::deliver_text`] of `text` without its `MEDIA:` tags, then the files of a final
-    /// reply (`notify`); an interim text sends none.
-    fn deliver(&self, chat_id: i64, reply_to: Option<i64>, text: &str, notify: bool) {
-        if !notify {
-            self.deliver_text(chat_id, reply_to, &self.media.display(text), notify);
-            return;
-        }
+    /// [`Self::deliver_text`] of `text` without its `MEDIA:` tags, then its files.
+    fn deliver(&self, chat_id: i64, reply_to: Option<i64>, text: &str) {
         let reply = self.media.extract(text);
-        self.deliver_text(chat_id, reply_to, &reply.text, notify);
+        self.deliver_text(chat_id, reply_to, &reply.text);
         self.send_files(chat_id, &reply);
     }
 
     /// The reference's `_send_with_retry` around `send`: transient failures are retried and
     /// end in the failure notice, any other failure but a response timeout resends the start
     /// of the reply once.
-    fn deliver_text(&self, chat_id: i64, reply_to: Option<i64>, text: &str, notify: bool) {
-        let plan = plan_reply(text, reply_to, notify, &self.options);
+    fn deliver_text(&self, chat_id: i64, reply_to: Option<i64>, text: &str) {
+        let plan = plan_reply(text, reply_to, true, &self.options);
         if plan.messages.is_empty() {
             return;
         }
@@ -514,7 +518,7 @@ impl Worker {
                 format!("{FORMATTING_FAILED}{head}")
             }
         };
-        let plan = plan_reply(&resend, reply_to, notify, &self.options);
+        let plan = plan_reply(&resend, reply_to, true, &self.options);
         if let Err(err) = self.send(chat_id, &plan) {
             eprintln!("paseka-tg: delivery to chat {chat_id} failed: {err}");
         }
@@ -556,7 +560,7 @@ impl Worker {
     }
 
     /// The reference's `send`: every chunk as `MarkdownV2`, as plain text when Telegram
-    /// rejects the markup; `typing` again after an interim reply.
+    /// rejects the markup; `typing` again after a silent message.
     fn send(&self, chat_id: i64, plan: &SendPlan) -> Result<(), bot_api::Error> {
         for message in &plan.messages {
             self.send_chunk(chat_id, message)?;

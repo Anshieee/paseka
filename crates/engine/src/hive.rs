@@ -1,12 +1,14 @@
 //! The engine's side of the hive card of a detached turn (ADR-0140 sections 4 and 11): its
-//! registration and withdrawal through the hive's typed tools on the engine's MCP server
-//! [`SERVER`], the title and description the cheap tier writes for it, the turn's question to the
-//! owner on its own card, and the policy that records a turn's tools.
+//! registration, withdrawal and end notice through the hive's typed tools on the engine's MCP
+//! server [`SERVER`], the title and description the cheap tier writes for it, the turn's question
+//! to the owner on its own card, and the policy that records a turn's tools.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use paseka_contracts::generated::c2::{HiveCancelInput, HiveCreateOutput, HiveRegisterTurnInput};
+use paseka_contracts::generated::c2::{
+    Ack, HiveCancelInput, HiveCreateOutput, HiveRegisterTurnInput, HiveTurnEndedInput,
+};
 use paseka_contracts::generated::c4g::{self, Role, ToolCall, TurnRequest};
 use paseka_contracts::routes;
 use serde_json::{Map, Value, json};
@@ -22,6 +24,10 @@ use crate::tools::{Context, Interrupt, Output, Tool};
 pub const SERVER: &str = "hive";
 /// The hive's typed tool a head asks the owner a question with (C2 `hive_ask`).
 pub const ASK: &str = "hive_ask";
+/// The hive's typed tool the engine tells of a detached turn's end (C2 `hive_turn_ended`).
+const TURN_ENDED: &str = "hive_turn_ended";
+/// Longest the end notice waits to connect to the hive, and again for its answer.
+pub const TURN_ENDED_TIMEOUT: Duration = Duration::from_secs(5);
 /// The argument of [`ASK`] that names the card.
 const CARD_ID: &str = "card_id";
 /// The gateway's route alias of the cheap tier that titles a card.
@@ -73,6 +79,33 @@ pub fn withdraw(server: &Server, card: &str) -> Result<(), String> {
     mcp::call_tool(server, "hive_cancel", &json!(input)).map(|_| ())
 }
 
+/// Tells the hive through `server` that detached turn `turn` ended, so that it reads the turn's
+/// result at once; connecting and the answer each wait at most [`TURN_ENDED_TIMEOUT`].
+///
+/// # Errors
+/// The call failed, the hive refused it or its answer is not an applied `Ack`.
+pub fn turn_ended(server: &Server, turn: &str) -> Result<(), String> {
+    let bounded = |set: Option<Duration>| {
+        Some(set.map_or(TURN_ENDED_TIMEOUT, |given| given.min(TURN_ENDED_TIMEOUT)))
+    };
+    let server = Server {
+        timeout: bounded(server.timeout),
+        connect_timeout: bounded(server.connect_timeout),
+        ..server.clone()
+    };
+    let input = HiveTurnEndedInput {
+        turn_id: turn.to_owned(),
+    };
+    let answer = mcp::call_tool(&server, TURN_ENDED, &json!(input))?;
+    match serde_json::from_value::<Ack>(answer) {
+        Ok(Ack { ok: true, .. }) => Ok(()),
+        Ok(Ack { message, .. }) => {
+            Err(message.unwrap_or_else(|| format!("{TURN_ENDED} not applied")))
+        }
+        Err(e) => Err(format!("{TURN_ENDED} answer off the contract: {e}")),
+    }
+}
+
 /// The title and description route [`TITLE_ROUTE`] of the gateway `client` writes for `card`
 /// from the owner's words and `steps`.
 ///
@@ -97,6 +130,7 @@ pub fn title(
         session_key: None,
         cache: None,
         request_id: format!("card-title-{}", card.turn),
+        tag: None,
     };
     let text = side_turn(client, &request, Some(TITLE_TIMEOUT), &Interrupt::new())
         .map_err(|ended| format!("title call ended {ended:?}"))?;

@@ -4,6 +4,7 @@
 # its state directory. paseka-uncertain.timer starts it; it has no [Install].
 [Unit]
 Description=paseka uncertain alerter
+OnFailure=paseka-alert@%N.service
 # Not pulled in: a run with the inbox down tells the owner so.
 After=paseka-inbox.service
 

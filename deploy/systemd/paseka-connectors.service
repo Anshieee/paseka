@@ -4,6 +4,7 @@
 # connectors.run_dir.
 [Unit]
 Description=paseka source connectors' runner
+OnFailure=paseka-alert@%N.service
 StartLimitIntervalSec=0
 
 [Service]

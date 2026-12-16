@@ -11,12 +11,15 @@ use std::fmt;
 
 use rusqlite::{OptionalExtension, params};
 
+use crate::api::as_f64;
 use crate::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, Ttl,
     TtlKind, UnixTime,
 };
 use crate::search::{self, SearchError};
-use crate::store::{PASSAGE_TRIES, Store, StoreError, sqlite_class};
+use crate::store::{
+    LinkReason, PASSAGE_TRIES, Store, StoreError, Writer, link, norm, sqlite_class,
+};
 use crate::translit;
 use crate::wire::c7;
 
@@ -35,9 +38,9 @@ WITH RECURSIVE lineage(id, entity) AS (
 SELECT 1 + count(*) FROM edge_proposal
 WHERE status = 'duplicate' AND fact_id IN (SELECT id FROM lineage)";
 
-/// Hints a waiting fact gets: the earlier facts of its entity nearest to it, which the night's
-/// judge compares it with (ADR-0096 section 1). A budget of the judge's prompt, not a
-/// calibration of any model.
+/// Hints a waiting fact gets: the earlier facts of its entity and of the entities sharing its
+/// name nearest to it, which the night's judge compares it with (ADR-0096 section 1). A budget
+/// of the judge's prompt, not a calibration of any model.
 pub const HINTS: usize = 5;
 
 /// Seconds after its recording a waiting fact without a vector of the helper's model gets
@@ -70,10 +73,21 @@ impl Default for EdgeConfig {
 pub enum Hinted {
     /// The fact waits for the judge with these hints, nearest first.
     Hints(Vec<FactId>, search::Basis),
-    /// No other fact of its entity: it left the queue without hints.
+    /// No other fact of its entity or of an entity sharing its name: it left the queue without
+    /// hints.
     Alone,
     /// It is no longer current, or no longer waiting: it left the queue, or nothing changed.
     Gone,
+}
+
+/// What the reads of [`Edge::hint`] found before its unit of work.
+enum Found {
+    /// The fact does not wait.
+    NotWaiting,
+    /// The fact is no longer current.
+    Superseded,
+    /// Its nearest facts, nearest first, and their basis.
+    Nearest(Vec<FactId>, search::Basis),
 }
 
 /// Why a candidate was refused. Refused candidates are never stored or logged.
@@ -322,6 +336,26 @@ struct Seed {
     written_at: UnixTime,
 }
 
+/// Why the trial write of [`Edge::linked`] is rolled back.
+enum Trial {
+    /// The duplicate is a proof of the fact it repeats.
+    Proof,
+    /// The store or the edge failed.
+    Failed(EdgeError),
+}
+
+impl From<EdgeError> for Trial {
+    fn from(e: EdgeError) -> Self {
+        Self::Failed(e)
+    }
+}
+
+impl From<StoreError> for Trial {
+    fn from(e: StoreError) -> Self {
+        Self::Failed(e.into())
+    }
+}
+
 /// The entity a candidate's name resolves to.
 pub(crate) enum Named {
     Known(Entity),
@@ -487,9 +521,10 @@ impl<'a> Edge<'a> {
     }
 
     /// Processes the seedbed record `seq` at `now` in one unit of work: decides `candidates`,
-    /// else the record's own candidate, each starting at the record's `written_at` when it has
-    /// no `valid_from` and recorded under the record, then marks the record processed with the
-    /// answers. A record already processed answers its stored answers and writes nothing.
+    /// else the record's own candidate, each recorded under the record, then marks the record
+    /// processed with the answers. A record already processed answers its stored answers and
+    /// writes nothing.
+    /// Without `valid_from` each starts at its `observed_at`, else the record's `written_at`.
     ///
     /// # Errors
     ///
@@ -550,6 +585,11 @@ impl<'a> Edge<'a> {
             .is_some_and(|c| c < self.config.min_confidence);
         match verdict {
             Verdict::Duplicate(fact) => {
+                if candidate.attribute.is_none()
+                    && let Some(outcome) = self.linked(entity, candidate, span, &fact, now)?
+                {
+                    return Ok(outcome);
+                }
                 // The source is kept so that confirmations of a fact can be counted later.
                 let id = self.record("duplicate", None, None, None, now)?;
                 self.close(row_id(&id), "duplicate", None, Some(&fact), now)?;
@@ -587,6 +627,43 @@ impl<'a> Edge<'a> {
                 }
                 Ok(outcome)
             }
+        }
+    }
+
+    /// Writes `c`, a duplicate of the current fact `of` without an attribute, as a fact of its
+    /// own with its own sources, linked to `of`, when the two differ in visibility
+    /// ([`Store::same_visibility`], ADR-0181 section 6); otherwise, or when the store refuses
+    /// the write, writes nothing and answers `None`, and `c` is a proof of `of`.
+    fn linked(
+        &mut self,
+        entity: Option<Entity>,
+        c: &c7::ProposeRequest,
+        span: Span,
+        of: &FactId,
+        now: UnixTime,
+    ) -> Result<Option<Outcome>, EdgeError> {
+        let (config, seed) = (self.config, self.seed);
+        let tried = self.store.atomically(|store| {
+            let mut edge = Edge {
+                store,
+                config,
+                seed,
+            };
+            let id = edge.record("pending", None, None, None, now)?;
+            let outcome = edge.decide(row_id(&id), &id, entity, c, span, &[], now)?;
+            let Outcome::Accepted { fact, .. } = &outcome else {
+                return Err(Trial::Proof);
+            };
+            if edge.store.same_visibility(fact, of)? {
+                return Err(Trial::Proof);
+            }
+            link(edge.store.conn(), fact, of, LinkReason::Duplicate, now)?;
+            Ok(outcome)
+        });
+        match tried {
+            Ok(outcome) => Ok(Some(outcome)),
+            Err(Trial::Proof) => Ok(None),
+            Err(Trial::Failed(e)) => Err(e),
         }
     }
 
@@ -645,13 +722,18 @@ impl<'a> Edge<'a> {
             .map(FactId))
     }
 
-    /// Gives the waiting fact `id` its hints at `now` in one unit of work (ADR-0096 section 1):
-    /// the [`HINTS`] current facts of its entity nearest to it ([`search::nearest`], dense under
-    /// `model` when the fact has a vector of it, else lexical), other than facts queued after
-    /// it, which are weighed when they are judged themselves, and other than the facts an undo
-    /// kept apart from it. They are stored in `reconcile_hint` and the row waits `hinted` for
-    /// the judge; a fact with no such fact leaves the queue, as does one no longer current.
-    /// Nothing is decided here and no digest item is written.
+    /// Gives the waiting fact `id` its hints at `now` (ADR-0096 section 1): the [`HINTS`]
+    /// current facts of its entity and of the entities sharing its name nearest to it
+    /// ([`search::nearest`], dense under `model` when the fact has a vector of it, else
+    /// lexical), other than facts of its own entity queued after it, which are weighed when they
+    /// are judged themselves, and other than the facts an undo kept apart from it. They are
+    /// stored in `reconcile_hint` and the row waits `hinted` for the judge; a fact with no such
+    /// fact leaves the queue, as does one no longer current. Nothing is decided here and no
+    /// digest item is written.
+    ///
+    /// The retrieval reads without holding the write lock; the one unit of work that writes
+    /// re-checks that the row still waits and the fact is still current, else it answers
+    /// [`Hinted::Gone`] as if the change had come first.
     ///
     /// # Errors
     ///
@@ -662,46 +744,43 @@ impl<'a> Edge<'a> {
         model: Option<&str>,
         now: UnixTime,
     ) -> Result<Hinted, EdgeError> {
+        let found = self.nearest_of(id, model, now)?;
+        self.write_hints(id, found, model, now)
+    }
+
+    /// The one unit of work of [`Edge::hint`] over `found`, what its retrieval read.
+    fn write_hints(
+        &mut self,
+        id: &FactId,
+        found: Found,
+        model: Option<&str>,
+        now: UnixTime,
+    ) -> Result<Hinted, EdgeError> {
+        if matches!(found, Found::NotWaiting) {
+            return Ok(Hinted::Gone);
+        }
         self.store.atomically(|store| {
             let conn = store.conn();
-            let Some(place) = conn
+            let waiting = conn
                 .query_row(
-                    "SELECT rowid FROM reconcile_queue WHERE fact = ?1 AND state = 'waiting'",
+                    "SELECT 1 FROM reconcile_queue WHERE fact = ?1 AND state = 'waiting'",
                     [&id.0],
-                    |r| r.get::<_, i64>(0),
+                    |_| Ok(()),
                 )
-                .optional()?
-            else {
+                .optional()?;
+            if waiting.is_none() {
                 return Ok(Hinted::Gone);
-            };
+            }
             let fact = store
                 .fact(id)?
                 .ok_or_else(|| EdgeError::Corrupt(id.0.clone()))?;
-            if fact.superseded_at.is_some() {
-                conn.execute("DELETE FROM reconcile_queue WHERE fact = ?1", [&id.0])?;
-                return Ok(Hinted::Gone);
-            }
-            let at = match fact.valid_to {
-                Some(end) if end <= now => end - 1,
-                _ => now,
-            }
-            .max(fact.valid_from);
-            let mut skipped: HashSet<String> = conn
-                .prepare(
-                    "SELECT q.fact FROM reconcile_queue q JOIN facts f ON f.id = q.fact
-                     WHERE q.rowid > ?1 AND f.entity = ?2",
-                )?
-                .query_map(params![place, fact.entity.0], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            let mut kept = conn.prepare(
-                "SELECT b FROM reconcile_kept WHERE a = ?1 UNION SELECT a FROM reconcile_kept WHERE b = ?1",
-            )?;
-            for other in kept.query_map([&id.0], |r| r.get::<_, String>(0))? {
-                skipped.insert(other?);
-            }
-            drop(kept);
-            let skip = |other: &FactId| skipped.contains(&other.0);
-            let (hints, basis) = search::nearest(store, &fact, model, HINTS, at, now, &skip)?;
+            let (hints, basis) = match found {
+                Found::Nearest(hints, basis) if fact.superseded_at.is_none() => (hints, basis),
+                _ => {
+                    conn.execute("DELETE FROM reconcile_queue WHERE fact = ?1", [&id.0])?;
+                    return Ok(Hinted::Gone);
+                }
+            };
             if hints.is_empty() {
                 conn.execute("DELETE FROM reconcile_queue WHERE fact = ?1", [&id.0])?;
                 bump(conn, "without_hints", 1)?;
@@ -726,6 +805,55 @@ impl<'a> Edge<'a> {
             bump(conn, "hints_offered", hints.len())?;
             Ok(Hinted::Hints(hints, basis))
         })
+    }
+
+    /// The reads of [`Edge::hint`], outside any unit of work.
+    fn nearest_of(
+        &self,
+        id: &FactId,
+        model: Option<&str>,
+        now: UnixTime,
+    ) -> Result<Found, EdgeError> {
+        let store = &*self.store;
+        let conn = store.conn();
+        let Some(place) = conn
+            .query_row(
+                "SELECT rowid FROM reconcile_queue WHERE fact = ?1 AND state = 'waiting'",
+                [&id.0],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+        else {
+            return Ok(Found::NotWaiting);
+        };
+        let fact = store
+            .fact(id)?
+            .ok_or_else(|| EdgeError::Corrupt(id.0.clone()))?;
+        if fact.superseded_at.is_some() {
+            return Ok(Found::Superseded);
+        }
+        let at = match fact.valid_to {
+            Some(end) if end <= now => end - 1,
+            _ => now,
+        }
+        .max(fact.valid_from);
+        let mut skipped: HashSet<String> = conn
+            .prepare(
+                "SELECT q.fact FROM reconcile_queue q JOIN facts f ON f.id = q.fact
+                 WHERE q.rowid > ?1 AND f.entity = ?2",
+            )?
+            .query_map(params![place, fact.entity.0], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut kept = conn.prepare(
+            "SELECT b FROM reconcile_kept WHERE a = ?1 UNION SELECT a FROM reconcile_kept WHERE b = ?1",
+        )?;
+        for other in kept.query_map([&id.0], |r| r.get::<_, String>(0))? {
+            skipped.insert(other?);
+        }
+        drop(kept);
+        let skip = |other: &FactId| skipped.contains(&other.0);
+        let (hints, basis) = search::nearest(store, &fact, model, HINTS, at, now, &skip)?;
+        Ok(Found::Nearest(hints, basis))
     }
 
     fn reject(&mut self, reason: Rejection, now: UnixTime) -> Result<Outcome, EdgeError> {
@@ -796,7 +924,7 @@ impl<'a> Edge<'a> {
                 None => None,
             };
             let candidate = candidate
-                .and_then(|c| serde_json::from_str::<c7::ProposeRequest>(&c).ok())
+                .and_then(|c| serde_json::from_slice::<c7::ProposeRequest>(c.as_bytes()).ok())
                 .ok_or_else(|| EdgeError::Corrupt(pid.clone()))?;
             let conflicting_fact = match &conflicts_with {
                 Some(f) => self.store.fact(&FactId(f.clone()))?.map(|f| f.text),
@@ -884,7 +1012,7 @@ impl<'a> Edge<'a> {
             .optional()?
             .ok_or_else(not_open)?;
         let queued = queued
-            .and_then(|c| serde_json::from_str::<c7::ProposeRequest>(&c).ok())
+            .and_then(|c| serde_json::from_slice::<c7::ProposeRequest>(c.as_bytes()).ok())
             .ok_or_else(corrupt)?;
         let named = match named {
             Some(ids) => self.named(&ids, proposal_id)?,
@@ -1032,16 +1160,22 @@ impl<'a> Edge<'a> {
         Ok(None)
     }
 
-    /// The entity `c` names: by id (a merged one stands for its survivor), else, unless the
-    /// candidate's kind is one a name does not identify ([`EntityKind::is_identity`]), the
-    /// entities of its kind (of every identity kind without one) found on the first of these
-    /// levels that finds any: an equal name or alias, an equal transliteration
-    /// ([`translit::key`]), a transliteration one edit apart ([`MIN_FUZZY_CHARS`]).
-    /// A candidate without an entity names none and is [`Named::New`].
+    /// The entity `c` names: the store's owner ([`Store::owner`]) when one of its names is
+    /// alike ([`names_alike`]) whatever the kind, else by id (a merged one stands for its
+    /// survivor), else, unless the candidate's kind is one a name does not identify
+    /// ([`EntityKind::is_identity`]), the entities of its kind (of every identity kind without
+    /// one) found on the first of these levels that finds any: an equal name or alias, an equal
+    /// transliteration ([`translit::key`]), a transliteration one edit apart
+    /// ([`MIN_FUZZY_CHARS`]). A candidate without an entity names none and is [`Named::New`].
     pub(crate) fn name(&self, c: &c7::ProposeRequest) -> Result<Named, EdgeError> {
         let Some(name) = c.entity.as_deref() else {
             return Ok(Named::New);
         };
+        if let Some(owner) = self.store.owner()?
+            && names_alike(&owner, name)
+        {
+            return Ok(Named::Known(owner));
+        }
         if let Some(e) = self.store.survivor(&EntityId(name.to_owned()))? {
             return Ok(Named::Known(e));
         }
@@ -1106,7 +1240,8 @@ impl<'a> Edge<'a> {
     /// one as its survivor, each once.
     fn named(&self, ids_json: &str, proposal_id: &str) -> Result<Vec<Entity>, EdgeError> {
         let corrupt = || EdgeError::Corrupt(proposal_id.to_owned());
-        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|_| corrupt())?;
+        let ids: Vec<String> =
+            serde_json::from_slice(ids_json.as_bytes()).map_err(|_| corrupt())?;
         let mut out: Vec<Entity> = Vec::with_capacity(ids.len());
         for id in ids {
             let e = self.store.survivor(&EntityId(id))?.ok_or_else(corrupt)?;
@@ -1117,12 +1252,12 @@ impl<'a> Edge<'a> {
         Ok(out)
     }
 
-    /// Places `c` on the valid-time axis, from the time it was said (the seedbed record's
-    /// `written_at`, else `now`) when it has no `valid_from`, and weighs it against every
-    /// version the garden holds now that it would overlap: versions of the same single-valued
-    /// attribute (the ones the store closes) and earlier statements of the same text. The
-    /// candidate loses to a version of a higher-ranked source, and to one of an equal source that
-    /// starts later; without `owner_decided` the first loss is the conflict.
+    /// Places `c` on the valid-time axis and weighs it against every version the garden holds
+    /// now that it would overlap: versions of the same single-valued attribute (the ones the
+    /// store closes) and earlier statements of the same text. The candidate loses to a version
+    /// of a higher-ranked source, and to one of an equal source that starts later; without
+    /// `owner_decided` the first loss is the conflict.
+    /// Without `valid_from` it starts at `observed_at`, else the record's `written_at`, else `now`.
     fn reconcile(
         &self,
         entity: Option<&Entity>,
@@ -1130,7 +1265,11 @@ impl<'a> Edge<'a> {
         now: UnixTime,
         owner_decided: bool,
     ) -> Result<(Verdict, Span), EdgeError> {
-        let said = self.seed.map_or(now, |s| s.written_at);
+        let said = c
+            .observed_at
+            .map(secs)
+            .or(self.seed.map(|s| s.written_at))
+            .unwrap_or(now);
         let given = Span {
             from: c.valid_from.map_or(said, secs),
             to: c.valid_to.map(secs),
@@ -1515,11 +1654,6 @@ fn row_id(name: &str) -> i64 {
         .unwrap_or(0)
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn as_f64(t: UnixTime) -> f64 {
-    t as f64
-}
-
 fn fact_name(pid: i64) -> String {
     format!("f{pid}")
 }
@@ -1605,6 +1739,22 @@ pub(crate) fn one_edit_alike(a: &[char], b: &[char]) -> bool {
     a.len() >= MIN_FUZZY_CHARS && b.len() >= MIN_FUZZY_CHARS && within_one_edit(a, b)
 }
 
+/// Whether `name` is the name or an alias of `e` on one of the levels of [`Edge::name`]: equal
+/// after `norm`, an equal [`translit::key`], or keys one edit apart ([`one_edit_alike`]).
+pub(crate) fn names_alike(e: &Entity, name: &str) -> bool {
+    let names = || std::iter::once(&e.name).chain(&e.aliases);
+    let want = norm(name);
+    if names().any(|n| norm(n) == want) {
+        return true;
+    }
+    let key: Vec<char> = translit::key(name).chars().collect();
+    !key.is_empty()
+        && names().any(|n| {
+            let other: Vec<char> = translit::key(n).chars().collect();
+            other == key || one_edit_alike(&key, &other)
+        })
+}
+
 /// Whether `a` and `b` are at most one insertion, deletion or substitution apart.
 fn within_one_edit(a: &[char], b: &[char]) -> bool {
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
@@ -1623,6 +1773,24 @@ fn within_one_edit(a: &[char], b: &[char]) -> bool {
 pub fn is_vault_ref(r: &str) -> bool {
     r.strip_prefix("vault:")
         .is_some_and(|p| !p.is_empty() && !p.chars().any(char::is_whitespace))
+}
+
+/// [`Edge::hint`] with its retrieval on `reader` and its one unit of work through `writer`,
+/// which it holds for that unit alone.
+///
+/// # Errors
+///
+/// As [`Edge::hint`].
+pub fn hint_through(
+    reader: &mut Store,
+    writer: &Writer,
+    config: EdgeConfig,
+    id: &FactId,
+    model: Option<&str>,
+    now: UnixTime,
+) -> Result<Hinted, EdgeError> {
+    let found = Edge::new(reader, config).nearest_of(id, model, now)?;
+    Edge::new(&mut writer.lock(), config).write_hints(id, found, model, now)
 }
 
 #[cfg(test)]

@@ -3,7 +3,8 @@
 Status: accepted
 Date: 2026-12-01
 Affects: none
-Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only)
+Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only); the amendment of 2026-12-13 below (the bot pushes of gen.yml and backport.yml with the org's GitHub App, which also makes the release refs of cut.yml and release-gate.yml)
+Takes over: ADR-0112, ADR-0120 (the last section).
 Amends: ADR-0112 (section 3, the tag's commit is an ancestor of `main`; section 6, a tag with `-` is a pre-release), ADR-0125 (section 3, when the `live` run runs)
 Relates to: ADR-0154 (plugin distribution), ADR-0003 and `ecosystem.lock` (qb pinned as a class-1 product), ADR-0128 (`pasekahq/paseka-stash`), ADR-0129 (the C12 contract and its version range), ADR-0120 (signed releases), ADR-0068 section 5 (a compatibility promise kept by additive changes), ADR-0074 and `deploy/rollback.sh` (the rollback)
 
@@ -143,13 +144,10 @@ sections above, they replace them; the rest stands.
   checkout refuses to install a channel's newest release when the account already runs a newer one
   (ADR-0173, no downgrades). `--print-tag` prints the tag an install would take. `paseka doctor`
   says when a newer release of the installed channel is out (its `update` line, never a failure).
-- **Until the first stable release.** Every release so far is a pre-release `v0.1.0-alpha.N`, so
-  GitHub marks none latest. Until there is one, channel stable takes the newest release as nightly
-  does and says so on stderr. The first stable release is the first Saturday release under this
-  cycle: the tag `v0.1.0` on `release/0.1`, which `release.yml` publishes without `--prerelease`.
-  GitHub marks it latest, and from then on the README's command installs it (`v0.1.0` sorts after
-  every `v0.1.0-alpha.N`, so every alpha install upgrades to it). Workflow `channels.yml` checks
-  daily that main's script installs what GitHub marks latest.
+- **The first stable release** is `v0.1.0` of 2026-12-12 on `release/0.1`. GitHub marks it latest,
+  so the README's command installs it, and every alpha install upgrades to it (`v0.1.0` sorts
+  after every `v0.1.0-alpha.N`). Workflow `channels.yml` checks daily that main's script installs
+  what GitHub marks latest.
 
 ### The week (replaces the days of section 1 and section 4)
 
@@ -193,7 +191,8 @@ the candidates, the backports and the canary are automated as the section "Autom
 - Evals are not run by CI at all, only by hand (`judge-eval.yml` keeps only `workflow_dispatch`;
   the evals of ADR-0125 stay manual). The eval map, the weekly selected subset and the monthly full
   set of section 3 become what the maintainer runs by hand before a release; the monthly minor
-  still follows the full set. Section 8's secrets serve these manual runs only.
+  still follows the full set. Section 8's secrets serve these manual runs only. The eval profiles
+  without a model, `fast` and `long`, run in CI (ADR-0125, amendment of 2026-12-11).
 
 ### The release gate (section 6, as ADR-0173 left it)
 
@@ -266,15 +265,43 @@ pull request. A pull request from a fork gets a read-only token on its events, s
 runs the workflow by hand with its number. The bot is a short script of the workflow, not an
 action from the marketplace: it needs `git` and `gh` only, and keeps the rules above in one place.
 
-**Tokens.** Everything runs with the workflow's own token, no app key or personal token in the
-repository's secrets. A tag, a branch or a pull request made with that token starts no workflow,
-so each run starts what the event would have: `release.yml` at the new tag (it accepts
-`workflow_dispatch` at a tag `v*` and refuses any other ref), and `ci.yml` and `assurance.yml` at
-a backport branch (a cut's head is `main`'s commit, whose `ci.yml` checks come from its push; the
-cut starts `assurance.yml` at `main`). The checks of such a run are on the head commit, which the
-pull request shows. The pull requests need the setting "Allow GitHub Actions to create and approve
-pull requests" of the organization and the repository; no ruleset requires an approval, so the
-approving half of the setting grants nothing more.
+**Tokens.** The nightly's tag, the cut's pull request and the reading calls use the workflow's own
+token; `gen.yml` and `backport.yml` push with the App's token of the amendment of 2026-12-13
+below, and the release refs are made as the next paragraph says. No personal token is in the
+repository's secrets. A tag or a pull request made with the workflow token starts no workflow, so
+each run starts what the event would have: `nightly.yml` starts `release.yml` at its tag (it
+accepts `workflow_dispatch` at a tag `v*` and refuses any other ref), and the cut starts
+`assurance.yml` at `main` (a cut's head is `main`'s commit, whose `ci.yml` checks come from its
+push). The checks of such a run are on the head commit, which the pull request shows. The pull
+requests need the setting "Allow GitHub Actions to create and approve pull requests" of the
+organization and the repository; no ruleset requires an approval, so the approving half of the
+setting grants nothing more.
+
+**Release refs.** The workflow token can never create a ref whose `.github/workflows` differ from
+`main`'s, as a new release branch or a candidate after a backported workflow change may. So
+`cut.yml` creates `release/0.M`, and `release-gate.yml` (job `candidate`) creates the candidate's
+tag object and its ref, with an installation token of the organization's GitHub App paseka-bot,
+made as in the amendment of 2026-12-13 with `contents: write` and `workflows: write`; the
+paseka-bot installation needs Contents RW and Workflows RW on the repository. Each job takes that
+token only for these calls. A ref the App makes starts workflows by its push: the candidate's tag
+starts `release.yml`, so `candidate` dispatches nothing; the creation of `release/0.M` runs
+`release-gate.yml` at the commit of the tag it starts at, whose `candidate` tags nothing since a
+tag `v*` names that head (the merged cut's push cancels it while it runs). A token that cannot be
+made, or a ref call that fails, fails the run with an error naming the call, the ref and the sha
+and the commands that make the ref by hand with a maintainer's `gh` login
+(`ci/release_cycle.py ref-failure`). The branch, after which the cut is run again:
+
+```sh
+gh api repos/<owner>/<repo>/git/refs -f ref=refs/heads/release/0.M -f sha=<commit of the base tag>
+```
+
+The candidate, whose push starts `release.yml`:
+
+```sh
+object=$(gh api repos/<owner>/<repo>/git/tags -f tag=v0.M.P-rc.N -f message=v0.M.P-rc.N \
+  -f object=<commit> -f type=commit --jq .sha)
+gh api repos/<owner>/<repo>/git/refs -f ref=refs/tags/v0.M.P-rc.N -f sha="$object"
+```
 
 **The canary** (`deploy/canary/paseka-canary.py`, `docs/runbooks/canary.md`). A script with a
 user timer at about 04:00 and a report timer at about 08:00, kept in this repository as an option
@@ -293,3 +320,68 @@ commits of `main` the nightly before it has. The snapshot is tagged `canary` (re
 a green update gives the older `canary` snapshots back to the retention. The morning report is a
 `task_result` event signed with the inbox's `producer.key`, published only after a night that
 updated, restored or failed; no new event kind is needed.
+
+## Amendment 2026-12-13: the bot pushes with the org's GitHub App
+
+The owner's decision in chat on 2026-12-13 (msg 19432). It replaces the paragraph **Tokens** of
+the amendment of 2026-12-08 for `gen.yml` and `backport.yml`; `cut.yml` and `release-gate.yml`
+use the same App for their release refs only (paragraph **Release refs** there), and
+`nightly.yml` keeps the workflow's own token.
+
+A push made with the workflow token to a branch with an open pull request started that pull
+request's workflows as `github-actions[bot]`, and each run waited for a maintainer's approval
+before any job ran (pull request #785, the commit "gen: regenerate from contracts"). So
+`gen.yml` pushes its commit, and `backport.yml` pushes its branch and opens its pull request,
+with an installation token of the organization's GitHub App paseka-bot, made in the job by
+`actions/create-github-app-token` (pinned by commit, as every action) from the repository
+variable `PASEKA_BOT_CLIENT_ID` and the repository secret `PASEKA_BOT_PRIVATE_KEY`. Each token is
+scoped to this repository and to the permissions its step needs (`contents: write`, and
+`pull-requests: write` for the backport's pull request); the job's own token keeps only the rest
+(checkout, comments, issues, `assurance.yml`). Pushes and pull requests made with the App's
+token start workflows as any other does, so `gen.yml` no longer asks the worker for a commit of
+its own and `backport.yml` no longer starts `ci.yml` by hand; it still starts `assurance.yml`,
+which has no `pull_request` trigger. The backport's token asks for no `workflows` permission, so
+a backport that changes `.github/workflows` still fails its push and opens an issue. A fork's pull
+request gets no secrets: its backport is still run by hand.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0112: A pushed `v*` tag on `main` becomes a GitHub release built by the workflow `Release`
+
+- Section 2: the workflow's permissions are `contents: read`. The job that publishes is the only
+  one with `contents: write`; it checks out no code and runs none of the repository's. Every action
+  is pinned by full commit SHA.
+- Section 3, the guard before the build: one error annotation when the tag names no commit, the
+  checkout is not that commit, the commit is on neither `main` nor a release branch, or `git
+  describe --tags --long --dirty` is not `<tag>-0-g<abbrev>` of the commit. After the build every
+  binary answers `<name> <identity>` with that identity (ADR-0109).
+- Section 4: the build is `ci/release.sh` with the whole history and no build cache: a second build
+  from a clean target directory is compared byte for byte, and `deploy/install.sh --verify` passes.
+- Section 5: `ci/release_assets.sh` writes the archive `paseka-x86_64-unknown-linux-musl.tar.gz`,
+  with `SHA256SUMS` and every file it lists, in byte order, owner 0, the commit's time and no gzip
+  name or time, so the same release gives the same bytes; and its `.sha256` line. It then unpacks
+  them as a host does and checks the line, `SHA256SUMS` and `deploy/install.sh --verify`. `ci.yml`
+  runs it on every change that builds a release, so all but the publishing runs before any tag
+  exists.
+- Section 6: the notes name the identity and hold the archive's `SHA256SUMS`. A tag pushed again
+  for an existing release fails the publishing; the release is deleted by hand first.
+- Section 7: a host installs a named tag from its assets, checked by their lines; the CI artifact
+  of a commit is the path for a commit without a tag.
+
+### From ADR-0120: Releases carry keyless sigstore build provenance; releases published before it are signed after the fact
+
+- Section 1: the job `provenance` of `release.yml` runs after the publishing, so its failure never
+  stops a release. It checks the assets against their lines and attests them with `actions/attest`:
+  one sigstore bundle with an SLSA build provenance statement whose subjects are all the assets'
+  digests, the garden's model included (ADR-0171). The bundle goes to the release as
+  `paseka-x86_64-unknown-linux-musl.intoto.jsonl` and into the repository's attestations. The job
+  attests the bytes its own run built, so the provenance is true. It is keyless: GitHub's OIDC
+  identity, no stored key or secret.
+- Section 2, signing a release published before that by hand, is gone with its workflow (amendment
+  of 2026-12-07). A failed `provenance` job is rerun.
+- Section 3, the owner's check: `gh attestation verify <archive> --repo pasekahq/paseka --bundle
+  <bundle> --signer-workflow pasekahq/paseka/.github/workflows/release.yml`. `deploy/bootstrap.sh`
+  and `deploy/install.sh` check only the sha256 lines, which guard against corruption, not against
+  a changed release.

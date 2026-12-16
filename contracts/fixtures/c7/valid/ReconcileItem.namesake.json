@@ -1,0 +1,31 @@
+{
+  "seq": 8,
+  "entity": "ada-example",
+  "entity_name": "Ada Example",
+  "fact": {
+    "fact": "Ada Example keeps a dog named Biscuit.",
+    "entity": "ada-example",
+    "valid_from": 1700100000,
+    "source_ref": "seed:13",
+    "score": 0,
+    "fact_id": "f-10",
+    "kind": "person",
+    "source_kind": "agent",
+    "proof_count": 1
+  },
+  "hints": [
+    {
+      "fact": "Ada Example has a dog called Biscuit.",
+      "entity": "a-example",
+      "valid_from": 1700000500,
+      "source_ref": "chat:7",
+      "quote": "Ada: my dog Biscuit hates the rain.",
+      "score": 0,
+      "fact_id": "f-5",
+      "kind": "person",
+      "source_kind": "owner",
+      "proof_count": 1
+    }
+  ],
+  "basis": "lexical"
+}

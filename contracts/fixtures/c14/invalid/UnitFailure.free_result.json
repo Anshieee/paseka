@@ -1,0 +1,6 @@
+{
+  "unit": "paseka-garden.service",
+  "result": "exited with status 1",
+  "class": "database_locked",
+  "signature": "586e84dbf42d10b3"
+}

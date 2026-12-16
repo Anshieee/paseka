@@ -15,8 +15,8 @@ manual `restic diff` the next day. Copying the hive's store as rows (ADR-0118 se
 replicating the core's stores (section 16) remove the causes found that night. Nothing yet catches
 the next cause.
 
-A failed run already alerts the owner: the unit's `OnFailure=paseka-alert@` sends a Telegram
-notice at once, at about 05:00 after the 04:30 timer. On 2026-12-07 the owner decided that going
+A failed run already alerts at once through the unit's `OnFailure=paseka-alert@` (ADR-0097
+section 6), at about 05:00 after the 04:30 timer. On 2026-12-07 the owner decided that going
 over a limit is not a failure. The snapshot is good and nothing has to happen at night. The
 secretary should mention it the next time it talks to the owner.
 
@@ -69,7 +69,7 @@ acks the event `silent` and leaves it in the session's history.
    fields, with the 32-byte, owner-only `producer.key` under `paseka.toml`'s `inbox.root`. It is
    posted to `inbox.socket`, `POST /v1/publish` over HTTP/1.1, with a 5 s deadline per read and
    write. A `200` naming the id prints `budget warning sent to the owner inbox as <id>`. Any other
-   result is a failure of the run, and the unit's `paseka-alert@` then tells the owner. The same
+   result is a failure of the run, and the unit's `paseka-alert@` then reports it. The same
    applies to a `paseka.toml` that names no `inbox.root` or `inbox.socket`, or a key that cannot
    be read; the failure line is `paseka-backup: budget: the warning cannot reach the owner inbox:
    <reason>`. Either way the owner hears of the night once.
@@ -84,6 +84,11 @@ acks the event `silent` and leaves it in the session's history.
 
    The reference agent has no backup, so the kind and its policy are additions of this product,
    as the evening summary (ADR-0139) and the goal nudge (ADR-0143) are.
+
+   The core's `unit_failed` (ADR-0097 section 6) is a second producer of this pattern: a kind of
+   its own signed with the same producer key, published by `paseka-inbox unit-failed` through the
+   plugin host's publisher `inbox::publish_event`, and a policy of its own that first lets the
+   agent look into the failure and fix it, then, when it could not, says it once in the next reply.
 
 6. **Dependency.** `paseka-backup` adds `hmac`, which the workspace already holds for the core and
    the garden. The client is a synchronous `UnixStream` request with no new crate, as the garden's

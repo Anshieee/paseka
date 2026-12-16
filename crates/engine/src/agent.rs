@@ -4,6 +4,7 @@
 //! a tool batch or the step limit asks for a summary. Every request is built only from the
 //! loop's inputs, so a replayed conversation sends the same bytes.
 
+mod command;
 mod dispatch;
 pub(crate) mod empty;
 pub mod steer;
@@ -25,10 +26,13 @@ use paseka_contracts::generated::c6::TurnOutcome;
 use crate::compress::{self, Compaction, Compression, MAX_COMPRESSION_ATTEMPTS};
 use crate::events::ErrorKind;
 use crate::gateway::{Client, Error, Turn};
+use crate::images;
 use crate::jobs::OwnerBudget;
 use crate::policy::{Chain, Origin, StopDecision};
-use crate::tools::{Context, Interrupt, Output, Registry, py_strip, squeeze, thousands};
-use crate::trace::{self, Trace};
+use crate::tools::{
+    Context, Interrupt, Output, Registry, VIEW_IMAGE, py_strip, squeeze, thousands,
+};
+use crate::trace::{self, Break, Trace};
 use empty::{EMPTY_REPLY, EMPTY_TOOL_RESPONSE_NUDGE, Guard, Recovery};
 use steer::Steers;
 
@@ -39,6 +43,9 @@ pub use dispatch::DEFAULT_CONCURRENT_TOOL_TIMEOUT;
 pub const MAX_STEP_RETRIES: u32 = 3;
 /// First wait before a step is resent after a transient error without `retry_after`.
 const TRANSIENT_BACKOFF_BASE_SECS: f64 = 2.0;
+/// How the message of an `overloaded` error from qb itself starts (qb's `GATEWAY_BUSY`), as
+/// opposed to a vendor's overload.
+const GATEWAY_BUSY: &str = "qb gateway busy, not the vendor";
 /// Most nudges in a row after replies that stopped for tool use without a call.
 const MAX_DROPPED_TOOL_CALL_RETRIES: u32 = 3;
 /// The user message sent after a reply that stopped for tool use without a call.
@@ -90,6 +97,11 @@ pub struct Step {
     pub route: Option<RouteInfo>,
     /// The last `usage` event.
     pub usage: Option<Usage>,
+    /// The model the vendor says answered, from the `stop` event; it may differ from the
+    /// `route` event's model.
+    pub model: Option<String>,
+    /// The vendor's category of a `refusal` stop.
+    pub refusal_category: Option<String>,
 }
 
 impl Step {
@@ -98,6 +110,8 @@ impl Step {
             request_id,
             route: None,
             usage: None,
+            model: None,
+            refusal_category: None,
         }
     }
 }
@@ -133,6 +147,9 @@ pub enum Ended {
     Gateway(GatewayError),
     /// The connection failed, timed out, broke the wire format or was cut.
     Transport(Error),
+    /// A step's request did not end in a user message, so it was not sent; one line naming
+    /// the step.
+    Unsendable(String),
 }
 
 impl fmt::Display for Ended {
@@ -142,9 +159,9 @@ impl fmt::Display for Ended {
             Self::MaxSteps => write!(f, "the turn reached its step limit"),
             Self::Halted => write!(f, "a policy halted the turn"),
             Self::Interrupted => write!(f, "the turn was interrupted"),
-            Self::ContextExhausted { line, .. } | Self::QuotaExhausted { line, .. } => {
-                write!(f, "{line}")
-            }
+            Self::ContextExhausted { line, .. }
+            | Self::QuotaExhausted { line, .. }
+            | Self::Unsendable(line) => write!(f, "{line}"),
             Self::Gateway(error) => write!(
                 f,
                 "gateway error {}: {}",
@@ -194,7 +211,7 @@ impl Outcome {
             Ended::Interrupted => TurnOutcome::Interrupted,
             Ended::ContextExhausted { .. } => TurnOutcome::ContextExhausted,
             Ended::QuotaExhausted { .. } => TurnOutcome::QuotaExhausted,
-            Ended::Gateway(_) | Ended::Transport(_) => TurnOutcome::Failed,
+            Ended::Gateway(_) | Ended::Transport(_) | Ended::Unsendable(_) => TurnOutcome::Failed,
         }
     }
 
@@ -290,13 +307,16 @@ enum Kind {
 }
 
 /// The messages of the turn so far; of those after the history, the turn keeps the
-/// [`Kind::Kept`] ones and the requests send all but the [`Kind::Prefill`] ones. A compaction
-/// makes its live set the history.
+/// [`Kind::Kept`] ones and the requests send all but the [`Kind::Prefill`] ones, then the tail.
+/// A compaction makes its live set the history.
 struct Live {
     request: TurnRequest,
     history: usize,
     kinds: Vec<Kind>,
     input: Option<Input>,
+    /// The turn context as one user message, sent after the messages of every request and
+    /// never kept.
+    tail: Option<Message>,
     /// The kept messages of the turn before its last compaction.
     earlier: Vec<Message>,
     compacted: bool,
@@ -305,35 +325,33 @@ struct Live {
     /// Set once the vendor refused a thinking block's signature: the requests of the rest of
     /// the turn leave every thinking block out.
     unsigned: Cell<bool>,
+    /// The owner's images the history points to, by the ids of their labels (ADR-0184).
+    image_ids: images::Ids,
+    /// The text blocks of the history the labels changed, as they were.
+    labelled: Vec<images::Original>,
 }
 
-/// The turn's input where the request carries it with the turn context.
+/// The turn's input when the request carries it with the turn's images, and its context as the
+/// tail message.
+type Opened = (Option<Input>, Option<Message>);
+
+/// The turn's input where the request carries it with the turn's images.
 struct Input {
     at: usize,
     stored: Message,
     sent: Message,
 }
 
-impl Input {
-    /// The text the sent copy carries after the stored input: the turn context.
-    fn appended(&self) -> String {
-        let (stored, sent) = (text(&self.stored), text(&self.sent));
-        match sent.strip_prefix(stored.as_str()) {
-            Some(rest) => rest.to_owned(),
-            None => sent,
-        }
-    }
-}
-
 impl Live {
-    /// The turn before its first step: `messages` are the history, `input` the turn's.
+    /// The turn before its first step: `messages` are the history, `input` the turn's and
+    /// `tail` its context.
     fn new(
         template: &Template,
         tools: Vec<Tool>,
         messages: Vec<Message>,
-        input: Option<Input>,
+        (input, tail): Opened,
     ) -> Self {
-        Self {
+        let mut live = Self {
             history: messages.len(),
             request: TurnRequest {
                 route: template.route.clone(),
@@ -345,14 +363,28 @@ impl Live {
                 session_key: template.session_key.clone(),
                 cache: template.cache,
                 request_id: String::new(),
+                tag: None,
             },
             kinds: Vec::new(),
             input,
+            tail,
             earlier: Vec::new(),
             compacted: false,
             prune_rearm: 0,
             unsigned: Cell::new(false),
-        }
+            image_ids: Vec::new(),
+            labelled: Vec::new(),
+        };
+        live.label();
+        live
+    }
+
+    /// Labels the owner's images in the history ([`images::label`]); the turn's input, when
+    /// the request carries it with its images, says they are attached below.
+    fn label(&mut self) {
+        let current = self.input.as_ref().map(|input| input.at);
+        let history = &mut self.request.messages[..self.history];
+        (self.image_ids, self.labelled) = images::label(history, current);
     }
 
     fn push(&mut self, message: Message, kind: Kind) {
@@ -394,9 +426,9 @@ impl Live {
         dropped
     }
 
-    /// The request to send: without prefills, and once one is left out, with every run of
-    /// adjacent user messages without tool results merged into one; without thinking blocks
-    /// once [`Live::unsigned`] is set.
+    /// The request to send before its tail: without prefills, and once one is left out, with
+    /// every run of adjacent user messages without tool results merged into one; without
+    /// thinking blocks once [`Live::unsigned`] is set.
     fn sent(&self) -> Cow<'_, TurnRequest> {
         let sent = self.without_prefills();
         if self.unsigned.get() {
@@ -433,32 +465,50 @@ impl Live {
             session_key: request.session_key.clone(),
             cache: request.cache,
             request_id: request.request_id.clone(),
+            tag: request.tag.clone(),
         })
     }
 
-    /// The kept messages after the history.
-    fn turn(&self) -> impl Iterator<Item = &Message> {
+    /// The step of the next request, sent as `request_id`; the end of the turn instead when that
+    /// request does not end in a user message, which the tail and the cache boundary on the
+    /// block before it need.
+    fn begin(&mut self, request_id: String) -> Result<Step, Ended> {
+        self.request.request_id = request_id;
+        let sent = self.sent();
+        if sent.messages.last().is_some_and(|m| m.role == Role::User) {
+            return Ok(Step::new(sent.request_id.clone()));
+        }
+        Err(Ended::Unsendable(format!(
+            "step {}: the request does not end in a user message, so it was not sent",
+            sent.request_id
+        )))
+    }
+
+    /// The kept messages after the history, as stored: without the images `view_image` showed.
+    fn turn(&self) -> impl Iterator<Item = Message> + '_ {
         self.request.messages[self.history..]
             .iter()
             .zip(&self.kinds)
-            .filter_map(|(message, kind)| (*kind == Kind::Kept).then_some(message))
+            .filter(|(_, kind)| **kind == Kind::Kept)
+            .map(|(message, _)| images::without_images(message.clone()))
     }
 
-    /// The conversation as stored: the history with the input as the turn got it, and the
-    /// kept messages after it.
+    /// The conversation as stored: the history without its image labels and with the input as
+    /// the turn got it, and the kept messages after it.
     fn conversation(&self) -> Vec<Message> {
         let mut messages = self.request.messages[..self.history].to_vec();
+        images::unlabel(&mut messages, &self.labelled);
         if let Some(input) = &self.input {
             messages[input.at] = input.stored.clone();
         }
-        messages.extend(self.turn().cloned());
+        messages.extend(self.turn());
         messages
     }
 
     /// Makes `compacted` the history, with `prune_rearm` the wait of the next proactive prune;
-    /// the input takes back its turn context where the compacted set keeps it as it was.
+    /// the input takes back its images where the compacted set keeps it as it was.
     fn replace(&mut self, compacted: Vec<Message>, prune_rearm: u64) {
-        let turn: Vec<Message> = self.turn().cloned().collect();
+        let turn: Vec<Message> = self.turn().collect();
         self.earlier.extend(turn);
         self.history = compacted.len();
         self.request.messages = compacted;
@@ -479,9 +529,11 @@ impl Live {
                 None => self.input = None,
             }
         }
+        self.label();
     }
 
     fn outcome(mut self, steps: Vec<Step>, ended: Ended) -> Outcome {
+        images::unlabel(&mut self.request.messages, &self.labelled);
         if let Some(input) = self.input {
             self.request.messages[input.at] = input.stored;
         }
@@ -491,7 +543,8 @@ impl Live {
         messages.extend(
             turn.into_iter()
                 .zip(self.kinds)
-                .filter_map(|(message, kind)| (kind == Kind::Kept).then_some(message)),
+                .filter(|(_, kind)| *kind == Kind::Kept)
+                .map(|(message, _)| images::without_images(message)),
         );
         let live = self.request.messages;
         Outcome {
@@ -509,9 +562,11 @@ impl Live {
 
 impl Agent<'_> {
     /// Runs the loop after `history`, whose last message is the turn's input; the chain sees
-    /// that input once at the start, and every request sends it with the caller's and the
-    /// chain's turn context appended after a blank line when it is one text block, then the
-    /// turn's images, and the outcome never carries them. Step `n` sends `request_id(n)`. A step with tool calls hands
+    /// that input once at the start. Every request sends it with the turn's images after it and
+    /// ends with the turn context, computed once, as one user message of one text block; the
+    /// outcome never carries either. A step whose request would not end in a user message
+    /// ends the turn with [`Ended::Unsendable`] before anything is sent. Step `n` sends
+    /// `request_id(n)`. A step with tool calls hands
     /// its interim text to the listener, then runs them as
     /// [`crate::tools::plan`] splits them and keeps their results in call order; a policy that
     /// halts then ends the turn with its answer, else the loop continues; a reply to `end` or
@@ -520,10 +575,10 @@ impl Agent<'_> {
     /// prefill or retried; a `tool_use` reply without a call is nudged up to 3 times in a row;
     /// any other step ends the loop with its stop reason unless `end` or `tool_use` and a policy
     /// continues. After `max_steps` steps one more request without tools asks for a summary.
-    /// With a compaction, a step whose prompt reached the threshold is preceded by one, and a
-    /// step answered `context_too_long` is compacted and retried; [`MAX_COMPRESSION_ATTEMPTS`]
-    /// bounds both until a step's usage proves a compaction brought the prompt under the
-    /// threshold.
+    /// With a compaction, a step whose prompt reached [`Compaction::between_steps`] is preceded
+    /// by one, and a step answered `context_too_long` is compacted and retried;
+    /// [`MAX_COMPRESSION_ATTEMPTS`] bounds both until a step's usage proves a compaction brought
+    /// the prompt under that limit.
     pub fn run(
         &mut self,
         history: &[Message],
@@ -532,8 +587,7 @@ impl Agent<'_> {
         max_steps: usize,
         sleeper: &mut dyn Sleeper,
     ) -> Outcome {
-        let (messages, input) = self.open(history);
-        let mut live = Live::new(self.template, self.tools.definitions(), messages, input);
+        let mut live = self.start(history);
         let mut guard = Guard::new(self.empty_guard);
         let mut dropped_calls = 0;
         let mut compactions = 0;
@@ -550,14 +604,15 @@ impl Agent<'_> {
                 Ok(false) => {}
                 Err(ended) => break ended,
             }
-            live.request.request_id = request_id(steps.len());
-            let mut step = Step::new(live.request.request_id.clone());
-            let reply = self.answer(&live.sent(), &live.unsigned, interrupt, sleeper, &mut step);
+            let mut step = match live.begin(request_id(steps.len())) {
+                Ok(step) => step,
+                Err(ended) => break ended,
+            };
             let Reply {
                 mut message,
                 calls,
                 reason,
-            } = match reply {
+            } = match self.send(&live, interrupt, sleeper, &mut step) {
                 Ok(reply) => reply,
                 Err(ended) => {
                     steps.push(step);
@@ -634,6 +689,21 @@ impl Agent<'_> {
         self.finish(live, steps, ended)
     }
 
+    /// The request the first step of [`Agent::run`] sends after `history` when no compaction or
+    /// steer comes before it, with an empty `request_id`; nothing reaches the gateway.
+    pub fn request(&mut self, history: &[Message]) -> TurnRequest {
+        let live = self.start(history);
+        let mut request = live.sent().into_owned();
+        request.messages.extend(live.tail);
+        request
+    }
+
+    /// The turn of `history` before its first step.
+    fn start(&mut self, history: &[Message]) -> Live {
+        let (messages, opened) = self.open(history);
+        Live::new(self.template, self.tools.definitions(), messages, opened)
+    }
+
     /// The turn's outcome, its steers closed, a steer left untaken said in one stderr line; with a
     /// trace, its `turn_end` line written first.
     fn finish(&self, live: Live, steps: Vec<Step>, ended: Ended) -> Outcome {
@@ -647,30 +717,32 @@ impl Agent<'_> {
         live.outcome(steps, ended)
     }
 
-    /// `history` after the chain saw its last message as the turn's input, with the chain's
-    /// turn context appended to that message when it is a user message of one text block and
-    /// the turn's images after it when it is a user message; the input when either changed it.
-    /// With a trace, writes its `context` line.
-    fn open(&mut self, history: &[Message]) -> (Vec<Message>, Option<Input>) {
+    /// `history` after the chain saw its last message as the turn's input, with the turn's
+    /// images after that message when it is a user message; the input when they changed it,
+    /// and the turn context as a user message of one text block when it is not empty. With a
+    /// trace, writes its `context` line.
+    fn open(&mut self, history: &[Message]) -> (Vec<Message>, Opened) {
         let mut messages = history.to_vec();
         let Some(at) = messages.len().checked_sub(1) else {
-            return (messages, None);
+            return (messages, (None, None));
         };
         let stored = messages[at].clone();
         self.chain.on_turn_start(self.origin, &stored);
-        if let Some(input) = user_text(&mut messages[at]) {
-            self.chain.turn_context(self.origin, self.context, input);
-        }
-        if messages[at].role == Role::User {
+        let user = stored.role == Role::User;
+        let context = if user {
             messages[at].content.extend_from_slice(self.images);
-        }
+            self.chain.turn_context(self.origin, self.context)
+        } else {
+            String::new()
+        };
         let input = (messages[at] != stored).then(|| Input {
             at,
             stored,
             sent: messages[at].clone(),
         });
-        self.trace_context(input.as_ref());
-        (messages, input)
+        self.trace_context(&context);
+        let tail = (!context.is_empty()).then(|| text_message(Role::User, &context));
+        (messages, (input, tail))
     }
 
     /// Hands the listener the visible text of `message`: its text without reasoning and
@@ -690,17 +762,17 @@ impl Agent<'_> {
         delivered.push(key);
     }
 
-    /// Takes a step's usage; the first prompt size after a compaction that is under the
-    /// threshold of the window in use proves the compaction worked and gives the turn its
-    /// compactions back. A rough estimate never does.
+    /// Takes a step's usage; the first prompt size after a compaction that is under the limit
+    /// of [`Compaction::between_steps`] in the window in use proves the compaction worked and
+    /// gives the turn its compactions back. A rough estimate never does.
     fn observe(&mut self, usage: &Usage, compactions: &mut usize) {
         let max_tokens = self.template.max_tokens;
         let Some(compaction) = &mut self.compaction else {
             return;
         };
-        let threshold = compaction.overflow_window(max_tokens).threshold_tokens;
+        let limit = compaction.between_steps(compaction.overflow_window(max_tokens));
         let after = compaction.compressor.observe(usage, compaction.window);
-        if after.is_some_and(|tokens| tokens > 0 && tokens < threshold) {
+        if after.is_some_and(|tokens| tokens > 0 && tokens < limit) {
             *compactions = 0;
         }
     }
@@ -718,9 +790,9 @@ impl Agent<'_> {
         Ok(compacted)
     }
 
-    /// Compacts the turn when the next step's prompt reached the threshold of a known window
-    /// and the turn has compactions left; whether it did, or how the turn ends. Otherwise, with
-    /// or without a window, a step after tool calls may prune old tool results
+    /// Compacts the turn when the next step's prompt reached [`Compaction::between_steps`] of a
+    /// known window and the turn has compactions left; whether it did, or how the turn ends.
+    /// Otherwise, with or without a window, a step after tool calls may prune old tool results
     /// ([`Agent::prune`]).
     fn compact_if_due(
         &mut self,
@@ -734,10 +806,11 @@ impl Agent<'_> {
         };
         let now = (compaction.clock)();
         let due = compaction.window.is_some_and(|window| {
+            let limit = compaction.between_steps(window);
             *compactions < MAX_COMPRESSION_ATTEMPTS
                 && compaction
                     .compressor
-                    .should_compress(&live.sent(), window, now)
+                    .should_compress(&live.sent(), limit, now)
         });
         if !due {
             self.prune(live);
@@ -843,27 +916,28 @@ impl Agent<'_> {
         Ok(())
     }
 
-    /// The `context` line of the turn: what the sent copy of its input carries after the stored
-    /// input, and the images attached to it.
-    fn trace_context(&self, input: Option<&Input>) {
+    /// The `context` line of the turn: its turn context and the number of images attached to
+    /// its input.
+    fn trace_context(&self, context: &str) {
         let Some(trace) = self.trace else {
             return;
         };
-        let appended = input.map_or_else(String::new, Input::appended);
         trace.record(
             "context",
             serde_json::json!({
                 "origin": format!("{:?}", self.origin),
-                "text": appended,
-                "chars": appended.chars().count(),
+                "text": context,
+                "chars": context.chars().count(),
                 "images": self.images.len(),
             }),
         );
     }
 
     /// Runs `calls`, the tool calls of the last step of `live`, and answers them with one message
-    /// of their results in call order.
+    /// of their results in call order, then the image of each `view_image` call that showed one
+    /// (ADR-0184); the turn keeps that message without the images.
     fn call_tools(&mut self, calls: &[ToolCall], live: &Live, interrupt: &Interrupt) -> Message {
+        self.tools.show_images(&live.image_ids);
         let ctx = Context {
             cwd: self.cwd,
             interrupt,
@@ -893,24 +967,38 @@ impl Agent<'_> {
                 } else {
                     &[("name", serde_json::Value::Null)]
                 };
-                trace.record_with(
-                    "tool",
-                    serde_json::json!({
-                        "request_id": live.request.request_id,
-                        "id": call.id,
-                        "name": call.name,
-                        "start": start,
-                        "end": end,
-                        "ms": trace::millis(*start, *end),
-                        "result_chars": output.content.chars().count(),
-                        "is_error": output.is_error,
-                        "spilled": spilled,
-                    }),
-                    unknown,
-                );
+                let mut entry = serde_json::json!({
+                    "request_id": live.request.request_id,
+                    "id": call.id,
+                    "name": call.name,
+                    "start": start,
+                    "end": end,
+                    "ms": trace::millis(*start, *end),
+                    "result_chars": output.content.chars().count(),
+                    "is_error": output.is_error,
+                    "spilled": spilled,
+                });
+                // The debug trace only: the event journal projects neither field.
+                if let (Some((class, command)), Some(fields)) = (
+                    command::describe(&call.name, &call.input),
+                    entry.as_object_mut(),
+                ) {
+                    fields.insert("class".to_owned(), serde_json::json!(class));
+                    fields.insert("command".to_owned(), serde_json::json!(command));
+                }
+                trace.record_with("tool", entry, unknown);
             }
         }
-        let results = calls
+        let shown: Vec<String> = calls
+            .iter()
+            .zip(&outputs)
+            .filter(|(call, output)| call.name == VIEW_IMAGE && !output.is_error)
+            .filter_map(|(call, _)| {
+                let id = call.input.get("id").and_then(serde_json::Value::as_str)?;
+                images::path_of(&live.image_ids, id).map(str::to_owned)
+            })
+            .collect();
+        let mut results: Vec<Block> = calls
             .iter()
             .zip(outputs)
             .map(|(call, output)| Block {
@@ -920,34 +1008,49 @@ impl Agent<'_> {
                 ..block(BlockType::ToolResult)
             })
             .collect();
+        results.extend(images::blocks(&shown));
         Message {
             role: Role::User,
             content: results,
         }
     }
 
-    /// One step: the turn, sent again up to [`MAX_STEP_RETRIES`] times after a transient
-    /// gateway error ([`transient_wait`]), and sent once more at once without its thinking
-    /// blocks when the vendor refused one of their signatures; `unsigned` then stays set so the
-    /// turn's later requests leave them out as well. A failed attempt's partial reply is
-    /// dropped: only a complete step reaches the conversation, so its tool calls never run.
+    /// [`Agent::answer`] for the next request of `live`.
+    fn send(
+        &self,
+        live: &Live,
+        interrupt: &Interrupt,
+        sleeper: &mut dyn Sleeper,
+        step: &mut Step,
+    ) -> Result<Reply, Ended> {
+        let tail = live.tail.as_ref();
+        self.answer(&live.sent(), tail, &live.unsigned, interrupt, sleeper, step)
+    }
+
+    /// One step: the turn, its `tail` sent after its messages, sent again up to
+    /// [`MAX_STEP_RETRIES`] times after a transient gateway error ([`transient_wait`]), and sent
+    /// once more at once without its thinking blocks when the vendor refused one of their
+    /// signatures; `unsigned` then stays set so the turn's later requests leave them out as
+    /// well. A failed attempt's partial reply is dropped: only a complete step reaches the
+    /// conversation, so its tool calls never run.
     fn answer(
         &self,
         request: &TurnRequest,
+        tail: Option<&Message>,
         unsigned: &Cell<bool>,
         interrupt: &Interrupt,
         sleeper: &mut dyn Sleeper,
         step: &mut Step,
     ) -> Result<Reply, Ended> {
         let Some(trace) = self.trace else {
-            return self.answer_untraced(request, unsigned, interrupt, sleeper, step);
+            return self.answer_untraced(request, tail, unsigned, interrupt, sleeper, step);
         };
         let tools_hash = request
             .tools
             .as_deref()
             .and_then(|tools| trace.tools(tools));
         let start = trace::now();
-        let reply = self.answer_untraced(request, unsigned, interrupt, sleeper, step);
+        let reply = self.answer_untraced(request, tail, unsigned, interrupt, sleeper, step);
         let end = trace::now();
         let (stop_reason, error, class) = match &reply {
             Ok(reply) => (Some(reply.reason), None, None),
@@ -964,7 +1067,7 @@ impl Agent<'_> {
                 "start": start,
                 "end": end,
                 "ms": trace::millis(start, end),
-                "messages": request.messages.len(),
+                "messages": request.messages.len() + usize::from(tail.is_some()),
                 "tools_hash": tools_hash,
                 "usage": step.usage,
                 "route": step.route,
@@ -980,6 +1083,7 @@ impl Agent<'_> {
     fn answer_untraced(
         &self,
         request: &TurnRequest,
+        tail: Option<&Message>,
         unsigned: &Cell<bool>,
         interrupt: &Interrupt,
         sleeper: &mut dyn Sleeper,
@@ -991,7 +1095,7 @@ impl Agent<'_> {
             if interrupt.is_interrupted() {
                 return Err(Ended::Interrupted);
             }
-            let error = match self.attempt(&request, interrupt, step) {
+            let error = match self.attempt(&request, tail, interrupt, step) {
                 Err(Ended::Gateway(error)) => error,
                 other => return other,
             };
@@ -1023,17 +1127,32 @@ impl Agent<'_> {
         }
     }
 
-    /// Sends `request` once and reads its stream while `interrupt` can cancel it.
+    /// Sends `request` with `tail` after its messages once and reads its stream while
+    /// `interrupt` can cancel it; with a trace, checks its prefix first.
     fn attempt(
         &self,
         request: &TurnRequest,
+        tail: Option<&Message>,
         interrupt: &Interrupt,
         step: &mut Step,
     ) -> Result<Reply, Ended> {
         step.route = None;
         step.usage = None;
-        let turn = self.client.turn(request).map_err(ended)?;
-        read_unless_interrupted(turn, interrupt, step)
+        step.model = None;
+        step.refusal_category = None;
+        if let Some(trace) = self.trace {
+            let pixels = !self.images.is_empty() || request.messages.iter().any(images::has_image);
+            trace.prefix(request, pixels);
+        }
+        let turn = match tail {
+            Some(tail) => {
+                let mut sent = request.clone();
+                sent.messages.push(tail.clone());
+                self.client.turn(&sent)
+            }
+            None => self.client.turn(request),
+        };
+        read_unless_interrupted(turn.map_err(ended)?, interrupt, step)
     }
 }
 
@@ -1082,8 +1201,6 @@ pub(crate) fn read_unless_interrupted(
     reply
 }
 
-/// Compacts the turn's conversation, sized for requests reserving `max_tokens`, and makes a
-/// compacted result its history; `None` when the interrupt fired.
 /// The `compaction` line of a compaction that started at `started` with `before` messages in
 /// the request; `ok` is false when the interrupt stopped it.
 fn trace_compaction(
@@ -1097,6 +1214,13 @@ fn trace_compaction(
     let Some(trace) = trace else {
         return;
     };
+    if ok {
+        trace.rewrote(if trigger == "proactive_prune" {
+            Break::Prune
+        } else {
+            Break::Compaction
+        });
+    }
     let end = trace::now();
     trace.record(
         "compaction",
@@ -1112,6 +1236,8 @@ fn trace_compaction(
     );
 }
 
+/// Compacts the turn's conversation, sized for requests reserving `max_tokens`, and makes a
+/// compacted result its history; `None` when the interrupt fired.
 fn compact(
     compaction: &mut Compaction<'_>,
     max_tokens: u64,
@@ -1144,16 +1270,19 @@ fn no_progress(before: &[Message], compression: &Compression) -> Option<usize> {
 }
 
 /// The wait before resend `attempt` (from 1) of a step the gateway failed with `error`, or
-/// `None` when the error is not transient. A `retry_after` is waited as given (`overloaded`
-/// always resends after it, as before); `overloaded` without it and `unavailable` (a vendor or
-/// qbd failure, such as a vendor stream that broke after some output) wait as the reference's
-/// `jittered_backoff` with `base_delay=2.0`, `max_delay=60.0`: 2 s doubled per attempt up to
-/// 60 s, plus up to half of that again at random. Only errors qb marks `retryable` are
-/// transient; `quota_exhausted` has its own end, `context_too_long` its compaction,
-/// `bad_request` the thinking-signature resend, and `auth`, `cancelled` and `no_route` never
-/// succeed when sent again.
+/// `None` when the error is not transient. A vendor's `overloaded` with `retry_after` resends
+/// after that wait; qb's own busy `overloaded` ([`gateway_busy`]), `overloaded` without it and
+/// `unavailable` (a vendor or qbd failure, such as a vendor stream that broke after some output)
+/// wait as the reference's `jittered_backoff` with `base_delay=2.0`, `max_delay=60.0`: 2 s
+/// doubled per attempt up to 60 s, plus up to half of that again at random. Only errors qb
+/// marks `retryable` are transient; `quota_exhausted` has its own end, `context_too_long` its
+/// compaction, `bad_request` the thinking-signature resend, and `auth`, `cancelled`, `no_route`
+/// and `no_login_for_tag` never succeed when sent again.
 fn transient_wait(error: &GatewayError, attempt: u32) -> Option<Duration> {
-    let retry_after = error.retry_after.map(Duration::from_secs);
+    let retry_after = error
+        .retry_after
+        .filter(|_| !gateway_busy(error))
+        .map(Duration::from_secs);
     match error.class {
         ErrorClass::Overloaded if retry_after.is_some() => retry_after,
         ErrorClass::Overloaded | ErrorClass::Unavailable if error.retryable => Some(
@@ -1162,6 +1291,17 @@ fn transient_wait(error: &GatewayError, attempt: u32) -> Option<Duration> {
         ),
         _ => None,
     }
+}
+
+/// Whether `error` is qb refusing a turn because the gateway itself is busy: an `overloaded`
+/// whose message starts with [`GATEWAY_BUSY`]. Its `retry_after` of 1 s is too short to outlast
+/// the turns that keep qb busy.
+fn gateway_busy(error: &GatewayError) -> bool {
+    error.class == ErrorClass::Overloaded
+        && error
+            .message
+            .as_deref()
+            .is_some_and(|message| message.starts_with(GATEWAY_BUSY))
 }
 
 /// Whether `error` is the vendor refusing the signature of a thinking block the request
@@ -1226,6 +1366,7 @@ fn without_thinking(request: &TurnRequest) -> TurnRequest {
         session_key: request.session_key.clone(),
         cache: request.cache,
         request_id: request.request_id.clone(),
+        tag: request.tag.clone(),
     }
 }
 
@@ -1282,6 +1423,8 @@ fn read(turn: Turn, step: &mut Step) -> Result<Reply, Ended> {
             tool_call,
             usage,
             reason,
+            refusal_category,
+            model,
             error,
             ..
         } = item.map_err(ended)?;
@@ -1324,6 +1467,8 @@ fn read(turn: Turn, step: &mut Step) -> Result<Reply, Ended> {
             return Err(Ended::Gateway(error));
         }
         if let Some(reason) = reason {
+            step.model = model;
+            step.refusal_category = refusal_category;
             return Ok(Reply {
                 message: Message {
                     role: Role::Assistant,
@@ -1358,6 +1503,7 @@ pub fn block(kind: BlockType) -> Block {
         input: None,
         content: None,
         is_error: None,
+        parts: None,
         vendor: None,
         opaque: None,
     }
@@ -1371,14 +1517,6 @@ pub fn text_message(role: Role, text: &str) -> Message {
             text: Some(text.to_owned()),
             ..block(BlockType::Text)
         }],
-    }
-}
-
-/// The text of a user message of one text block, the only shape that takes a turn context.
-fn user_text(message: &mut Message) -> Option<&mut String> {
-    match (message.content.as_mut_slice(), message.role) {
-        ([block], Role::User) if block.r#type == BlockType::Text => block.text.as_mut(),
-        _ => None,
     }
 }
 

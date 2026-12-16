@@ -15,6 +15,7 @@ use std::fmt::Write;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -101,6 +102,16 @@ pub(crate) fn unix_now() -> f64 {
 /// `bytes` as UTF-8 text.
 pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).expect("UTF-8")
+}
+
+/// The one stderr line of a refused run with exit `code`, and that stdout is empty.
+pub(crate) fn refusal(out: &Output, code: i32) -> String {
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(code), "{stderr}");
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    assert_eq!(stderr.matches('\n').count(), 1, "{stderr}");
+    assert!(stderr.ends_with('\n'), "{stderr}");
+    stderr
 }
 
 pub(crate) fn write_mode(path: &Path, bytes: &[u8], mode: u32) {

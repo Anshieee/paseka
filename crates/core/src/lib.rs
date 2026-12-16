@@ -20,6 +20,7 @@ pub mod reconcile;
 mod scratch;
 pub mod serve;
 pub mod status;
+pub mod unit_failed;
 
 /// Generated wire types of C1, C2 and C6, three of the contracts this module speaks
 /// (`[package.metadata.paseka] contracts`); its code reaches the others from `paseka_contracts`.

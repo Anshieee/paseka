@@ -156,8 +156,17 @@ def nudged_three_times(h):
             f'Hive watchdog: card {cid} got 3 wait nudges in a row on one command (pid 41), which has run for 25 min.')
 
 
+def reviewer_nudged_three_times(h):
+    cid = running(h.conn, 'synthetic card in review')
+    h.conn.execute("UPDATE cards SET state='review', version=version+1 WHERE id=?", (cid,))
+    nudge(h.conn, cid, 41, 41, 41)
+    return (START, f'wait_nudge_repeat:{cid}:41', {'card': cid, 'pid': 41, 'nudges': 3, 'waited_s': 1500.0},
+            f'Hive watchdog: card {cid} got 3 wait nudges in a row on one command (pid 41), which has run for 25 min.')
+
+
 @pytest.mark.parametrize('arrange', [stalled_queue, vendor_cooling_down, qb_near_its_limit, three_superseded,
-                                     unread_escalation, refused_token_refresh, nudged_three_times])
+                                     unread_escalation, refused_token_refresh, nudged_three_times,
+                                     reviewer_nudged_three_times])
 def test_each_condition_fires_exactly_one_watchdog_alert(hive, tmp_path, arrange):
     at, key, facts, text = arrange(hive)
     condition = key.split(':')[0]
@@ -638,6 +647,9 @@ def test_a_codex_401_quotes_its_log_line():
     assert watchdog.auth_excerpt(run) == 'stream error: HTTP 401 unauthorized'
 
 
-@pytest.mark.parametrize('line', [AUTH_LINE, '{"type":"result","is_error":true,"error":"authentication_failed"}'])
+@pytest.mark.parametrize('line', [
+    AUTH_LINE, '{"type":"result","is_error":true,"error":"authentication_failed"}',
+    json.dumps({'type': 'result', 'is_error': True, 'result': 'API Error: 401 {"type":"error","error":{'
+                '"type":"authentication_error","message":"Invalid bearer token"}}'})])
 def test_a_refused_login_is_classified_http_401(line):
-    assert heads.provider_failure('exited', 1, line, 0, is_error=True) == 'http_401'
+    assert heads.provider_failure('claude', 'exited', 1, line, 0) == 'http_401'

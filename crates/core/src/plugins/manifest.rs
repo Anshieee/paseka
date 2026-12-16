@@ -18,7 +18,7 @@ use super::host::data;
 use super::layer::Schema;
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "1.0.0";
+pub const CONTRACT: &str = "1.1.0";
 /// The `(major, minor)` of the C12 version before [`CONTRACT`] whose packages are still accepted.
 pub const PREVIOUS: Option<(u64, u64)> = Some((0, 5));
 /// The manifest's file name in a package.
@@ -718,23 +718,6 @@ impl Package {
     /// Its tool `name`.
     pub fn tool(&self, name: &str) -> Option<&Tool> {
         self.tools().iter().find(|t| t.name == name)
-    }
-
-    /// Its `read` tool `name` listed in its `[[uses]]` of `used`, or why not.
-    pub fn may_call(&self, used: &str, tool: &str) -> bool {
-        self.manifest
-            .uses
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .any(|u| {
-                u.plugin == used
-                    && u.tools
-                        .as_deref()
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|t| t == tool)
-            })
     }
 
     /// The JSON Schema a `<file>#<pointer>` reference of the package names.

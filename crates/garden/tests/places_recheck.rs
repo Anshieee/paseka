@@ -21,7 +21,7 @@ use paseka_garden::places_import;
 use paseka_garden::places_search;
 use paseka_garden::rerank::NoReranker;
 use paseka_garden::second::SourceError;
-use paseka_garden::store::Store;
+use paseka_garden::store::{Store, Writer};
 use paseka_garden::wire::c7;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
@@ -81,7 +81,7 @@ impl Scratch {
     fn worker(&self, clock: &Fake, source: Option<Source>) -> Worker<Fake> {
         self.imported();
         let worker = Worker::new(
-            Store::open(&self.store()).unwrap(),
+            Writer::new(Store::open(&self.store()).unwrap()),
             SCHEDULE,
             clock.clone(),
             Inbox::new(self.0.join("inbox.sock"), Self::key()),
