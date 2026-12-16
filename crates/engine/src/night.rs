@@ -183,6 +183,11 @@ pub const DEFAULT_JUDGE_RESERVE_TOKENS: u64 = 450;
 /// (ADR-0185 section 8): the near-duplicates of two archives were 0.92 and over, the facts of one
 /// entity it called different from 0.84 up.
 pub const DEFAULT_JUDGE_MIN_COSINE: f64 = 0.9;
+/// [`DEFAULT_JUDGE_MIN_COSINE`] for a fact about a person other than the owner. Measured on the
+/// dossiers of ten people of one archive (card h_fe89537b): of nine pairs of facts the judge model
+/// called repeats, eight scored 0.90 and over and one 0.879; 0.87 reaches all nine and sends 87
+/// other pairs of the 178 to the judge, against 34 at 0.90.
+pub const DEFAULT_JUDGE_MIN_COSINE_PERSON: f64 = 0.87;
 /// The least `matters` (0 to 3) of a candidate stage c over the whole archive proposes; a
 /// retold one needs [`DEFAULT_MIN_MATTERS_RETOLD`].
 pub const DEFAULT_MIN_MATTERS: u8 = 1;
@@ -243,6 +248,9 @@ pub struct Settings {
     /// The least cosine of a dense hint the judge is asked about; 0 asks about every hint. Not a
     /// key: [`DEFAULT_JUDGE_MIN_COSINE`].
     pub judge_min_cosine: f64,
+    /// The least cosine of a dense hint of a fact about a person other than the owner; 0 screens
+    /// such facts at `judge_min_cosine`. Not a key: [`DEFAULT_JUDGE_MIN_COSINE_PERSON`].
+    pub judge_min_cosine_person: f64,
     /// Whether stage d first judges the facts an earlier run left, before any extraction. Not a
     /// key: on.
     pub judge_backlog_first: bool,
@@ -378,6 +386,7 @@ impl Settings {
             pack_tokens: DEFAULT_PACK_TOKENS,
             judge_reserve_tokens: DEFAULT_JUDGE_RESERVE_TOKENS,
             judge_min_cosine: DEFAULT_JUDGE_MIN_COSINE,
+            judge_min_cosine_person: DEFAULT_JUDGE_MIN_COSINE_PERSON,
             judge_backlog_first: true,
             person_min_facts,
             min_matters: (DEFAULT_MIN_MATTERS, DEFAULT_MIN_MATTERS_RETOLD),

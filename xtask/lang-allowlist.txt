@@ -53,6 +53,8 @@ input  crates/engine/tests/detach.rs
 input  crates/engine/tests/goals.rs
 input  crates/engine/tests/memory.rs
 input  crates/engine/tests/night.rs
+input  crates/engine/src/night/milestones.ru.txt
+input  crates/engine/src/night/slots.ru.txt
 input  crates/feedback/src/guard.rs
 input  crates/feedback/tests/feedback.rs
 input  crates/garden-embed/tests/embed_backends.rs

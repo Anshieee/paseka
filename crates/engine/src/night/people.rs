@@ -55,6 +55,9 @@ pub struct Person {
     pub proposed: BTreeMap<String, u64>,
     /// Facts waiting for the card.
     pub held: Vec<Held>,
+    /// The texts of the facts proposed to the person's card: a new fact these state in nearly
+    /// the same words is a repeat within the dossier, never proposed (ADR-0185 section 8).
+    pub said: Vec<String>,
 }
 
 /// A fact waiting for its person's card.
@@ -75,6 +78,8 @@ pub enum Admitted {
     Held,
     /// The person's held facts already state it in nearly the same words.
     Repeated,
+    /// The person has a card whose facts already state it in nearly the same words.
+    Restated,
 }
 
 /// The ledger's key of a person's name: lower case, letters and digits, one space between words.
@@ -172,6 +177,14 @@ impl Ledger {
                     why: text("why"),
                     proposed,
                     held,
+                    said: p
+                        .get("said")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
                 },
             );
         }
@@ -196,7 +209,7 @@ impl Ledger {
                 (
                     key.clone(),
                     json!({"name": p.name, "card": p.card, "why": p.why,
-                        "proposed": p.proposed, "held": held}),
+                        "proposed": p.proposed, "held": held, "said": p.said}),
                 )
             })
             .collect();
@@ -230,7 +243,11 @@ impl Ledger {
             ..Person::default()
         });
         if person.card {
+            if restates(&person.said, &request.fact) {
+                return Admitted::Restated;
+            }
             *person.proposed.entry(topic.to_owned()).or_default() += 1;
+            person.said.push(request.fact.clone());
             return Admitted::Propose(vec![request]);
         }
         let said = stems(&request.fact);
@@ -277,15 +294,147 @@ impl Ledger {
     }
 }
 
-/// The held facts of `person`, now counted as proposed.
+/// The held facts of `person`, now counted as proposed and said to the card.
 fn take(person: &mut Person) -> Vec<ProposeRequest> {
     let held = std::mem::take(&mut person.held);
     held.into_iter()
         .map(|h| {
             *person.proposed.entry(h.topic).or_default() += 1;
+            person.said.push(h.request.fact.clone());
             h.request
         })
         .collect()
+}
+
+/// Whether one of `said` states `fact` in nearly the same words: the stem rule of the held facts
+/// ([`SAME_STEMS`] of the stems, at least [`SAME_STEMS_LEAST`]).
+#[must_use]
+pub fn restates(said: &[String], fact: &str) -> bool {
+    let new = stems(fact);
+    said.iter()
+        .any(|old| overlap(&stems(old), &new) >= SAME_STEMS)
+}
+
+/// Whether the garden's entity `id` is the person `name`: the id is the slug of the name, with
+/// `-2`, `-3`, ... for a second entity of the same name.
+#[must_use]
+pub fn is_entity_of(id: &str, name: &str) -> bool {
+    let id = match id.rsplit_once('-') {
+        Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => id,
+    };
+    words(id) == key(name)
+}
+
+/// The slots of a person's or the owner's state (ADR-0185 section 8): where they live, study and
+/// work, and whom they are with. A fact of a slot is proposed as that single-valued attribute,
+/// so the garden closes the older state of the same slot with the newer one (the older gets a
+/// `valid_to` and goes to history) instead of keeping both current.
+pub const SLOTS: [&str; 4] = ["residence", "study", "work", "relationship"];
+
+/// The attributes the model writes for each slot, in the order of [`SLOTS`].
+const SLOT_ATTRIBUTES: [&[&str]; 4] = [
+    &[
+        "residence",
+        "home_city",
+        "city",
+        "home",
+        "home_country",
+        "country",
+        "location",
+        "lives_in",
+        "living_in",
+        "current_city",
+        "city_of_residence",
+        "place_of_residence",
+        "country_of_residence",
+        "living_place",
+    ],
+    &[
+        "study",
+        "studies",
+        "studying",
+        "school",
+        "university",
+        "education",
+        "faculty",
+        "program",
+        "degree_program",
+        "study_program",
+        "studies_at",
+    ],
+    &[
+        "work",
+        "employer",
+        "job",
+        "workplace",
+        "company",
+        "position",
+        "occupation",
+        "job_title",
+        "current_job",
+        "employment",
+        "works_at",
+    ],
+    &[
+        "relationship",
+        "relationship_status",
+        "partner",
+        "spouse",
+        "marital_status",
+        "girlfriend",
+        "boyfriend",
+        "husband",
+        "wife",
+        "dating",
+    ],
+];
+
+/// The English words of a state's text that put it in a slot when the model gave no attribute,
+/// lower case, in the order of [`SLOTS`]; the Russian ones are in `slots.ru.txt`, a slot and its
+/// words a line.
+const SLOT_WORDS_EN: [&[&str]; 4] = [
+    &["lives in", "moved to", "living in"],
+    &["studies at", "studying at", "is a student at"],
+    &["works at", "works for", "started working at"],
+    &["is dating", "married to", "broke up with"],
+];
+/// See [`SLOT_WORDS_EN`].
+const SLOT_WORDS_RU: &str = include_str!("slots.ru.txt");
+
+/// Whether `text`, as [`words`] with a space at either end, holds the words of `phrase`.
+fn says(text: &str, phrase: &str) -> bool {
+    let phrase = words(phrase);
+    !phrase.is_empty() && text.contains(&format!(" {phrase} "))
+}
+
+/// The slot of a fact about the owner or a person: by its `attribute` when that names one, else,
+/// for a state, milestone, work, place or relation without an attribute, by its words; `None`
+/// for any other fact.
+#[must_use]
+pub fn slot(attribute: Option<&str>, topic: Option<&str>, fact: &str) -> Option<&'static str> {
+    if let Some(attribute) = attribute {
+        let attribute = attribute.trim().to_lowercase();
+        return SLOT_ATTRIBUTES
+            .iter()
+            .position(|names| names.contains(&attribute.as_str()))
+            .map(|n| SLOTS[n]);
+    }
+    if !topic.is_some_and(|t| matches!(t, "state" | "milestone" | "work" | "place" | "relation")) {
+        return None;
+    }
+    let text = format!(" {} ", words(fact));
+    if let Some(n) = SLOT_WORDS_EN
+        .iter()
+        .position(|phrases| phrases.iter().any(|p| says(&text, p)))
+    {
+        return Some(SLOTS[n]);
+    }
+    SLOT_WORDS_RU.lines().find_map(|line| {
+        let (slot, phrase) = line.split_once('\t')?;
+        let slot = SLOTS.iter().find(|s| **s == slot.trim())?;
+        says(&text, phrase).then_some(*slot)
+    })
 }
 
 /// Ages `request`, a person's preference or state stated at `stated` (its `valid_from`, else the
@@ -391,6 +540,75 @@ mod tests {
         assert_eq!(both.len(), 1);
         assert_eq!(ledger.counts(), (3, 0, 0));
         assert_eq!(ledger.people["ada example"].proposed["work"], 2);
+    }
+
+    #[test]
+    fn states_of_a_slot_are_put_on_it_by_attribute_or_by_their_words() {
+        assert_eq!(slot(Some("home_city"), None, "x"), Some("residence"));
+        assert_eq!(slot(Some("Employer"), None, "x"), Some("work"));
+        assert_eq!(slot(Some("university"), None, "x"), Some("study"));
+        assert_eq!(slot(Some("partner"), None, "x"), Some("relationship"));
+        assert_eq!(slot(Some("birthday"), None, "Ada lives in Turin."), None);
+        assert_eq!(
+            slot(None, Some("relation"), "Ada is dating Bo."),
+            Some("relationship")
+        );
+        assert_eq!(slot(None, Some("work"), "Ada works at Acme."), Some("work"));
+        assert_eq!(
+            slot(None, Some("state"), "Ada now lives in Riga, Latvia."),
+            Some("residence")
+        );
+        assert_eq!(
+            slot(None, Some("state"), "Ada outlives in X."),
+            None,
+            "whole words only"
+        );
+        assert_eq!(
+            slot(None, Some("preference"), "Ada lives in her garden."),
+            None,
+            "a preference is no state"
+        );
+        assert_eq!(slot(None, Some("event"), "Ada moved to Riga."), None);
+        assert_eq!(slot(None, None, "Ada lives in Riga."), None);
+    }
+
+    #[test]
+    fn a_card_takes_a_fact_its_said_facts_already_state_once() {
+        let mut ledger = Ledger::default();
+        let sister = "Cy Example is the owner's sister and lives in Town 1.";
+        assert_eq!(
+            ledger.admit("Cy Example", "relation", true, request(sister)),
+            Admitted::Propose(vec![request(sister)])
+        );
+        assert_eq!(
+            ledger.admit(
+                "Cy Example",
+                "relation",
+                false,
+                request("Cy Example, the owner's sister, lives in Town 1.")
+            ),
+            Admitted::Restated
+        );
+        let job = "Cy Example works at Acme since 2020.";
+        assert_eq!(
+            ledger.admit("Cy Example", "work", false, request(job)),
+            Admitted::Propose(vec![request(job)])
+        );
+        let person = &ledger.people["cy example"];
+        assert_eq!(person.said, [sister, job]);
+        assert_eq!(person.proposed["relation"], 1);
+        let back = {
+            let dir = std::env::temp_dir().join(format!("people-said-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            ledger.write(&dir).unwrap();
+            let read = Ledger::read(&dir).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            read
+        };
+        assert_eq!(back, ledger, "the said facts persist");
+        assert!(is_entity_of("cy-example", "Cy Example"));
+        assert!(is_entity_of("cy-example-2", "Cy Example"));
+        assert!(!is_entity_of("cy-example", "Di Example"));
     }
 
     #[test]

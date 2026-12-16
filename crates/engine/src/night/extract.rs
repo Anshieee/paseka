@@ -159,7 +159,8 @@ For a person other than the owner write only what matters about them: a diploma,
 a dismissal, a move, a marriage or a break-up, their tie to the owner or to others, a conflict, \
 a lasting preference or trait; never trivia such as what they drank at one o'clock on a day of \
 2012. A preference or state holds when it was stated, not forever: give it a valid_from, the \
-date of its line when the unit gives no other.
+date it began when the unit says so (a move in March 2021 starts then, even when a summary of \
+2026 retells it), else the date of its line.
 
 A candidate is one fact about one entity, with these keys:
 - entity: the name of the person, place, event, item, preference or visit the fact is about (a \
@@ -175,8 +176,12 @@ decision, contact, other.
 of the owner's life or of a close person, 2 useful later, 1 barely, 0 a passing detail.
 - close (only for about person): true when the unit plainly shows the person matters to the \
 owner: family, a partner, a close friend, a colleague or boss the owner works with.
-- attribute (optional): a single-valued property in snake_case, such as address, phone, \
-birthday, employer, partner or home_city, only when a newer value replaces the old one.
+- attribute: for a state of the owner or of a person in one of four slots, the slot: \
+residence (the city or country where they live now), study (where and what they study), work \
+(their employer or job), relationship (their partner or whether they are married or single). A \
+newer state of the same slot closes the older one, so give a slot only to where someone lives, \
+not to a trip, visit or stay. Any other single-valued property in snake_case (address, phone, \
+birthday) only when a newer value replaces the old one; else leave attribute out.
 - valid_from, valid_to (optional): YYYY-MM-DD when the unit says when the fact starts or ends; a \
 relative date counts from the line's time. A day without its year is no date: leave them out.
 - ttl_kind (optional): for a fact that goes stale, one of weather, fx_rate, duty_pharmacy, news, \
@@ -204,7 +209,7 @@ its main language, without secret values.
 Answer with one JSON object and nothing else, using no other keys:
 {\"summary\":\"...\",\"candidates\":[{\"entity\":\"Ada Example\",\"kind\":\"person\",\
 \"fact\":\"Ada Example moved to Sample Town in 2021.\",\"message\":3,\"type\":\"milestone\",\
-\"mine\":true,\"matters\":3,\"close\":true,\"attribute\":\"home_city\",\"confidence\":0.8,\
+\"mine\":true,\"matters\":3,\"close\":true,\"attribute\":\"residence\",\"confidence\":0.8,\
 \"about\":\"person\"}]}";
 
 /// Most characters of a candidate's fact the night proposes.

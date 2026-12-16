@@ -1,0 +1,28 @@
+residence	живёт в
+residence	живет в
+residence	проживает в
+residence	переехал в
+residence	переехала в
+residence	переехали в
+study	учится в
+study	учится на
+study	поступил в
+study	поступила в
+study	пишет диплом
+work	работает в
+work	работает на
+work	работает у
+work	устроился в
+work	устроилась в
+work	уволился из
+work	уволилась из
+relationship	встречается с
+relationship	в отношениях с
+relationship	женат на
+relationship	замужем за
+relationship	женился на
+relationship	вышла замуж за
+relationship	расстался с
+relationship	рассталась с
+relationship	развелся с
+relationship	развелась с

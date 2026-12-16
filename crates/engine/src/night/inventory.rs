@@ -844,6 +844,63 @@ pub fn spread(at: &[f64], first: &[bool]) -> Vec<usize> {
     order
 }
 
+/// Words that mark a milestone in a text's head: a move, a wedding or a break-up, a diploma, a
+/// new job or a dismissal, a birth, lower case, as stems; the Russian ones are in
+/// `milestones.ru.txt`.
+pub const MILESTONE_EN: [&str; 10] = [
+    "moved to",
+    "wedding",
+    "married",
+    "engaged",
+    "divorce",
+    "graduat",
+    "new job",
+    "job offer",
+    "resign",
+    "pregnan",
+];
+/// The Russian stems of [`MILESTONE_EN`], one a line.
+const MILESTONE_RU: &str = include_str!("milestones.ru.txt");
+
+/// Weights of a unit's value in its group (ADR-0185 section 8): a burst of volume, the owner's
+/// share of its lines, freshness and a milestone in its head.
+pub const VALUE_WEIGHTS: [f64; 4] = [0.4, 0.25, 0.2, 0.15];
+
+/// Whether the head of a text names a milestone ([`MILESTONE_EN`], `milestones.ru.txt`).
+#[must_use]
+pub fn milestone(head: &str) -> bool {
+    let head = head.to_lowercase();
+    MILESTONE_EN.iter().any(|m| head.contains(m))
+        || MILESTONE_RU
+            .lines()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .any(|m| head.contains(m))
+}
+
+/// The value of a unit in its group, 0 to 1, by which a group sends its units in a breadth-first
+/// night: `whole` its text's estimated tokens against `median`, the median of its group's
+/// texts (a month twice as heavy as usual is half a burst, four times a whole one), `owner` the
+/// owner's share of its lines, its time `at` against `now` (Unix seconds) and whether its head
+/// names a `milestone`.
+#[must_use]
+pub fn unit_value(whole: u64, median: u64, owner: f64, at: f64, now: f64, milestone: bool) -> f64 {
+    let burst = ((whole.max(1) as f64 / median.max(1) as f64).log2() / 2.0).clamp(0.0, 1.0);
+    let years = if at > 0.0 {
+        ((now - at) / 31_557_600.0).max(0.0)
+    } else {
+        10.0
+    };
+    let fresh = 1.0 / (1.0 + years / 3.0);
+    let marks = [
+        burst,
+        owner.clamp(0.0, 1.0),
+        fresh,
+        f64::from(u8::from(milestone)),
+    ];
+    marks.iter().zip(VALUE_WEIGHTS).map(|(m, w)| m * w).sum()
+}
+
 /// The stock's guard against taking one item twice: a 64-bit hash of each kept item's id.
 #[derive(Debug, Default)]
 pub struct Seen(HashSet<u64>);
@@ -1125,6 +1182,29 @@ mod tests {
         assert_eq!(order.len(), 8);
         let rest: Vec<usize> = order[1..4].to_vec();
         assert_eq!(rest, [0, 4, 2]);
+    }
+
+    #[test]
+    fn a_burst_month_of_the_owner_outweighs_a_quiet_one() {
+        let now = 1_797_000_000.0;
+        let year = 31_557_600.0;
+        let quiet = unit_value(1_000, 1_000, 0.2, now - 3.0 * year, now, false);
+        let burst = unit_value(8_000, 1_000, 0.2, now - 3.0 * year, now, false);
+        let owner = unit_value(1_000, 1_000, 0.9, now - 3.0 * year, now, false);
+        let fresh = unit_value(1_000, 1_000, 0.2, now, now, false);
+        let marked = unit_value(1_000, 1_000, 0.2, now - 3.0 * year, now, true);
+        for (name, v) in [
+            ("burst", burst),
+            ("owner", owner),
+            ("fresh", fresh),
+            ("milestone", marked),
+        ] {
+            assert!(v > quiet, "{name}: {v} > {quiet}");
+        }
+        assert!(burst > owner && burst > fresh, "a burst weighs most");
+        assert!(milestone("We moved to Berlin"));
+        assert!(milestone("Got a JOB OFFER today"));
+        assert!(!milestone("ok, see you at three"));
     }
 
     #[test]

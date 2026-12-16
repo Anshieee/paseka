@@ -172,6 +172,15 @@ impl Garden {
         serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a ProposeResponse"))
     }
 
+    /// C7 `search`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn search(&self, request: &c7::SearchRequest) -> Result<c7::SearchResponse, Error> {
+        let answer = self.0.call("search", serde_json::to_vec(request))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a SearchResponse"))
+    }
+
     /// C7 `forget_take`.
     ///
     /// # Errors

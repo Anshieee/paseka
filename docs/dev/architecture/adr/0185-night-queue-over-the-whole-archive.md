@@ -127,6 +127,35 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
      80 a call) of every group left until 12%, then any group still without a label takes the
      label of the labelled group sharing the longest start of its key (two segments at least).
      When every unit left fits the budget no label call is made: labels only rank.
+   - *Gardener v1.3 (card h_fe89537b).*
+     - *States in slots.* A state of the owner or of a person in one of four slots (`residence`,
+       `study`, `work`, `relationship`) is proposed with the slot as its single-valued
+       `attribute`: the model's own names for them (`home_city`, `employer`, `partner`, ...) map
+       to the slot, and a state, milestone, work, place or relation fact without an attribute
+       takes its slot from its words ("lives in", "moved to", "works at", "is dating", and the
+       Russian ones). The garden then closes the older state of a slot with the newer one (it
+       gets `valid_to` and goes to history), in either order of arrival. A retold state without
+       a date of its own takes no slot: a retelling dates it by when it was told and would close
+       a later state. The prompt names the four slots and says a trip or stay is no residence.
+     - *Repeats within a dossier.* A fact about a person with a card is dropped at propose when
+       the card already states it in nearly the same words (the ledger's stem rule): against the
+       facts the night proposed to the card (kept in the ledger as `said`) and against the
+       garden's live facts of that person, found by a `search` for the fact's words
+       (`no_miss`). The judge screens a person's facts at a cosine of 0.87 instead of 0.90
+       (`judge_min_cosine_person`: on ten dossiers of one archive, eight of nine repeat pairs
+       scored 0.90 and over and one 0.879), and its prompt (`judge-v5`) calls a retelling of the
+       same meeting, tie, break-up, move or job of a person a duplicate.
+     - *A breadth-first queue.* The groups are no longer given thin quotas over the whole stock.
+       A circle of the groups by rank, as many as the budget reaches with six units each (at
+       least eight), is visited in turn, each visit sending its group's most valuable unit left;
+       a group that runs out leaves and the next by rank joins. A unit's value: 0.4 a burst of
+       volume (its text against the median of its group's, full at four times), 0.25 the owner's
+       share of its lines, 0.2 freshness, 0.15 a milestone word in its head; each later part of
+       a document is worth 0.85 of the one before. A document that several sources hold under
+       one path (a chat-month in `brain` and in `legacy-library`) is sent once, the fuller copy
+       or the one sent before; the others are duplicates in the stock. The merge judge's unspent
+       share goes back to the extraction once stage e is through: stage c walks on over the stock
+       kept from its first walk (a `tail` line), and stage d judges what it accepted.
 
 ## Consequences
 

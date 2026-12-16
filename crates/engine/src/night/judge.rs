@@ -10,7 +10,8 @@ use serde_json::{Map, Value};
 use crate::night::extract::{Malformed, object, only};
 use crate::night::spend::estimate_tokens;
 use crate::wire::c7::{
-    Fact, HintBasis, ReconcileItem, ReconcileJudged, ReconcileRelation, ReconcileVerdict,
+    EntityKind, Fact, HintBasis, ReconcileItem, ReconcileJudged, ReconcileRelation,
+    ReconcileVerdict,
 };
 use crate::zone;
 
@@ -18,7 +19,10 @@ use crate::zone;
 pub const JUDGE_SYSTEM: &str = include_str!("judge.txt");
 
 /// The version of [`JUDGE_SYSTEM`], kept with every verdict the garden records.
-pub const PROMPT_VERSION: &str = "judge-v4";
+pub const PROMPT_VERSION: &str = "judge-v5";
+
+/// The id of the owner's entity, screened at the cosine of every other entity.
+const OWNER: &str = "owner";
 
 /// Characters of a verdict's note kept at most (C7 `ReconcileVerdict.note`).
 pub const MAX_NOTE_CHARS: usize = 500;
@@ -114,15 +118,25 @@ pub fn render(batch: &[&ReconcileItem]) -> String {
 /// garden scored keeps only those at `min_cosine` or closer, and an item none of whose hints is
 /// that close is compatible with all of them, judged without a call. Items with lexical hints,
 /// or hints the garden did not score (all 0), keep every hint; a `min_cosine` of 0 or less
-/// keeps every item whole. The items to ask the model about, and the verdicts of the others.
+/// keeps every item whole. A fact about a person other than the owner is screened at
+/// `person_cosine` instead: one story of a person told in several sources scores lower than a
+/// rewording of a fact (ADR-0185 section 8). The items to ask the model about, and the verdicts
+/// of the others.
 #[must_use]
 pub fn screen(
     items: &[ReconcileItem],
     min_cosine: f64,
+    person_cosine: f64,
 ) -> (Vec<ReconcileItem>, Vec<ReconcileJudged>) {
     let mut asked = Vec::with_capacity(items.len());
     let mut compatible = Vec::new();
     for item in items {
+        let person = item.fact.kind == Some(EntityKind::Person) && item.entity != OWNER;
+        let min_cosine = if person && person_cosine > 0.0 {
+            person_cosine.min(min_cosine)
+        } else {
+            min_cosine
+        };
         let scored = item.basis == HintBasis::Dense && item.hints.iter().any(|h| h.score != 0.0);
         if min_cosine <= 0.0 || !scored {
             asked.push(item.clone());

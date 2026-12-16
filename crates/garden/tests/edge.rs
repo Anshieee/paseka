@@ -251,6 +251,47 @@ fn dated_values_of_one_attribute_decided_in_one_night_leave_the_later_one_curren
     );
 }
 
+/// A state of Ada's slot `slot` as the night proposes it (gardener v1.3, card h_fe89537b): raw
+/// material observed at `at`.
+fn slot_state(slot: &str, fact: &str, at: i64) -> c7::ProposeRequest {
+    observed(
+        c7::ProposeRequest {
+            attribute: Some(slot.into()),
+            source_kind: Some(c7::SourceKind::Raw),
+            ..cand("Ada Example", fact)
+        },
+        at,
+    )
+}
+
+#[test]
+fn a_newer_state_of_a_slot_closes_the_older_one_and_leaves_another_slot_current() {
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let mut store = Store::open_in_memory().unwrap();
+        let states = [
+            slot_state("residence", "Ada lives in Turin.", 100),
+            slot_state("study", "Ada writes her diploma in Turin.", 110),
+            slot_state("residence", "Ada moved to Berlin.", 200),
+        ];
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        for i in order {
+            accepted(&edge.propose(&states[i], 300).unwrap());
+        }
+        assert_eq!(
+            current(&store, 400),
+            ["Ada moved to Berlin.", "Ada writes her diploma in Turin."],
+            "{order:?}"
+        );
+        let mut then = texts_at(&store, 150, 400);
+        then.sort();
+        assert_eq!(
+            then,
+            ["Ada lives in Turin.", "Ada writes her diploma in Turin."],
+            "{order:?}: the old state stays in history"
+        );
+    }
+}
+
 #[test]
 fn a_weaker_source_cannot_rewrite_stronger_history() {
     // The owner's past address, a newer address from the internet, then raw material that

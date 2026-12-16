@@ -609,6 +609,7 @@ impl Rig {
             pack_tokens: 0,
             judge_reserve_tokens: 0,
             judge_min_cosine: 0.0,
+            judge_min_cosine_person: 0.0,
             judge_backlog_first: false,
             person_min_facts: 1,
             min_matters: (0, 0),
@@ -3730,4 +3731,289 @@ fn a_pull_busy_on_every_try_is_named_with_its_tries_and_the_history_goes_on() {
             night::TRIES
         ))
     );
+}
+
+/// Gardener v1.3 (card h_fe89537b), item 1: a state of the owner or of a person in one of the
+/// slots (where they live, study, work, whom they are with) is proposed on that slot as its
+/// single-valued attribute, whatever name the model gave it or from its words when it gave
+/// none, so the garden closes the older state of the slot with the newer one. A retelling's
+/// state without a date of its own takes no slot: it is dated by when it was retold.
+#[test]
+fn the_states_of_a_slot_are_proposed_on_that_slot() {
+    let fact = |about: &str, entity: &str, fact: &str, kind: &str| {
+        json!({"entity": entity, "kind": "person", "fact": fact, "message": 1, "type": kind,
+            "mine": true, "matters": 3, "close": true, "confidence": 0.9, "about": about})
+    };
+    let mut turin = fact(
+        "owner",
+        "Owner",
+        "The owner lives in Turin and writes a diploma.",
+        "state",
+    );
+    turin["attribute"] = "home_city".into();
+    turin["valid_from"] = "2025-01-01".into();
+    let mut job = fact("person", "Bo Example", "Bo Example joined Acme.", "work");
+    job["attribute"] = "employer".into();
+    let mut partner = fact("person", "Bo Example", "Bo Example is with Cy.", "relation");
+    partner["attribute"] = "partner".into();
+    let mut birthday = fact(
+        "owner",
+        "Owner",
+        "The owner was born on 1 May 1990.",
+        "milestone",
+    );
+    birthday["attribute"] = "birthday".into();
+    let mut retold = fact("owner", "Owner", "The owner lives in Town 9.", "state");
+    retold["attribute"] = "home_city".into();
+    retold["retold"] = true.into();
+    let answer = json!({"summary": "States.", "candidates": [
+        turin,
+        fact("owner", "Owner", "The owner moved to Berlin in April 2026.", "milestone"),
+        job,
+        partner,
+        fact("owner", "Owner", "The owner likes green tea.", "preference"),
+        birthday,
+        retold]})
+    .to_string();
+    let entries: Vec<c10::Listed> = history().into_iter().take(4).collect();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.slotted, 4);
+    let state = rig.state.lock().unwrap();
+    let slots: Vec<(&str, Option<&str>)> = state
+        .proposed
+        .iter()
+        .map(|p| (p.fact.as_str(), p.attribute.as_deref()))
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            (
+                "The owner lives in Turin and writes a diploma.",
+                Some("residence")
+            ),
+            (
+                "The owner moved to Berlin in April 2026.",
+                Some("residence")
+            ),
+            ("Bo Example joined Acme.", Some("work")),
+            ("Bo Example is with Cy.", Some("relationship")),
+            ("The owner likes green tea.", None),
+            ("The owner was born on 1 May 1990.", Some("birthday")),
+            ("The owner lives in Town 9.", None),
+        ]
+    );
+    let (system, _) = turn_texts(&rig.gateway.requests()[0]);
+    assert!(system.contains("residence (the city or country where they live now)"));
+    assert!(system.contains("not to a trip, visit or stay"));
+}
+
+/// Item 2: a fact about a person with a card that the card already states in nearly the same
+/// words, by the facts the night proposed to it or by the garden's live facts of that person,
+/// is a repeat within the dossier and never proposed; another fact of the person is.
+#[test]
+fn a_repeat_within_a_persons_dossier_is_dropped_at_propose() {
+    let person = |fact: &str, close: bool| {
+        json!({"entity": "Cy Example", "kind": "person", "fact": fact, "message": 1,
+            "type": "relation", "mine": true, "matters": 3, "close": close,
+            "confidence": 0.9, "about": "person"})
+    };
+    let answer = json!({"summary": "Cy.", "candidates": [
+        person("Cy Example is the owner's sister and lives in Town 1.", true),
+        person("Cy Example, the owner's sister, lives in Town 1.", false),
+        person("In 2020 Cy Example graduated from Sample University.", false),
+        person("Cy Example works at Acme since 2021.", false)]})
+    .to_string();
+    let entries: Vec<c10::Listed> = history().into_iter().take(4).collect();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    rig.garden.respond(
+        "POST /v1/search",
+        Box::new(|request| {
+            let search: c7::SearchRequest = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(search.no_miss, Some(true), "a dossier check leaves no miss");
+            let mut theirs = garden_fact(
+                "f-9",
+                "Cy Example graduated from the Sample University in 2020.",
+            );
+            theirs.entity = "cy-example".to_owned();
+            let mut other = garden_fact("f-8", "Cy Example works at Acme since 2021.");
+            other.entity = "di-example".to_owned();
+            json_bytes(
+                200,
+                &serde_json::to_vec(&json!({"facts": [theirs, other]})).unwrap(),
+            )
+        }),
+    );
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.person_min_facts = 3;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.people_repeated, 2);
+    let state = rig.state.lock().unwrap();
+    let facts: Vec<&str> = state.proposed.iter().map(|p| p.fact.as_str()).collect();
+    assert_eq!(
+        facts,
+        [
+            "Cy Example is the owner's sister and lives in Town 1.",
+            "Cy Example works at Acme since 2021."
+        ],
+        "another person's fact in the same words is no repeat"
+    );
+}
+
+/// `n` documents of chat-months of one chat, `chats/<chat>/2020-<month>.jsonl`, each of one
+/// short line unless `heavy` names it.
+fn chat_months(chat: u32, months: u32, heavy: &[u32], first_seq: u64) -> Vec<c10::Listed> {
+    (1..=months)
+        .map(|m| {
+            let lines = if heavy.contains(&m) { 40 } else { 1 };
+            let text =
+                format!("month {m} of chat {chat}: Ada Example lives in Town {m}. ").repeat(lines);
+            let at = f64::from(1_600_000_000 + m * 2_600_000);
+            entry(
+                first_seq + u64::from(m),
+                &format!("chats/{chat}/2020-{m:02}.jsonl"),
+                "user",
+                at,
+                &text,
+            )
+        })
+        .collect()
+}
+
+/// The units of the calls a run sent, in order, from its report's `session` lines.
+fn units_sent(path: &PathBuf) -> Vec<String> {
+    report(path)
+        .into_iter()
+        .filter(|l| l["type"] == "session")
+        .map(|l| l["session"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Item 3: a breadth-first night sends each group's most valuable units first (a burst of
+/// volume, a milestone, then the freshest), not its months in turn, and goes round the groups
+/// that matter: four calls reach the heavy month of both chats first, then each chat's next best.
+#[test]
+fn a_breadth_first_night_sends_the_best_units_of_the_groups_in_turn() {
+    let mut entries = chat_months(1, 8, &[6], 0);
+    let mut second = chat_months(2, 8, &[3], 100);
+    second[4].text = "month 5 of chat 2: Ada Example moved to Berlin.".to_owned();
+    entries.extend(second);
+    let rig = Rig::new(Vec::new(), entries);
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], Some(4));
+    assert_eq!(stop, Stop::SessionLimit);
+    let sent = units_sent(path.as_ref().unwrap());
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    let mut first_two = sent[..2].to_vec();
+    first_two.sort();
+    assert_eq!(
+        first_two,
+        ["chats/1/2020-06.jsonl", "chats/2/2020-03.jsonl"],
+        "each chat's burst first, the two chats in turn"
+    );
+    let mut all = sent.clone();
+    all.sort();
+    assert_eq!(
+        all,
+        [
+            "chats/1/2020-06.jsonl",
+            "chats/1/2020-08.jsonl",
+            "chats/2/2020-03.jsonl",
+            "chats/2/2020-05.jsonl"
+        ],
+        "then chat 2's milestone and chat 1's freshest month, before the quiet ones"
+    );
+    assert!(totals.ring_groups >= 2);
+}
+
+/// Item 3: a document two sources hold under the same path (a chat-month in `brain` and in
+/// `legacy-library`) is sent once; the other copy is a duplicate in the stock and costs nothing.
+#[test]
+fn a_chat_month_two_sources_hold_is_sent_once() {
+    let months = chat_months(7, 2, &[], 0);
+    let copies: Vec<c10::Listed> = chat_months(7, 2, &[], 10)
+        .into_iter()
+        .map(|mut e| {
+            e.id = format!("{:064x}", e.seq + 1_000);
+            e
+        })
+        .collect();
+    let rig = Rig::with_archive(Vec::new(), fake_archive(months, copies));
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.copies, 2);
+    let sent = units_sent(path.as_ref().unwrap());
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let entries = std::fs::read_to_string(rig.dir.path("night").join("entries.tsv")).unwrap();
+    assert_eq!(entries.matches("\tduplicate\t").count(), 2, "{entries}");
+    assert_eq!(entries.matches("\tsent\t").count(), 2, "{entries}");
+}
+
+/// Item 3: the share of the merge judge (stage e) left unspent goes back to the extraction,
+/// which walks on over the stock where its budget stopped it, and stage d judges that tail.
+#[test]
+fn the_merge_judges_unspent_share_goes_back_to_the_extraction() {
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.max_usd = 0.0025;
+    settings.judge_max_usd = 1.0;
+    let (_, totals, path) = rig.run(
+        &settings,
+        &[Stage::History, Stage::Judge, Stage::Merge],
+        None,
+    );
+    assert!(totals.tail_usd > 0.9, "{}", totals.tail_usd);
+    assert_eq!(totals.sessions, 6, "the tail sends the rest");
+    assert!(totals.tail_units >= 3, "{}", totals.tail_units);
+    let lines = report(path.as_ref().unwrap());
+    assert!(lines.iter().any(|l| l["type"] == "tail"));
+}
+
+/// The Russian words of the slots and of the milestones come from their word lists: Katya's
+/// stale "lives in Turin, writes a diploma" of v1.2 is a residence, a move is one too, a diploma
+/// alone is a study.
+#[test]
+fn russian_states_and_milestones_are_read_from_their_word_lists() {
+    use paseka_engine::night::{inventory, people};
+    let cases = [
+        (
+            "state",
+            "Катя живёт в Турине и пишет диплом.",
+            Some("residence"),
+        ),
+        (
+            "milestone",
+            "Катя переехала в Берлин в апреле 2026.",
+            Some("residence"),
+        ),
+        ("state", "Катя пишет диплом в Турине.", Some("study")),
+        ("work", "Катя работает в посольстве.", Some("work")),
+        (
+            "relation",
+            "Катя рассталась с Лешей в 2019 году.",
+            Some("relationship"),
+        ),
+        ("state", "Катя была в Турине в декабре.", None),
+        ("preference", "Катя живёт в ритме сов.", None),
+    ];
+    for (topic, fact, slot) in cases {
+        assert_eq!(people::slot(None, Some(topic), fact), slot, "{fact}");
+    }
+    assert!(inventory::milestone(
+        "мы переехали в берлин и сыграли свадьбу"
+    ));
+    assert!(!inventory::milestone("ок, созвонимся в три"));
+    assert!(people::is_entity_of("катя-соболь", "Катя Соболь"));
 }

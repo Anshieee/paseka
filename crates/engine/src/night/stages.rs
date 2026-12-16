@@ -277,6 +277,23 @@ pub struct Totals {
     /// The facts still waiting for hints when that wait ran out; `None` when it ended in time
     /// or did not run.
     pub hint_timeout: Option<u64>,
+    /// Units of a document another source holds under the same path, never sent (stage c over
+    /// the whole archive).
+    pub copies: u64,
+    /// Their estimated tokens.
+    pub copy_tokens: u64,
+    /// Groups of the circle of the breadth-first walk (stage c over the whole archive).
+    pub ring_groups: u64,
+    /// USD the merge judge left unspent, given back to the extraction's tail.
+    pub tail_usd: f64,
+    /// Units sent in that tail.
+    pub tail_units: u64,
+    /// Facts of a state the night put in one of the slots of a person or the owner (where they
+    /// live, study, work, whom they are with), so that a newer one closes it.
+    pub slotted: u64,
+    /// Facts about a person with a card that the card's live facts already state in nearly the
+    /// same words, dropped at propose.
+    pub people_repeated: u64,
 }
 
 impl Totals {
@@ -438,6 +455,13 @@ impl Totals {
         total["judge_screened"] = self.judge_screened.into();
         total["judge_backlog"] = self.judge_backlog.into();
         total["judge_reserved"] = self.judge_reserved.into();
+        total["copies"] = self.copies.into();
+        total["copy_tokens"] = self.copy_tokens.into();
+        total["ring_groups"] = self.ring_groups.into();
+        total["tail_usd"] = self.tail_usd.into();
+        total["tail_units"] = self.tail_units.into();
+        total["slotted"] = self.slotted.into();
+        total["people_repeated"] = self.people_repeated.into();
         total
     }
 }
@@ -579,6 +603,9 @@ struct Night<'a> {
     people: crate::night::people::Ledger,
     /// The facts this run accepted, counted against the judge's reserve.
     reserved_facts: u64,
+    /// The stock of stage c over the whole archive when its walk stopped at the budget, for the
+    /// tail the merge judge's unspent share pays for.
+    queue_kept: Option<Box<queue::Kept>>,
 }
 
 fn need(path: Option<&PathBuf>, setting: Setting) -> Result<PathBuf, Fail> {
@@ -651,6 +678,7 @@ impl<'a> Night<'a> {
             hint_baseline: None,
             people: crate::night::people::Ledger::default(),
             reserved_facts: 0,
+            queue_kept: None,
         }
     }
 }
@@ -723,6 +751,28 @@ impl Night<'_> {
                     failed = Some(e);
                 }
                 Err(e) => return Stop::Failed(failed.unwrap_or(e)),
+            }
+        }
+        // The merge judge's unspent share goes back to the extraction (ADR-0185 section 8): stage
+        // c walks on over its stock, and stage d judges what that tail accepted.
+        if failed.is_none()
+            && self.options.stages.contains(&Stage::Merge)
+            && let Some(tail) = self.queue_tail()
+        {
+            match tail {
+                Ok(stop) => {
+                    if !matches!(stop, Stop::Done | Stop::DoneWithFailures) {
+                        limited = Some(stop);
+                    }
+                    if self.options.stages.contains(&Stage::Judge) {
+                        match self.judge() {
+                            Ok(Stop::DoneWithFailures) => failures = true,
+                            Ok(_) => {}
+                            Err(e) => return Stop::Failed(e),
+                        }
+                    }
+                }
+                Err(e) => failed = Some(e),
             }
         }
         if let Some(e) = failed {
@@ -1339,7 +1389,11 @@ impl Night<'_> {
                 return Ok(if spent { Stop::SpendLimit } else { Stop::Done });
             };
             after = Some(last.seq);
-            let (asked, compatible) = judge::screen(&page, self.settings.judge_min_cosine);
+            let (asked, compatible) = judge::screen(
+                &page,
+                self.settings.judge_min_cosine,
+                self.settings.judge_min_cosine_person,
+            );
             if !compatible.is_empty() {
                 let label = format!(
                     "cosine<{:.2} {}",
@@ -2051,7 +2105,17 @@ fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest,
         valid_from: candidate.valid_from,
         kind: Some(kind),
         domain: None,
-        attribute: candidate.attribute.clone(),
+        attribute: match candidate.about {
+            // A state of a slot closes the older state of the same slot (ADR-0185 section 8).
+            About::Owner | About::Person => crate::night::people::slot(
+                candidate.attribute.as_deref(),
+                candidate.topic,
+                &candidate.fact,
+            )
+            .map(str::to_owned)
+            .or_else(|| candidate.attribute.clone()),
+            _ => candidate.attribute.clone(),
+        },
         valid_to: candidate.valid_to,
         source_kind: None,
         observed_at: None,

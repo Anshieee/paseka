@@ -38,7 +38,7 @@ use crate::night::people;
 use crate::night::render::{self, Message};
 use crate::night::spend::{Prices, estimate_tokens};
 use crate::wire::c4g::StopReason;
-use crate::wire::c7::{ProposalStatus, ProposeRequest, SeedbedDoneItem, SourceKind};
+use crate::wire::c7::{self, ProposalStatus, ProposeRequest, SeedbedDoneItem, SourceKind};
 use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Producer, ReadRequest};
 use crate::zone;
 
@@ -55,6 +55,22 @@ const PACK_SMALL: u64 = 2_500;
 /// Most units of one pack.
 const PACK_UNITS: usize = 16;
 
+/// Least estimated input tokens the merge judge must leave unspent for the extraction's tail.
+const TAIL_LEAST_TOKENS: u64 = 20_000;
+/// Units of each group the circle of a breadth-first night is sized for: as many groups by rank
+/// join it as the budget reaches with this many units each.
+const RING_DEPTH: usize = 6;
+/// Least groups of the circle.
+const RING_LEAST: usize = 8;
+/// The factor of a document part's value for each part before it.
+const PART_DECAY: f64 = 0.85;
+
+/// The stock and the order of the first walk of stage c, kept for its tail.
+pub(super) struct Kept {
+    stock: Stock,
+    order: Vec<usize>,
+}
+
 /// What became of a unit in this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -63,6 +79,9 @@ enum State {
     Taken,
     Done,
     Failed,
+    /// The same text as a unit of another source the night keeps (a chat-month both in
+    /// `brain` and in `legacy-library`, say): never sent.
+    Copy,
 }
 
 /// One unit of the queue: a run of a session's or dialogue's messages, a whole document, a
@@ -82,6 +101,14 @@ struct Unit {
     at: f64,
     remember: bool,
     state: State,
+    /// Estimated tokens of the owner's messages in a unit of messages.
+    owner_tokens: u64,
+    /// The owner's share of the lines of a chat export's head; negative when unknown.
+    owner_share: f64,
+    /// Whether a head of its entries names a milestone ([`inventory::milestone`]).
+    milestone: bool,
+    /// Its value in its group ([`inventory::unit_value`]), set once the stock is whole.
+    value: f64,
 }
 
 /// One entry of the stock.
@@ -136,6 +163,8 @@ impl Stock {
                 unit.seqs.push(seq);
                 unit.tokens += tokens;
                 unit.remember |= base.remember;
+                unit.owner_tokens += base.owner_tokens;
+                unit.milestone |= base.milestone;
                 return at;
             }
         }
@@ -175,16 +204,61 @@ impl Night<'_> {
         self.totals.stock_groups = stock.groups.list.len() as u64;
         self.label(&mut stock)?;
         let order = self.rank(&mut stock);
-        let stop = self.spend(&garden, &archive, &mut stock, &order, &dir);
+        let stop = self.queue_walk(&garden, &archive, &mut stock, &order, &dir);
+        if matches!(stop, Ok(Stop::SpendLimit)) {
+            self.queue_kept = Some(Box::new(Kept { stock, order }));
+        }
+        stop
+    }
+
+    /// The tail of stage c over the whole archive (ADR-0185 section 8): once stage e is through,
+    /// the share of the merge judge it left unspent goes back to the extraction, which walks
+    /// on over the stock kept from the first walk; `None` when nothing is kept (the first walk
+    /// did not stop at its budget) or the share left is too small for a call.
+    pub(super) fn queue_tail(&mut self) -> Option<Result<Stop, Fail>> {
+        let left = (self.merge_budget.limit - self.merge_budget.spent).max(0.0);
+        let least = self.settings.prices.input_cost(TAIL_LEAST_TOKENS);
+        if left < least {
+            return None;
+        }
+        let mut kept = self.queue_kept.take()?;
+        self.merge_budget.limit -= left;
+        self.budget.limit += left;
+        self.totals.tail_usd += left;
+        Some(self.walk_tail(&mut kept, left))
+    }
+
+    fn walk_tail(&mut self, kept: &mut Kept, left: f64) -> Result<Stop, Fail> {
+        let garden = self.garden()?;
+        let archive = self.archive()?;
+        let dir = need(self.state.as_ref(), STATE)?;
+        self.line(&json!({"type": "tail", "usd": left}))?;
+        let before = self.totals.sessions;
+        let stop = self.queue_walk(&garden, &archive, &mut kept.stock, &kept.order, &dir);
+        self.totals.tail_units += self.totals.sessions - before;
+        stop
+    }
+
+    /// One walk of stage c over the stock with what is left of the extraction budget, then the
+    /// ledger of people counted again, and the queue and ledger written.
+    fn queue_walk(
+        &mut self,
+        garden: &Garden,
+        archive: &Archive,
+        stock: &mut Stock,
+        order: &[usize],
+        dir: &Path,
+    ) -> Result<Stop, Fail> {
+        let stop = self.spend(garden, archive, stock, order, dir);
         let released = match stop {
-            Ok(_) => self.release_people(&garden),
+            Ok(_) => self.release_people(garden),
             Err(_) => Ok(()),
         };
-        write_queue(&stock, &order, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        write_queue(stock, order, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         self.people
-            .write(&dir)
+            .write(dir)
             .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))?;
-        self.count_sources(&stock);
+        self.count_sources(stock);
         let stop = stop?;
         released?;
         let waiting = stock
@@ -241,6 +315,10 @@ impl Night<'_> {
                 unit.state = State::Done;
             }
         }
+        let (copies, copy_tokens) = resolve_copies(&mut stock);
+        self.totals.copies += copies;
+        self.totals.copy_tokens += copy_tokens;
+        value_units(&mut stock, crate::journal::unix_now() as f64);
         let line = json!({
             "type": "stock",
             "sources": stock.sources,
@@ -248,6 +326,8 @@ impl Night<'_> {
             "groups": stock.groups.list.len(),
             "units": stock.units.len(),
             "done_before": stock.units.iter().filter(|u| u.state == State::Done).count(),
+            "copies": copies,
+            "copy_tokens": copy_tokens,
         });
         self.line(&line)?;
         Ok(stock)
@@ -393,9 +473,8 @@ impl Night<'_> {
     }
 
     /// Sends the units: first those that ask to remember, within [`REMEMBER_SHARE`] of the
-    /// budget, by rank; then always the next unit of the group whose spend with that unit is
-    /// the smallest share of its quota (ties by rank), so that the budget follows the quotas;
-    /// a group whose next unit passes its quota waits until every other group's does too. Up
+    /// budget, by rank; then breadth-first over the circle of the groups that matter most
+    /// ([`Ring`]), each visit sending its group's most valuable unit left ([`value_units`]). Up
     /// to `night.concurrency` calls are in flight, each on a group of its own, when the model
     /// can be called from several threads; the callers only call the model.
     fn spend(
@@ -467,6 +546,10 @@ impl Night<'_> {
                 .cmp(&stock.groups.list[b.group as usize].rank)
         });
         let cap = self.budget.spent + self.budget.limit * REMEMBER_SHARE;
+        let price = self.settings.prices.input.max(f64::MIN_POSITIVE);
+        let reach = ((self.budget.limit - self.budget.spent).max(0.0) / price * 1e6) as u64;
+        let mut ring = Ring::new(stock, order, &queues, reach);
+        self.totals.ring_groups = self.totals.ring_groups.max(ring.members.len() as u64);
         let mut next = vec![0usize; queues.len()];
         let mut flight = Flight::default();
         let mut stop: Option<Stop> = None;
@@ -496,7 +579,7 @@ impl Night<'_> {
                         }
                     }
                 } else {
-                    let Some(g) = next_group(stock, order, &queues, &mut next, &flight.busy) else {
+                    let Some(g) = ring.next(stock, order, &queues, &mut next, &flight.busy) else {
                         break;
                     };
                     self.pack(stock, &queues[g], &mut next[g])
@@ -767,6 +850,17 @@ impl Night<'_> {
                 request.source_kind = Some(SourceKind::Agent);
                 self.totals.retold += 1;
             }
+            let slotted = request
+                .attribute
+                .as_deref()
+                .is_some_and(|a| people::SLOTS.contains(&a));
+            if slotted && retold && candidate.valid_from.is_none() {
+                // A retelling dates its states by when it was told, not when they began: such a
+                // state would close a later one, so it takes no slot.
+                request.attribute = None;
+            } else if slotted {
+                self.totals.slotted += 1;
+            }
             let requests = if candidate.about == About::Person {
                 let topic = candidate.topic.unwrap_or("other");
                 if matches!(topic, "preference" | "state")
@@ -782,6 +876,10 @@ impl Night<'_> {
                         .is_some_and(|p| p.card);
                     // Only a first-hand fact that matters most gives a card at once.
                     let close = candidate.close && !retold && candidate.matters.unwrap_or(3) >= 3;
+                    if had_card && restated_in_garden(garden, &candidate.entity, &request.fact) {
+                        self.totals.people_repeated += 1;
+                        continue;
+                    }
                     match self.people.admit(&candidate.entity, topic, close, request) {
                         people::Admitted::Propose(requests) => {
                             if !had_card {
@@ -789,6 +887,10 @@ impl Night<'_> {
                                 self.totals.people_released += requests.len() as u64 - 1;
                             }
                             requests
+                        }
+                        people::Admitted::Restated => {
+                            self.totals.people_repeated += 1;
+                            continue;
                         }
                         people::Admitted::Held | people::Admitted::Repeated => {
                             self.totals.people_held += 1;
@@ -1059,6 +1161,34 @@ fn weigh(
     Ok(request)
 }
 
+/// Facts of the garden a dossier check reads for one new fact.
+const DOSSIER_HITS: u64 = 8;
+
+/// Whether a live fact of the garden about the person `name` states `fact` in nearly the same
+/// words (ADR-0185 section 8): the garden's search for the fact's words, its hits on that
+/// person's entity, and the stem rule of the ledger ([`people::restates`]). A search that fails
+/// finds nothing: the check only spares the judge a repeat.
+fn restated_in_garden(garden: &Garden, name: &str, fact: &str) -> bool {
+    let request = c7::SearchRequest {
+        q: fact.to_owned(),
+        k: Some(DOSSIER_HITS),
+        as_of: None,
+        private: Some(true),
+        no_miss: Some(true),
+        view: None,
+    };
+    let Ok(found) = garden.search(&request) else {
+        return false;
+    };
+    let said: Vec<String> = found
+        .facts
+        .into_iter()
+        .filter(|f| people::is_entity_of(&f.entity, name))
+        .map(|f| f.fact)
+        .collect();
+    people::restates(&said, fact)
+}
+
 /// Writes the queue: the groups by rank, the units left in order, and each entry's fate.
 fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()> {
     let queues = unit_order(stock);
@@ -1202,6 +1332,7 @@ fn take(
     }
     let owner = inventory::owner_role(entry.who.as_deref());
     let remember = owner && key.shape == Shape::Message && inventory::asks_to_remember(&entry.text);
+    let export_share = inventory::owner_share_of_export(&entry.text);
     {
         let group = &mut stock.groups.list[g];
         group.sample(&entry.text, entry.who.as_deref());
@@ -1211,7 +1342,7 @@ fn take(
             if owner {
                 group.owner_tokens += tokens as f64;
             }
-        } else if let Some(share) = inventory::owner_share_of_export(&entry.text) {
+        } else if let Some(share) = export_share {
             group.firsthand_tokens += tokens;
             group.owner_tokens += share * tokens as f64;
         }
@@ -1228,10 +1359,18 @@ fn take(
         at,
         remember,
         state: State::Pending,
+        owner_tokens: 0,
+        owner_share: export_share.unwrap_or(-1.0),
+        milestone: inventory::milestone(&entry.text),
+        value: 0.0,
     };
     match key.shape {
         Shape::Message => {
             let unit_tokens = inventory::tokens_of(&entry.text, len.min(message_chars));
+            let base = Unit {
+                owner_tokens: if owner { unit_tokens } else { 0 },
+                ..base
+            };
             let base = Unit {
                 key: if key.unit.is_empty() {
                     source.to_owned()
@@ -1331,6 +1470,10 @@ fn resolve_slices(stock: &mut Stock) {
             at: slice.at,
             remember: false,
             state: State::Pending,
+            owner_tokens: 0,
+            owner_share: -1.0,
+            milestone: false,
+            value: 0.0,
         };
         let open = format!("{}\u{1f}{}", row.source, slice.file);
         let u = stock.message(&open, base, row.seq, slice.tokens);
@@ -1507,52 +1650,245 @@ fn call_line(stock: &Stock, job: &Job) -> Value {
     line
 }
 
-/// The group whose spend with its next pending unit is the smallest share of its quota (ties by
-/// rank), skipping `busy` groups; `next` moves past the units no longer pending.
-fn next_group(
-    stock: &Stock,
-    order: &[usize],
-    queues: &[Vec<usize>],
-    next: &mut [usize],
-    busy: &HashSet<u32>,
-) -> Option<usize> {
-    let mut best: Option<(f64, usize)> = None;
-    for &g in order {
-        let group = &stock.groups.list[g];
-        if group.score <= 0.0 || busy.contains(&(g as u32)) {
-            continue;
-        }
-        let queue = &queues[g];
-        while next[g] < queue.len() && stock.units[queue[next[g]]].state != State::Pending {
-            next[g] += 1;
-        }
-        let Some(&u) = queue.get(next[g]) else {
-            continue;
-        };
-        let share = (group.spent + stock.units[u].tokens) as f64 / group.quota.max(1) as f64;
-        if best.is_none_or(|(b, _)| share < b) {
-            best = Some((share, g));
-        }
-    }
-    best.map(|(_, g)| g)
+/// The circle of a breadth-first night (ADR-0185 section 8): the groups by rank, as many as the
+/// budget reaches with [`RING_DEPTH`] units each (at least [`RING_LEAST`]), visited in turn, each
+/// visit taking its group's most valuable unit left; a group that runs out leaves the circle
+/// and the next group by rank joins it. So the budget goes to the groups that matter most and,
+/// within each, to its best units first, instead of thin quotas over thousands of groups.
+struct Ring {
+    members: Vec<usize>,
+    /// The member visited next.
+    at: usize,
+    /// The place in the order of the next group to join.
+    joining: usize,
 }
 
-/// The units of each group in the order it sends them.
+impl Ring {
+    fn new(stock: &Stock, order: &[usize], queues: &[Vec<usize>], reach: u64) -> Self {
+        let mut members = Vec::new();
+        let mut covered = 0u64;
+        let mut joining = 0;
+        while joining < order.len() && (members.len() < RING_LEAST || covered < reach) {
+            let g = order[joining];
+            joining += 1;
+            if !open(stock, g, &queues[g]) {
+                continue;
+            }
+            covered += queues[g]
+                .iter()
+                .filter(|&&u| stock.units[u].state == State::Pending)
+                .take(RING_DEPTH)
+                .map(|&u| stock.units[u].tokens)
+                .sum::<u64>();
+            members.push(g);
+        }
+        Self {
+            members,
+            at: 0,
+            joining,
+        }
+    }
+
+    /// The next member in turn that is not `busy` and has a pending unit; `next` moves past the
+    /// units no longer pending. `None` when every member left is busy or none is left.
+    fn next(
+        &mut self,
+        stock: &Stock,
+        order: &[usize],
+        queues: &[Vec<usize>],
+        next: &mut [usize],
+        busy: &HashSet<u32>,
+    ) -> Option<usize> {
+        let mut tried = 0;
+        while tried < self.members.len() {
+            if self.at >= self.members.len() {
+                self.at = 0;
+            }
+            let g = self.members[self.at];
+            let queue = &queues[g];
+            while next[g] < queue.len() && stock.units[queue[next[g]]].state != State::Pending {
+                next[g] += 1;
+            }
+            if next[g] >= queue.len() {
+                self.members.remove(self.at);
+                while let Some(&h) = order.get(self.joining) {
+                    self.joining += 1;
+                    if open(stock, h, &queues[h]) && !self.members.contains(&h) {
+                        self.members.insert(self.at, h);
+                        break;
+                    }
+                }
+                continue;
+            }
+            self.at += 1;
+            if busy.contains(&(g as u32)) {
+                tried += 1;
+                continue;
+            }
+            return Some(g);
+        }
+        None
+    }
+}
+
+/// Whether group `g` scores and has a pending unit in `queue`.
+fn open(stock: &Stock, g: usize, queue: &[usize]) -> bool {
+    stock.groups.list[g].score > 0.0
+        && queue
+            .iter()
+            .any(|&u| stock.units[u].state == State::Pending)
+}
+
+/// The path of a document unit without its part (`#p2`).
+fn whole_key(key: &str) -> &str {
+    match key.rsplit_once("#p") {
+        Some((path, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => path,
+        _ => key,
+    }
+}
+
+/// Keeps one copy of a document that several sources hold under the same path (a chat-month
+/// both in `brain` and in `legacy-library`): the copy already sent by an earlier night, else the
+/// copy of the most estimated tokens (the fuller one), the first source on a tie. The other
+/// copies' units become [`State::Copy`], never sent, and their entries duplicates. The units
+/// and estimated tokens screened.
+fn resolve_copies(stock: &mut Stock) -> (u64, u64) {
+    // Per path: per source, its tokens and whether every unit of it is done.
+    let mut by: HashMap<&str, Vec<(u16, u64, bool)>> = HashMap::new();
+    for unit in stock.units.iter().filter(|u| u.shape == Shape::Document) {
+        let list = by.entry(whole_key(&unit.key)).or_default();
+        let done = unit.state == State::Done;
+        match list.iter_mut().find(|c| c.0 == unit.source) {
+            Some(c) => {
+                c.1 += unit.tokens;
+                c.2 &= done;
+            }
+            None => list.push((unit.source, unit.tokens, done)),
+        }
+    }
+    let keep: HashMap<String, u16> = by
+        .into_iter()
+        .filter(|(_, list)| list.len() > 1)
+        .filter_map(|(path, list)| {
+            let best = list
+                .iter()
+                .copied()
+                .max_by(|a, b| a.2.cmp(&b.2).then(a.1.cmp(&b.1)).then(b.0.cmp(&a.0)))?;
+            Some((path.to_owned(), best.0))
+        })
+        .collect();
+    if keep.is_empty() {
+        return (0, 0);
+    }
+    let (mut units, mut tokens) = (0u64, 0u64);
+    for unit in &mut stock.units {
+        let copy = unit.shape == Shape::Document
+            && unit.state == State::Pending
+            && keep
+                .get(whole_key(&unit.key))
+                .is_some_and(|&s| s != unit.source);
+        if copy {
+            unit.state = State::Copy;
+            units += 1;
+            tokens += unit.tokens;
+        }
+    }
+    for row in &mut stock.rows {
+        if row.verdict != Verdict::Kept || row.unit == u32::MAX {
+            continue;
+        }
+        let first = row.unit as usize;
+        let parts = &stock.units[first..first + row.parts.max(1) as usize];
+        if parts.iter().all(|u| u.state == State::Copy) {
+            let tokens = parts.iter().map(|u| u.tokens).sum();
+            row.verdict = Verdict::Duplicate;
+            stock.groups.list[row.group as usize].recount(
+                Verdict::Kept,
+                Verdict::Duplicate,
+                tokens,
+            );
+        }
+    }
+    (units, tokens)
+}
+
+/// Sets each unit's value in its group ([`inventory::unit_value`]) at `now`: a document's whole
+/// text against the median text of its group, the owner's share of its lines (of a unit of
+/// messages, else of a chat export's head, else of its group), its time and its milestone
+/// marks; each part of a document after the first is worth [`PART_DECAY`] of the one before.
+fn value_units(stock: &mut Stock, now: f64) {
+    let mut whole: HashMap<(u16, &str), u64> = HashMap::new();
+    for unit in &stock.units {
+        if unit.shape == Shape::Document && unit.part > 0 {
+            *whole.entry((unit.source, unit.id.as_str())).or_default() += unit.tokens;
+        }
+    }
+    let wholes: Vec<u64> = stock
+        .units
+        .iter()
+        .map(|u| {
+            if u.shape == Shape::Document && u.part > 0 {
+                whole
+                    .get(&(u.source, u.id.as_str()))
+                    .copied()
+                    .unwrap_or(u.tokens)
+            } else {
+                u.tokens
+            }
+        })
+        .collect();
+    let mut sizes: Vec<Vec<u64>> = vec![Vec::new(); stock.groups.list.len()];
+    for (unit, &w) in stock.units.iter().zip(&wholes) {
+        if unit.part <= 1 && unit.state != State::Copy {
+            sizes[unit.group as usize].push(w);
+        }
+    }
+    let medians: Vec<u64> = sizes
+        .into_iter()
+        .map(|mut s| {
+            crate::sort::sort(&mut s);
+            s.get(s.len() / 2).copied().unwrap_or(1)
+        })
+        .collect();
+    for (unit, w) in stock.units.iter_mut().zip(wholes) {
+        let group = &stock.groups.list[unit.group as usize];
+        let owner = if unit.shape == Shape::Message && unit.tokens > 0 {
+            unit.owner_tokens as f64 / unit.tokens as f64
+        } else if unit.owner_share >= 0.0 {
+            unit.owner_share
+        } else {
+            group.owner_tokens / group.kept().max(1) as f64
+        };
+        let value = inventory::unit_value(
+            w,
+            medians[unit.group as usize],
+            owner,
+            unit.at,
+            now,
+            unit.milestone,
+        );
+        let before = i32::try_from(unit.part.saturating_sub(1)).unwrap_or(i32::MAX);
+        unit.value = value * PART_DECAY.powi(before);
+    }
+}
+
+/// The units of each group in the order it sends them: those asking to remember, then by value
+/// ([`value_units`]), the latest first on a tie.
 fn unit_order(stock: &Stock) -> Vec<Vec<usize>> {
     let mut of: Vec<Vec<usize>> = vec![Vec::new(); stock.groups.list.len()];
     for (u, unit) in stock.units.iter().enumerate() {
         of[unit.group as usize].push(u);
     }
-    of.into_iter()
-        .map(|units| {
-            let at: Vec<f64> = units.iter().map(|&u| stock.units[u].at).collect();
-            let first: Vec<bool> = units.iter().map(|&u| stock.units[u].remember).collect();
-            inventory::spread(&at, &first)
-                .into_iter()
-                .map(|i| units[i])
-                .collect()
-        })
-        .collect()
+    for units in &mut of {
+        crate::sort::sort_by(units, |&a, &b| {
+            let (a, b) = (&stock.units[a], &stock.units[b]);
+            b.remember
+                .cmp(&a.remember)
+                .then(b.value.total_cmp(&a.value))
+                .then(b.at.total_cmp(&a.at))
+        });
+    }
+    of
 }
 
 /// The header of a call's transcript: source, group, what the stock says of it, the unit, or
