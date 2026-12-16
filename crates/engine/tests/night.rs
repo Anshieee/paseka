@@ -1595,12 +1595,27 @@ fn every_source_takes_stock_screens_service_rows_and_keeps_its_queue() {
     );
     assert_eq!((totals.sessions, totals.messages), (3, 6));
     assert_eq!((totals.stock_entries, totals.stock_groups), (12, 1));
-    let requests = rig.gateway.requests();
-    let first: Value = serde_json::from_slice(&requests[0].body).unwrap();
-    let transcript = first["messages"][0]["content"][0]["text"].as_str().unwrap();
+    let transcripts: Vec<String> = rig
+        .gateway
+        .requests()
+        .iter()
+        .map(|r| {
+            let body: Value = serde_json::from_slice(&r.body).unwrap();
+            body["messages"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    let transcript = transcripts
+        .iter()
+        .find(|t| t.contains("user: session 1 message 1"))
+        .expect("session 1 sent");
     assert!(transcript.contains("Group: chat:old-runtime"));
-    assert!(transcript.contains("user: session 1 message 1"));
-    assert!(!transcript.contains("message 2"), "tool output is screened");
+    assert!(
+        transcripts.iter().all(|t| !t.contains("message 2")),
+        "tool output is screened"
+    );
     assert_eq!(rig.state.lock().unwrap().proposed.len(), 3);
     let dir = rig.dir.path("night");
     let entries = std::fs::read_to_string(dir.join("entries.tsv")).unwrap();
@@ -2644,7 +2659,7 @@ fn the_judge_sends_hinted_facts_by_entity_and_hands_the_verdicts_and_its_counts_
     let state = rig.state.lock().unwrap();
     assert_eq!(state.judged.len(), 1);
     let done = &state.judged[0];
-    assert_eq!(done.judge, "model-a judge-v4");
+    assert_eq!(done.judge, "model-a judge-v5");
     let verdicts: Vec<(&str, usize)> = done
         .items
         .iter()
