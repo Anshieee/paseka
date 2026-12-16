@@ -40,6 +40,9 @@ const YEAR: f64 = 365.25 * 86_400.0;
 pub struct Ledger {
     /// By [`key`] of the name.
     pub people: BTreeMap<String, Person>,
+    /// Facts of this run that left their slot because their card already had one in it (not
+    /// written).
+    pub unslotted: u64,
 }
 
 /// One person of the ledger.
@@ -58,6 +61,9 @@ pub struct Person {
     /// The texts of the facts proposed to the person's card: a new fact these state in nearly
     /// the same words is a repeat within the dossier, never proposed (ADR-0186 section 8).
     pub said: Vec<String>,
+    /// The slots ([`SLOTS`]) of the facts proposed to the card: a later fact of one of them
+    /// goes to the judge without its slot (ADR-0186 section 8).
+    pub slots: Vec<String>,
 }
 
 /// A fact waiting for its person's card.
@@ -177,14 +183,8 @@ impl Ledger {
                     why: text("why"),
                     proposed,
                     held,
-                    said: p
-                        .get("said")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect(),
+                    said: strings(p, "said"),
+                    slots: strings(p, "slots"),
                 },
             );
         }
@@ -209,7 +209,7 @@ impl Ledger {
                 (
                     key.clone(),
                     json!({"name": p.name, "card": p.card, "why": p.why,
-                        "proposed": p.proposed, "held": held, "said": p.said}),
+                        "proposed": p.proposed, "held": held, "said": p.said, "slots": p.slots}),
                 )
             })
             .collect();
@@ -246,6 +246,8 @@ impl Ledger {
             if restates(&person.said, &request.fact) {
                 return Admitted::Restated;
             }
+            let mut request = request;
+            self.unslotted += u64::from(slot_once(person, &mut request));
             *person.proposed.entry(topic.to_owned()).or_default() += 1;
             person.said.push(request.fact.clone());
             return Admitted::Propose(vec![request]);
@@ -267,7 +269,9 @@ impl Ledger {
         }
         person.card = true;
         person.why = Some("close".to_owned());
-        Admitted::Propose(take(person))
+        let (requests, unslotted) = take(person);
+        self.unslotted += unslotted;
+        Admitted::Propose(requests)
     }
 
     /// Gives a card to every person without one who has `least` facts held, and takes their
@@ -278,7 +282,9 @@ impl Ledger {
             if !person.card && person.held.len() >= least.max(1) {
                 person.card = true;
                 person.why = Some("facts".to_owned());
-                out.push((person.name.clone(), take(person)));
+                let (requests, unslotted) = take(person);
+                self.unslotted += unslotted;
+                out.push((person.name.clone(), requests));
             }
         }
         out
@@ -294,15 +300,55 @@ impl Ledger {
     }
 }
 
-/// The held facts of `person`, now counted as proposed and said to the card.
-fn take(person: &mut Person) -> Vec<ProposeRequest> {
+/// The held facts of `person`, now counted as proposed and said to the card, and how many of
+/// them left their slot ([`slot_once`]).
+fn take(person: &mut Person) -> (Vec<ProposeRequest>, u64) {
     let held = std::mem::take(&mut person.held);
-    held.into_iter()
+    let mut unslotted = 0;
+    let requests = held
+        .into_iter()
         .map(|h| {
+            let mut request = h.request;
+            unslotted += u64::from(slot_once(person, &mut request));
             *person.proposed.entry(h.topic).or_default() += 1;
-            person.said.push(h.request.fact.clone());
-            h.request
+            person.said.push(request.fact.clone());
+            request
         })
+        .collect();
+    (requests, unslotted)
+}
+
+/// Keeps `request`'s slot when it is the first of that slot `person`'s card takes; a later one
+/// leaves it, so the garden puts it in the judge's queue (a fact with an attribute never goes
+/// there) and the judge tells a retelling of the same state (a duplicate) from a change (a
+/// supersede). Without this, a retold state in other words closes the earlier one and both stay
+/// in the dossier, one as history (ADR-0186 section 8). Whether the request left its slot.
+fn slot_once(person: &mut Person, request: &mut ProposeRequest) -> bool {
+    let Some(slot) = request
+        .attribute
+        .as_deref()
+        .filter(|a| SLOTS.contains(a))
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    if person.slots.contains(&slot) {
+        request.attribute = None;
+        return true;
+    }
+    person.slots.push(slot);
+    false
+}
+
+/// The strings of the array `name` of a ledger entry.
+fn strings(entry: &Value, name: &str) -> Vec<String> {
+    entry
+        .get(name)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -570,6 +616,64 @@ mod tests {
         );
         assert_eq!(slot(None, Some("event"), "Ada moved to Riga."), None);
         assert_eq!(slot(None, None, "Ada lives in Riga."), None);
+    }
+
+    #[test]
+    fn a_later_fact_of_a_slot_the_card_has_goes_to_the_judge_without_its_slot() {
+        let slotted = |fact: &str, slot: &str| {
+            let mut r = request(fact);
+            r.attribute = Some(slot.to_owned());
+            r
+        };
+        let mut ledger = Ledger::default();
+        // Held until the card: two facts of one slot and one of another.
+        let turin = slotted("Cy Example moved to Turin in 2021.", "residence");
+        let turin_again = slotted("Cy Example has lived in Turin since 2021.", "residence");
+        let acme = slotted("Cy Example works at Acme.", "work");
+        assert_eq!(
+            ledger.admit("Cy Example", "state", false, turin.clone()),
+            Admitted::Held
+        );
+        assert_eq!(
+            ledger.admit("Cy Example", "state", false, turin_again.clone()),
+            Admitted::Held
+        );
+        let Admitted::Propose(first) = ledger.admit("Cy Example", "work", true, acme.clone())
+        else {
+            panic!("a close person gets a card")
+        };
+        let mut unslotted_again = turin_again.clone();
+        unslotted_again.attribute = None;
+        assert_eq!(
+            first,
+            [turin, unslotted_again, acme],
+            "the first fact of a slot keeps it, the next one leaves it"
+        );
+        // On the card: a move to another city leaves the slot too, for the judge to supersede.
+        let milan = slotted("Cy Example moved to Milan in 2024.", "residence");
+        let Admitted::Propose(next) = ledger.admit("Cy Example", "state", false, milan.clone())
+        else {
+            panic!("a card takes the fact")
+        };
+        assert_eq!(next[0].attribute, None);
+        assert_eq!(ledger.unslotted, 2);
+        // A slot of another person, and an attribute that is no slot, stay.
+        let other = slotted("Di Example lives in Oslo.", "residence");
+        let Admitted::Propose(own) = ledger.admit("Di Example", "state", true, other.clone())
+        else {
+            panic!("a close person gets a card")
+        };
+        assert_eq!(own, [other]);
+        let back = {
+            let dir = std::env::temp_dir().join(format!("people-slots-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            ledger.write(&dir).unwrap();
+            let read = Ledger::read(&dir).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            read
+        };
+        assert_eq!(back.people, ledger.people, "the slots persist");
+        assert_eq!(back.people["cy example"].slots, ["residence", "work"]);
     }
 
     #[test]

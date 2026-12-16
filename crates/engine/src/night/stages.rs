@@ -294,6 +294,9 @@ pub struct Totals {
     /// Facts about a person with a card that the card's live facts already state in nearly the
     /// same words, dropped at propose.
     pub people_repeated: u64,
+    /// Facts of a slot a person's card already had one of, proposed without the slot so the
+    /// judge compares them with the card's facts.
+    pub people_unslotted: u64,
 }
 
 impl Totals {
@@ -462,6 +465,7 @@ impl Totals {
         total["tail_units"] = self.tail_units.into();
         total["slotted"] = self.slotted.into();
         total["people_repeated"] = self.people_repeated.into();
+        total["people_unslotted"] = self.people_unslotted.into();
         total
     }
 }

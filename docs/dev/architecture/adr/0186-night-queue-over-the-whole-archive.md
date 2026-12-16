@@ -145,6 +145,14 @@ A prototype behind one value: `night.sources = "*"` has stage c run the queue
        (`judge_min_cosine_person`: on ten dossiers of one archive, eight of nine repeat pairs
        scored 0.90 and over and one 0.879), and its prompt (`judge-v5`) calls a retelling of the
        same meeting, tie, break-up, move or job of a person a duplicate.
+       A fact with an attribute never enters the judge's queue, so a state a person's card
+       already has in a slot, told again in other words, would close the earlier one and both
+       would stay in the dossier (one as history): in the first measured night 7 of the 13
+       repeat pairs of ten dossiers involved such a closed fact, while the judge called 19 of 22
+       repeat pairs duplicates when asked about them. Only the first fact of a slot a person's
+       card takes keeps the slot (the ledger keeps the card's `slots`); a later one is proposed
+       without it, and the judge tells a retelling (a duplicate) from a change (a supersede).
+       The owner's states keep their slots.
      - *A breadth-first queue.* The groups are no longer given thin quotas over the whole stock.
        A circle of the groups by rank, as many as the budget reaches with six units each (at
        least eight), is visited in turn, each visit sending its group's most valuable unit left;

@@ -259,6 +259,7 @@ impl Night<'_> {
             .write(dir)
             .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))?;
         self.count_sources(stock);
+        self.totals.people_unslotted = self.people.unslotted;
         let stop = stop?;
         released?;
         let waiting = stock
