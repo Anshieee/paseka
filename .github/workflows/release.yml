@@ -23,9 +23,51 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A weekly release v0.M.P is published only once Assurance passed in full on its code: a run of
+  # assurance.yml concluded success whose commit has the tag's tree (the cut's merge commit has the
+  # tree of the branch commit Assurance ran on), with every job of it run, none skipped but bge (a
+  # scheduled run or a run by hand without mutants, fuzz, sanitizers or e2e does not count). A
+  # pre-release (a tag with a '-': rc, nightly, alpha) passes through.
+  assurance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Assurance passed in full on the tag's tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          case "$TAG" in
+            *-*) echo "pre-release $TAG: no Assurance needed"; exit 0 ;;
+          esac
+          refuse() { echo "::error title=release assurance::$1"; exit 1; }
+          tree=$(gh api "repos/$REPO/commits/$TAG" --jq .commit.tree.sha) ||
+            refuse "cannot read the commit of the tag $TAG"
+          runs=$(gh api "repos/$REPO/actions/workflows/assurance.yml/runs?status=success&per_page=100" \
+            --jq '.workflow_runs[] | "\(.id) \(.head_sha)"') ||
+            refuse "cannot list the runs of assurance.yml"
+          while read -r id sha; do
+            [ -n "$id" ] || continue
+            t=$(gh api "repos/$REPO/git/commits/$sha" --jq .tree.sha 2>/dev/null) || continue
+            [ "$t" = "$tree" ] || continue
+            skipped=$(gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "skipped" and .name != "bge") | .name')
+            if [ -z "$skipped" ]; then
+              echo "Assurance run $id on $sha passed in full on the tree of $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "run $id on $sha passed but skipped: $(echo "$skipped" | tr "\n" " ")"
+          done <<< "$runs"
+          refuse "no Assurance run passed in full on the tree $tree of $TAG; run assurance.yml on the release branch and tag after it passes"
+
   # The build, its rebuild comparison, the assets of ci/release_assets.sh and the garden model asset
   # of ci/encoder_asset.py, with read access only.
   build:
+    needs: assurance
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
