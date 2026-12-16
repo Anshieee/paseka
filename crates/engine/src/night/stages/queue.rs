@@ -862,43 +862,10 @@ impl Night<'_> {
                 self.totals.slotted += 1;
             }
             let requests = if candidate.about == About::Person {
-                let topic = candidate.topic.unwrap_or("other");
-                if matches!(topic, "preference" | "state")
-                    && people::age(&mut request, message.at, now)
-                {
-                    self.totals.people_aged += 1;
-                }
-                if self.settings.person_min_facts > 1 {
-                    let had_card = self
-                        .people
-                        .people
-                        .get(&people::key(&candidate.entity))
-                        .is_some_and(|p| p.card);
-                    // Only a first-hand fact that matters most gives a card at once.
-                    let close = candidate.close && !retold && candidate.matters.unwrap_or(3) >= 3;
-                    if had_card && restated_in_garden(garden, &candidate.entity, &request.fact) {
-                        self.totals.people_repeated += 1;
-                        continue;
-                    }
-                    match self.people.admit(&candidate.entity, topic, close, request) {
-                        people::Admitted::Propose(requests) => {
-                            if !had_card {
-                                self.totals.people_cards += 1;
-                                self.totals.people_released += requests.len() as u64 - 1;
-                            }
-                            requests
-                        }
-                        people::Admitted::Restated => {
-                            self.totals.people_repeated += 1;
-                            continue;
-                        }
-                        people::Admitted::Held | people::Admitted::Repeated => {
-                            self.totals.people_held += 1;
-                            continue;
-                        }
-                    }
-                } else {
-                    vec![request]
+                let at = message.at;
+                match self.person_requests(garden, candidate, retold, at, now, request) {
+                    Some(requests) => requests,
+                    None => continue,
                 }
             } else {
                 vec![request]
@@ -941,6 +908,54 @@ impl Night<'_> {
         line["outcomes"] = stats;
         self.drops(&mut line, &dropped);
         self.line(&line)
+    }
+    /// The requests a fact about a person other than the owner becomes: none when the person's
+    /// card already states it or when the ledger holds it, else the fact and the ledger's
+    /// released ones.
+    fn person_requests(
+        &mut self,
+        garden: &Garden,
+        candidate: &Candidate,
+        retold: bool,
+        at: Option<f64>,
+        now: f64,
+        mut request: ProposeRequest,
+    ) -> Option<Vec<ProposeRequest>> {
+        let topic = candidate.topic.unwrap_or("other");
+        if matches!(topic, "preference" | "state") && people::age(&mut request, at, now) {
+            self.totals.people_aged += 1;
+        }
+        if self.settings.person_min_facts <= 1 {
+            return Some(vec![request]);
+        }
+        let had_card = self
+            .people
+            .people
+            .get(&people::key(&candidate.entity))
+            .is_some_and(|p| p.card);
+        // Only a first-hand fact that matters most gives a card at once.
+        let close = candidate.close && !retold && candidate.matters.unwrap_or(3) >= 3;
+        if had_card && restated_in_garden(garden, &candidate.entity, &request.fact) {
+            self.totals.people_repeated += 1;
+            return None;
+        }
+        match self.people.admit(&candidate.entity, topic, close, request) {
+            people::Admitted::Propose(requests) => {
+                if !had_card {
+                    self.totals.people_cards += 1;
+                    self.totals.people_released += requests.len() as u64 - 1;
+                }
+                Some(requests)
+            }
+            people::Admitted::Restated => {
+                self.totals.people_repeated += 1;
+                None
+            }
+            people::Admitted::Held | people::Admitted::Repeated => {
+                self.totals.people_held += 1;
+                None
+            }
+        }
     }
 
     /// Proposes `request`: a seeded record joins `seeded` for `seedbed_done`, any other answer

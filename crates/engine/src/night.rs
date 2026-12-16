@@ -184,7 +184,7 @@ pub const DEFAULT_JUDGE_RESERVE_TOKENS: u64 = 450;
 /// entity it called different from 0.84 up.
 pub const DEFAULT_JUDGE_MIN_COSINE: f64 = 0.9;
 /// [`DEFAULT_JUDGE_MIN_COSINE`] for a fact about a person other than the owner. Measured on the
-/// dossiers of ten people of one archive (card h_fe89537b): of nine pairs of facts the judge model
+/// dossiers of ten people of one archive (card `h_fe89537b`): of nine pairs of facts the judge model
 /// called repeats, eight scored 0.90 and over and one 0.879; 0.87 reaches all nine and sends 87
 /// other pairs of the 178 to the judge, against 34 at 0.90.
 pub const DEFAULT_JUDGE_MIN_COSINE_PERSON: f64 = 0.87;
