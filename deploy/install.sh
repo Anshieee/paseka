@@ -1007,7 +1007,7 @@ else
 fi
 io=""
 if [ -z "$device" ]; then
-  io="no IOPS caps on the class slices: no [host.io] in $config/paseka/paseka.toml, which names the device and its read and write IOPS${controller:+, and $controller} (docs/runbooks/io-classes.md); "
+  io="optional: no IOPS caps on the class slices, as there is no [host.io] in $config/paseka/paseka.toml, which names the device and its read and write IOPS${controller:+, and $controller}; nothing needs fixing unless you want IOPS caps (docs/runbooks/io-classes.md); "
 elif [ -n "$controller" ]; then
   io="the IOPS caps of [host.io] may take no effect: $controller (docs/runbooks/io-classes.md); "
 fi

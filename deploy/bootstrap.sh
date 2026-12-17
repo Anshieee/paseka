@@ -1279,14 +1279,14 @@ answers_step() {
       default_name="Ботик"
       ask_token="Токен Telegram-бота от @BotFather"
       ask_keep=" (Enter оставит текущий)"
-      ask_owner="Ваш id пользователя Telegram (цифры)"
+      ask_owner="Ваш id пользователя Telegram (цифры; отправьте /start боту @userinfobot, он ответит вашим id)"
       ask_name="Имя бота"
       language_name=Russian ;;
     en)
       default_name="Buzz"
       ask_token="Telegram bot token from @BotFather"
       ask_keep=" (Enter keeps the current one)"
-      ask_owner="Your Telegram user id (digits)"
+      ask_owner="Your Telegram user id (digits; send /start to the bot @userinfobot and it replies with your id)"
       ask_name="Bot name"
       language_name=English ;;
     *) fail answers "the language must be ru or en, got $lang" ;;
