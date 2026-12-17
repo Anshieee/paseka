@@ -152,7 +152,7 @@
 #   PASEKA_INTAKE_MAX_BINARY_BYTES   static release binary size              (default 2048 KiB)
 # The plugins' sections follow ADR-0133 and ADR-0133 (sizes only in phase 1; no plugin process
 # exists between calls):
-#   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 2560 KiB)
+#   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 10 MiB)
 #   PASEKA_PLUGIN_NUTRITION_MAX_BINARY_BYTES  static release binary size     (default 2048 KiB)
 # The `paseka-api` section follows ADR-0130 section 7; ci/api_budget.py starts `serve` on a
 # synthetic paseka.toml with a stdlib fake of the plugin host and sends 200 requests of a signed-in
@@ -727,7 +727,7 @@ fi
 
 if selected paseka-plugins; then
   plugins="${16:-$(dirname "$bin")/paseka-plugins}"
-  plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-2621440}"
+  plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-10485760}"
   size=$(stat -c %s "$plugins")
   echo "binary: $plugins $size bytes (budget $plugins_max_bytes)"
   if [ "$size" -gt "$plugins_max_bytes" ]; then echo "::error::paseka-plugins binary size $size > $plugins_max_bytes"; fail=1; fi

@@ -1,6 +1,7 @@
 //! Helpers shared by the `paseka-core` integration tests: owner-only scratch roots, hex and
 //! packet signing, the golden fixture paths, the `serve` daemon, an in-process inbox, the
-//! fake's test packages and the builders of synthetic goals.
+//! fake's test packages, the goal nudges' quiet window and the builders of synthetic goals and of a
+//! host reminding of them.
 
 // Each test crate compiles this module and uses only a subset of it.
 #![allow(dead_code)]
@@ -21,8 +22,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
+use paseka_contracts::plugin_client::{AimOfferItem, GoalOfferEntry};
 use paseka_core::inbox::{EventRow, canonical};
-use paseka_core::plugins::aims::{Aims, By, Cause, NewAim, NewEntry, State};
+use paseka_core::plugins::Host;
+use paseka_core::plugins::aims::{Aims, By, Cause, JOURNAL_LIMIT, NewAim, NewEntry, State};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
@@ -257,4 +260,101 @@ pub(crate) fn entry<'a>(text: &'a str, source: Option<&'a str>, minute: i64) -> 
         source,
         at: AIM_AT + minute * 60,
     }
+}
+
+/// Seconds of a day.
+pub(crate) const DAY: i64 = 86_400;
+
+/// An `engine.day_start` that puts the logical day's start `minutes` before `t` (UTC, the tests'
+/// zone): a negative value puts the next boundary `-minutes` after it.
+pub(crate) fn day_start_before(t: i64, minutes: i64) -> u32 {
+    let minute = t.rem_euclid(DAY) / 60;
+    u32::try_from((minute - minutes).rem_euclid(1_440)).expect("a minute of the day")
+}
+
+/// Sets the quiet window so that `t` is `elapsed` minutes into a waking window of `waking`
+/// minutes.
+pub(crate) fn waking_at(host: &Host, t: i64, elapsed: i64, waking: i64) {
+    let minute = i64::from(host.moment(t).minute);
+    let hhmm = |m: i64| {
+        let m = m.rem_euclid(1_440);
+        format!("{:02}:{:02}", m / 60, m % 60)
+    };
+    // Each end set apart from the other first: the two may never be equal.
+    host.set_core_setting("quiet_start", "", "en")
+        .expect("quiet_start");
+    host.set_core_setting("quiet_end", "", "en")
+        .expect("quiet_end");
+    let (start, end) = (hhmm(minute - elapsed + waking), hhmm(minute - elapsed));
+    if end == "01:00" {
+        host.set_core_setting("quiet_start", &start, "en")
+            .expect("quiet_start");
+        host.set_core_setting("quiet_end", &end, "en")
+            .expect("quiet_end");
+    } else {
+        host.set_core_setting("quiet_end", &end, "en")
+            .expect("quiet_end");
+        host.set_core_setting("quiet_start", &start, "en")
+            .expect("quiet_start");
+    }
+}
+
+/// Moves the day `plugin` was turned on before today, as if it had been on since an earlier day:
+/// its goals take part in today's nudges (ADR-0143, amendment of 2026-12-06).
+pub(crate) fn turned_on_before_today(host: &Host, plugin: &str) {
+    let moved = rusqlite::Connection::open(host.settings().state.join("host.sqlite"))
+        .expect("the registry")
+        .execute(
+            "UPDATE core_state SET value = '2000-01-01' WHERE key = ?1",
+            [format!("goal_nudges.turned_on.{plugin}")],
+        )
+        .expect("turned on");
+    assert_eq!(moved, 1, "{plugin} was never turned on");
+}
+
+/// A host over a scratch install in `scratch` and a second handle of its goals' store. The
+/// logical day of `t` started six hours before it, `t` is an hour into a waking window of 15
+/// hours, and the install holds the product `fake`, off, whose `[goals]` tool `fake_goals`
+/// answers the items of [`stage_goal_gap`].
+pub(crate) fn aim_host(scratch: &Scratch, t: i64) -> (Host, Aims) {
+    let settings = paseka_core::plugins::Settings {
+        day_start: day_start_before(t, 360),
+        ..packages::settings(scratch)
+    };
+    let toml = packages::head("fake", "product")
+        + &packages::tool("fake_goals", "read")
+        + "\n[goals]\ntool = \"fake_goals\"\n";
+    packages::write_package(&settings.dir, "fake", &toml);
+    let host = Host::open(settings).expect("the host");
+    waking_at(&host, t, 60, 900);
+    let store = Aims::open(&host.settings().state.join("aims.sqlite"), JOURNAL_LIMIT)
+        .expect("the host's goals' store");
+    (host, store)
+}
+
+/// The product `fake` of [`aim_host`] answers one goal of its own behind: 0 of 10 steps today,
+/// without pace, a gap at any waking moment.
+pub(crate) fn stage_goal_gap(scratch: &Scratch) {
+    let store = scratch.0.join("state").join("fake");
+    fs::create_dir_all(&store).expect("the store of fake");
+    let item = json!({
+        "id": "steps", "label": "steps", "period": "day", "unit": "", "value": 0.0,
+        "min": 10.0, "state": "under", "remaining": 10.0, "pace": false
+    });
+    fs::write(store.join("goals.json"), json!([item]).to_string()).expect("goals.json");
+}
+
+/// The id of the offer `host`'s `goals_context` gives at `at` and the core goal it holds first.
+pub(crate) fn offered_aim(host: &Host, at: i64) -> (String, AimOfferItem) {
+    let context = host.goals_context(at, "en");
+    let offer = context
+        .offer
+        .unwrap_or_else(|| panic!("no offer at {at}: {:?}", context.none));
+    let goal = offer
+        .items
+        .first()
+        .and_then(GoalOfferEntry::aim)
+        .cloned()
+        .unwrap_or_else(|| panic!("no goal first in {offer:?}"));
+    (offer.id, goal)
 }

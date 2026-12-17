@@ -1272,7 +1272,9 @@
 
   // The core settings drawn by a block of their own rather than by the generic form.
   const GOAL_KEYS = ['goal_nudges', 'goal_nudges_intensity', 'goal_nudges_exclude',
-    'goal_nudges_lone_message', 'goal_nudges_max_per_day', 'goal_nudges_min_gap_hours'];
+    'goal_nudges_lone_message', 'goal_nudges_max_per_day', 'goal_nudges_min_gap_hours',
+    'aim_reminders', 'aim_reminders_step_days', 'aim_reminders_step_every_days',
+    'aim_reminders_due_days', 'aim_reminders_silence_days'];
   const OWN_KEYS = ['summary_time', 'quiet_start', 'quiet_end'].concat(GOAL_KEYS);
 
   // One core setting saved by the host, which checks and refuses it; the note says how it went.
@@ -1390,6 +1392,12 @@
       lone.addEventListener('change', function () { save('goal_nudges_lone_message', lone.checked ? 'true' : 'false'); });
       body.appendChild(h('label.choice-item.gn-lone', { for: lone.id }, lone, h('span.choice-text', { text: t('goals_lone') })));
     }
+    // The core goals' reminders share the channel and its limits; their cadence is under "More".
+    if (byKey.aim_reminders) {
+      const aims = h('input', { type: 'checkbox', id: 'aim_reminders', checked: byKey.aim_reminders.value === 'true' });
+      aims.addEventListener('change', function () { save('aim_reminders', aims.checked ? 'true' : 'false'); });
+      body.appendChild(h('label.choice-item.gn-lone', { for: aims.id }, aims, h('span.choice-text', { text: t('aims_on') })));
+    }
     const number = function (key, pre, post) {
       const entry = byKey[key];
       if (!entry) return null;
@@ -1397,11 +1405,29 @@
       input.addEventListener('change', function () { save(key, input.value.trim()); });
       return h('label.gn-num', { for: key }, t(pre) + ' ', input, ' ' + t(post));
     };
+    // A cadence value: a number of days, or days separated by commas; empty restores the default.
+    const days = function (key, type, pre, post) {
+      const entry = byKey[key];
+      if (!entry) return null;
+      const attrs = { type: type, id: key, value: entry.value || '', placeholder: entry.default || '', title: t('aims_more_note') };
+      if (type === 'number') { attrs.min = '1'; attrs.step = '1'; }
+      const input = h('input', attrs);
+      input.addEventListener('change', function () { save(key, input.value.trim()); });
+      return h('label.gn-num', { for: key }, t(pre) + ' ', input, ' ' + t(post));
+    };
     body.appendChild(h('details.gn-more', null, h('summary', { text: t('goals_more') }),
       h('div.gn-nums', null,
         number('goal_nudges_max_per_day', 'goals_n_pre', 'goals_n_post'),
         number('goal_nudges_min_gap_hours', 'goals_m_pre', 'goals_m_post')),
-      h('p.small.muted', { text: t('goals_more_note') })));
+      h('p.small.muted', { text: t('goals_more_note') }),
+      byKey.aim_reminders ? [
+        h('div.gn-nums.gn-aims', null,
+          days('aim_reminders_step_days', 'text', 'aims_step_pre', 'aims_step_post'),
+          days('aim_reminders_step_every_days', 'number', 'aims_every_pre', 'aims_every_post'),
+          days('aim_reminders_due_days', 'text', 'aims_due_pre', 'aims_due_post'),
+          days('aim_reminders_silence_days', 'number', 'aims_silence_pre', 'aims_silence_post')),
+        h('p.small.muted', { text: t('aims_more_note') }),
+      ] : null));
     V.append(box, [
       h('label.gn-switch', { for: on.id }, on, h('span', { text: t('goals_on') })),
       body,
@@ -1454,6 +1480,8 @@
       { section: goals, title: t('goals_lone'), words: t('goals_words') + ' ' + t('goals_lone_words'), href: '#/settings' },
       { section: goals, title: t('goals_n'), words: t('goals_words') + ' ' + t('goals_n_pre') + ' ' + t('goals_n_post') + ' ' + t('goals_more') + ' goal_nudges_max_per_day', href: '#/settings' },
       { section: goals, title: t('goals_m'), words: t('goals_words') + ' ' + t('goals_m_pre') + ' ' + t('goals_m_post') + ' ' + t('goals_more') + ' goal_nudges_min_gap_hours', href: '#/settings' },
+      { section: goals, title: t('aims_on'), words: t('goals_words') + ' ' + t('aims_words') + ' aim_reminders', href: '#/settings' },
+      { section: goals, title: t('aims_cadence'), words: t('goals_words') + ' ' + t('aims_words') + ' ' + t('goals_more') + ' ' + t('aims_step_pre') + ' ' + t('aims_every_pre') + ' ' + t('aims_due_pre') + ' ' + t('aims_silence_pre') + ' aim_reminders_step_days aim_reminders_step_every_days aim_reminders_due_days aim_reminders_silence_days', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_name'), words: (s.server && s.server.name) || '', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_address'), words: (s.server && s.server.address) || '', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_version'), words: s.version || '', href: '#/settings' },

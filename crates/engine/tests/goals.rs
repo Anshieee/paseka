@@ -119,8 +119,8 @@ impl FakeHost {
 fn offer(id: &str) -> Value {
     json!({"ok": true, "result": {"offer": {
         "id": id, "lang": "ru",
-        "items": [{"plugin": "nutrition", "label": "белок", "value": 105.0, "min": 120.0,
-                   "remaining": 15.0, "unit": "г", "period": "day"}]
+        "items": [{"kind": "plugin", "plugin": "nutrition", "label": "белок", "value": 105.0,
+                   "min": 120.0, "remaining": 15.0, "unit": "г", "period": "day"}]
     }}})
 }
 
@@ -253,6 +253,62 @@ fn an_ordinary_reply_carries_exactly_one_goal_line_without_the_marker_and_the_li
         host.ops(),
         ["goals_context", "goals_nudged", "goals_context"],
         "no offer, no report"
+    );
+}
+
+#[test]
+fn a_core_goal_is_one_line_of_the_block_and_the_reply_line_is_reported_used_or_skipped() {
+    let fake = FakeGateway::start(vec![
+        text_step("Noted.\n\n⟦goal⟧ The synthetic account still waits for your call."),
+        text_step("Sure."),
+    ]);
+    let dir = Scratch::new();
+    let host = FakeHost::start(
+        &dir.0,
+        Duration::ZERO,
+        Box::new(|asked, before| {
+            Some(match asked["op"].as_str() {
+                Some("goals_context") => {
+                    let n = before.iter().filter(|r| r["op"] == "goals_context").count();
+                    let goal = json!({
+                        "kind": "aim", "id": 7, "gist": "a synthetic\naccount is open",
+                        "next_step": {"text": "call the synthetic bank", "owner": "owner"},
+                        "due": "2030-03-18", "why": "step"
+                    });
+                    let id = format!("a-{}", n + 1);
+                    json!({"ok": true, "result": {"offer": {"id": id, "lang": "en", "items": [goal]}}})
+                }
+                _ => nudged(asked),
+            })
+        }),
+    );
+    let engine = serve(&fake, &dir, Some(&host.socket));
+
+    let (_, first) = owner_turn(&engine, "Note this down.", "telegram");
+    assert_eq!(
+        first.as_deref(),
+        Some("Noted.\n\nThe synthetic account still waits for your call.")
+    );
+    let sent = last_user_texts(&fake, 0);
+    let [_, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert!(
+        context.ends_with(
+            "\n\n- goal 7: a synthetic account is open | next step (the owner): call the \
+             synthetic bank | due 2030-03-18 | why now: a reminder of the owner's step\n\
+             </goals-today>"
+        ),
+        "{context}"
+    );
+    let (_, second) = owner_turn(&engine, "Thanks.", "telegram");
+    assert_eq!(second.as_deref(), Some("Sure."));
+    assert_eq!(
+        reports(&host),
+        [
+            json!({"op": "goals_nudged", "offer_id": "a-1", "used": true}),
+            json!({"op": "goals_nudged", "offer_id": "a-2", "used": false}),
+        ]
     );
 }
 

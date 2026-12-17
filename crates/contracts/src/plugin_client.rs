@@ -3,7 +3,7 @@
 //! and the console. Not part of C12 and with no contract id (ADR-0177 section 1); the C12 types
 //! they name are imported from [`crate::generated::c12`].
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::generated::c12::{
     DataTypeName, Day, Days, GoalPeriod, PluginClass, PluginName, Refusal, SettingType, ToolName,
@@ -272,8 +272,61 @@ pub struct GoalOffer {
     pub id: String,
     /// The language of the labels.
     pub lang: Lang,
-    /// At most three gaps, the largest share missing first.
-    pub items: Vec<GoalOfferItem>,
+    /// At most three items: a due goal first, then the gaps, the largest share missing first.
+    pub items: Vec<GoalOfferEntry>,
+}
+
+/// One item of an offer, named by its `kind`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GoalOfferEntry {
+    /// A gap of a plugin's goal.
+    Plugin(GoalOfferItem),
+    /// A due reminder of one of the core's goals (ADR-0189).
+    Aim(AimOfferItem),
+}
+
+impl GoalOfferEntry {
+    /// The plugin's gap, none for a goal.
+    pub fn gap(&self) -> Option<&GoalOfferItem> {
+        match self {
+            Self::Plugin(gap) => Some(gap),
+            Self::Aim(_) => None,
+        }
+    }
+
+    /// The goal's reminder, none for a plugin's gap.
+    pub fn aim(&self) -> Option<&AimOfferItem> {
+        match self {
+            Self::Aim(aim) => Some(aim),
+            Self::Plugin(_) => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for GoalOfferEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (kind, rest) = untag(d)?;
+        let entry = match kind.as_str() {
+            "plugin" => serde_json::from_value(rest).map(Self::Plugin),
+            "aim" => serde_json::from_value(rest).map(Self::Aim),
+            _ => return Err(de::Error::unknown_variant(&kind, &["plugin", "aim"])),
+        };
+        entry.map_err(de::Error::custom)
+    }
+}
+
+/// The `kind` of an internally tagged object and the object without it, read through
+/// `serde_json::Value`: serde's buffered tagged form costs the engine more code than its budgets
+/// leave room for.
+fn untag<'de, D: Deserializer<'de>>(d: D) -> Result<(String, serde_json::Value), D::Error> {
+    let mut value = serde_json::Value::deserialize(d)?;
+    let Some(serde_json::Value::String(kind)) =
+        value.as_object_mut().and_then(|o| o.remove("kind"))
+    else {
+        return Err(de::Error::missing_field("kind"));
+    };
+    Ok((kind, value))
 }
 
 /// One gap of an offer, with the plugin's own numbers.
@@ -297,6 +350,63 @@ pub struct GoalOfferItem {
     pub period: GoalPeriod,
 }
 
+/// A due reminder of one of the core's goals, with the store's own words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimOfferItem {
+    /// The goal's id in the store.
+    pub id: i64,
+    /// The state of the world to reach.
+    pub gist: String,
+    /// The next step and who owns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<AimNextStep>,
+    /// The due day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Day>,
+    /// Why it is due now.
+    pub why: AimWhy,
+    /// The text of the journal's newest entry, with `why` `movement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub news: Option<String>,
+}
+
+/// A goal's next step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimNextStep {
+    /// What to do.
+    pub text: String,
+    /// Who owns it.
+    pub owner: AimStepOwner,
+}
+
+/// Who owns a goal's next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AimStepOwner {
+    /// The user.
+    Owner,
+    /// The agent.
+    Agent,
+    /// Someone else the goal waits on.
+    ThirdParty,
+}
+
+/// Why a goal reminds now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AimWhy {
+    /// The cadence of a step the user owns.
+    Step,
+    /// The due day is near or today.
+    Due,
+    /// A step of the agent or someone else: the journal has a new entry.
+    Movement,
+    /// A step of the agent or someone else: no news for too long.
+    Silence,
+}
+
 /// Why `goals_context` gave no offer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -317,7 +427,7 @@ pub enum GoalsNone {
     Pending,
     /// The owner paused them.
     Paused,
-    /// No item passes the filters.
+    /// No item passes the filters and no goal is due.
     NoGaps,
 }
 
@@ -350,6 +460,56 @@ pub struct GoalsNudged {
     /// The offer reported.
     pub offer_id: String,
     /// How it now counts.
+    pub outcome: GoalsNudgedOutcome,
+    /// Each item of the offer with how it counts, in the offer's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<GoalNudgedItem>,
+}
+
+/// How one item of a reported offer counts, named by its `kind`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GoalNudgedItem {
+    /// A plugin's gap.
+    Plugin(GoalNudgedGap),
+    /// A core goal's reminder.
+    Aim(GoalNudgedAim),
+}
+
+impl<'de> Deserialize<'de> for GoalNudgedItem {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (kind, rest) = untag(d)?;
+        let item = match kind.as_str() {
+            "plugin" => serde_json::from_value(rest).map(Self::Plugin),
+            "aim" => serde_json::from_value(rest).map(Self::Aim),
+            _ => return Err(de::Error::unknown_variant(&kind, &["plugin", "aim"])),
+        };
+        item.map_err(de::Error::custom)
+    }
+}
+
+/// How a plugin's gap of a reported offer counts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalNudgedGap {
+    /// The plugin of the goal.
+    pub plugin: PluginName,
+    /// The goal's label.
+    pub label: String,
+    /// How it counts.
+    pub outcome: GoalsNudgedOutcome,
+}
+
+/// How a core goal's reminder of a reported offer counts; a used one moves the goal to its next
+/// reminder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalNudgedAim {
+    /// The goal's id.
+    pub id: i64,
+    /// Why it was due.
+    pub why: AimWhy,
+    /// How it counts.
     pub outcome: GoalsNudgedOutcome,
 }
 

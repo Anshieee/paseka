@@ -11,7 +11,8 @@
 //! a `<name>_waiting` with the open questions of `waiting.json` in its store (none without that
 //! file), `fake_days` (`{"from", "to", "today"}`) with the `days.json` in its store or, without
 //! that file, C12 `Days` of `from` to `to` with one layer `fake` labelled `today <today>` whose one
-//! cell is `to`'s, and `fake_refuse` with a refusal.
+//! cell is `to`'s, `fake_goals` (`{"day"}`) with C12 `GoalState` of `day` holding the items of
+//! `goals.json` in its store (none without that file), and `fake_refuse` with a refusal.
 
 #![forbid(unsafe_code)]
 
@@ -109,6 +110,10 @@ fn main() -> ExitCode {
             Ok(days) => days,
             Err(_) => return ExitCode::from(1),
         },
+        (Some("call"), "fake_goals") => match goals_of(&request) {
+            Ok(items) => json!({"day": request["args"]["day"], "items": items}),
+            Err(_) => return ExitCode::from(1),
+        },
         (Some("call"), t) if t.ends_with("_waiting") => match waiting_of(&request) {
             Ok(open) => json!({"open": open}),
             Err(_) => return ExitCode::from(1),
@@ -140,6 +145,17 @@ fn events_of(request: &Value) -> io::Result<Value> {
 fn waiting_of(request: &Value) -> io::Result<Value> {
     let store = Path::new(request["store"].as_str().unwrap_or_default());
     match std::fs::read_to_string(store.join("waiting.json")) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!([])),
+        Err(e) => Err(e),
+    }
+}
+
+/// The goal items `fake_goals` answers: those of `goals.json` in the store, or none without that
+/// file.
+fn goals_of(request: &Value) -> io::Result<Value> {
+    let store = Path::new(request["store"].as_str().unwrap_or_default());
+    match std::fs::read_to_string(store.join("goals.json")) {
         Ok(text) => Ok(serde_json::from_str(&text)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!([])),
         Err(e) => Err(e),
