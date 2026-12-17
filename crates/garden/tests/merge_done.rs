@@ -1,6 +1,7 @@
 //! The night's entity merges through the C7 API: `merge_take` offers candidate pairs with both
 //! sides, `merge_done` merges, records, settles clashing facts by the supersede rule, refuses and
-//! answers stale pairs. All people and facts are fictional.
+//! answers stale pairs; a page of pairs with long facts stays under the night client's body
+//! limit. All people and facts are fictional.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -8,7 +9,7 @@ mod support;
 
 use std::collections::HashSet;
 
-use paseka_garden::api::{ApiError, Garden};
+use paseka_garden::api::{ApiError, Garden, MAX_MERGE_ITEM_BYTES};
 use paseka_garden::model::{EntityKind, Fact, FactId, Sensitivity, SourceKind};
 use paseka_garden::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness};
 use paseka_garden::wire::c7;
@@ -20,6 +21,8 @@ const T: i64 = 1_800_000_000;
 const NOW: i64 = T + 1_000;
 const UNDO: i64 = NOW + 100;
 const JUDGE: &str = "scripted merge-v1";
+/// Facts of each person of [`crowd`].
+const CROWD_FACTS: usize = 200;
 
 fn take(g: &Garden) -> Vec<c7::MergeItem> {
     g.garden_merge_take(&c7::MergeTakeRequest { limit: None }, NOW)
@@ -416,4 +419,80 @@ fn an_unknown_entity_or_a_pair_of_two_kinds_refuses_the_whole_request() {
         Vec::<MergeRecord>::new()
     );
     assert_eq!(g.store().judged_pairs().unwrap(), before);
+}
+
+/// Fifteen people of one name, every two of them a pair (105 in all), each with
+/// [`CROWD_FACTS`] facts of long text and quote, one a minute up to `T`.
+fn crowd() -> Garden {
+    let ids: Vec<String> = (0..15).map(|p| format!("p-crowd-{p:02}")).collect();
+    let people: Vec<(&str, &str)> = ids
+        .iter()
+        .map(|id| (id.as_str(), "Halvard Brennick"))
+        .collect();
+    let words = "Walks the long harbour road at dawn with a lantern. ";
+    let mut facts = Vec::new();
+    for id in &ids {
+        for n in 0..CROWD_FACTS {
+            let at = T - i64::try_from((CROWD_FACTS - n) * 60).unwrap();
+            let text = format!("{n} {}", words.repeat(30));
+            let mut f = fact(&format!("{id}-f{n:03}"), id, &text, at, at);
+            f.provenance.quote = Some(words.repeat(60));
+            facts.push(f);
+        }
+    }
+    lexical_garden(&people, &facts)
+}
+
+#[test]
+fn a_full_page_of_long_facts_stays_under_the_night_body_limit_with_the_newest_facts() {
+    let g = crowd();
+    let page = g
+        .garden_merge_take(&c7::MergeTakeRequest { limit: Some(100) }, NOW)
+        .unwrap();
+    let bytes = serde_json::to_vec(&page).unwrap().len();
+    assert!(bytes < 1024 * 1024, "{bytes} bytes");
+    let offered = ids(&page.items);
+    assert!((5..100).contains(&offered.len()), "{}", offered.len());
+    let first: Vec<(String, String)> = (1..=offered.len())
+        .map(|b| ("p-crowd-00".to_owned(), format!("p-crowd-{b:02}")))
+        .collect();
+    assert_eq!(offered, first, "the page ends early and skips no pair");
+    for item in &page.items {
+        assert!(serde_json::to_vec(item).unwrap().len() <= MAX_MERGE_ITEM_BYTES);
+        let mut kept = Vec::new();
+        for side in [&item.a, &item.b] {
+            let facts: Vec<String> = side
+                .facts
+                .iter()
+                .map(|f| f.fact_id.clone().unwrap())
+                .collect();
+            let newest: Vec<String> = (0..facts.len())
+                .map(|k| format!("{}-f{:03}", side.entity, CROWD_FACTS - 1 - k))
+                .collect();
+            assert_eq!(facts, newest, "each side keeps its newest facts first");
+            kept.push(facts.len());
+        }
+        assert!(kept[0] >= 10 && kept[0].abs_diff(kept[1]) <= 1, "{kept:?}");
+    }
+}
+
+#[test]
+fn a_pair_over_the_item_limit_without_facts_is_left_out_and_the_next_pair_is_offered() {
+    let long = format!("Halvard Brennick {}", "Ab ".repeat(50_000));
+    let g = lexical_garden(
+        &[
+            ("p-halvard", "Halvard Brennick"),
+            ("p-long", long.as_str()),
+            ("p-ilse", "Ilse Varga"),
+            ("p-varga", "Ilse Varga"),
+        ],
+        &[
+            fact("f-nets", "p-halvard", "Mends nets.", T, T),
+            fact("f-sails", "p-long", "Mends sails.", T, T),
+        ],
+    );
+    assert_eq!(
+        ids(&take(&g)),
+        [("p-ilse".to_owned(), "p-varga".to_owned())]
+    );
 }

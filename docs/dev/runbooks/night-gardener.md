@@ -112,8 +112,9 @@ Expected: the start returns once the run ends; the journal's last line is
 `paseka-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
 dropped <n> cleared <n> sessions <n> waiting <n> judged <n> tokens <in>/<out> usd <x> in <s> s`,
 then one segment per source of `night.sources` and `; report <file>`. `<stop>` is `done`;
-`done_with_failures` when every stage ran to its end but `waiting`
-sessions or parts of the history failed and are tried again on the next runs; or `spend_limit`
+`done_with_failures` when `waiting` sessions or parts of the history failed and are tried again on
+the next runs, or when an answer of
+the garden or the archive over the client's body limit (1 MiB) ended a stage early; or `spend_limit`
 when the budget ran out first. All three are clean ends with exit 0. A garden answer `busy` and a
 connection to the garden, the archive or the gateway lost before the answer are sent again, at
 most 6 tries within 31 s (ADR-0078 section 3); the line then shows `repeated <n>` after the USD.
@@ -130,6 +131,11 @@ archive as it is and keeps its `<stop>`. Check the engine's C6 socket the archiv
 When stage d's wait for the hints of the run's facts ran out (section 6), `; hint wait timed out
 after <s> s with <n> waiting` follows, before the source segments: the judge took what the
 garden had hinted, and the `<n>` facts wait for a later night.
+
+When an answer over the client's body limit ended a stage, `; stage <letter>: <daemon>: <method>:
+body over the limit` follows, before the source segments, and the run report holds an
+`over_limit` line with the stage, the method and that error; the next stages still ran. What the
+stage left waits for the next night.
 
 Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`, with only
 `taken <n>` when nothing was skipped and ` stopped` at its end when the run stopped inside the
