@@ -8,7 +8,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
-use super::layer::is_date;
+use super::layer::{corrupt, is_date};
 use super::registry::PRAGMAS;
 
 /// The schema version this store writes into `PRAGMA user_version`; a file of another version is
@@ -387,10 +387,6 @@ pub struct Revision {
     pub source: Option<String>,
     /// The actor that caused it, when no source did.
     pub actor: Option<Actor>,
-}
-
-fn corrupt(what: &str) -> rusqlite::Error {
-    rusqlite::Error::InvalidColumnName(what.to_owned())
 }
 
 /// `source` when it has the form `<writer>:<what>:<native id>` of ADR-0189 section 6.
