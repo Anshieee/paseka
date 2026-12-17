@@ -122,12 +122,12 @@ fn a_run_puts_at_most_limit_messages_and_a_cut_run_resumes_from_its_last_checkpo
     assert_eq!(error.code, Some(ErrorCode::SourceUnavailable));
     let failed = format!("message {} answered HTTP 500 INTERNAL", mails[3].id);
     assert_eq!(error.message.as_deref(), Some(failed.as_str()));
-    let put: Vec<&str> = cut
+    let put_ids: Vec<&str> = cut
         .lines
         .iter()
         .filter_map(|l| l.external_id.as_deref())
         .collect();
-    assert_eq!(put, [mails[2].id.as_str()]);
+    assert_eq!(put_ids, [mails[2].id.as_str()]);
     let checkpoint = cut.lines.iter().rev().find_map(|l| l.cursor.clone());
     assert_eq!(checkpoint, Some(mails[2].cursor()));
     cut.assert_holds_no_secret(&mails);

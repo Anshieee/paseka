@@ -54,9 +54,9 @@ fn send_modify_trash_delete_and_label_calls_are_refused_before_a_byte_is_sent() 
             Err(format!("the read-only guard refused {method} {host}{path}")),
         );
     }
-    let recorded = recorder.0.borrow();
-    assert_eq!(recorded.hosts, [] as [String; 0]);
-    assert_eq!(String::from_utf8_lossy(&recorded.written), "");
+    let seen = recorder.0.borrow();
+    assert_eq!(seen.hosts, [] as [String; 0]);
+    assert_eq!(String::from_utf8_lossy(&seen.written), "");
 }
 
 #[test]
@@ -74,9 +74,9 @@ fn the_token_refresh_and_the_gmail_reads_pass_to_the_connection() {
         let reply = https.request(method, host, path, &[], b"");
         assert_eq!(reply.map(|r| r.status), Ok(200), "{method} {host}{path}");
     }
-    let recorded = recorder.0.borrow();
-    assert_eq!(recorded.hosts, ["oauth2.googleapis.com", GMAIL, GMAIL]);
-    let written = String::from_utf8_lossy(&recorded.written);
+    let seen = recorder.0.borrow();
+    assert_eq!(seen.hosts, ["oauth2.googleapis.com", GMAIL, GMAIL]);
+    let written = String::from_utf8_lossy(&seen.written);
     let lines: Vec<&str> = written
         .lines()
         .filter(|line| line.contains(" HTTP/1.1"))
