@@ -174,19 +174,31 @@ impl Host {
         Ok(revisions.into_iter().map(wire_revision).collect())
     }
 
-    /// The answer of `aim_create`: goal `new` created in `state` for `cause` at `at`.
+    /// The answer of `aim_create`: goal `new` created in `state` for `cause` at `at`, with its
+    /// first journal entry `entry` in the same transaction.
     ///
     /// # Errors
-    /// `invalid` for a malformed field, cause or state, `internal` when the store fails.
+    /// `invalid` for a malformed field, cause, state or entry, `internal` when the store fails;
+    /// each writes nothing.
     pub fn aim_create(
         &self,
         new: &AimNew,
         state: &str,
         cause: &AimCause,
+        entry: Option<&AimNewEntry>,
         at: i64,
     ) -> Result<AimGoal, Refusal> {
         let state = state_of(state)?;
         let cause = checked_cause(cause, at)?;
+        if let Some(entry) = entry {
+            aims::checked_source(entry.source.as_deref())
+                .map_err(|e| source_refusal(e, "entry.source"))?;
+        }
+        let first = entry.map(|entry| NewEntry {
+            text: &entry.text,
+            source: entry.source.as_deref(),
+            at,
+        });
         let step = new.next_step.as_ref().map(step_of);
         let new = NewAim {
             gist: &new.gist,
@@ -197,7 +209,7 @@ impl Host {
             state,
         };
         let created = lock(&self.aims)
-            .create(&new, &cause)
+            .create(&new, &cause, first.as_ref())
             .map_err(|e| source_refusal(e, "goal.links"))?;
         Ok(wire_goal(created))
     }

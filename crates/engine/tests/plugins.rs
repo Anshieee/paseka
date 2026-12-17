@@ -10,16 +10,17 @@
 
 mod c6_wire;
 mod fake_gateway;
+mod fake_host;
 mod fake_mcp;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use c6_wire::{Engine, OWNER, ended, start, submit};
 use fake_gateway::{FakeGateway, Scratch, call, request, text_step, tool_step, turns};
+use fake_host::FakeHost;
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::generated::c4g::TurnRequest;
 use serde_json::{Value, json};
@@ -29,45 +30,35 @@ const CATALOG: &str = "# Plugins you can turn on";
 /// A plugin host: its client socket answers `plugins` from its entries and `toggle` changes them
 /// (off also records the owner's no, on clears it), and its MCP server lists the tools of the
 /// plugins that are on.
-struct FakeHost {
-    socket: PathBuf,
-    requests: Arc<Mutex<Vec<Value>>>,
+struct Host {
+    client: FakeHost,
     mcp: FakeMcp,
 }
 
-impl FakeHost {
+impl Host {
     /// A host at `dir/plugins.sock` with the plugins `food` (tool `food_log`) and `money` (tool
     /// `money_log`), both off.
     fn start(dir: &Path) -> Self {
-        let entries = Arc::new(Mutex::new(vec![
+        let entries = Mutex::new(vec![
             entry(
                 "food",
                 "Food journal",
                 "Keeps a fictional food journal. Totals by day.",
             ),
             entry("money", "Money journal", "Keeps a fictional money journal."),
-        ]));
+        ]);
         let listed = Arc::new(Mutex::new(Vec::new()));
         let mcp = FakeMcp::start(Spec {
             capabilities: json!({"tools": {}}),
             live: Some(Arc::clone(&listed)),
             ..Spec::new(Vec::new())
         });
-        let socket = dir.join("plugins.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&requests);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
-                let mut line = String::new();
-                if BufReader::new(&stream).read_line(&mut line).is_err() {
-                    continue;
-                }
-                let asked: Value = serde_json::from_str(&line).unwrap();
-                seen.lock().unwrap().push(asked.clone());
+        let client = FakeHost::start(
+            dir,
+            Duration::ZERO,
+            Box::new(move |asked, _| {
                 let mut entries = entries.lock().unwrap();
-                let reply = match asked["op"].as_str() {
+                Some(match asked["op"].as_str() {
                     Some("plugins") => json!({"ok": true, "result": *entries}),
                     Some("toggle") => {
                         match entries.iter().position(|e| e["name"] == asked["plugin"]) {
@@ -86,26 +77,18 @@ impl FakeHost {
                     }
                     Some("goals_context") => json!({"ok": true, "result": {"none": "no_gaps"}}),
                     _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "op"}}),
-                };
-                drop(entries);
-                let _ = stream.write_all(format!("{reply}\n").as_bytes());
-            }
-        });
-        Self {
-            socket,
-            requests,
-            mcp,
-        }
+                })
+            }),
+        );
+        Self { client, mcp }
     }
 
     /// The `toggle` requests the host got, in order.
     fn toggles(&self) -> Vec<Value> {
-        self.requests
-            .lock()
-            .unwrap()
-            .iter()
+        self.client
+            .requests()
+            .into_iter()
             .filter(|r| r["op"] == "toggle")
-            .cloned()
             .collect()
     }
 }
@@ -135,14 +118,14 @@ fn tool(name: &str) -> Value {
 
 /// `serve` against `fake` in `dir` with `engine.main_channel = "telegram"`, the host's MCP
 /// server as `plugins` and its client socket as `plugins.socket`.
-fn serve(fake: &FakeGateway, dir: &Scratch, host: &FakeHost) -> Engine {
+fn serve(fake: &FakeGateway, dir: &Scratch, host: &Host) -> Engine {
     let config = c6_wire::config(&dir.0, fake.socket(), &dir.path("c6.sock"));
     let text = format!(
         "{}main_channel = \"telegram\"\nmcp_servers = \"plugins\"\n\n[engine.mcp.plugins]\n\
          url = \"{}\"\n\n[plugins]\nsocket = \"{}\"\n",
         fs::read_to_string(&config).unwrap(),
         host.mcp.url(),
-        host.socket.display()
+        host.client.socket.display()
     );
     fs::write(&config, text).unwrap();
     start(&dir.0, &config)
@@ -188,7 +171,7 @@ fn plugin_enable_brings_the_plugins_tools_next_turn_and_a_declined_plugin_leaves
         text_step("You are welcome."),
     ]);
     let dir = Scratch::new();
-    let host = FakeHost::start(&dir.0);
+    let host = Host::start(&dir.0);
     let engine = serve(&fake, &dir, &host);
 
     // Fresh: both plugins off, both in the catalog, none of their tools offered.
@@ -264,7 +247,7 @@ fn only_the_owners_own_chat_turns_a_plugin_on_and_no_tools_without_the_mcp_serve
         text_step("Plain."),
     ]);
     let dir = Scratch::new();
-    let host = FakeHost::start(&dir.0);
+    let host = Host::start(&dir.0);
     let engine = serve(&fake, &dir, &host);
     owner_turn(&engine, "Turn on the food journal.", "web");
     assert!(host.toggles().is_empty(), "{:?}", host.toggles());
@@ -285,7 +268,7 @@ fn only_the_owners_own_chat_turns_a_plugin_on_and_no_tools_without_the_mcp_serve
     let text = format!(
         "{}main_channel = \"telegram\"\n\n[plugins]\nsocket = \"{}\"\n",
         fs::read_to_string(&config).unwrap(),
-        host.socket.display()
+        host.client.socket.display()
     );
     fs::write(&config, text).unwrap();
     let engine = start(&dir.0, &config);

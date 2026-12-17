@@ -672,12 +672,26 @@ impl Aims {
         Ok(Self { conn, limit })
     }
 
-    /// Creates a goal at revision 1, keeping the revision [`Change::Created`] with `cause`.
+    /// Creates a goal at revision 1, keeping the revision [`Change::Created`] with `cause`, and
+    /// its first journal entry `first` in the same transaction.
     ///
     /// # Errors
-    /// A malformed field or source, a state other than [`State::Open`] or [`State::Draft`], a
-    /// store error.
-    pub fn create(&mut self, new: &NewAim<'_>, cause: &Cause<'_>) -> Result<Aim, Error> {
+    /// A malformed field, source or entry, a state other than [`State::Open`] or
+    /// [`State::Draft`], a store error; each writes nothing.
+    pub fn create(
+        &mut self,
+        new: &NewAim<'_>,
+        cause: &Cause<'_>,
+        first: Option<&NewEntry<'_>>,
+    ) -> Result<Aim, Error> {
+        let first = match first {
+            Some(entry) => {
+                let source = checked_source(entry.source)?;
+                check_text("entry", entry.text)?;
+                Some((entry, source))
+            }
+            None => None,
+        };
         check_text("gist", new.gist)?;
         check_text("done_when", new.done_when)?;
         if let Some(step) = new.next_step {
@@ -707,8 +721,15 @@ impl Aims {
                 cause.at
             ],
         )?;
-        let aim = read(&tx, tx.last_insert_rowid())?;
-        revise(&tx, &aim, Change::Created, &Value::Null, cause)?;
+        let id = tx.last_insert_rowid();
+        revise(&tx, &read(&tx, id)?, Change::Created, &Value::Null, cause)?;
+        if let Some((entry, source)) = first {
+            tx.execute(
+                "INSERT INTO entry (aim_id, at, text, source) VALUES (?1, ?2, ?3, ?4)",
+                params![id, entry.at, entry.text, source],
+            )?;
+        }
+        let aim = read(&tx, id)?;
         tx.commit()?;
         Ok(aim)
     }

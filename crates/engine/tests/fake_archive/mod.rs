@@ -21,6 +21,23 @@ pub(crate) fn entries(source: &str, listed: Vec<c10::Listed>) -> Entries {
     ))
 }
 
+/// `entries` with each `(source, entry)` of `listed` stored in order.
+pub(crate) fn of_sources(listed: Vec<(&str, c10::Listed)>) -> Entries {
+    Arc::new(Mutex::new(
+        listed
+            .into_iter()
+            .map(|(source, e)| (source.to_owned(), e))
+            .collect(),
+    ))
+}
+
+/// A fake archive answering C10 `sources` and `list` from `entries`.
+pub(crate) fn start(entries: &Entries) -> FakeGateway {
+    let fake = FakeGateway::start(vec![]);
+    serve(&fake, entries);
+    fake
+}
+
 /// Answers C10 `sources` and `list` on `fake` from `entries`, by `seq`.
 pub(crate) fn serve(fake: &FakeGateway, entries: &Entries) {
     let named = Arc::clone(entries);

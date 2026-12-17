@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use paseka_engine::aim_sources::{Chat, Connector, Cursor, Item, Ledger, Status};
+use paseka_engine::aim_sources::{Chat, Connector, Cursor, Item, Ledger, Source, Status};
+use paseka_engine::journal::Journal;
 use paseka_engine::night::client;
 use paseka_engine::wire::{c10, c11};
 use serde_json::json;
@@ -63,6 +64,11 @@ impl Archive {
             .push((source.to_owned(), entry));
     }
 
+    /// The archive's socket.
+    pub(crate) fn socket(&self) -> &Path {
+        self.fake.socket()
+    }
+
     /// The engine's client of this archive.
     pub(crate) fn client(&self) -> client::Archive {
         client::Archive::new(self.fake.socket().to_owned())
@@ -86,12 +92,10 @@ impl Archive {
     }
 }
 
-/// The chat of [`OWNER`] in an archive at a socket in `scratch` nobody listens on.
+/// The chat of [`OWNER`] in an archive at a socket in `scratch` nobody listens on, after its
+/// pull.
 pub(crate) fn unreachable_chat(scratch: &Scratch) -> Chat {
-    Chat::new(
-        client::Archive::new(scratch.path("absent.sock")),
-        OWNER.to_owned(),
-    )
+    synced(client::Archive::new(scratch.path("absent.sock")), scratch)
 }
 
 /// The dialogue's `external_id` of message `seq` of `session` under the session key `key`.
@@ -151,9 +155,35 @@ pub(crate) fn write_runner(state: &Path, connector: &str, last_start: f64) {
     fs::write(dir.join("runner.json"), runner.to_string()).unwrap();
 }
 
-/// The chat of the owner's session [`OWNER`] in `archive`.
-pub(crate) fn chat(archive: &Archive) -> Chat {
-    Chat::new(archive.client(), OWNER.to_owned())
+/// The chat of the owner's session [`OWNER`] in `archive`, after its pull, with the journal
+/// [`journal`] of `scratch`.
+pub(crate) fn chat(archive: &Archive, scratch: &Scratch) -> Chat {
+    synced(archive.client(), scratch)
+}
+
+fn synced(archive: client::Archive, scratch: &Scratch) -> Chat {
+    let path = journal(scratch);
+    Journal::open(&path).unwrap();
+    let mut chat = Chat::new(archive, OWNER.to_owned(), path);
+    chat.sync();
+    chat
+}
+
+/// The engine's journal `journal.sqlite3` in `scratch`.
+pub(crate) fn journal(scratch: &Scratch) -> PathBuf {
+    scratch.path("journal.sqlite3")
+}
+
+/// Collects `source` for the run started at `start` and, on success, commits its cursor as a
+/// run does after its writes; the items collected.
+pub(crate) fn collect(
+    ledger: &mut Ledger,
+    source: &dyn Source,
+    start: f64,
+) -> Result<Vec<Item>, String> {
+    let collected = ledger.collect(source, start)?;
+    ledger.commit(start, &[(source.name(), collected.seq)])?;
+    Ok(collected.items)
 }
 
 /// The connector [`NOTES`] in `archive`, with its log [`log`] and its runner state under
@@ -177,14 +207,16 @@ pub(crate) fn runner_state(scratch: &Scratch) -> PathBuf {
     scratch.path("connectors")
 }
 
-/// An item of `source` made at `at` by `who`, the user's own word when `owner`.
-pub(crate) fn item(source: &str, at: f64, who: &str, owner: bool, text: &str) -> Item {
+/// An item of `source` made at `at` by `who`, the user's own word when `owner`, from the archive
+/// entry `seq`.
+pub(crate) fn item(source: &str, at: f64, who: &str, owner: bool, text: &str, seq: u64) -> Item {
     Item {
         source: source.to_owned(),
         at,
         who: Some(who.to_owned()),
         owner,
         text: text.to_owned(),
+        seq,
     }
 }
 

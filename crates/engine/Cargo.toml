@@ -12,6 +12,11 @@ publish.workspace = true
 name = "paseka-engine"
 path = "src/main.rs"
 
+# The core's goals' run that a hive series starts (ADR-0189 section 11).
+[[bin]]
+name = "paseka-aims"
+path = "src/bin/paseka-aims.rs"
+
 # The HTTPS helper of the web tools (ADR-0015); `paseka-engine` itself never links TLS.
 [[bin]]
 name = "paseka-web"

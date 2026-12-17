@@ -138,6 +138,35 @@ fn an_append_without_a_source_or_with_one_of_another_form_is_refused_and_writes_
 }
 
 #[test]
+fn a_goal_created_with_its_first_entry_has_it_and_a_bad_entry_writes_no_goal() {
+    let scratch = Scratch::new();
+    let (socket, _) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let text = "the synthetic letter asks for a permit";
+    let mut request = create_request("a synthetic permit is issued", "draft", &json!({}));
+    request["entry"] = json!({"text": text, "source": mail(1)});
+    let created: AimGoal = aim_ok(&socket, &request);
+    let journal: Vec<(i64, &str, &str)> = created
+        .journal
+        .iter()
+        .map(|e| (e.aim, e.text.as_str(), e.source.as_str()))
+        .collect();
+    assert_eq!(journal, [(created.id, text, mail(1).as_str())]);
+    for bad in [
+        json!({"text": text}),
+        json!({"text": " ", "source": mail(2)}),
+    ] {
+        let mut request = create_request("a synthetic visa is issued", "draft", &json!({}));
+        request["entry"] = bad;
+        let refused = aim_refused(&socket, &request);
+        assert_eq!(refused.code, RefusalCode::Invalid, "{}", refused.message);
+    }
+    let listed: AimsList = aim_ok(&socket, &json!({"op": "aims_list"}));
+    let ids: Vec<i64> = listed.aims.iter().map(|a| a.id).collect();
+    assert_eq!(ids, [created.id]);
+    assert_eq!(listed.aims[0].journal, created.journal);
+}
+
+#[test]
 fn an_edit_of_a_missing_goal_is_refused_as_not_found() {
     let scratch = Scratch::new();
     let (socket, _) = aim_socket(&scratch, JOURNAL_LIMIT);
@@ -204,11 +233,19 @@ fn cleanup_trims_each_journal_written_under_a_higher_limit_to_the_hosts() {
     let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT + 3);
     let by = By::Actor(Actor::Agent);
     let long = store
-        .create(&aim("a synthetic visa is issued"), &cause(by, "found", 0))
+        .create(
+            &aim("a synthetic visa is issued"),
+            &cause(by, "found", 0),
+            None,
+        )
         .unwrap()
         .id;
     let short = store
-        .create(&aim("a synthetic flat is let"), &cause(by, "found", 0))
+        .create(
+            &aim("a synthetic flat is let"),
+            &cause(by, "found", 0),
+            None,
+        )
         .unwrap()
         .id;
     let mut written = Vec::new();
@@ -249,7 +286,7 @@ fn aims_list_answers_the_newest_200_goals_and_says_it_is_cut() {
     let mut created = Vec::new();
     for n in 0..202 {
         let gist = format!("a synthetic parcel {n} is collected");
-        let goal = store.create(&aim(&gist), &cause(by, "the user set it", 0));
+        let goal = store.create(&aim(&gist), &cause(by, "the user set it", 0), None);
         created.push(goal.unwrap().id);
     }
     let listed: AimsList = aim_ok(&socket, &json!({"op": "aims_list"}));
