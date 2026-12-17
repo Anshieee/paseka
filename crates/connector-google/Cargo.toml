@@ -1,0 +1,43 @@
+[package]
+name = "paseka-connector-google"
+description = "The Google source connectors of C11: paseka-connector-gmail puts the owner's Gmail messages into the archive, read-only, through the owner's Google grant and the run's broker."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "paseka-connector-gmail"
+path = "src/bin/gmail.rs"
+
+[[test]]
+name = "gmail"
+required-features = ["loopback-http"]
+
+[features]
+# Test switch: `--loopback HOST:PORT` asks the broker for that loopback address and sends every
+# Google request there as plain HTTP, in place of TLS to the Google host (ADR-0191).
+loopback-http = []
+
+[dependencies]
+paseka-contracts.workspace = true
+serde_json.workspace = true
+# ADR-0191: the broker is fd 3 named `broker` (listenfd, ADR-0065) and passes each connected socket
+# by SCM_RIGHTS (rustix, ADR-0063), as for the test connector.
+rustix.workspace = true
+listenfd.workspace = true
+# ADR-0191: HTTP/1.1 with keep-alive and TLS over the brokered socket (ADR-0015, ADR-0185).
+paseka-https = { path = "../https" }
+# ADR-0191: the registry's `google` entry and the OAuth client, grant and refresh form.
+paseka-stash = { path = "../stash" }
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Source connectors: the Google ones of C11, Gmail read-only through the owner's Google grant over the run's broker (ADR-0191)."
+contracts = ["C11"]

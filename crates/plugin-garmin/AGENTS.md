@@ -7,13 +7,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - Speak only C12 and, for the network, C11's broker lines: the program has no TCP connect of its
   own (Landlock). It connects to `Request.broker`, asks for `personal.connectapi.garmin.com:443`
-  (the manifest's one `rights.network` host) and does TLS itself with rustls (aws-lc-rs,
-  ADR-0185, bundled web roots). Add no HTTP client crate, no other host, and no model call.
+  (the manifest's one `rights.network` host) and does TLS itself with the library `paseka-https`
+  (rustls with aws-lc-rs, ADR-0185, bundled web roots; ADR-0191). Add no HTTP client crate, no
+  other host, and no model call.
 - The broker hands out at most 32 connections a run (ADR-0056 section 5.3), and one sync can make
-  more requests than that (a history of nights is one request per date). `net::Client` keeps its
-  connection open (HTTP/1.1 keep-alive, no `Connection: close`) and sends the run's next request on
-  it, dialing again only when the server closed it or said `Connection: close`. Never go back to
-  one connection per request.
+  more requests than that (a history of nights is one request per date). `paseka_https::Client`
+  keeps its connection open (HTTP/1.1 keep-alive, no `Connection: close`) and sends the run's next
+  request on it, dialing again only when the server closed it or said `Connection: close`. Never
+  go back to one connection per request.
 - The owner's key comes only from `Request.secrets` (`GARMIN_API_KEY`, saved with /secret). Never
   store it, log it, put it in an answer, an event or an error, or let it reach a header with a line
   break. The store keeps only the bearer token, which lives about 24 hours.
@@ -44,5 +45,6 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   a version above 0 and below `store::OLDEST`, v0.1.0-alpha.9's, is refused, never upgraded;
   `tests/schema.rs` pins a fresh store and opens one built from v0.1.0-alpha.9's migrations in
   `tests/alpha9/schema` (ADR-0175).
-- Tests use a scripted `net::Https` (`handle_with`); never the network. Fictional data only.
+- Tests use a scripted `paseka_https::Https` (`handle_with`); never the network. Fictional data
+  only.
 - Check: as the root `AGENTS.md`, "Commands", says.

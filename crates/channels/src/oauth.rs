@@ -6,7 +6,7 @@
 use std::time::SystemTime;
 
 use paseka_stash::connectors::{Connector, OAuth};
-use paseka_stash::oauth::{Client, Grant, form};
+use paseka_stash::oauth::{Client, Grant, form, refresh_form};
 use paseka_stash::{Secret, Store};
 use serde_json::Value;
 
@@ -61,15 +61,7 @@ pub fn token(
             }
             Err(e) => return unreadable(&e),
         };
-        (
-            oauth.what,
-            form(&[
-                ("grant_type", "refresh_token"),
-                ("client_id", &client.id),
-                ("client_secret", &client.secret),
-                ("refresh_token", &grant.refresh_token),
-            ]),
-        )
+        (oauth.what, refresh_form(&client, grant))
     };
     let call = format!("{what} at {}", connector.host());
     let (status, bytes) = match post(connector, oauth, &body) {

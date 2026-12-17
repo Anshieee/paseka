@@ -15,6 +15,7 @@ shells; the task hive that runs is the Python one in `hive-py/`.
 | `paseka-glue` | bridges to standalone products (quota balancer, A2A gate) |
 | `paseka-engine` | own agent loop: tools, sessions; models only through the qb gateway |
 | `paseka-connector-test` | source connector over a synthetic source, the test subject of the connector runner (C11) |
+| `paseka-connector-google` | Google source connectors (C11): `paseka-connector-gmail` puts the owner's Gmail messages into the archive, read-only through the runner's broker with the owner's Google grant (ADR-0191) |
 | `paseka-connector-mcp-example` | source connector wrapping a ready MCP server's listing tool, the pattern for wrapping one; not released (C11) |
 | `paseka-api` | the web dashboard and the clients' API: functions on and off, each plugin's tab drawn from its view spec, settings, prompts; three themes, Russian and English ([details](../dashboard.md), ADR-0130) |
 | `paseka-plugins` (a binary of `paseka-core`) | the host of the product plugins: turns one on and off, runs its store and tools, and gives the engine its tools over MCP ([details](../plugins.md), ADR-0126, ADR-0129) |
@@ -31,6 +32,7 @@ shells; the task hive that runs is the Python one in `hive-py/`.
 | `paseka-garden-embed` | the garden's embedder helper, a binary package of `paseka-garden` (ADR-0104) |
 | `paseka-infer` | library: the inference stack under the garden's embedder (ADR-0087) |
 | `paseka-civil` | library: calendar days and time zones (ADR-0166) |
+| `paseka-https` | library: the HTTPS client over sockets from a broker (ADR-0191) |
 | `paseka-toml-subset` | library: the strict TOML subset of manifests and policies (ADR-0119) |
 
 Modules never depend on each other; they share only the generated contract types and talk

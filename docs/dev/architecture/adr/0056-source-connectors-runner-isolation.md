@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-11-22
 Affects: crates/core, crates/contracts, crates/connector-test, crates/connector-mcp-example, contract:C11, contract:C9, dep:landlock, dep:ulei-contracts, dep:serde, dep:serde_json, dep:rustix, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, .github/workflows/ci.yml
 Takes over: ADR-0059, ADR-0061, ADR-0063, ADR-0064, ADR-0065, ADR-0067 (the last section).
-Amended by: the amendment of 2026-12-17 in section 5.4 (the owner's `secrets` make up a run's key from the stash, written into a key file of that run only; C9 0.36.0, C11 0.3.1).
+Amended by: the amendment of 2026-12-17 in section 5.4 (the owner's `secrets` make up a run's key from the stash, written into a key file of that run only; C9 0.36.0, C11 0.3.1); ADR-0191 (section 8: a connector binary that links TLS has a size row).
 
 ## Context
 
@@ -631,7 +631,8 @@ profile in job `budgets-1`, and job `release` checks the shipped bytes): 100 ena
 connectors, never run, so all due at start, run four at a time against a fake C10, then VmHWM of
 `serve` and its wchar, which holds the writes of its reaped `systemd-run` children, over the 100
 runs; then VmHWM of a second `serve` after its run of that MCP page. Connector binaries have no
-budget row: they are not resident, and the unit's `MemoryMax` bounds a run.
+RSS or wake-up row: they are not resident, and the unit's `MemoryMax` bounds a run. One that
+links TLS has a size row of its own (ADR-0191 section 8).
 
 ### 9. Implementation cards, in order
 
