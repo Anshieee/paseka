@@ -390,7 +390,6 @@ impl Settings {
 }
 
 /// The thread of stage c's `n`th parallel caller: named `caller-n`, the default stack.
-#[must_use]
 pub fn caller_thread(n: usize) -> std::thread::Builder {
     std::thread::Builder::new().name(format!("caller-{n}"))
 }
