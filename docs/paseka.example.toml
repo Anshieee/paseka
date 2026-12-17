@@ -297,7 +297,7 @@ dir = "/srv/example/connectors"
 state = "/srv/example/connectors-state"
 log = "/srv/example/connectors-state/runs.jsonl"
 run_dir = "/run/example/connectors"
-enabled = "notes,tracker"
+enabled = "notes,tracker,mail"
 sync_every = 900
 
 # The owner's records for one connector: its key and wider access than its manifest asks for.
@@ -312,6 +312,10 @@ write = "/srv/example/shared/notes-outbox"
 key_file = "/srv/example/secrets/tracker.env"
 network = "direct"
 landlock = "off"
+
+# A connector whose key is made of stash secrets, written into a key file of each run.
+[connectors.mail]
+secrets = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
 
 # paseka-hive-mcp: the hive's typed tools for the engine (ADR-0071). The engine reaches it as
 # one `[engine.mcp.<name>]` whose env-file holds `Authorization=Bearer <the token of token_file>`.

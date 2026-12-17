@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-11-22
 Affects: crates/core, crates/contracts, crates/connector-test, crates/connector-mcp-example, contract:C11, contract:C9, dep:landlock, dep:ulei-contracts, dep:serde, dep:serde_json, dep:rustix, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, .github/workflows/ci.yml
 Takes over: ADR-0059, ADR-0061, ADR-0063, ADR-0064, ADR-0065, ADR-0067 (the last section).
+Amended by: the amendment of 2026-12-17 in section 5.4 (the owner's `secrets` make up a run's key from the stash, written into a key file of that run only; C9 0.36.0, C11 0.3.1).
 
 ## Context
 
@@ -181,8 +182,8 @@ is a line of the run log (section 4).
 Owner records in `ulei.toml`, C9 next minor: `connectors.dir`, `connectors.state` (the runner's
 state and the connectors' data), `connectors.log`, `connectors.run_dir` (the brokers' sockets),
 `connectors.enabled` (the connected names), `connectors.sync_every` (seconds, default 900), and
-per connector `[connectors.<name>]` with `key_file`, `allow`, `read`, `write`, `network` and
-`landlock` (section 5.5).
+per connector `[connectors.<name>]` with `key_file` or `secrets` (section 5.4), `allow`, `read`,
+`write`, `network` and `landlock` (section 5.5).
 
 Traces to scope 1 and the decision of 11:24.
 
@@ -455,6 +456,35 @@ Rejected:
   every child of the connector.
 - One shared env-file for all connectors: Landlock grants whole files, so every connector would
   read every key.
+
+##### The key from the stash (amendment of 2026-12-17)
+
+The owner's `connectors.<name>.secrets` (C9 0.36.0) makes up the key the manifest's `key` names
+from secrets of the stash (ADR-0159 section 4: credentials live only there), instead of
+`key_file`: comma-separated stash secret names, as a plugin's `rights.secrets` names them.
+Setting both keys refuses the run with code `owner_record`. The manifest is unchanged; C11 0.3.1
+only says so in the description of `key`. The connector names no path: the runner chooses the
+file.
+
+For each run, before its unit starts, the runner reads every named secret through the stash's
+reader `paseka-stash`, from `stash.dir` or its default, as the plugin host does (ADR-0151 section
+3). A secret the stash does not hold or cannot open refuses the run with code `key_unreadable`,
+its reason naming the secret, never a value, and writes no file. Once it holds the run's lock it
+creates `<connectors.run_dir>/<unit>.key` beside the broker socket: a new file, mode 0600, in the
+runner's 0700 `run_dir`, one line per secret, its name, `=` and its value as a JSON string, so a
+multi-line or JSON value stays whole on its line. Its path is `Request.key_file` and the
+launcher's `--key`, so Landlock grants read on that one file. The runner removes it when the run
+ends, on every outcome: the file lives exactly as long as the run, `refused` before the unit,
+`unit_start_failed`, `timeout`, `protocol` and a run `serve` stopped on SIGTERM included. Values
+never reach argv, the environment, `connectors.log`, stderr or the run record.
+
+Rejected:
+- The owner writing a lasting env-file of the stash's secrets for `key_file`: the credentials
+  would leave the stash for a file that outlives every run.
+- The secrets in the manifest: the manifest names no access beyond its source and its key, and
+  every widening is the owner's record (12:36).
+- The plain `NAME=value` line: a newline in a value, such as a JSON credential written over
+  lines, would split it.
 
 #### 5.5 Owner grants
 

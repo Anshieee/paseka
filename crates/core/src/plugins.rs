@@ -173,13 +173,7 @@ impl Settings {
             }
             _ => None,
         };
-        let stash = match optional(config, "stash.dir")? {
-            Some(text) if Path::new(&text).is_absolute() => Some(PathBuf::from(text)),
-            Some(_) => return Err("stash.dir must be an absolute path".to_owned()),
-            None => {
-                paseka_stash::default_dir(env("XDG_STATE_HOME").as_deref(), env("HOME").as_deref())
-            }
-        };
+        let stash = crate::config::stash_dir(config, env)?;
         let bin_dir = launcher
             .parent()
             .map(Path::to_path_buf)

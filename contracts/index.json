@@ -74,7 +74,7 @@
   "C9": {
     "file": "c9-paseka-toml.schema.json",
     "kind": "json-schema",
-    "version": "0.35.0",
+    "version": "0.36.0",
     "status": "draft",
     "title": "paseka.toml",
     "source": "ADR-0040, ADR-0046, ADR-0047, ADR-0020, ADR-0016, ADR-0054, ADR-0051, ADR-0056, ADR-0071, ADR-0078, ADR-0083, ADR-0092, ADR-0096, ADR-0098, ADR-0102, ADR-0103, ADR-0107, ADR-0114, ADR-0116, ADR-0128, ADR-0131, ADR-0129, ADR-0130, ADR-0140, ADR-0159, ADR-0172",
@@ -92,7 +92,7 @@
   "C11": {
     "file": "c11-connector.schema.json",
     "kind": "json-schema",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "status": "draft",
     "title": "Source connector",
     "source": "ADR-0056"

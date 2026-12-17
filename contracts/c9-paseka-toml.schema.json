@@ -1122,7 +1122,11 @@
       "properties": {
         "key_file": {
           "type": "string",
-          "description": "The env-file of the key the manifest's `key` names; the runner checks that it exists, never reads it and passes its path, and Landlock grants read on this file only."
+          "description": "The env-file of the key the manifest's `key` names; the runner checks that it exists, never reads it and passes its path, and Landlock grants read on this file only. Set this or `secrets`, not both."
+        },
+        "secrets": {
+          "type": "string",
+          "description": "Comma-separated names of stash secrets (`stash.dir`) that make up the key the manifest's `key` names, instead of `key_file`. For each run the runner reads them and writes the run's own key env-file beside its broker socket in `connectors.run_dir`, mode 0600, one line per secret: its name, `=` and its value as a JSON string; it passes that path and removes the file when the run ends. A secret the stash does not hold or cannot open refuses the run with code `key_unreadable` before its unit starts."
         },
         "allow": {
           "type": "string",

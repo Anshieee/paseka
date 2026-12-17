@@ -23,6 +23,10 @@ use std::time::Duration;
 use paseka_contracts::generated::c11::{RunOutcome, RunRecord};
 use serde_json::{Value, json};
 
+use common::checks::{
+    MULTILINE, SECRETS, STASH_KEY, copy_key, key_entries, put_google, put_stash_key,
+    stash_key_records,
+};
 use common::http::{json_answer, read_request};
 use common::{Scratch, unix_now, write_mode};
 
@@ -315,6 +319,28 @@ exit $code
             format!("#!/bin/sh\n{body}\n").as_bytes(),
             0o755,
         );
+    }
+
+    /// A `/bin/sh` script as connector `name` that needs `key`, under `timeout` seconds when
+    /// given.
+    fn keyed_script(&self, name: &str, key: &str, timeout: Option<u64>, body: &str) {
+        self.script(name, body);
+        let mut keyed = manifest(name, "run.sh");
+        keyed["key"] = json!(key);
+        if let Some(timeout) = timeout {
+            keyed["timeout"] = json!(timeout);
+        }
+        self.manifest(name, &keyed);
+    }
+
+    /// Asserts that neither `connectors.log` nor `stderr` holds a part of a synthetic secret.
+    fn no_secret_value(&self, stderr: &str) {
+        let log = fs::read_to_string(self.log()).expect("log");
+        let multiline: Vec<&str> = MULTILINE.1.lines().collect();
+        for part in SECRETS.iter().chain(&multiline) {
+            assert!(!log.contains(part), "{part} in the log");
+            assert!(!stderr.contains(part), "{part} in stderr");
+        }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -945,6 +971,123 @@ fn the_run_record_lists_its_fields_and_grants_without_key_value_or_content() {
         assert!(!text.contains("synthetic item"));
         assert!(!text.contains("key sha256"));
     }
+}
+
+#[test]
+fn stash_secrets_reach_a_run_as_its_own_0600_key_file_gone_after_every_outcome() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put_stash_key(&stash);
+    let runs = [
+        (
+            "mail-ok",
+            r#"printf '%s\n' '{"type":"done"}'"#,
+            None,
+            RunOutcome::Ok,
+        ),
+        (
+            "mail-error",
+            r#"printf '%s\n' '{"type":"error","code":"source_unavailable","message":"synthetic"}'"#,
+            None,
+            RunOutcome::Error,
+        ),
+        (
+            "mail-timeout",
+            "exec sleep 30",
+            Some(1),
+            RunOutcome::Timeout,
+        ),
+    ];
+    let names: Vec<&str> = runs.iter().map(|run| run.0).collect();
+    bed.config(&names.join(","), &stash_key_records(&stash, &names));
+    let store = paseka_stash::Store::new(&stash);
+    let values: Vec<(String, String)> = STASH_KEY
+        .iter()
+        .map(|name| {
+            let value = store.get(name).expect("stash").expect("secret");
+            ((*name).to_owned(), value)
+        })
+        .collect();
+    assert!(values[1].1.starts_with('{') && values[2].1.contains('\n'));
+
+    for (name, ending, timeout, outcome) in runs {
+        let seen = bed.scratch.0.join(format!("seen-{name}"));
+        fs::create_dir(&seen).expect("seen dir");
+        bed.keyed_script(
+            name,
+            "google",
+            timeout,
+            &format!("{}\n{ending}", copy_key(&seen)),
+        );
+
+        let out = bed.run(name);
+        assert_eq!(bed.last().outcome, outcome, "{}", stderr(&out));
+        let read = |file: &str| fs::read_to_string(seen.join(file)).expect(file);
+        assert_eq!(read("mode"), "600\n", "{name}");
+        assert_eq!(key_entries(&read("key")), values, "{name}");
+        let path = PathBuf::from(read("path"));
+        assert_eq!(path.parent(), Some(bed.run_dir().as_path()), "{name}");
+        let calls = bed.calls();
+        let call = calls
+            .iter()
+            .rfind(|c| c.starts_with("systemd-run "))
+            .expect("call");
+        assert!(
+            call.contains(&format!(" exec {name} "))
+                && call.contains(&format!(" --key {} -- ", path.display())),
+            "{call}"
+        );
+        assert!(!path.exists(), "{name}: {}", path.display());
+        assert_eq!(bed.left_in_run_dir(), Vec::<String>::new(), "{name}");
+        bed.no_secret_value(&stderr(&out));
+    }
+
+    fs::write(bed.fakes().join("fail-start"), "").expect("marker");
+    let out = bed.run("mail-ok");
+    assert_eq!(bed.last().code.as_deref(), Some("unit_start_failed"));
+    assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+    bed.no_secret_value(&stderr(&out));
+}
+
+#[test]
+fn a_secret_the_stash_lacks_or_cannot_open_is_refused_by_name_before_any_unit_or_file() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put_google(&stash, None);
+    bed.keyed_script("mail", "google", None, r#"printf '%s\n' '{"type":"done"}'"#);
+    bed.config("mail", &stash_key_records(&stash, &["mail"]));
+
+    let out = bed.run("mail");
+    assert_eq!(out.status.code(), Some(1));
+    let record = bed.last();
+    assert_eq!(
+        (record.outcome, record.code.as_deref(), record.unit),
+        (RunOutcome::Refused, Some("key_unreadable"), None)
+    );
+    assert!(
+        stderr(&out).contains("mail refused key_unreadable: stored 0")
+            && stderr(&out)
+                .contains("connectors.mail.secrets: the stash holds no secret GOOGLE_OAUTH_TOKEN"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(bed.calls(), Vec::<String>::new());
+    assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+    bed.no_secret_value(&stderr(&out));
+
+    put_stash_key(&stash);
+    fs::write(stash.join("key"), [7u8; 32]).expect("another stash key");
+    let out = bed.run("mail");
+    assert_eq!(bed.last().code.as_deref(), Some("key_unreadable"));
+    assert!(
+        stderr(&out).contains("connectors.mail.secrets: secret GOOGLE_OAUTH_CLIENT: ")
+            && stderr(&out).contains("the value of GOOGLE_OAUTH_CLIENT does not open"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(bed.calls(), Vec::<String>::new());
+    assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+    bed.no_secret_value(&stderr(&out));
 }
 
 #[test]
