@@ -897,8 +897,9 @@
     const headEl = main.querySelector('.page-head');
     headEl.insertBefore(nav, headEl.firstChild);
     const summary = block(t('day_summary'), '.blk-day-summary');
-    const summaryBox = h('div.day-summary-box', null, h('p.muted', { text: t('day_summary_none') }));
+    const summaryBox = h('div.day-summary-box', null, h('p.muted', { text: state.session.day_summaries ? t('loading') : t('day_summary_none') }));
     summary.appendChild(summaryBox);
+    if (state.session.day_summaries) loadDaySummary(day, summaryBox, 0);
     const records = block(t('day_records'), '.blk-day-records');
     const recordsBox = h('div', null, h('p.muted', { text: t('loading') }));
     records.appendChild(recordsBox);
@@ -912,6 +913,65 @@
       V.clear(recordsBox);
       recordsBox.appendChild(h('p.notice.notice-warn', { text: t('cal_failed', { m: err.message }) }));
     });
+  }
+
+  // The day summary of a past day (ADR-0188): the engine's stored one, or written on this first opening, asked
+  // again every 5 s while it is `pending` (at most 5 minutes), as long as the day's page is shown.
+  function loadDaySummary(day, box, tries) {
+    const shown = function () { const parts = route(); return parts[0] === 'day' && parts[1] === day; };
+    api('GET', '/api/days/' + day + '/summary').then(function (answer) {
+      if (!shown()) return;
+      V.clear(box);
+      if (answer.state === 'ready' && answer.summary) {
+        box.appendChild(daySummary(answer.summary));
+      } else if (answer.state === 'pending') {
+        box.appendChild(h('p.muted.day-summary-pending', { role: 'status', text: t('day_summary_pending') }));
+        if (tries < 60) window.setTimeout(function () { if (shown()) loadDaySummary(day, box, tries + 1); }, 5000);
+      } else if (answer.state === 'failed') {
+        box.appendChild(h('p.notice.notice-warn', { text: answer.reason ? t('day_summary_failed', { m: answer.reason }) : t('day_summary_failed_generic') }));
+      } else {
+        box.appendChild(h('p.muted', { text: t('day_summary_none') }));
+      }
+    }, function (err) {
+      if (err.status === 401 || !shown()) return;
+      V.clear(box);
+      box.appendChild(err.code === 'not_configured' ? h('p.muted', { text: t('day_summary_none') })
+        : h('p.notice.notice-warn', { text: t('day_summary_unavailable', { m: err.message }) }));
+    });
+  }
+
+  // A stored day summary: its prose, its events with their time and source, its people, and when it was written.
+  function daySummary(summary) {
+    const text = String(summary.text || '').trim();
+    const events = Array.isArray(summary.events) ? summary.events : [];
+    const people = Array.isArray(summary.people) ? summary.people : [];
+    const paragraphs = text ? text.split(/\n\s*\n/).map(function (p) { return h('p.day-summary-text', { text: p.trim() }); }) : [];
+    const sourceOf = function (src) {
+      const kind = src && ['mail', 'chat', 'plugin', 'other'].indexOf(src.kind) >= 0 ? src.kind : 'other';
+      return t('day_source_' + kind) + (src && src.label ? ': ' + src.label : '');
+    };
+    const out = h('div.day-summary');
+    if (!paragraphs.length && !events.length && !people.length) out.appendChild(h('p.empty', { text: t('day_summary_empty') }));
+    V.append(out, paragraphs);
+    if (events.length) {
+      out.appendChild(h('h3.h3', { text: t('day_summary_events') }));
+      out.appendChild(h('ul.plain-list.day-events', null, events.map(function (e) {
+        return h('li.day-event', null, e.time ? h('span.li-time', { text: e.time }) : null,
+          h('span.li-text', { text: e.text || '' }), h('span.day-event-src.small.muted', { text: sourceOf(e.source) }));
+      })));
+    }
+    if (people.length) {
+      out.appendChild(h('h3.h3', { text: t('day_summary_people') }));
+      out.appendChild(h('ul.plain-list.day-people', null, people.map(function (p) {
+        return h('li.day-person', null, h('b', { text: p.name || '' }), p.note ? ' — ' + p.note : '');
+      })));
+    }
+    if (summary.generated_local) {
+      out.appendChild(h('p.small.muted.day-summary-at', { text: summary.model
+        ? t('day_summary_written_by', { at: whenText(summary.generated_local), model: summary.model })
+        : t('day_summary_written', { at: whenText(summary.generated_local) }) }));
+    }
+    return out;
   }
 
   // The agent's proposals of a core prompt waiting for the owner: each opens its prompt's page,

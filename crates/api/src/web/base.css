@@ -730,7 +730,12 @@ a.cal-md:hover { border-color: var(--text); }
 .day-nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
 .day-back { color: var(--muted); text-decoration: none; font-size: 14px; }
 .day-back:hover { color: var(--text); }
-.blk-day-summary p { font-size: 17px; line-height: 1.6; max-width: 72ch; }
+.blk-day-summary p.day-summary-text { font-size: 17px; line-height: 1.6; max-width: 72ch; }
+.day-summary-text + .day-summary-text { margin-top: 10px; }
+.day-event { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.day-event-src { margin-left: auto; white-space: nowrap; }
+.day-person { padding: 3px 0; }
+.day-summary-at { margin-top: 14px; }
 .cal-recs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
 .cal-rec {
   display: grid; grid-template-columns: 1fr auto; gap: 0 8px; padding: 8px 12px;
