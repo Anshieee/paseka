@@ -9,7 +9,7 @@ use paseka_contracts::plugin_client::RemovedRows;
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
-const PRAGMAS: &str =
+pub(super) const PRAGMAS: &str =
     "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS plugin (

@@ -344,7 +344,7 @@ struct Row {
     deleted: Option<Deleted>,
 }
 
-fn corrupt(what: &str) -> rusqlite::Error {
+pub(super) fn corrupt(what: &str) -> rusqlite::Error {
     rusqlite::Error::InvalidColumnName(what.to_owned())
 }
 

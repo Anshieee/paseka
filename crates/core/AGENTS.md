@@ -238,5 +238,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   type's join and precedence rule, and the check of a user type's record against its schema, is in
   `plugins/layer/rule.rs`. `Host::open` opens it; `tests/layer.rs` drives
   it with synthetic records and `tests/plugin_data.rs` through the host.
+- The core's goals' store `plugins::aims` (ADR-0189; `aim` is the code name, plugin goals own
+  `goals`) owns `<plugins.state>/aims.sqlite` (the registry's pragmas, `user_version` 1, a file of
+  another version refused): each goal, a `revision` row for its creation and each edit or change
+  of state, in the same transaction, naming a source or an actor, and a journal whose every entry
+  has a source `<writer>:<what>:<native id>`, trimmed to the limit on append and by `cleanup`.
+  Nothing opens it on an install yet; `tests/aims.rs` drives it with synthetic goals.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: as the root `AGENTS.md`, "Commands", says.
