@@ -83,7 +83,7 @@ vm.createContext(sandbox);
 async function settle() { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); }
 const main = document.getElementById('main');
 
-for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
 await settle();
 
 const created = main.all().find(function (e) { return e.tagName === 'P' && /^created /.test(e.textContent); });

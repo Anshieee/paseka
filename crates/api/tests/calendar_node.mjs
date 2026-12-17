@@ -1,0 +1,265 @@
+// The shared calendar under Node (ADR-0187, issue #966): the dashboard's own `i18n.js`, `views.js`, `calendar.js` and
+// `app.js` on the stand-in DOM of `dom.mjs`, with `fetch` answering the host's `days` from synthetic plugins. The week
+// is the last 7 days by default, from Monday or from Sunday by the setting, and the page asks the host for exactly
+// those days; the month grid starts on the setting's weekday; a cell is green, amber or grey only by the plugin's
+// state, today and later days stay plain; the totals are the plugin's; the places of the goals and the important days
+// are rows even before anything answers them; Today draws its tiles and the goals due from the same answer; a past
+// day's page lists the layers with links into the plugins on that day; Agents is the board, off Today.
+// usage: node calendar_node.mjs <dir of i18n.js, views.js, calendar.js and app.js>; exit 0 when every check holds.
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+import { Node, Element, makeDocument } from './dom.mjs';
+
+const dir = process.argv[2];
+const TODAY = '2026-12-17'; // a Thursday
+const NUTRITION = { name: 'nutrition', version: '0.5.0', class: 'product', enabled: true, title: 'Nutrition', summary: 'Food.', has_program: true, tabs: ['web'], settings_count: 0, reads: [], writes: [] };
+
+const failures = [];
+function check(ok, what) { if (!ok) failures.push(what); }
+
+// The synthetic plugins' days for any range: food met on even days and missed on odd ones before today, open today;
+// sleep with no data on the 15th; a goals layer from a synthetic source with deadlines today and tomorrow.
+function days(from, to) {
+  const list = [];
+  for (let d = from; d <= to; d = next(d)) list.push(d);
+  const food = list.map(function (day) {
+    if (day > TODAY) return { day: day, state: 'no_data' };
+    if (day === TODAY) return { day: day, state: 'open', value: 1640, lines: ['protein 58 of 110 g'] };
+    return { day: day, state: Number(day.slice(8)) % 2 ? 'missed' : 'met', value: 2000 + Number(day.slice(8)), lines: ['3 meals'] };
+  });
+  const sleep = list.map(function (day) {
+    if (day === '2026-12-15' || day > TODAY) return { day: day, state: 'no_data' };
+    return { day: day, state: 'met', value: 7.5, text: '7:30' };
+  });
+  const goals = list.map(function (day) {
+    if (day === TODAY) return { day: day, state: 'open', value: 1, text: '1 deadline', lines: ['Bank: sign the papers'] };
+    if (day === next(TODAY)) return { day: day, state: 'open', value: 2, text: '2 deadlines', lines: ['Pay Kirill back', 'Book a cardiologist'] };
+    return { day: day, state: 'no_data' };
+  });
+  return {
+    plugins: [
+      { plugin: 'activity', title: 'Sport and movement', refusal: { code: 'internal', message: 'the store is busy' } },
+      { plugin: 'goalsynth', title: 'Goals', days: { from: from, to: to, layers: [{ id: 'goals', label: 'Goals / deadlines', unit: '', days: goals }] } },
+      { plugin: 'nutrition', title: 'Nutrition', days: { from: from, to: to, layers: [
+        { id: 'sleep', label: 'Sleep', unit: 'h', days: sleep, total: { average: 7.5, average_text: '7:30', met: 5, judged: 5 } },
+        { id: 'food', label: 'Food', unit: 'kcal', days: food, total: { sum: 12093, met: 3, judged: 6 } },
+      ] } },
+    ],
+  };
+}
+function next(day) { const d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); }
+
+const asked = [];
+const store = { 'paseka.lang': 'en' };
+const routes = {
+  'GET /api/bootstrap': function () { return { body: { session: { language: 'en', version: 'test', board: true, models: false }, settings: { today: TODAY }, plugins: [NUTRITION] } }; },
+  'GET /api/settings': function () { return { body: { today: TODAY } }; },
+  'GET /api/plugins': function () { return { body: [NUTRITION] }; },
+  'GET /api/home': function () { return { body: { today: TODAY, waiting: [{ plugin: 'nutrition', id: 1, question: 'One piece or two?', options: ['one', 'two'] }], prompt_proposals: [], done: [], next: [] } }; },
+  'GET /api/board': function () { return { body: { columns: [{ key: 'queued', count: 1, cards: [{ id: 'h_1', title: 'Reconcile the statement', state: 'queued' }] }], age_s: 3 } }; },
+  'GET /api/core-settings': function () { return { body: [] }; },
+  'GET /api/days': function (query) { asked.push(query); return { body: days(query.from, query.to) }; },
+};
+function fetch(url, opts) {
+  const [p, q] = url.split('?');
+  const key = opts.method + ' ' + p;
+  const query = {};
+  (q || '').split('&').filter(Boolean).forEach(function (pair) { const [k, v] = pair.split('='); query[k] = v; });
+  const handler = routes[key];
+  if (!handler) { failures.push('unexpected request ' + key); return Promise.resolve({ status: 404, ok: false, text: function () { return Promise.resolve(''); } }); }
+  return Promise.resolve(handler(query)).then(function (r) {
+    const status = r.status || 200;
+    return { status: status, ok: status < 300, text: function () { return Promise.resolve(JSON.stringify(r.body)); } };
+  });
+}
+
+const document = makeDocument();
+document.addEventListener = function () {};
+document.removeEventListener = function () {};
+const html = document.documentElement;
+html.setAttribute('lang', 'en');
+html.setAttribute('data-theme', 'sheet');
+const theme = new Element('link');
+theme.setAttribute('id', 'theme');
+html.appendChild(theme);
+for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
+  const el = new Element(tag);
+  el.setAttribute('id', id);
+  document.body.appendChild(el);
+}
+const listeners = {};
+const sandbox = {
+  document, Node, Intl, console, fetch,
+  location: { hash: '#/calendar' },
+  history: { replaceState: function (s, title, url) { sandbox.location.hash = url; } },
+  addEventListener: function (type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+  setTimeout: function (fn, ms) { if (!(ms >= 2000)) fn(); return 0; },
+  clearTimeout: function () {},
+  setInterval: function () { return 0; },
+  clearInterval: function () {},
+  confirm: function () { return false; },
+  performance: { now: function () { return 0; } },
+  localStorage: { getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; }, setItem: function (k, v) { store[k] = String(v); } },
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+
+async function settle() { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); }
+async function go(hash) {
+  sandbox.location.hash = hash;
+  (listeners.hashchange || []).forEach(function (fn) { fn({}); });
+  await settle();
+}
+const main = document.getElementById('main');
+const C = function () { return sandbox.window.PasekaCalendar; };
+
+for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+await settle();
+
+// ---------- the week setting, pure ----------
+{
+  const w = C().week;
+  const r = w('rolling', TODAY);
+  check(r.from === '2026-12-11' && r.to === TODAY && r.days.length === 7, 'rolling: the 7 days ending today, got ' + r.from + '..' + r.to);
+  const m = w('monday', TODAY);
+  check(m.from === '2026-12-14' && m.to === '2026-12-20', 'monday: Mon 14 to Sun 20, got ' + m.from + '..' + m.to);
+  const s = w('sunday', TODAY);
+  check(s.from === '2026-12-13' && s.to === '2026-12-19', 'sunday: Sun 13 to Sat 19, got ' + s.from + '..' + s.to);
+  const mm = w('monday', '2026-12-14');
+  check(mm.from === '2026-12-14', 'a Monday starts its own week, got ' + mm.from);
+  const ss = w('sunday', '2026-12-19');
+  check(ss.from === '2026-12-13' && ss.to === '2026-12-19', 'a Saturday ends the Sunday week, got ' + ss.from + '..' + ss.to);
+  check(w('nonsense', TODAY).mode === 'rolling', 'an unknown setting is the rolling week');
+  const across = w('monday', '2027-01-01');
+  check(across.from === '2026-12-28' && across.to === '2027-01-03', 'a week across the year, got ' + across.from + '..' + across.to);
+  const dm = C().month('2026-12', 'monday');
+  check(dm.from === '2026-11-30' && dm.to === '2027-01-03' && dm.days.length === 35, 'December from Monday, got ' + dm.from + '..' + dm.to + ' ' + dm.days.length);
+  const ds = C().month('2026-12', 'sunday');
+  check(ds.from === '2026-11-29' && ds.to === '2027-01-02' && ds.days.length === 35, 'December from Sunday, got ' + ds.from + '..' + ds.to);
+  const dr = C().month('2026-12', 'rolling');
+  check(dr.from === '2026-11-30', 'the rolling setting draws a month from Monday, got ' + dr.from);
+  const long = C().month('2026-08', 'monday');
+  check(long.days.length === 42 && long.days.length <= 42, 'a six-week month is 42 days, got ' + long.days.length);
+}
+
+// ---------- the week page: the default asks for the last 7 days ----------
+function matrix() { return main.querySelector('table.cal-matrix'); }
+function rowOf(id) { const t = matrix(); return t ? t.querySelectorAll('tr.cal-row-' + id)[0] || null : null; }
+function tones(row) {
+  return row.querySelectorAll('td.cal-c').map(function (td) {
+    return ['cal-met', 'cal-missed', 'cal-none', 'cal-open', 'cal-today', 'cal-future'].find(function (c) { return td.classList.contains(c); }) || '?';
+  }).join(' ');
+}
+{
+  const last = asked[asked.length - 1];
+  check(last && last.from === '2026-12-11' && last.to === TODAY, 'the default week asks the host for the last 7 days, got ' + JSON.stringify(last));
+  check(main.getAttribute('data-page') === 'calendar', 'the calendar page is drawn');
+  const t = matrix();
+  check(t !== null, 'a week matrix');
+  if (t) {
+    const order = t.querySelectorAll('tr.cal-row').map(function (tr) { return Array.from(tr.own).find(function (c) { return c.startsWith('cal-row-'); }).slice(8); });
+    check(order.join(' ') === 'food sleep goals important', 'the rows in the mockup\'s order with the places, got ' + order.join(' '));
+    // 11 odd missed, 12 met, 13 missed, 14 met, 15 missed, 16 met, 17 today plain.
+    check(tones(rowOf('food')) === 'cal-missed cal-met cal-missed cal-met cal-missed cal-met cal-today', 'food tones by the plugin\'s states, got ' + tones(rowOf('food')));
+    check(tones(rowOf('sleep')).split(' ')[4] === 'cal-none', 'a day without data is grey, got ' + tones(rowOf('sleep')));
+    const sleepCells = rowOf('sleep').querySelectorAll('td.cal-c');
+    check(sleepCells[0].textContent === '7:30', 'a cell shows the plugin\'s text, got ' + sleepCells[0].textContent);
+    const foodAgg = rowOf('food').querySelectorAll('td.cal-agg').map(function (td) { return td.textContent; });
+    check(foodAgg[0] === '12,093' || foodAgg[0] === '12093', 'the sum is the plugin\'s, got ' + foodAgg[0]);
+    check(foodAgg[1].indexOf('met 3/6') >= 0, 'the average cell says how many days met, got ' + foodAgg[1]);
+    check(rowOf('important').classList.contains('is-place'), 'the important days hold their place before any source');
+    const pastLink = rowOf('food').querySelectorAll('td.cal-c')[0].querySelector('a');
+    check(pastLink && pastLink.getAttribute('href') === '#/day/2026-12-11', 'a past day\'s cell opens its day page');
+    check(rowOf('food').querySelectorAll('td.cal-c')[6].querySelector('a') === null, 'today has no day page yet');
+  }
+  const failed = main.querySelectorAll('p.notice-warn').map(function (p) { return p.textContent; }).join(' | ');
+  check(failed.indexOf('Sport and movement') >= 0 && failed.indexOf('the store is busy') >= 0, 'a plugin\'s refusal is a note, got ' + failed);
+}
+
+// ---------- the setting: Settings writes it, the week follows it ----------
+{
+  await go('#/settings');
+  const select = main.all().find(function (e) { return e.tagName === 'SELECT' && e.getAttribute('id') === 'week'; });
+  check(select && select.value === 'rolling', 'Settings shows the rolling week by default');
+  if (select) {
+    select.value = 'monday';
+    select.dispatch('change');
+    check(store['paseka.week'] === 'monday', 'the setting is kept in this browser, got ' + store['paseka.week']);
+  }
+  await go('#/calendar/week');
+  let last = asked[asked.length - 1];
+  check(last.from === '2026-12-14' && last.to === '2026-12-20', 'from Monday: Mon 14 to Sun 20, got ' + JSON.stringify(last));
+  const future = rowOf('food') ? tones(rowOf('food')).split(' ') : [];
+  check(future.slice(4).join(' ') === 'cal-future cal-future cal-future', 'later days stay plain, got ' + future.join(' '));
+  store['paseka.week'] = 'sunday';
+  await go('#/calendar/week/2026-12-10');
+  last = asked[asked.length - 1];
+  check(last.from === '2026-12-06' && last.to === '2026-12-12', 'from Sunday, the week of the 10th, got ' + JSON.stringify(last));
+  await go('#/calendar/month/2026-12');
+  last = asked[asked.length - 1];
+  check(last.from === '2026-11-29' && last.to === '2027-01-02', 'the month from Sunday, got ' + JSON.stringify(last));
+  const cells = main.querySelectorAll('.cal-md');
+  check(cells.length === 35, 'the month grid has 35 days, got ' + cells.length);
+  const today = cells.find(function (c) { return c.classList.contains('is-today'); });
+  check(today && today.querySelector('.cal-mdn').textContent === '17', 'today is marked in the grid');
+  const deadlines = main.querySelectorAll('span.cal-mw-goals').map(function (s) { return s.textContent; });
+  check(deadlines.length === 3 && deadlines[0].indexOf('Bank') >= 0, 'the goals layer shows its deadlines as words, got ' + deadlines.join(' | '));
+  const dots = cells[5].querySelectorAll('i.cal-dot');
+  check(dots.length === 2, 'a past day has one dot per judged layer, got ' + dots.length);
+  // The filter hides a layer and keeps that choice.
+  const box = main.all().find(function (e) { return e.tagName === 'INPUT' && e.getAttribute('id') === 'layer-sleep'; });
+  check(box && box.checked === true, 'a layer filter per row');
+  if (box) {
+    box.checked = false;
+    box.dispatch('change');
+    check(store['paseka.layers_off'] === 'sleep', 'the filter is kept, got ' + store['paseka.layers_off']);
+    check(main.querySelectorAll('.cal-md')[5].querySelectorAll('i.cal-dot').length === 1, 'a hidden layer has no dot');
+  }
+  store['paseka.layers_off'] = '';
+  store['paseka.week'] = 'rolling';
+}
+
+// ---------- a past day ----------
+{
+  await go('#/day/2026-12-16');
+  const last = asked[asked.length - 1];
+  check(last.from === '2026-12-16' && last.to === '2026-12-16', 'the day page asks for its day, got ' + JSON.stringify(last));
+  const recs = main.querySelectorAll('li.cal-rec');
+  check(recs.length === 3, 'one record per answered layer, no place rows, got ' + recs.length);
+  const food = recs.find(function (r) { return r.querySelector('.cal-rec-n').textContent === 'Food'; });
+  check(food && food.classList.contains('cal-met'), 'the day\'s food record is green by the plugin');
+  const link = food && food.querySelector('a.cal-rec-p');
+  check(link && link.getAttribute('href') === '#/tab/nutrition?day=2026-12-16', 'the record links into the plugin on that day, got ' + (link && link.getAttribute('href')));
+  await go('#/day/' + TODAY);
+  check(main.querySelectorAll('li.cal-rec').length === 0, 'today has no day page');
+}
+
+// ---------- Today ----------
+{
+  await go('#/');
+  check(main.getAttribute('data-page') === 'today', 'Today is the home page');
+  const tiles = main.querySelectorAll('a.cal-tile');
+  check(tiles.length === 2, 'a tile per answered layer of food, steps, sleep and weight, got ' + tiles.length);
+  check(tiles[0] && tiles[0].querySelector('.cal-tile-value').textContent.indexOf('1,640') === 0, 'the food tile shows today\'s value, got ' + (tiles[0] && tiles[0].textContent));
+  check(tiles[0] && tiles[0].classList.contains('cal-open'), 'an open today is not coloured');
+  const goals = main.querySelectorAll('li.today-goal').map(function (li) { return li.textContent; });
+  check(goals.length === 3 && goals[0].indexOf('today') === 0 && goals[1].indexOf('tomorrow') === 0, 'the goals due today and tomorrow, got ' + goals.join(' | '));
+  const sub = main.querySelector('p.today-sub');
+  check(sub && sub.textContent === '3 things due today or tomorrow · 1 question waits for you', 'the one-line summary, got ' + (sub && sub.textContent));
+  check(main.querySelector('section.blk-done') === null, 'the agents\' work is not on Today');
+  const nav = document.getElementById('nav');
+  const labels = nav.querySelectorAll('a.tab').map(function (a) { return a.textContent; });
+  check(labels.slice(0, 3).join(',').indexOf('Today') === 0 && labels.indexOf('Calendar') >= 0 && labels.indexOf('Agents') >= 0, 'the sections Today, Calendar and Agents, got ' + labels.join(','));
+}
+
+// ---------- Agents ----------
+{
+  await go('#/agents');
+  check(main.getAttribute('data-page') === 'agents', 'Agents is a page of its own');
+  check(main.querySelectorAll('section.bcol').length === 1, 'Agents draws the board');
+}
+
+if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
+console.log('calendar: all checks hold');

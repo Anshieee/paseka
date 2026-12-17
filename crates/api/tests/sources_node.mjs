@@ -109,7 +109,7 @@ function connects(where, r) {
 }
 
 const dir = process.argv[2];
-for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
 await settle();
 
 // Activity's tab starts with its day: the block lives only on the plugin's settings page (the owner, msg:18550).

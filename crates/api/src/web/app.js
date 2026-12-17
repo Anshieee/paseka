@@ -6,10 +6,12 @@
 (function () {
   const I = window.PasekaI18n;
   const V = window.PasekaViews;
+  const C = window.PasekaCalendar;
   const t = I.t;
   const h = V.h;
 
-  const THEMES = ['tetrad', 'schitok', 'spisok'];
+  // `sheet` first, the default: mockup A "Sheet" the owner chose (ADR-0187).
+  const THEMES = ['sheet', 'tetrad', 'schitok', 'spisok'];
   // The assistant's settings, its prompts behind the warning: a part of Settings (owner 2026-12-01), once the top tab "Advanced".
   const SECRETARY = '#/settings/secretary';
   const store = {
@@ -305,9 +307,11 @@
     const parts = route();
     const at = parts[0] || '';
     const count = state.waitingCount ? h('span.tab-count', { text: String(state.waitingCount), 'aria-label': t('home_waiting_count', { n: state.waitingCount }) }) : null;
+    // Today, Calendar, then the agents' work and the functions (ADR-0187, mockup A).
     const core = h('div.nav-group.nav-core', null,
       navLink('#/', [h('span.tab-label', { text: t('nav_home') }), count], '.tab-fixed', at === ''),
-      state.session.board ? navLink('#/board', h('span.tab-label', { text: t('nav_board') }), '.tab-fixed', at === 'board') : null,
+      navLink('#/calendar', h('span.tab-label', { text: t('nav_calendar') }), '.tab-fixed', at === 'calendar' || at === 'day'),
+      navLink('#/agents', h('span.tab-label', { text: t('nav_agents') }), '.tab-fixed.tab-sep', at === 'agents' || at === 'board'),
       navLink('#/functions', h('span.tab-label', { text: t('nav_functions') }), '.tab-fixed', at === 'functions'));
     const tabs = h('div.nav-group.nav-plugins', { 'aria-label': t('nav_tabs') });
     (state.plugins || []).filter(function (p) { return p.class !== 'developer' && !isConnector(p) && hasTab(p); }).forEach(function (p) {
@@ -592,14 +596,26 @@
     });
   }
 
+  // Whether the page is Agents: `#/agents`, or the board's old `#/board`.
+  function onAgents() {
+    const parts = route();
+    return (parts[0] === 'agents' || parts[0] === 'board') && !parts[1];
+  }
+
+  // Agents (ADR-0187): the hive's board, moved off Today; the board's own page when the hive is set up.
   function renderBoard() {
     const main = page(t('board_title'));
+    main.setAttribute('data-page', 'agents');
+    if (!state.session.board) {
+      main.appendChild(h('p.notice', { text: t('board_not_configured') }));
+      return;
+    }
     const status = h('p.small.muted.board-status', { role: 'status' });
     const grid = h('div.board', null, h('p.muted', { text: t('loading') }));
     V.append(main, [status, grid]);
     let again = null;
     const draw = function () {
-      if (route()[0] !== 'board' || route()[1]) return;
+      if (!onAgents()) return;
       api('GET', '/api/board').then(function (board) {
         V.clear(grid);
         // How old the snapshot on screen is, in words: a clock time looks current however old it is.
@@ -623,7 +639,7 @@
     draw();
     if (boardTimer) window.clearInterval(boardTimer);
     boardTimer = window.setInterval(function () {
-      if (route()[0] !== 'board' || route()[1]) { window.clearInterval(boardTimer); boardTimer = null; return; }
+      if (!onAgents()) { window.clearInterval(boardTimer); boardTimer = null; return; }
       if (!document.hidden) draw();
     }, 30000);
     // A tab that comes back to the front asks for the board at once, not at the next 30 s tick.
@@ -637,47 +653,54 @@
   }
 
   let homeShown = null;
+  // Today (ADR-0187, mockup A): the date and a one-line summary, the tiles of today from the plugins' days, the
+  // goals' place, "Waiting for you" and today's meetings. The agents' work lives in Agents.
   function renderHome() {
+    const today = logicalToday();
     const main = page(capitalize(homeDate()));
+    main.setAttribute('data-page', 'today');
+    const sub = h('p.lead.today-sub');
+    main.querySelector('.page-head').appendChild(sub);
+    const tilesBox = h('div.today-tiles');
+    const goals = block(null, '.blk-today-goals');
+    goals.appendChild(h('h2.h2', null, t('today_goals'), h('span.h2-note', { text: ' ' + t('today_goals_note') })));
+    const goalsBox = h('div.today-goals-box', null, h('p.muted', { text: t('loading') }));
+    goals.appendChild(goalsBox);
     const waiting = block(t('home_waiting'), '.blk-waiting');
     const list = h('div.waiting-box', null, h('p.muted', { text: t('loading') }));
     waiting.appendChild(list);
-    const done = block(t('home_done'), '.blk-done');
-    const next = block(t('home_next'), '.blk-next');
-    const doneBox = h('div.home-box');
-    const nextBox = h('div.home-box');
-    done.appendChild(doneBox);
-    next.appendChild(nextBox);
-    const side = h('div.home-side', null, done, next);
-    V.append(main, [h('div.home', null, waiting, side)]);
-    // The server answers from its last board snapshot at once; while it reads a newer one
-    // (`board_refreshing`), "done today" and "next" are asked again once, two seconds later.
-    const again = function () {
-      window.setTimeout(function () {
-        if (route().length) return;
-        api('GET', '/api/home').then(drawBoardLists, function () {});
-      }, 2000);
+    const meetings = block(t('today_meetings'), '.blk-meetings');
+    meetings.appendChild(h('p.empty', { text: t('today_meetings_none') }));
+    V.append(main, [tilesBox, goals, h('div.today-duo', null, waiting, meetings)]);
+    // The summary line: the deadlines of today and tomorrow and the questions waiting, as each answer comes.
+    const counts = { due: null, waiting: null };
+    const drawSub = function () {
+      const parts = [];
+      if (counts.due) parts.push(t('today_due', { n: counts.due }));
+      if (counts.waiting !== null) parts.push(counts.waiting ? t('today_waiting', { n: counts.waiting }) : t('today_waiting_none'));
+      sub.textContent = parts.join(' · ');
     };
-    const drawBoardLists = function (home) {
-      [[done, doneBox, home.done, home.done_reason, 'home_done_none'], [next, nextBox, home.next, home.next_reason, 'home_next_none']].forEach(function (five) {
-        const blockEl = five[0];
-        const box = five[1];
-        const entries = five[2];
-        V.clear(box);
-        blockEl.hidden = false;
-        if (Array.isArray(entries)) {
-          box.appendChild(entries.length ? V.fold(h('ul.plain-list.home-list'), entries.map(homeItem), 5) : h('p.empty', { text: t(five[4]) }));
-        } else if (five[3] === 'unavailable') {
-          box.appendChild(h('p.muted', { text: t('home_unavailable') }));
-        } else {
-          // Nothing gives this list on this install: the block is left out.
-          blockEl.hidden = true;
-        }
-      });
-      if (state.session.board && (Array.isArray(home.done) || Array.isArray(home.next))) {
-        nextBox.appendChild(h('p.small.board-link', null, h('a', { href: '#/board', text: t('home_board_link') })));
-      }
-    };
+    api('GET', daysPath(today, C.addDays(today, 1))).then(function (answer) {
+      const rows = C.layers(answer).rows;
+      V.clear(tilesBox);
+      const tiles = C.tiles(rows, today);
+      tilesBox.appendChild(tiles || h('p.small.muted', { text: t('today_tiles_none') }));
+      const due = C.goalsDue(rows, today);
+      counts.due = due.length;
+      drawSub();
+      V.clear(goalsBox);
+      goalsBox.appendChild(due.length
+        ? h('ul.plain-list.today-goals', null, due.map(function (g) {
+          return h('li.today-goal', null, h('span.due' + (g.day === today ? '.due-today' : '.due-tomorrow'), { text: t(g.day === today ? 'today_due_today' : 'today_due_tomorrow') }), ' ', h('span.today-goal-title', { text: g.text }));
+        }))
+        : h('p.empty', { text: t('today_goals_none') }));
+    }, function (err) {
+      if (err.status === 401) return;
+      V.clear(tilesBox);
+      tilesBox.appendChild(h('p.notice.notice-warn', { text: t('cal_failed', { m: err.message }) }));
+      V.clear(goalsBox);
+      goalsBox.appendChild(h('p.empty', { text: t('today_goals_none') }));
+    });
     // "Waiting for you" is drawn from the server's list, and drawn again after a question leaves it and
     // when the owner comes back to the page, so a question answered elsewhere does not stay
     // (msg:15263). It is not redrawn while an answer is on its way or turning green.
@@ -703,11 +726,15 @@
             const left = list.querySelectorAll('li.q').length;
             if (left) count.textContent = t('home_waiting_count', { n: left });
             else if (lead.parentNode) lead.parentNode.removeChild(lead);
+            counts.waiting = state.waitingCount;
+            drawSub();
             refreshWaiting();
           })]);
         }
       }
       if (proposals.length) list.appendChild(proposalList(proposals));
+      counts.waiting = state.waitingCount;
+      drawSub();
     };
     const settling = function () { return list.querySelector('li.q.is-busy, li.q.is-answered') !== null; };
     const refreshWaiting = function () {
@@ -725,12 +752,120 @@
     document.addEventListener('visibilitychange', homeShown);
     api('GET', '/api/home').then(function (home) {
       drawWaiting(home);
-      drawBoardLists(home);
-      if (home.board_refreshing) again();
     }, function (err) {
       if (err.status === 401) return;
       V.clear(list);
       list.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
+    });
+  }
+
+  // ---------- the calendar (ADR-0187) ----------
+
+  function daysPath(from, to) { return '/api/days?from=' + from + '&to=' + to; }
+
+  // The week's start chosen in this browser: the last 7 days (default), from Monday or from Sunday.
+  function weekSetting() { return C.weekMode(store.get('week')); }
+
+  // The layers the owner turned off in the calendar's filter, kept in this browser.
+  function hiddenLayers() {
+    const out = {};
+    String(store.get('layers_off') || '').split(',').filter(Boolean).forEach(function (id) { out[id] = true; });
+    return out;
+  }
+
+  function setLayer(id, on) {
+    const off = hiddenLayers();
+    if (on) delete off[id]; else off[id] = true;
+    store.set('layers_off', Object.keys(off).join(','));
+  }
+
+  // The range a calendar route shows: `#/calendar` and `#/calendar/week[/<day>]` the week of the day (today by
+  // default) under the week setting, `#/calendar/month[/<YYYY-MM>]` the month's grid.
+  function calendarRange(parts, today) {
+    if (parts[1] === 'month') {
+      const m = C.isMonth(parts[2]) ? parts[2] : today.slice(0, 7);
+      return { kind: 'month', range: C.month(m, weekSetting()) };
+    }
+    const anchor = C.isDay(parts[2]) ? parts[2] : today;
+    return { kind: 'week', range: C.week(weekSetting(), anchor) };
+  }
+
+  function renderCalendar(parts) {
+    const today = logicalToday();
+    const view = calendarRange(parts, today);
+    const range = view.range;
+    const week = view.kind === 'week';
+    const main = page(week ? capitalize(C.weekTitle(range, today)) : C.monthTitle(range.month));
+    main.setAttribute('data-page', 'calendar');
+    const anchor = week ? (C.isDay(parts[2]) ? parts[2] : today) : range.month;
+    const base = week ? '#/calendar/week/' : '#/calendar/month/';
+    const prev = week ? C.addDays(anchor, -7) : C.addMonths(anchor, -1);
+    const next = week ? C.addDays(anchor, 7) : C.addMonths(anchor, 1);
+    const tools = h('div.cal-toolbar', null,
+      h('div.cal-seg', { role: 'group' },
+        h('a' + (week ? '.is-on' : ''), { href: '#/calendar/week', 'aria-current': week ? 'page' : null, text: t('cal_week') }),
+        h('a' + (week ? '' : '.is-on'), { href: '#/calendar/month', 'aria-current': week ? null : 'page', text: t('cal_month') })),
+      h('div.cal-nav', null,
+        h('a.btn.btn-icon', { href: base + prev, 'aria-label': t(week ? 'cal_prev_week' : 'cal_prev_month'), text: '‹' }),
+        h('a.btn.btn-ghost', { href: week ? '#/calendar/week' : '#/calendar/month', text: t('day_today') }),
+        h('a.btn.btn-icon', { href: base + next, 'aria-label': t(week ? 'cal_next_week' : 'cal_next_month'), text: '›' })));
+    main.querySelector('.page-head').appendChild(tools);
+    const filterBox = h('div.cal-filter-box');
+    const body = h('div.cal-body', null, h('p.muted', { text: t('loading') }));
+    V.append(main, [filterBox, body]);
+    api('GET', daysPath(range.from, range.to)).then(function (answer) {
+      const merged = C.layers(answer);
+      const draw = function () {
+        const hidden = hiddenLayers();
+        V.clear(filterBox);
+        filterBox.appendChild(C.layerFilter(merged.rows, hidden, function (id, on) { setLayer(id, on); draw(); }));
+        V.clear(body);
+        body.appendChild(week ? C.weekMatrix(range, merged.rows, today, hidden) : C.monthGrid(range, merged.rows, today, hidden));
+        merged.failed.forEach(function (entry) {
+          body.appendChild(h('p.small.notice.notice-warn', { text: t('cal_plugin_failed', { p: entry.title || entry.plugin, m: entry.refusal ? entry.refusal.message : '' }) }));
+        });
+      };
+      draw();
+    }, function (err) {
+      if (err.status === 401) return;
+      V.clear(body);
+      body.appendChild(h('p.notice.notice-warn', { text: t('cal_failed', { m: err.message }) }));
+    });
+  }
+
+  // A past day (ADR-0187): the plugins' records of the day with links into their tabs; the day's summary written by
+  // the secretary comes from its own store.
+  function renderDay(day) {
+    const today = logicalToday();
+    if (!C.isDay(day) || day >= today) {
+      const main = page(t('day_title_unknown'));
+      main.appendChild(h('p', null, t('day_only_past'), ' ', h('a', { href: '#/', text: t('nav_home') })));
+      return;
+    }
+    const main = page(capitalize(V.dayLabel(day)) + ' ' + day.slice(0, 4));
+    main.setAttribute('data-page', 'day');
+    const nav = h('div.day-nav', null,
+      h('a.day-back', { href: '#/calendar/week/' + (weekSetting() === 'rolling' && C.addDays(day, 3) < today ? C.addDays(day, 3) : weekSetting() === 'rolling' ? today : day), text: t('day_back') }),
+      h('span.day-arrows', null,
+        h('a.btn.btn-icon', { href: '#/day/' + C.addDays(day, -1), 'aria-label': t('day_prev'), text: '‹' }),
+        h('a.btn.btn-icon', { href: C.addDays(day, 1) < today ? '#/day/' + C.addDays(day, 1) : '#/', 'aria-label': t('day_next'), text: '›' })));
+    const headEl = main.querySelector('.page-head');
+    headEl.insertBefore(nav, headEl.firstChild);
+    const summary = block(t('day_summary'), '.blk-day-summary');
+    const summaryBox = h('div.day-summary-box', null, h('p.muted', { text: t('day_summary_none') }));
+    summary.appendChild(summaryBox);
+    const records = block(t('day_records'), '.blk-day-records');
+    const recordsBox = h('div', null, h('p.muted', { text: t('loading') }));
+    records.appendChild(recordsBox);
+    V.append(main, [summary, records]);
+    api('GET', daysPath(day, day)).then(function (answer) {
+      const merged = C.layers(answer);
+      V.clear(recordsBox);
+      recordsBox.appendChild(C.dayRecords(day, merged.rows, today));
+    }, function (err) {
+      if (err.status === 401) return;
+      V.clear(recordsBox);
+      recordsBox.appendChild(h('p.notice.notice-warn', { text: t('cal_failed', { m: err.message }) }));
     });
   }
 
@@ -869,6 +1004,9 @@
       : api('GET', viewPath(name)).then(function (spec) { state.views[viewKey] = spec; return spec; });
     view.then(function (spec) {
       const today = logicalToday();
+      // A link from the calendar's day page names its day: `#/tab/<plugin>?day=YYYY-MM-DD`.
+      const asked = routeQuery().day;
+      if (!state.day && C.isDay(asked) && asked <= today) state.day = asked;
       if (!state.day) state.day = today;
       const draw = function () {
         const batched = callBatcher();
@@ -908,9 +1046,12 @@
   // The data a page asks for first, when it does not depend on the settings: asked at once.
   function prefetchPage(parts) {
     const p = parts[0] || '';
-    if (p === '') prefetch('/api/home');
+    if (p === '') {
+      prefetch('/api/home');
+      if (logicalToday()) prefetch(daysPath(logicalToday(), C.addDays(logicalToday(), 1)));
+    } else if (p === 'calendar' && logicalToday()) prefetch(daysPath(calendarRange(parts, logicalToday()).range.from, calendarRange(parts, logicalToday()).range.to));
     else if (p === 'board' && parts[1]) prefetch('/api/board/card/' + encodeURIComponent(parts[1]));
-    else if (p === 'board') prefetch('/api/board');
+    else if (p === 'board' || p === 'agents') prefetch('/api/board');
     else if (p === 'tab' && parts[1] && !state.views[parts[1] + '/' + I.lang()]) prefetch(viewPath(parts[1]));
     else if (p === 'settings' && parts[1] === 'models') prefetch('/api/models');
     else if (p === 'settings' && parts[1] === 'connectors' && !parts[2]) prefetch('/api/connectors');
@@ -952,8 +1093,14 @@
       renderChrome();
       loadPlugins().then(render, render);
     });
+    // The calendar's week (ADR-0187): the last 7 days by default, or from Monday or from Sunday; this browser's choice.
+    const weekSelect = h('select', { id: 'week' }, C.WEEK_MODES.map(function (m) { return h('option', { value: m, text: t('set_week_' + m) }); }));
+    weekSelect.value = weekSetting();
+    weekSelect.addEventListener('change', function () { store.set('week', C.weekMode(weekSelect.value)); });
     V.append(look, [themes, h('div.field', null, h('label.field-label', { for: 'lang', text: t('set_language') }), langSelect,
-      h('p.small.muted', { text: t('set_language_note', { l: state.session ? state.session.language : '' }) }))]);
+      h('p.small.muted', { text: t('set_language_note', { l: state.session ? state.session.language : '' }) })),
+      h('div.field', null, h('label.field-label', { for: 'week', text: t('set_week') }), weekSelect,
+        h('p.small.muted', { text: t('set_week_note') }))]);
     main.appendChild(look);
 
     // Time: the zone and the day's start from paseka.toml, read-only; the quiet window and the time of
@@ -2061,9 +2208,11 @@
     switch (parts[0] || '') {
       case '': renderHome(); break;
       case 'functions': renderFunctions(); break;
+      case 'calendar': renderCalendar(parts); break;
+      case 'day': renderDay(parts[1] || ''); break;
+      case 'agents': renderBoard(); break;
       case 'board':
-        if (!state.session.board) renderHome();
-        else if (parts[1]) renderBoardCard(parts[1]);
+        if (parts[1] && state.session.board) renderBoardCard(parts[1]);
         else renderBoard();
         break;
       case 'tab': renderTab(parts[1] || ''); break;

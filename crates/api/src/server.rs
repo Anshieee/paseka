@@ -270,6 +270,19 @@ impl Server {
             // What the client needs before it draws any page, in one round trip (ADR-0146).
             ("GET", ["bootstrap"]) => Response::json(200, &self.bootstrap(lang)),
             ("GET", ["home"]) => Response::json(200, &self.home(lang)),
+            // The plugins' days for the calendar, the Today tiles and the day page (ADR-0187):
+            // the host's `days` answer, unchanged.
+            ("GET", ["days"]) => match (request.param("from"), request.param("to")) {
+                (Some(from), Some(to)) => self.ask(
+                    "days",
+                    &[
+                        ("from", json!(from)),
+                        ("to", json!(to)),
+                        ("lang", json!(lang)),
+                    ],
+                ),
+                _ => refusal(400, "invalid", "the query must name `from` and `to`"),
+            },
             ("GET", ["board"]) => self.board(),
             ("GET", ["board", "card", id]) => self.board_card(id),
             ("GET", ["settings"]) => Response::json(200, &self.core_settings()),

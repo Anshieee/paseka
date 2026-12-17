@@ -138,3 +138,13 @@ fn a_cards_actions_name_their_day_when_it_is_not_the_day_the_card_was_made() {
 fn sub_tabs_draw_their_own_blocks_and_cards_show_what_is_missing_at_a_glance() {
     node("cards_node.mjs");
 }
+
+/// The shared calendar (ADR-0187): the week is the last 7 days by default and from Monday or from Sunday by the setting,
+/// and the page asks the host for exactly those days; the month grid starts on the setting's weekday; a cell is green,
+/// amber or grey only by the plugin's state and today stays plain; the totals are the plugin's; the places of the goals
+/// and the important days hold before anything answers them; Today draws its tiles, the goals due and the summary line
+/// from the same answer; a past day lists its layers with links into the plugins on that day; Agents is the board.
+#[test]
+fn the_calendar_week_follows_the_setting_and_reads_only_the_plugins_days() {
+    node("calendar_node.mjs");
+}
