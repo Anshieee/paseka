@@ -3,6 +3,7 @@
 //! the engine, the client socket for `paseka-api`, the outbox of events, the core events and the
 //! one evening summary (ADR-0139).
 
+pub mod aims;
 pub mod client;
 pub mod host;
 pub mod install;

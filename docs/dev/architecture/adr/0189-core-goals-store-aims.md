@@ -1,0 +1,147 @@
+# ADR-0189: The core's goals: the entity `aim`, its store with edit history and a sourced journal
+
+Status: accepted
+Date: 2026-12-17
+Affects: crates/core
+Relates to: ADR-0143 (plugin goals and their reminder channel and budget), ADR-0167 (the data
+layer, the pattern of this store), ADR-0160 (the `source_ref` form), ADR-0118 (the backup's scan of
+SQLite files), ADR-0187 (plugin days and the shared calendar's `goals` layer), ADR-0159 and
+ADR-0177 (connectors and the plugin host's client socket)
+
+## Context
+
+The owner wants Paseka to keep the user's goals in the core, for every user (issue #668, the
+owner's decisions of 2026-12-17). A goal is a state of the world to reach ("the bank account is
+open"): a gist, links to the primary sources, the condition that closes it, the next step and who
+owns that step, a journal of what happened and an optional due date. The agent finds goals by a
+scheduled run over the user's sources (mail, calendar, the chat with the assistant, the user's own
+connectors), asks the model for JSON, and the code does every write; every journal entry has a
+source, and the code writes none without one. The store keeps the history of every edit, like the
+plugins' stores, and is not a set of files in git; export to files is optional.
+
+Plugin goals (ADR-0143, C12 `GoalsDecl`: the daily and weekly targets of a plugin) stay a separate
+entity. They share with the core's goals only the reminder channel and its budget, and a layer of
+the shared calendar. They already own the name "goals" in the code: `plugins/host/goals.rs` of
+`paseka-core`, `goals.rs` of `paseka-engine`, the registry's tables `goal_state` and `goal_offer`,
+the client ops `goals_context` and `goals_nudged`, the MCP tool `goal_nudges`.
+
+This record fixes the entity and its store, which the later cards of the run, the reminders and
+the dashboard build on.
+
+## Decision
+
+### 1. The code name
+
+The core's goal is an `aim` in code: the module `plugins::aims`, the type `Aim`, the store
+`Aims`, the file `aims.sqlite`, its tables `aim`, `entry` and `revision`, and every later op, tool,
+event or setting of this entity starts with `aim` (`aims_list`, `aim_reminders`). No identifier,
+file or table of plugin goals starts with it. The user-facing word stays "Goals"; the dashboard and the agent say
+"goal".
+
+### 2. Home process, one writer, store file
+
+- The store is the module `plugins::aims` of `paseka-core`, run inside the plugin host
+  `paseka-plugins` beside `plugins::layer`. Its file is `<plugins.state>/aims.sqlite`, opened only
+  by the process holding `host.lock`, which is its one writer. It has the registry's pragmas
+  (`journal_mode=DELETE`, `synchronous=FULL`, `foreign_keys=ON`) and its schema version in
+  `PRAGMA user_version`, 1 now; a file of another version is refused with its path and never
+  upgraded, as the layer does (ADR-0175), until a release changes the schema with its migration.
+- A file of its own, apart from `host.sqlite` (the host's working state) and `data.sqlite` (typed
+  records of plugins): goals are the user's own data, restored and exported on their own.
+- The plugin host because it already is what every consumer reaches (section 3): it serves the
+  engine and `paseka-api` over its client socket, holds the ADR-0143 budget and the shared
+  calendar's `days` fan-out (ADR-0187). No new crate, dependency, process or contract.
+- The backup finds the file by its SQLite header (ADR-0118) with no change.
+- `Host::open` opens the store when the first consumer's card lands; until then nothing opens it on
+  an install.
+
+### 3. How each consumer reaches the store
+
+Nothing but the plugin host opens `aims.sqlite`; every other process goes over the host's client
+socket (`plugins.socket`, the hand-written `plugin_client` ops of `paseka-contracts`, ADR-0177).
+
+| Consumer | Access path | Built by |
+|---|---|---|
+| The scheduled run: on the Hive schedule it collects the sources, asks the model through qb for JSON (as `crates/engine/src/night/` does) and has the code write goals | `paseka-engine` runs it and sends each checked write as an `aim_*` op over the client socket; it calls `cleanup` first; the host writes in one transaction per op | the run's card (issue #668, item 4 of its Done when) |
+| Reminders of user-owned steps and due dates, through the ADR-0143 channel and budget | in-process: `plugins/host/goals.rs` reads the store beside the plugins' `GoalState` for the shared gate and budget; the engine keeps reaching the gate through `goals_context` and `goals_nudged` | the reminders' card (item 5) |
+| The dashboard's home "Goals" block (next step, last journal entry, draft mark) | `paseka-api` over the client socket: a read op `aims_list` | the dashboard's card (item 6) |
+| The shared calendar's `goals` layer | the host answers the layer `goals` of the `days` op (ADR-0187) from the store in-process, by the goals' due dates | the dashboard's card (item 6) |
+| The source connectors (mail, calendar, chat, the user's own; ADR-0159, ADR-0160, C11) | never: their items reach the run, which cites them by source (section 6) | the sources' cards (items 2 and 3) |
+
+### 4. The fields
+
+| Field | Form |
+|---|---|
+| `id` | integer, the store's |
+| `gist` | text, 1 to 1,000 characters: the state of the world to reach |
+| `done_when` | text, 1 to 1,000 characters: the closing condition |
+| `next_step` | optional: its text (1 to 1,000 characters) and who owns it: `owner` (the user), `agent`, or `third_party` (waiting on someone else) |
+| `due` | optional day `YYYY-MM-DD` |
+| `links` | up to 20 distinct sources (section 6): the primary sources of the goal |
+| `state` | section 5 |
+| `revision` | integer, 1 at creation, one more for each revision (section 8) |
+| `created_at` | Unix seconds |
+| journal | the goal's entries (section 7), oldest first |
+
+### 5. The states
+
+| State | Meaning | Who sets it |
+|---|---|---|
+| `open` | a live goal the user confirmed or set | creation; the draft and closing rules |
+| `draft` | live, "created automatically, please check" | creation by the agent |
+| `looks_done` | an indirect fact suggests it is reached; closes after the user's answer or the next fact | the closing rules |
+| `done` | reached, by a direct fact or the user's word; "not done" reopens it | the closing rules |
+| `rejected` | the user said it is not needed; kept so the agent does not suggest a similar goal again | the draft rules |
+
+The store keeps all five now. It creates a goal only as `open` or `draft` and otherwise lets any
+state follow any other: the draft and closing rules are the run's, not the store's.
+
+### 6. Sources
+
+- A source is ADR-0160's `source_ref` form `<writer>:<what>:<native id>`: the writer (a
+  connector's or a component's name) and the kind of item, each of lower-case ASCII letters, digits,
+  `-`, `_` and `.`, and the item's own id, any non-empty text without white space or control
+  characters (it may hold `:`); at most 512 bytes. A mail is `mail:message:<Message-ID>`, an event
+  `calendar:event:<uid>`, an item of a user's connector `<connector>:<what>:<id>`.
+- The user's own word in the chat is a source: `chat:owner:<id of the user's message>`.
+- A journal entry has exactly one source; an append without one, with an empty one or with one of
+  another form is refused with a typed error and writes nothing. Each link is a source of the same
+  form; so is the source a revision names (section 8).
+- The store checks the form only; that the item exists is the run's check before it writes.
+
+### 7. The journal and its limit
+
+- An entry is its text (1 to 1,000 characters), its source and its time; entries are appended,
+  never edited.
+- A journal keeps at most 50 entries (the limit the host opens the store with, 1 to 1,000). An
+  append to a full journal removes the oldest entries in the same transaction so the journal keeps
+  the limit, and answers the removed ones with the new entry.
+- `cleanup` trims every journal to the store's limit in one transaction and answers what it
+  removed. It is the first step of every scheduled run, so a lowered limit applies before the run
+  reads the journals.
+- Removed entries are not kept; a goal's links keep its primary sources.
+
+### 8. The edit history
+
+- Creation, every edit of a field and every change of state writes, in the same transaction, one
+  row of `revision`: the goal's new revision number, what changed (`created`, `gist`, `done_when`,
+  `next_step`, `due`, `links`, `state`), the previous value as JSON (null for `created`), when, the
+  cause (a reason in words, 1 to 1,000 characters) and who caused it: a source (section 6), or the
+  actor `owner` (an edit by the user on the dashboard) or `agent`. One edit changes one field; an
+  edit or state change that leaves the value as it is refused and writes nothing.
+- Revisions are never edited or removed; the history of a goal is its revisions in order, and the
+  current row is the newest version.
+- Journal appends and `cleanup` write no revision: the journal is its own record of facts.
+
+### 9. Export
+
+Export of goals to files is left for later; when it comes, it reads the store and never becomes a
+second place goals are written.
+
+## Consequences
+
+- Later cards of issue #668 build on `plugins::aims`: the run's ops, reminders, the dashboard's
+  block and the calendar layer each add only an access path of section 3.
+- Plugin goals are unchanged; the shared reminder budget is the reminders' card's change of
+  `plugins/host/goals.rs`.
+- The host gains one more SQLite file in `<plugins.state>` when `Host::open` starts opening it.

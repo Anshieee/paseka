@@ -1,6 +1,6 @@
 //! Helpers shared by the `paseka-core` integration tests: owner-only scratch roots, hex and
-//! packet signing, the golden fixture paths, the `serve` daemon, an in-process inbox and the
-//! fake's test packages.
+//! packet signing, the golden fixture paths, the `serve` daemon, an in-process inbox, the
+//! fake's test packages and the builders of synthetic goals.
 
 // Each test crate compiles this module and uses only a subset of it.
 #![allow(dead_code)]
@@ -22,6 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
 use paseka_core::inbox::{EventRow, canonical};
+use paseka_core::plugins::aims::{Aims, By, Cause, NewAim, NewEntry, State};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
@@ -183,4 +184,77 @@ pub(crate) fn golden_values(row: &Value) -> Value {
         .map(|(column, cell)| (column.clone(), cell["value"].clone()))
         .collect();
     Value::Object(values)
+}
+
+/// The time of the goals' tests, Unix seconds.
+pub(crate) const AIM_AT: i64 = 1_900_000_000;
+
+/// A goals' store in a scratch directory of its own.
+pub(crate) struct AimStore {
+    pub(crate) dir: Scratch,
+    pub(crate) path: PathBuf,
+    pub(crate) store: Aims,
+}
+
+/// A new goals' store whose journals keep `limit` entries.
+pub(crate) fn aim_store(limit: usize) -> AimStore {
+    let dir = Scratch::new();
+    let path = dir.0.join("aims.sqlite");
+    let store = Aims::open(&path, limit).expect("open the goals' store");
+    AimStore { dir, path, store }
+}
+
+impl AimStore {
+    /// The same file closed and opened again with `limit`.
+    pub(crate) fn reopen(self, limit: usize) -> Self {
+        let Self { dir, path, store } = self;
+        drop(store);
+        let store = Aims::open(&path, limit).expect("reopen the goals' store");
+        Self { dir, path, store }
+    }
+
+    /// The bytes of the store's file.
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        fs::read(&self.path).expect("read the goals' store")
+    }
+}
+
+/// A synthetic open goal with `gist`, and no step, due day or link.
+pub(crate) fn aim(gist: &str) -> NewAim<'_> {
+    NewAim {
+        gist,
+        done_when: "a synthetic confirmation arrives",
+        next_step: None,
+        due: None,
+        links: &[],
+        state: State::Open,
+    }
+}
+
+/// The source of the synthetic letter `n` of the mail connector.
+pub(crate) fn mail(n: u32) -> String {
+    format!("mail:message:<{n}@example.test>")
+}
+
+/// The source of the user's synthetic chat message `n`.
+pub(crate) fn chat(n: u32) -> String {
+    format!("chat:owner:{n}")
+}
+
+/// A cause by `by` for `reason`, `minute` minutes after [`AIM_AT`].
+pub(crate) fn cause<'a>(by: By<'a>, reason: &'a str, minute: i64) -> Cause<'a> {
+    Cause {
+        by,
+        reason,
+        at: AIM_AT + minute * 60,
+    }
+}
+
+/// A journal entry of `text` from `source`, `minute` minutes after [`AIM_AT`].
+pub(crate) fn entry<'a>(text: &'a str, source: Option<&'a str>, minute: i64) -> NewEntry<'a> {
+    NewEntry {
+        text,
+        source,
+        at: AIM_AT + minute * 60,
+    }
 }
