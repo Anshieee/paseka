@@ -106,14 +106,14 @@ pub struct DatedItem {
     pub name: String,
     /// The fact's id.
     pub fact: String,
-    /// The fact's text.
+    /// The fact's text, cut to 240 characters with an ellipsis.
     pub text: String,
     /// Of a `birthday`: the year of the given date, the year of birth when the source gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<i64>,
 }
 
-/// Why a fact falls on a day: `event`, a fact of an `event` entity whose `valid_from` is a date its source gave ahead of the day (00:00 UTC of the day, after the moment the source was observed); `birthday`, the anniversary of a person's `birthday` fact given as a date.
+/// Why a fact falls on a day: `event`, a fact of an `event` entity whose `valid_from` is a date its source gave ahead of the day (00:00 UTC of the day, after the moment the source was observed); `birthday`, the anniversary of a person's `birthday` fact given as a date (its `valid_from` a UTC midnight before the moment it was observed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DatedKind {
     /// `event`.
