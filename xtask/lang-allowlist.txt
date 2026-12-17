@@ -31,6 +31,7 @@ locale crates/engine/src/prompt/background_work.ru.md
 locale crates/engine/src/prompt/memory_guidance.ru.md
 locale crates/feedback/src/unit_report.ru.txt
 locale crates/stash/src/guides/*.ru.txt
+locale deploy/bootstrap.ru.txt
 
 # Russian input: fixtures, evals, seeds, the eval banks.
 input  ci/encoder-ref/

@@ -96,7 +96,9 @@ before any write; without ``--profile`` profile full asking ``apt-get`` for ``re
 the account's own ``bootstrap.record`` of profile minimal no ``apt-get`` call, both stopping at the
 missing token file; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
 Enter at the name prompt giving ``bot_name`` the language's default and ``language`` ``ru``, installing qb, qbd and the
-gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account,
+gateway, its paste instruction and summary line those of ``deploy/bootstrap.ru.txt`` (every Russian
+line below is compared with that locale file, its placeholders filled), its ``qb login`` taking a
+scripted paste and writing the credential 0600 of the account,
 the account's engine logging a window for every route, and its gateway's ladder running route
 ``main`` on ``claude-opus-5-5`` and ``compact`` and ``small`` on ``claude-sonnet-5-5``, with
 compaction on ``compact``; the account's
@@ -108,15 +110,18 @@ not connected and naming ``qb login`` and exit 1, and after one turn (qbd marks 
 ``auth_dead``) ``FAIL qb`` with the route ``unavailable`` naming ``qb login`` and exit 1, and
 ``ok qb`` again once the command that line prints, pasted into that shell on a pseudo-terminal
 that types the sign-in's paste, has signed the gateway in and reloaded it; without the credential,
-a run without a terminal exiting 0 with the root summary line last after one line saying the model
-is not signed in, which names ``--qb-code-file -`` of the root record's copy of the script, and the
-authorize URL, the paste piped into that command signing the gateway in through the waiting
-``qb login`` and reloading it until doctor prints ``ok qb``, that command again refused with no
-login waiting, and a run on a pseudo-terminal whose
-``qb login`` (a fake ``qb`` that exits 1 there) fails, exiting 0 with the root summary line
-last after one line saying the model is not signed in with the root command, which, run as
-root without ``XDG_RUNTIME_DIR``, signs the gateway in and reloads it until doctor prints ``ok qb``;
-an idempotent rerun skipping the login; qb files that are v0.1.0-alpha.9's templates with this
+in the account's language ``ru``, a run without a terminal exiting 0 with the root summary line
+last after one line saying the model is not signed in, which points to the headless sign-in of
+``docs/install.md`` and names ``--qb-code-file -`` of the root record's copy of the script, and the
+authorize URL, the root record keeping the locale file beside that copy, the paste piped into
+that command signing the gateway in through the waiting ``qb login`` and reloading it until doctor
+prints ``ok qb``, that command again with no login waiting, a missing code file and an empty input
+each exiting 0 with a warning naming the root command to run next, and a run on a
+pseudo-terminal whose ``qb login`` (a fake ``qb`` that exits 1 there) fails, exiting 0 with the
+root summary line last after the paste instruction and a warning that the model is not signed in
+with the root command, which, run as root without ``XDG_RUNTIME_DIR``, signs the gateway in and
+reloads it until doctor prints ``ok qb``; an idempotent rerun skipping the login, its summary
+line saying it made no ``systemctl`` call; qb files that are v0.1.0-alpha.9's templates with this
 host's values and a login's base_url, beside records holding only lines of v0.1.0-alpha.9 and no
 sums file, replaced by the script of a later release (this ``deploy/`` with a line more in each qb
 template) with its templates, the login's token_url and base_url, the bearer and the credential
@@ -136,7 +141,8 @@ garden's model asset downloaded and checked by root and handed to the account in
 there with ``[garden.embedder]`` and ``paseka-garden.service`` answering ``health`` with the dense
 side ready; an
 uninstall removing
-qb, qbd, the gateway files and the root record with its sums file while keeping the credentials
+qb, qbd, the gateway files and the root record with its sums file and kept locale file while
+keeping the credentials
 and the account. Then from a pipe with
 ``--profile system`` an output naming profile ``system`` and the engine's system unit, with no line
 naming profile ``minimal`` or the engine's user unit, ``bot_name`` the name ``--bot-name`` passes,
@@ -333,6 +339,11 @@ BASELINE_RECORD = re.compile(r"profile (minimal|full)|engine system"
 BASELINE_ROOT_RECORD = re.compile(r"profile (minimal|full|system)|linger on|dir /\S+|qb /usr/local/bin/qb"
                                   r"|group qb-clients|member qb-clients|file /\S.*")
 RU_NAME = "Ботик"
+# The Russian of the lines a run of language ru prints for the owner to act on, one key=text line
+# each, its {name} placeholders filled by bootstrap.sh.
+LOCALE = ROOT / "deploy/bootstrap.ru.txt"
+# The sign-in on a host without a browser, which the output without a terminal points to.
+HEADLESS_DOC = "https://github.com/pasekahq/paseka/blob/main/docs/install.md#headless-sign-in"
 # The commands paseka-backup.timer needs, which no test PATH holds unless a test provides them.
 BACKUP_TOOLS = ("restic", "sqlite3")
 BACKUP_TIMER = "paseka-backup.timer"
@@ -1955,17 +1966,67 @@ def default_name_then_paste(seen: str, typed: int) -> bytes | None:
     return paste(seen, typed - 1)
 
 
-def login_command(done: subprocess.CompletedProcess[str], start: str) -> str:
-    """The root command of the one line starting with ``start`` that says the model is not
-    signed in, after which the root summary line is the last line."""
+def russian_text(key: str) -> str:
+    """The text of the line ``key`` of ``LOCALE``."""
+    found = [x.split("=", 1)[1] for x in LOCALE.read_text(encoding="utf-8").splitlines()
+             if x.startswith(f"{key}=")]
+    if len(found) != 1:
+        raise Failure(f"{LOCALE} has {len(found)} lines {key}=")
+    return found[0]
+
+
+def russian(key: str, prefix: str = "", **known: str) -> re.Pattern[str]:
+    """The line ``key`` of ``LOCALE`` after ``prefix`` as a pattern of a whole line: each
+    ``{name}`` the value ``known`` gives, else a group of that name."""
+    pattern, seen = re.escape(prefix), set()
+    for i, part in enumerate(re.split(r"\{(\w+)\}", russian_text(key))):
+        if i % 2 == 0:
+            pattern += re.escape(part)
+        elif part in known:
+            pattern += re.escape(known[part])
+        elif part in seen:
+            pattern += f"(?P={part})"
+        else:
+            seen.add(part)
+            pattern += f"(?P<{part}>.*)"
+    return re.compile(pattern)
+
+
+def russian_line(lines: list[str], pattern: re.Pattern[str]) -> tuple[int, re.Match[str]]:
+    """The index and match of the one line of ``lines`` that ``pattern`` matches whole."""
+    found = [(i, m) for i, x in enumerate(lines) if (m := pattern.fullmatch(x))]
+    if len(found) != 1:
+        raise Failure(f"want one line {pattern.pattern!r}, found {len(found)}: {lines[-8:]}")
+    return found[0]
+
+
+def russian_summary(lines: list[str], **known: str) -> None:
+    """A Failure unless the last of ``lines`` is the Russian root summary line of ``ACCOUNT``."""
+    if not lines or not russian("summary", user=ACCOUNT, **known).fullmatch(lines[-1]):
+        raise Failure(f"the last line is not the Russian root summary line: {lines[-3:]}")
+
+
+def warned(done: subprocess.CompletedProcess[str], key: str, **known: str) -> str:
+    """The Russian warning ``key`` that ends a run exiting 0 with nothing on stderr."""
+    lines = done.stdout.splitlines()
+    if done.returncode != 0 or done.stderr.strip() or not lines or \
+            not russian(key, "warning: ", **known).fullmatch(lines[-1]):
+        raise Failure(f"want exit 0 ending with the Russian warning {key}, got exit "
+                      f"{done.returncode}: {done.stdout[-600:]!r} {done.stderr!r}")
+    return lines[-1]
+
+
+def login_command(done: subprocess.CompletedProcess[str]) -> str:
+    """The root command of the one Russian warning that ``qb login`` exited 1, after the Russian
+    paste instruction and before the root summary line, the last line."""
     lines = [x for x in done.stdout.splitlines() if x.strip()]
-    said = [i for i, x in enumerate(lines) if "the model is not signed in" in x]
-    if len(said) != 1 or not lines[said[0]].startswith(start) or "run as root: " not in lines[said[0]]:
-        raise Failure(f"want one line starting {start!r} saying the model is not signed in with a "
-                      f"root command: {lines[-8:]}")
-    if said[0] > len(lines) - 2 or not lines[-1].startswith(f"installed for the account {ACCOUNT}, "):
-        raise Failure(f"the root summary line is not the last line after it: {lines[-3:]}")
-    return lines[said[0]].split("run as root: ", 1)[1]
+    asked, _ = russian_line(lines, russian("login_paste", login=QB_LOGIN))
+    at, said = russian_line(lines, russian("login_failed", "warning: ", status="1"))
+    if not asked < at < len(lines) - 1:
+        raise Failure(f"the paste instruction, the warning and the summary line are out of "
+                      f"order: {lines[-6:]}")
+    russian_summary(lines)
+    return said["command"]
 
 
 # One C4G turn on the gateway socket argv[1], as the engine sends it; prints the answer's status
@@ -2034,6 +2095,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     cwd.mkdir()
     rrecord = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.record")
     rsums = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.sha256")
+    kept_locale = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.ru.txt")
     linger = Path(f"/var/lib/systemd/linger/{ACCOUNT}")
     github = ("--github", base, "--github-api", base)
     answers = ("--lang", "en", "--token-file", str(token_file), "--owner-id", OWNER,
@@ -2450,6 +2512,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if not {f'bot_name = "{RU_NAME}"', 'language = "ru"'} <= set(
                 root_read(f"{home}/.config/paseka/paseka.toml").splitlines()):
             raise Failure(f"paseka.toml lacks language ru or the bot {RU_NAME}, the default of --lang ru")
+        lines = [x for x in done.stdout.splitlines() if x.strip()]
+        russian_line(lines, russian("login_paste", login=QB_LOGIN))
+        russian_summary(lines, profile="minimal", where="", gateway=paths["gateway"])
         for line in (f"checked qb {version} against the sha256 of ecosystem.lock",
                      f"installed qb {version} at {QB_BIN}", f"created the group {QB_GROUP}",
                      f"took the account {ACCOUNT}"):
@@ -2486,7 +2551,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return (f"qb {version} checked and installed, qbd.socket enabled with /etc/qb/qbd.toml 0644, "
                 f"{ACCOUNT} in {QB_GROUP}, its gateway.toml, bearer and credential directory 0600/0700 "
                 f"and qb-gateway.service active, language ru, bot_name the ru default {RU_NAME} after Enter at its "
-                "prompt; "
+                "prompt; the paste instruction and the summary line those of the Russian locale; "
                 "qb login on a pseudo-terminal sent the pasted code to "
                 "the fake vendor and wrote the credential 0600; no output holds the code, a token or "
                 "the bearer")
@@ -2572,21 +2637,25 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 + next(x for x in after if x.startswith("ok qb: ")))
 
     def skipped_login() -> str:
-        """Without the credential, after a turn left route main unavailable: a run without a
-        terminal ends with exit 0 and the root summary line after one line saying the model is not
-        signed in that names ``--qb-code-file -`` of the root record's copy of the script, and
-        the authorize URL on the next line; the paste piped into that command signs the
-        account's gateway in through the waiting login and reloads it, and the same command
-        again is refused, no login waiting. Then a run on a pseudo-terminal whose qb login exits 1
-        ends with exit 0 and the root summary line after one line saying the model is not signed
-        in with the root command, which, run as root without XDG_RUNTIME_DIR on a
-        pseudo-terminal that types the paste, signs the gateway in and reloads it: doctor's qb
-        line is ok again each time."""
+        """Without the credential, after a turn left route main unavailable, every line below in
+        the Russian of the account's language: a run without a terminal ends with exit 0 and the
+        root summary line after one line saying the model is not signed in that points to the
+        sign-in without a browser and names ``--qb-code-file -`` of the root record's copy of the
+        script, and the authorize URL on the next line; the root record keeps the locale file
+        beside that copy; the paste piped into that command signs the account's gateway in
+        through the waiting login and reloads it, and the same command again, with no login
+        waiting, a missing code file or an empty input, ends with exit 0 and a warning naming the
+        root command to run next. Then a run on a pseudo-terminal whose qb login exits 1 ends with
+        exit 0 and the root summary line after the paste instruction and a warning with the root
+        command, which, run as root without XDG_RUNTIME_DIR on a pseudo-terminal that types the
+        paste, signs the gateway in and reloads it: doctor's qb line is ok again each time."""
         uid, home = account()
-        cred = qb_paths(home)["cred"]
+        paths = qb_paths(home)
+        cred = paths["cred"]
         away, real = f"{cred}.login-away", f"{QB_BIN}.real"
         kept = f"/var/lib/paseka/bootstrap.{ACCOUNT}.sh"
         finish = f"sh {kept} --user {ACCOUNT} --qb-code-file -"
+        missing = f"{kept}.no-code"
         grants = len(Vendor.grants)
         if sudo("mv", cred, away).returncode != 0:
             raise Failure(f"sudo mv {cred} failed")
@@ -2595,25 +2664,32 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             plain = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
             ok(plain)
             lines = [x for x in plain.stdout.splitlines() if x.strip()]
-            said = [i for i, x in enumerate(lines) if "the model is not signed in" in x]
-            if len(said) != 1 or not lines[said[0]].startswith("no terminal for qb login: ") or \
-                    not lines[said[0]].endswith(f"as root: {finish}") or said[0] != len(lines) - 3 or \
-                    not lines[-1].startswith(f"installed for the account {ACCOUNT}, "):
-                raise Failure(f"want the line naming {finish!r}, the URL and the summary line last: "
-                              f"{lines[-4:]}")
+            at, said = russian_line(lines, russian("login_no_terminal_wait", login=QB_LOGIN,
+                                                   minutes="30", command=finish))
+            if not russian("login_headless", doc=HEADLESS_DOC).fullmatch(said["headless"]) or \
+                    at != len(lines) - 3:
+                raise Failure(f"want the line naming {finish!r} and {HEADLESS_DOC}, the URL and "
+                              f"the summary line last: {lines[-4:]}")
+            russian_summary(lines, profile="minimal", where="", gateway=paths["gateway"])
             state = re.fullmatch(r"https://\S*[?&]state=([A-Za-z0-9_-]+)\S*", lines[-2])
             if not state:
                 raise Failure(f"the line after it is no authorize URL with a state: {lines[-2]!r}")
+            if root_read(str(kept_locale)) != \
+                    LOCALE.read_text(encoding="utf-8"):
+                raise Failure(f"the root record keeps no copy of {LOCALE.name} beside {kept}")
             code = sudo("sh", "-c", finish, stdin=f"{QB_CODE}#{state.group(1)}\n".encode())
             ok(code)
-            if not code.stdout.rstrip().endswith(f"signed the qb gateway of {ACCOUNT} in; "
-                                                 f"reloaded qb-gateway.service of {ACCOUNT}"):
+            if not russian("code_signed", user=ACCOUNT).fullmatch(code.stdout.rstrip().splitlines()[-1]):
                 raise Failure(f"{finish!r} said {code.stdout!r}")
             if Vendor.grants[grants:] != [("authorization_code", QB_CODE)]:
                 raise Failure(f"after {finish!r} the fake vendor got {Vendor.grants[grants:]}")
             waited = next(x for x in signed_in() if x.startswith("ok qb: "))
-            none = refused(sudo("sh", "-c", finish, stdin=f"{QB_CODE}#x\n".encode()),
-                           f"no qb login of {ACCOUNT} waits for a code")
+            none = warned(sudo("sh", "-c", finish, stdin=f"{QB_CODE}#x\n".encode()), "code_no_wait",
+                          user=ACCOUNT, minutes="30", command=f"sh {kept} --user {ACCOUNT}")
+            unread = warned(sudo("sh", kept, "--user", ACCOUNT, "--qb-code-file", missing),
+                            "code_unreadable", file=missing,
+                            command=f"sh {kept} --user {ACCOUNT} --qb-code-file {missing}")
+            empty = warned(sudo("sh", "-c", finish, stdin=b"\n"), "code_empty_input", command=finish)
             if sudo("rm", "-f", cred).returncode != 0:
                 raise Failure(f"sudo rm {cred} failed")
             grants = len(Vendor.grants)
@@ -2625,7 +2701,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                                "--lang", "ru", "--token-file", str(token_file), "--owner-id", OWNER,
                                "--bot-name", RU_NAME, answer=lambda seen, typed: None, cwd=cwd)
             ok(skipped)
-            command = login_command(skipped, "warning: qb login exited 1: ")
+            command = login_command(skipped)
             if sudo("mv", real, str(QB_BIN)).returncode != 0:
                 raise Failure(f"sudo mv {real} {QB_BIN} failed")
             sudo_tty("env", "-u", "XDG_RUNTIME_DIR", "sh", "-c", command, answer=paste, cwd=cwd)
@@ -2639,11 +2715,13 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 sudo("rm", "-f", away)
             else:
                 sudo("mv", away, cred)
-        return (f"without the credential and a terminal, exit 0, the summary line last after the "
-                f"line naming {finish!r} and the URL; the paste piped into it signed in through the "
-                f"waiting login and reloaded the gateway: {waited}; again: {none}; on a terminal "
-                f"whose qb login exits 1, the root command {command!r}, run as root without "
-                f"XDG_RUNTIME_DIR, signed in and reloaded the gateway: {ready}")
+        return (f"in Russian, without the credential and a terminal, exit 0, the summary line last "
+                f"after the line naming {HEADLESS_DOC} and {finish!r} and the URL, the locale file "
+                f"kept beside the copy; the paste piped into it signed in through the waiting login "
+                f"and reloaded the gateway: {waited}; again, exit 0: {none}; a missing code file, "
+                f"exit 0: {unread}; an empty input, exit 0: {empty}; on a terminal whose qb login "
+                f"exits 1, the root command {command!r}, run as root without XDG_RUNTIME_DIR, "
+                f"signed in and reloaded the gateway: {ready}")
 
     def qb_again() -> str:
         _, home = account()
@@ -2652,14 +2730,16 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         ok(done)
         for line in (f"kept qb {version} at {QB_BIN}",
                      f"kept the qb credential {qb_paths(home)['cred']}; qb login skipped",
-                     "nothing changed: ", "systemctl as root: no call"):
+                     "nothing changed: "):
             if line not in done.stdout:
                 raise Failure(f"the rerun does not say {line!r}: {done.stdout[-1500:]}")
+        russian_summary(done.stdout.splitlines(), calls=russian_text("summary_no_call"))
         after = installed_files()
         diff = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
         if diff:
             raise Failure(f"the rerun changed {diff[:5]}")
-        return "a rerun without a terminal: qb kept, the login skipped, no file written, no systemctl call"
+        return ("a rerun without a terminal: qb kept, the login skipped, no file written, no "
+                "systemctl call, which its Russian summary line says")
 
     def later_template(name: str, step: int) -> str:
         """The qb template ``name`` of a later release: this checkout's with ``step`` more lines."""
@@ -2857,7 +2937,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         listed = entries(str(home))
         left = qb_absent() + [p for p in (paths["gateway"], paths["unit"], paths["dropin"])
                               if p in listed]
-        left += [str(p) for p in (rrecord, rsums) if p.exists()]
+        left += [str(p) for p in (rrecord, rsums, kept_locale) if p.exists()]
         if left:
             raise Failure(f"the uninstall left {left}")
         for path in (paths["bearer"], paths["cred"]):

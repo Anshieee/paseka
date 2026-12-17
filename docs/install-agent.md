@@ -186,9 +186,11 @@ printf '%s\n' '<code#state>' | ssh admin@<host> 'sudo sh /var/lib/paseka/bootstr
 ```
 
 It ends with `signed the qb gateway of paseka in; reloaded qb-gateway.service of paseka`. A wrong
-or late code exits 1 with qb's reason. For a new URL, run the install again:
+or late code ends with a `warning:` line with qb's reason and exit 0. For a new URL, run the
+install again, as that line says:
 `ssh admin@<host> 'sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka'` keeps every answer
-and starts a new sign-in.
+and starts a new sign-in. When the person cannot open the URL in a browser, use the
+[headless sign-in](install.md#headless-sign-in) instead.
 
 ### 3.5 Check
 

@@ -121,14 +121,19 @@ the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`
 rerun replaces the two files with the release's while they are as the script wrote them and
 keeps an edited one (see the upgrade below). With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
-subscription and paste the `code#state` the page shows (not echoed). When the credential exists
-it skips the login and says so.
+subscription and paste the `code#state` the page shows (not echoed). The install waits for the
+paste; an empty line skips the sign-in. When the credential exists it skips the login and says so.
+With `--lang ru`, or `ru` at the language prompt, the sign-in's instructions and warnings and the
+summary line are in Russian, from `deploy/bootstrap.ru.txt`; the root record keeps that file
+beside its copy of the script as `/var/lib/paseka/bootstrap.<account>.ru.txt`, and
+`--qb-code-file` speaks the account's `engine.language`.
 
 Without a terminal, as when an agent runs the install over ssh, the sign-in takes two steps and
 nobody needs a shell on the host. The install starts `qb login` as the account in the transient
 unit `paseka-qb-login-<account>.service`, which waits 30 minutes for the code, and ends with its
 summary line and exit 0 after one line that the model is not signed in, naming the command that
-finishes the sign-in, and the authorize URL on a line of its own. The owner opens the URL on any
+finishes the sign-in, and the authorize URL on a line of its own; that line also points to the
+[headless sign-in](#headless-sign-in) for a host without a browser. The owner opens the URL on any
 device, signs in with the Claude account of the subscription and hands back the `code#state` the
 page shows; the agent pipes it into that command as root:
 
@@ -138,8 +143,12 @@ printf '%s\n' '<code#state>' | sudo sh /var/lib/paseka/bootstrap.<account>.sh --
 
 It hands the code to the waiting login (`--qb-code-file FILE` reads it from the first line of a
 file instead), waits for qb to write the credential, reloads the account's `qb-gateway.service`
-and prints qb's own lines, never the code; a wrong or late code exits 1 with qb's reason. Running
-the install again starts a new login with a new URL. When that unit cannot start, or `qb login`
+and prints qb's own lines, never the code. A file it cannot read or an empty code ends with a
+`warning:` line naming the command to run once the code is there; no waiting login, a login that
+does not end within 60 s or a code qb refuses (wrong or late) ends with a `warning:` line with
+qb's reason and the command that runs the install again for a new URL. Each exits 0; only a
+missing account and a gateway that does not reload exit 1. Running the install again starts a
+new login with a new URL. When that unit cannot start, or `qb login`
 fails on a terminal because the paste was skipped or wrong, the install still ends with its
 summary line and exit 0, after one warning line that the model is not signed in and the command
 to paste as root later: it runs `qb login` as the account with the account's `XDG_RUNTIME_DIR`,
@@ -296,6 +305,30 @@ same way and installs the one connector into `<connectors-dir>/test/` (`connecto
 its binary 0755); a name the release does not hold is refused. Connecting it stays the owner's
 `paseka.toml`: `connectors.dir`, `test` in `connectors.enabled`, and `memory.socket`. The runner
 puts the items into the archive daemon `paseka-memory`, released and installed with the others.
+
+## Headless sign-in
+
+When nobody can open the sign-in URL in a browser that reaches the host's account (a helper over
+ssh, a host without a desktop), sign the gateway in with a Claude Code token instead. On any
+machine with a browser and Claude Code, run `claude setup-token`, sign in with the Claude account
+of the subscription and copy the token it prints. Then on the host, in a shell of the account
+(`sudo su - <account>`), write the token into a file of the Claude Code credential format, import
+it into the gateway's login and reload the gateway:
+
+```sh
+umask 077
+# paste the token, press Enter, then Ctrl+D; expiresAt is a year ahead, in Unix milliseconds
+printf '{"claudeAiOauth": {"accessToken": "%s", "expiresAt": %s}}\n' "$(cat)" \
+  "$(( ($(date +%s) + 31536000) * 1000 ))" > ~/claude-token.json
+qb login import --config ~/.config/qb/gateway.toml --from claude-code --source ~/claude-token.json anthropic-1
+rm ~/claude-token.json
+XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service
+```
+
+`qb login import` copies the token into the login's credential file and prints no value; it
+refuses to replace a credential file that exists unless given `--force`. The token has no
+refresh token: when it expires, repeat these steps. `paseka doctor` prints `ok qb` once the
+gateway is signed in.
 
 ## Profiles
 
