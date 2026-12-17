@@ -72,7 +72,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `paseka-connectors` (module `connectors`, ADR-0056) reads `paseka.toml` only through
   `paseka_contracts::config`, runs only the names of `connectors.enabled` whose `connector.json`
   is a valid C11 manifest, never runs git, and is the only party that puts connector items into
-  C10. It never reads a key file; a run record holds no item content and no key value.
+  C10. It never reads a key file. For the owner's `secrets` it reads those stash secrets with
+  `paseka-stash` from `config::stash_dir` (the plugin host's stash too) and writes them into a
+  0600 key file of the run in `connectors.run_dir`, removed when the run ends (`KeyFile`). A run
+  record holds no item content and no key value.
 - A connector runs only through `systemd-run` with the properties of ADR-0056 section 5.1 and the
   launcher `paseka-connectors exec`, which refuses before executing anything unless it finds its
   seccomp filter and its own run unit, then restricts itself with the Landlock rules of section

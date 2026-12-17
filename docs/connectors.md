@@ -69,7 +69,16 @@ broker socket that cannot be bound with code `broker`; a run the runner ends ear
 page over 1 MiB plus 4 KiB is not kept: an item whose top-level `external_id` is readable anywhere
 in it counts as `too_large` with that id, and any other such line or item ends the run `protocol`;
 an MCP result's `content` is skipped unread. The owner's `read`, `write` and `landlock = "off"` of
-`[connectors.<name>]` reach the launcher in its argv; `read` and `write` must be absolute. Exit 0
+`[connectors.<name>]` reach the launcher in its argv; `read` and `write` must be absolute. The key
+a manifest's `key` names comes from the owner's `key_file`, an absolute path of an existing file
+the runner never reads, or from `secrets`, comma-separated names of stash secrets (`stash.dir`,
+else the stash's default): the runner reads them before the unit starts and writes them into
+`<connectors.run_dir>/<unit>.key`, mode 0600, one line per secret, its name, `=` and its value as a
+JSON string, and removes that file when the run ends, on every outcome. Either path is the
+`Request.key_file` and the launcher's `--key`. A secret the stash does not hold or cannot open
+ends the run `refused` with code `key_unreadable` naming it, before the unit starts and with no
+file written; a `key_file` that is not set or not a file with `key_not_configured`; both keys set
+with `owner_record`. No value reaches `connectors.log` or stderr. Exit 0
 for outcome `ok`, 1 for any other, 2 for a usage error, a config without its keys or a connector
 that is not enabled or has no valid manifest. `reset` clears the stored cursor, so the next run
 starts from the beginning of the source; it refuses, exit 1, while a run of the connector is in
