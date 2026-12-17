@@ -152,8 +152,9 @@ tone of its own for this line.
 - Use only the numbers given, rounded as given. No new number, no advice beyond the obvious \
 (eat some cottage cheese, go do the push-ups).
 - A goal line reminds of one of the owner's own goals: name it with its next step or due day in a \
-few words, from that line only. No step, date or promise the line does not hold.
-- No question, no second message and no tool call for this line.
+few words, from that line only. No step, date or promise the line does not hold. A draft's line \
+asks whether it is still needed; a closed goal's line says so with its link.
+- No other question, no second message and no tool call for this line.
 - When this turn writes to a plugin (a meal, an activity), use that tool's fresh answer for that \
 plugin or say nothing about it: the block was read before the write.
 - Begin the line with the marker ⟦goal⟧; the owner never sees it. Without the marker, no line.

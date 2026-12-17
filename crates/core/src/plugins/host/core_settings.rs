@@ -51,6 +51,9 @@ pub const AIM_STEP_EVERY: &str = "aim_reminders_step_every_days";
 pub const AIM_DUE_DAYS: &str = "aim_reminders_due_days";
 /// Days without news after which a step of the agent or someone else reminds.
 pub const AIM_SILENCE_DAYS: &str = "aim_reminders_silence_days";
+/// Days before each ask whether a draft goal is still needed, from its creation or its last ask, a
+/// day list; the last repeats.
+pub const AIM_STILL_NEEDED: &str = "aim_reminders_still_needed_days";
 /// The data layer's primary source of the stored types, a connector's name; unset by default and
 /// not in the core Settings list.
 pub const PRIMARY_SOURCE: &str = "primary_source";
@@ -210,11 +213,22 @@ const SPECS: &[Spec] = &[
         options_ru: &[],
         bounds: Some((1, 365)),
     },
+    Spec {
+        key: AIM_STILL_NEEDED,
+        ty: SettingType::Text,
+        default: "3,7,14,30",
+        en: "Goal reminders: ask if a draft is still needed after so many days (the last repeats)",
+        ru: "",
+        options: &[],
+        options_en: &[],
+        options_ru: &[],
+        bounds: Some((1, 365)),
+    },
 ];
 
 /// The keys the agent's `goal_nudges` tool may set: the quiet window, the goal nudges' and the
 /// core goals' reminders.
-pub const GOAL_KEYS: [&str; 13] = [
+pub const GOAL_KEYS: [&str; 14] = [
     QUIET_START,
     QUIET_END,
     GOAL_NUDGES,
@@ -228,6 +242,7 @@ pub const GOAL_KEYS: [&str; 13] = [
     AIM_STEP_EVERY,
     AIM_DUE_DAYS,
     AIM_SILENCE_DAYS,
+    AIM_STILL_NEEDED,
 ];
 
 fn spec(key: &str) -> Option<&'static Spec> {

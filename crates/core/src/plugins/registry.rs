@@ -93,7 +93,10 @@ CREATE TABLE IF NOT EXISTS aim_reminder (
   due_for TEXT,
   due_on TEXT,
   seen_entry INTEGER NOT NULL,
-  last_used INTEGER NOT NULL
+  last_used INTEGER NOT NULL,
+  asked INTEGER NOT NULL DEFAULT 0,
+  asked_at INTEGER NOT NULL DEFAULT 0,
+  reported INTEGER NOT NULL DEFAULT 0
 );
 ";
 
@@ -860,7 +863,8 @@ impl Registry {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT aim_id, anchor, next, due_for, due_on, seen_entry, last_used
+                "SELECT aim_id, anchor, next, due_for, due_on, seen_entry, last_used, asked,
+                   asked_at, reported
                  FROM aim_reminder ORDER BY aim_id",
             )
             .map_err(|e| sql(&e))?;
@@ -874,6 +878,9 @@ impl Registry {
                     due_on: r.get(4)?,
                     seen_entry: r.get(5)?,
                     last_used: r.get(6)?,
+                    asked: r.get(7)?,
+                    asked_at: r.get(8)?,
+                    reported: r.get(9)?,
                 })
             })
             .map_err(|e| sql(&e))?;
@@ -888,10 +895,12 @@ impl Registry {
         self.conn
             .execute(
                 "INSERT INTO aim_reminder
-                   (aim_id, anchor, next, due_for, due_on, seen_entry, last_used)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                   (aim_id, anchor, next, due_for, due_on, seen_entry, last_used, asked,
+                    asked_at, reported)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(aim_id) DO UPDATE SET anchor = ?2, next = ?3, due_for = ?4,
-                   due_on = ?5, seen_entry = ?6, last_used = ?7",
+                   due_on = ?5, seen_entry = ?6, last_used = ?7, asked = ?8, asked_at = ?9,
+                   reported = ?10",
                 params![
                     mark.aim,
                     mark.anchor,
@@ -899,7 +908,10 @@ impl Registry {
                     mark.due_for,
                     mark.due_on,
                     mark.seen_entry,
-                    mark.last_used
+                    mark.last_used,
+                    mark.asked,
+                    mark.asked_at,
+                    mark.reported
                 ],
             )
             .map(|_| ())
@@ -925,6 +937,12 @@ pub struct AimMark {
     pub seen_entry: i64,
     /// When the last reminder was used, Unix seconds.
     pub last_used: i64,
+    /// The `still_needed` asks used of a draft.
+    pub asked: i64,
+    /// When the last of them was used, 0 for none.
+    pub asked_at: i64,
+    /// The revision of the last closure reported, 0 for none.
+    pub reported: i64,
 }
 
 /// The goal-nudge offers' record the gate reads (ADR-0143 section 5).

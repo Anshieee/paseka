@@ -399,9 +399,13 @@ pub struct AimOfferItem {
     pub due: Option<Day>,
     /// Why it is due now.
     pub why: AimWhy,
-    /// The text of the journal's newest entry, with `why` `movement`.
+    /// The text of the journal's newest entry with `why` `movement`, the closing line with
+    /// `why` `closed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub news: Option<String>,
+    /// The closing line's source, with `why` `closed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// A goal's next step.
@@ -438,6 +442,10 @@ pub enum AimWhy {
     Movement,
     /// A step of the agent or someone else: no news for too long.
     Silence,
+    /// A draft: whether it is still needed.
+    StillNeeded,
+    /// The goals' run closed it, not reported yet.
+    Closed,
 }
 
 /// Why `goals_context` gave no offer.
