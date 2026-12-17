@@ -560,7 +560,7 @@ pub struct DayCell {
     /// The value as the owner reads it, such as `7:05` or `81,6`; the dashboard shows it instead of the bare value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Two or three short lines of the day's summary in the asked language, such as `белок 96 г` or `зал пропущен`; empty or absent without one.
+    /// Two or three short lines of the day's summary in the asked language, such as `protein 96 g` or `gym skipped`; empty or absent without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<Vec<String>>,
 }
@@ -571,9 +571,9 @@ pub struct DayCell {
 pub struct DayLayer {
     /// Stable across plugins for the layers the dashboard knows and orders (`food`, `steps`, `sleep`, `weight`, `money`, `goals`, `important`); any other id comes after them.
     pub id: String,
-    /// The row's name in the asked language, such as `Еда`.
+    /// The row's name in the asked language, such as `Food`.
     pub label: String,
-    /// The display unit, such as `ккал`; empty without one.
+    /// The display unit, such as `kcal`; empty without one.
     pub unit: String,
     /// One per day of the range, in day order; a day the plugin has nothing of is `no_data`.
     pub days: Vec<DayCell>,
