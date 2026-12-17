@@ -13,7 +13,9 @@
 //! budget: a live goal is due by its cadence ([`Cadence`], [`reminders`]), a draft asks whether it
 //! is still needed, a goal the run closed reports its closing line once, and a used offer moves
 //! each goal it carried to its next reminder, kept in the registry's `aim_reminder`. The first
-//! time the reminders see a goal its newest journal entry counts as seen.
+//! time the reminders see a goal its newest journal entry counts as seen, and a `done` goal they
+//! will not report counts as reported, so its history is not read again. A reply leaves out the
+//! goals the day's morning summary carried.
 //!
 //! The gate and the filters are the pure [`gate`] over a [`Moment`], so they are tested with a
 //! fake clock.
@@ -34,6 +36,7 @@ use super::core_settings::{
     EXCLUDE, GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
     day_list, set_values,
 };
+use super::lone::morning_id;
 use super::{DEADLINE, Host, aim_ops, answer, internal, is_day, lock, parse_hhmm, refusal};
 use crate::plugins::aims::{self, Aim, Aims, Change, Entry, Revision, State, Who};
 use crate::plugins::layer::date_days;
@@ -486,14 +489,35 @@ pub fn advanced(
 }
 
 /// The reminder state of the goal of `view` the first time the reminders see it: its newest
-/// journal entry counts as seen, and every cadence stays as it is without a mark.
+/// journal entry counts as seen, a `done` goal's closure as reported, and every cadence stays as
+/// it is without a mark.
 fn first_seen(view: &AimView) -> AimMark {
     AimMark {
         aim: view.aim.id,
         anchor: view.anchor(),
         seen_entry: view.newest(),
+        reported: if view.aim.state == State::Done {
+            view.aim.revision
+        } else {
+            0
+        },
         ..AimMark::default()
     }
+}
+
+/// `mark` with the revision of the `done` goal of `view` reported when the goal has no closing
+/// line above the closure `mark` reported, so it will never be reported; none otherwise.
+fn never_reported(view: &AimView, mark: &AimMark) -> Option<AimMark> {
+    let reportable = view
+        .closing
+        .as_ref()
+        .is_some_and(|closing| closing.revision > mark.reported);
+    (view.aim.state == State::Done && !reportable && mark.reported < view.aim.revision).then(|| {
+        AimMark {
+            reported: view.aim.revision,
+            ..mark.clone()
+        }
+    })
 }
 
 /// The goal `aim` as its reminders read it from `store`.
@@ -668,8 +692,9 @@ impl Host {
         }
     }
 
-    /// `marks` and the [`first_seen`] state of each goal of `views` the reminders had not seen
-    /// yet, which is stored.
+    /// `marks` with the [`first_seen`] state of each goal of `views` the reminders had not seen
+    /// yet and the [`never_reported`] state of each `done` goal they will not report, each
+    /// stored.
     ///
     /// # Errors
     /// The registry failed.
@@ -680,13 +705,45 @@ impl Host {
     ) -> Result<Vec<AimMark>, String> {
         let registry = lock(&self.registry);
         for view in views {
-            if marks.iter().all(|m| m.aim != view.aim.id) {
-                let mark = first_seen(view);
-                registry.set_aim_mark(&mark)?;
-                marks.push(mark);
+            match marks.iter().position(|m| m.aim == view.aim.id) {
+                None => {
+                    let mark = first_seen(view);
+                    registry.set_aim_mark(&mark)?;
+                    marks.push(mark);
+                }
+                Some(at) => {
+                    if let Some(reported) = never_reported(view, &marks[at]) {
+                        registry.set_aim_mark(&reported)?;
+                        marks[at] = reported;
+                    }
+                }
             }
         }
         Ok(marks)
+    }
+
+    /// The ids of the core goals the offers of the logical `day` reported used carried, only
+    /// those of the offer `only` when given.
+    ///
+    /// # Errors
+    /// The registry failed or holds items that do not parse.
+    pub(super) fn used_aims(&self, day: &str, only: Option<&str>) -> Result<Vec<i64>, String> {
+        let offers = lock(&self.registry).used_offer_items(day)?;
+        let mut ids = Vec::new();
+        for (id, text) in offers {
+            if only.is_some_and(|only| only != id) {
+                continue;
+            }
+            let items: Vec<GoalOfferEntry> = serde_json::from_str(&text)
+                .map_err(|e| format!("the items of goal offer {id}: {e}"))?;
+            ids.extend(
+                items
+                    .iter()
+                    .filter_map(GoalOfferEntry::aim)
+                    .map(|aim| aim.id),
+            );
+        }
+        Ok(ids)
     }
 
     /// Moves goal `id` to its next reminder after one due for `why` was used at `at`; a failure
@@ -856,8 +913,8 @@ impl Host {
             .is_some_and(|until| !until.is_empty() && until.as_str() >= day)
     }
 
-    /// The answer of `goals_context` at `now` in `lang`: at most one offer, recorded; and the
-    /// time of the owner's turn.
+    /// The answer of `goals_context` at `now` in `lang`: at most one offer, recorded, without
+    /// the core goals the day's morning summary carried; and the time of the owner's turn.
     pub fn goals_context(&self, now: i64, lang: &str) -> GoalsContext {
         let day = self.day_of(now);
         let ledger = {
@@ -874,7 +931,21 @@ impl Host {
         };
         let n = self.nudging();
         let states = self.nudgeable_states(&day);
-        let reminders = self.due_aims(now);
+        let told = match self.used_aims(&day, Some(&morning_id(&day))) {
+            Ok(told) => told,
+            Err(e) => {
+                eprintln!("paseka-plugins: {e}");
+                return GoalsContext {
+                    offer: None,
+                    none: Some(GoalsNone::Pending),
+                };
+            }
+        };
+        let reminders: Vec<AimOfferItem> = self
+            .due_aims(now)
+            .into_iter()
+            .filter(|aim| !told.contains(&aim.id))
+            .collect();
         let paused = self.paused(&day);
         let items = match gate(&n, &self.moment(now), &ledger, paused, &states, &reminders) {
             Ok(items) => items,

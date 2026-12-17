@@ -855,6 +855,24 @@ impl Registry {
             .map_err(|e| sql(&e))
     }
 
+    /// The id and the items (JSON) of each offer of the logical `day` reported used.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn used_offer_items(&self, day: &str) -> Result<Vec<(String, String)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT o.id, i.items FROM goal_offer o JOIN goal_offer_item i ON i.offer_id = o.id
+                 WHERE o.day = ?1 AND o.outcome = 'used' ORDER BY o.at",
+            )
+            .map_err(|e| sql(&e))?;
+        let rows = stmt
+            .query_map(params![day], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| sql(&e))?;
+        rows.collect::<Result<_, _>>().map_err(|e| sql(&e))
+    }
+
     /// The reminder state of every core goal the reminders have seen, by the goal's id.
     ///
     /// # Errors

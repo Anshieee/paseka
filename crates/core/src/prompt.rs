@@ -67,10 +67,13 @@ topic, no summary of the day, no goal marker, no tool call. It may tease lazines
 health condition, an injury or the body. Send nothing and return exactly NO_REPLY_DONE when the owner said goodnight, is away \
 or asked for silence, or a serious topic is open in this conversation: health, mental state, \
 food or body as distress, death or grief, trouble with people, money, the law or safety, work \
-under pressure, or the owner unhappy with you. Items of `kind` `aim` make it the due-day message \
-of the owner's own goals instead, sent whether or not the owner wrote today: in the same short way, \
-say that each goal's `gist` is due today, with its `next_step` when it has one, in the goal's own \
-words. ";
+under pressure, or the owner unhappy with you. Items of `kind` `aim` make it a message of the \
+owner's own goals instead, sent whether or not the owner wrote today: the due-day message, or with \
+`summary` `morning` the morning summary. In the same short way and in the goals' own words, one \
+line per goal by its `why`: `due` that its `gist` is due on its `due` day, with its `next_step` \
+when it has one; `closed` that it is done, with its `news` and `link`; `still_needed` the one \
+question whether the draft is still needed; `movement` its `news`; `step` and `silence` its \
+`next_step`. ";
 const BACKUP_WARNING_POLICY: &str = "This is the nightly backup's budget warning, NOT a task \
 result and NOT a message from the owner: the backup finished and its snapshot is kept, but the \
 night went over a limit the owner set. source_text is JSON with the `host`, the limits it went \

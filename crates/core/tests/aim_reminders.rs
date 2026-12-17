@@ -653,6 +653,8 @@ fn a_goal_the_run_closed_is_reported_once_and_a_reopened_or_user_closed_one_neve
             .create(&aim(gist), &cause(owner, "the user set it", 0), None)
             .unwrap()
             .id;
+        // The reminders see the goal open before the run closes it.
+        host.due_aims(t);
         let letter = mail(n);
         let line = format!("the synthetic bank confirmed: {gist}");
         let closed = cause(By::Source(&letter), "the goals' run, direct fact", 1);
@@ -782,6 +784,8 @@ fn a_closing_report_and_the_due_day_message_share_n_with_plugin_gaps() {
         )
         .unwrap()
         .id;
+    // The reminders see the goal open before the run closes it.
+    host.due_aims(t);
     let letter = mail(10);
     let run = cause(By::Source(&letter), "the goals' run, direct fact", 1);
     store.set_state(closed, State::Done, &run).unwrap();
@@ -833,4 +837,294 @@ fn a_closing_report_and_the_due_day_message_share_n_with_plugin_gaps() {
         audit.contains(&format!("due-day message of {today}: none (max_per_day)")),
         "{audit:?}"
     );
+}
+
+/// 09:00 in the tests' zone (UTC) on the fourth day after [`AIM_AT`], over three days after the
+/// goals the tests create.
+fn nine() -> i64 {
+    let day = AIM_AT + 4 * DAY;
+    day - day.rem_euclid(DAY) + 9 * HOUR
+}
+
+/// The id of the morning summary of the logical day of `at`.
+fn morning_event(host: &Host, at: i64) -> String {
+    format!("core:goals:{}:morning", host.day_of(at))
+}
+
+/// The ids of three synthetic goals due at `t`, created at [`AIM_AT`]: one due on the day of `t`,
+/// a draft to ask about and a step the owner owns.
+fn morning_goals(host: &Host, store: &mut Aims, t: i64) -> [i64; 3] {
+    let today = host.day_of(t);
+    let owner = By::Actor(Actor::Owner);
+    let due = NewAim {
+        due: Some(&today),
+        ..aim("a synthetic parcel is collected")
+    };
+    let draft = NewAim {
+        state: State::Draft,
+        ..aim("a synthetic gym is joined")
+    };
+    let step = Step {
+        text: "call the synthetic bank".to_owned(),
+        who: Who::Owner,
+    };
+    let stepped = NewAim {
+        next_step: Some(&step),
+        ..aim("a synthetic account is open")
+    };
+    [due, draft, stepped].map(|new| {
+        store
+            .create(&new, &cause(owner, "the user set it", 0), None)
+            .unwrap()
+            .id
+    })
+}
+
+/// The `(id, why)` of each item of the published goal message `id` in the inbox of `root`.
+fn message_lines(root: &std::path::Path, id: &str) -> Vec<(i64, String)> {
+    let packet = inbox_event(root, id).0.unwrap_or_else(|| panic!("no {id}"));
+    assert_eq!(packet["kind"], json!("goal_nudge"));
+    let payload: Value = serde_json::from_str(packet["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["summary"], json!("morning"));
+    payload["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_i64().unwrap(),
+                i["why"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The audit lines of `host`'s core that start with `prefix`.
+fn core_audit(host: &Host, prefix: &str) -> Vec<String> {
+    host.audit_lines("core")
+        .into_iter()
+        .map(|(_, line)| line)
+        .filter(|line| line.starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn the_morning_summary_carries_every_due_goal_line_once_at_nine() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    assert_eq!(host.core_value("morning_summary_time"), "09:00");
+    assert_eq!(host.morning_at(t), Some(t));
+    let [due, draft, step] = morning_goals(&host, &mut store, t);
+    let id = morning_event(&host, t);
+    assert_eq!(host.morning_summary(t - 60), Some(t));
+    assert_eq!(inbox_event(&root, &id).1, 0);
+    let next = host.morning_summary(t).unwrap();
+    assert_eq!(next, t + DAY);
+    assert_eq!(inbox_event(&root, &id).1, 1);
+    assert_eq!(
+        message_lines(&root, &id),
+        [
+            (due, "due".to_owned()),
+            (draft, "still_needed".to_owned()),
+            (step, "step".to_owned())
+        ]
+    );
+    assert_eq!(
+        core_audit(&host, "morning summary"),
+        [format!(
+            "morning summary of {} published as {id}",
+            host.day_of(t)
+        )]
+    );
+    // Once a day, and no reply offers its lines again that day, though the step's next reminder
+    // (four days after it was set, 17:46) falls due before the evening.
+    assert_eq!(host.morning_summary(t + 60), Some(next));
+    assert_eq!(inbox_event(&root, &id).1, 1);
+    assert_eq!(
+        host.goals_context(t + 9 * HOUR, "en").none,
+        Some(GoalsNone::NoGaps)
+    );
+    let (_, goal) = offered_aim(&host, t + DAY);
+    assert_eq!((goal.id, goal.why), (step, AimWhy::Step));
+}
+
+#[test]
+fn the_morning_summary_leaves_out_a_line_a_reply_gave_and_is_not_sent_with_nothing_due() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    let today = host.day_of(t);
+    let owner = By::Actor(Actor::Owner);
+    let due = NewAim {
+        due: Some(&today),
+        ..aim("a synthetic parcel is collected")
+    };
+    let draft = NewAim {
+        state: State::Draft,
+        ..aim("a synthetic gym is joined")
+    };
+    let [due, draft] = [due, draft].map(|new| {
+        store
+            .create(&new, &cause(owner, "the user set it", 0), None)
+            .unwrap()
+            .id
+    });
+    // A reply at 08:30, after the quiet window, carries the goal due today.
+    let (offer, goal) = offered_aim(&host, t - 30 * 60);
+    assert_eq!((goal.id, goal.why), (due, AimWhy::Due));
+    host.goals_nudged(&offer, true, t - 29 * 60).unwrap();
+    host.morning_summary(t);
+    assert_eq!(
+        message_lines(&root, &morning_event(&host, t)),
+        [(draft, "still_needed".to_owned())]
+    );
+    // The next day nothing is due: no event, one audit line.
+    let tomorrow = t + DAY;
+    assert_eq!(host.morning_summary(tomorrow), Some(tomorrow + DAY));
+    assert_eq!(inbox_event(&root, &morning_event(&host, tomorrow)).0, None);
+    assert_eq!(inbox_event(&root, &morning_event(&host, t)).1, 1);
+    assert!(
+        core_audit(&host, "morning summary").contains(&format!(
+            "morning summary of {}: none (no_gaps)",
+            host.day_of(tomorrow)
+        )),
+        "{:?}",
+        host.audit_lines("core")
+    );
+}
+
+#[test]
+fn the_morning_summary_keeps_the_pause_and_the_quiet_window_and_is_off_when_empty() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    // The draft stays due every day until a used ask.
+    let [_, draft, _] = morning_goals(&host, &mut store, t);
+    let pause = |until: &str| {
+        let args = json!({"pause_until": until});
+        host.agent_goal_nudges(args.as_object().unwrap(), "en")
+            .unwrap();
+    };
+    pause(&host.day_of(t));
+    host.morning_summary(t);
+    pause("");
+    // 07:30 falls in the quiet window (23:00 to 08:00).
+    host.set_core_setting("morning_summary_time", "07:30", "en")
+        .unwrap();
+    let early = host.morning_at(t + DAY).unwrap();
+    assert_eq!(early, t + DAY - 90 * 60);
+    host.morning_summary(early);
+    assert_eq!(
+        core_audit(&host, "morning summary"),
+        [
+            format!("morning summary of {}: none (paused)", host.day_of(t)),
+            format!("morning summary of {}: none (missed)", host.day_of(early)),
+        ]
+    );
+    // Empty is off: no time, no event, no audit line, no wake-up.
+    let off = host
+        .set_core_setting("morning_summary_time", "", "en")
+        .unwrap();
+    assert_eq!((off.value.as_str(), off.default.as_str()), ("", "09:00"));
+    assert_eq!(host.morning_at(t + 2 * DAY), None);
+    assert_eq!(host.morning_summary(t + 2 * DAY), None);
+    assert_eq!(core_audit(&host, "morning summary").len(), 2);
+    assert_eq!(inbox_event(&root, "none").1, 0);
+    let (_, goal) = offered_aim(&host, t + 2 * DAY);
+    assert_eq!((goal.id, goal.why), (draft, AimWhy::StillNeeded));
+    assert_eq!(
+        host.set_core_setting("morning_summary_time", "9:00", "en")
+            .unwrap_err()
+            .code,
+        RefusalCode::Invalid
+    );
+}
+
+#[test]
+fn a_morning_summary_the_host_missed_goes_once_at_its_first_pass_that_day() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    morning_goals(&host, &mut store, t);
+    let id = morning_event(&host, t);
+    // Down at 09:00, the host starts at 11:00 and sends it then.
+    let late = t + 2 * HOUR;
+    assert_eq!(host.morning_summary(late), Some(t + DAY));
+    assert_eq!(inbox_event(&root, &id).1, 1);
+    // A restart later that day sends no second one.
+    let settings = host.settings().clone();
+    drop(host);
+    let host = Host::open(settings).expect("the host again");
+    assert_eq!(host.morning_summary(late + HOUR), Some(t + DAY));
+    assert_eq!(inbox_event(&root, &id).1, 1);
+}
+
+#[test]
+fn the_goal_messages_write_no_audit_line_while_nudges_or_reminders_are_off() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    morning_goals(&host, &mut store, t);
+    for (days, key) in [(0, "goal_nudges"), (1, "aim_reminders")] {
+        let at = t + days * DAY;
+        host.set_core_setting(key, "false", "en").unwrap();
+        host.morning_summary(at);
+        host.due_message(host.lone_at(at));
+        host.set_core_setting(key, "true", "en").unwrap();
+    }
+    assert_eq!(inbox_event(&root, "none").1, 0);
+    assert_eq!(core_audit(&host, "morning summary"), Vec::<String>::new());
+    assert_eq!(core_audit(&host, "due-day message"), Vec::<String>::new());
+}
+
+#[test]
+fn a_done_goal_that_is_never_reported_has_its_history_read_at_most_once() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let owner = By::Actor(Actor::Owner);
+    let today = host.day_of(t);
+    let due = NewAim {
+        due: Some(&today),
+        ..aim("a synthetic parcel is collected")
+    };
+    let [parcel, card, loan] = [
+        due,
+        aim("a synthetic card is issued"),
+        aim("a synthetic loan is repaid"),
+    ]
+    .map(|new| {
+        store
+            .create(&new, &cause(owner, "the user set it", 0), None)
+            .unwrap()
+            .id
+    });
+    // The goals' run closes the loan before the reminders first see it.
+    let letter = mail(11);
+    let run = cause(By::Source(&letter), "the goals' run, direct fact", 1);
+    store.set_state(loan, State::Done, &run).unwrap();
+    store
+        .append(
+            loan,
+            &entry("the synthetic loan is repaid", Some(&letter), 1),
+        )
+        .unwrap();
+    let (offer, goal) = offered_aim(&host, t);
+    assert_eq!((goal.id, goal.why), (parcel, AimWhy::Due));
+    host.goals_nudged(&offer, false, t + 60).unwrap();
+    // The user closes the card: the next turn reads its history and finds no closing line.
+    store
+        .set_state(card, State::Done, &cause(owner, "the user closed it", 2))
+        .unwrap();
+    let (offer, goal) = offered_aim(&host, t + 32 * 60);
+    assert_eq!(goal.id, parcel);
+    host.goals_nudged(&offer, false, t + 33 * 60).unwrap();
+    // With the revisions unreadable, a turn that read either done goal's history would fail.
+    rusqlite::Connection::open(host.settings().state.join("aims.sqlite"))
+        .unwrap()
+        .execute("ALTER TABLE revision RENAME TO revision_hidden", [])
+        .unwrap();
+    let (_, goal) = offered_aim(&host, t + 64 * 60);
+    assert_eq!((goal.id, goal.why), (parcel, AimWhy::Due));
 }
