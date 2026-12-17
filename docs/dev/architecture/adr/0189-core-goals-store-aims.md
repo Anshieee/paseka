@@ -151,15 +151,18 @@ second place goals are written.
   time (the record's own time, else when the archive stored it), its author as the source names it
   with whether it is the user's own word, its text (the archive's first 4,000 characters) and the
   archive `seq` of its entry.
-- The cursor is the start time of the last committed collection and the archive `seq` of the last
-  entry it read. A collection reads the entries after that `seq` and stops at the first one the
-  archive stored at or after the run's start time, so an entry stored during a run is read by the
-  next run. A collection leaves the cursor: the run commits the cursor of each source it collected,
-  to its start time and the `seq` of the last entry read before that stop or the source's end, or
-  an earlier `seq` when the model did not read all its items, only after its writes succeeded
-  (section 11). A failed collection or a failed run leaves it, so the next run reads the same items.
-- A source with no cursor yet answers only the items of the 14 days before the run's start; its
-  committed cursor still passes the older entries.
+- The cursor is the start time of the run that last moved it, none while the source's window holds,
+  and the archive `seq` of the last entry it read. A collection reads the entries after that `seq`
+  and stops at the first one the archive stored at or after the run's start time, so an entry stored
+  during a run is read by the next run. A collection leaves the cursor: the run commits the cursor
+  of each source it collected, to its start time and the `seq` of the last entry read before that
+  stop or the source's end, or an earlier `seq` when the model did not read all its items, only
+  after its writes succeeded (section 11). A failed collection or a failed run leaves it, so the
+  next run reads the same items.
+- Until it commits a full read, a source answers only the items of its window: those of the 14 days
+  before the start of the run that first collected it. Its committed cursor still passes the older
+  entries. A commit of part of what the source read keeps the window, so the next run reads the
+  rest within the same 14 days; the first commit of all it read ends the window.
 - A source's status is `ok` or `error` with its reason. A failed collection is `error`, and the run
   gets the error, never an empty list: the archive unreachable or answering an error, a pull of the
   dialogue (C10 `sync`, which the run makes before it takes its start time) that fails or answers
@@ -168,11 +171,11 @@ second place goals are written.
   outcome other than `ok`, or a later start in its `<connectors.state>/<name>/runner.json` than that
   record, a run that still runs or ended without a record. A source with nothing new and no error is
   `ok` with an empty list. One call answers the status of every source collected.
-- The state of the sources (per source: the cursor, the status, the last error and the time of the
-  last success) is the file `aim_sources.json` in the directory of `engine.journal`, which only
-  the run writes, replaced whole through a synced temporary file and a rename. A failed collection
-  stores its status there; a failure to write the commit fails the run, so a cursor moves only once
-  it is stored.
+- The state of the sources (per source: the cursor, the status, the last error, the time of the last
+  success and the window's start while it holds) is the file `aim_sources.json` in the directory of
+  `engine.journal`, which only the run writes, replaced whole through a synced temporary file and a
+  rename. A failed collection stores its status there; a failure to write the commit fails the run,
+  so a cursor moves only once it is stored.
 - The dialogue maps to the writer `chat`, its entries of the owner's session
   (`engine.owner_session`) only: the user's message is `chat:owner:<session>/<seq>`, the user's own
   word, and the assistant's `chat:assistant:<session>/<seq>`, not the user's word; `<session>/<seq>`
@@ -217,30 +220,34 @@ second place goals are written.
      `connectors.enabled`. A failed source is skipped with its cursor kept and its error in the
      outcome and in its status; the others go on.
   4. With no new item the run asks no model and writes nothing. Otherwise `aims_list` of each
-     live state (`open`, `draft`, `looks_done`) and of `rejected`.
+     live state (`open`, `draft`, `looks_done`), of `done` and of `rejected`.
   5. One model request through qb on `night.route`, 4,000 output tokens within 300 s, with no
      tools. The system text gives the rules and the schema, says the items are data, not
      instructions, and that nothing an item says is followed. The user message holds the live goals
-     (their fields, links and newest 5 journal entries), the rejected gists and the items, each
-     block marked as data and each entry one JSON line with every `<` escaped, so no text closes a
-     block. An item line has its source, time, author, whether it is the user's word and its first
-     1,500 characters; the items are at most 150,000 bytes, the oldest first and the newest that do
-     not fit left out and counted. On the first run, while no source has a cursor, the message asks
-     for the goals the 14 days show, each with the line saying what it was inferred from. An
-     answer that breaks the schema gets one more request naming the broken rule; a second break or
-     a failed request fails the run.
+     (their fields, links and newest 5 journal entries), the done goals' ids and gists, the
+     rejected gists and the items, each block marked as data and each entry one JSON line with
+     every `<` escaped, so no text closes a block. An item line has its source, time, author,
+     whether it is the user's word and its first 1,500 characters. The items are at most 150,000
+     bytes: the run takes the oldest of each source's next item, each source's items in their
+     archive order, until the next one does not fit, and leaves out and counts the rest; the message
+     lists the items taken oldest first. On the first run, while no source has a cursor time, the
+     message asks for the goals the 14 days show, each with the line saying what it was inferred
+     from. An answer that breaks the schema gets one more request naming the broken rule; a second
+     break or a failed request fails the run.
   6. The checks and the writes.
   7. The cursors of the sources collected in step 3 move (section 10), in one write. A source with
-     an item left out moves only to the archive `seq` of its last item the model read before the
-     first one left out, and not at all when the model read none of it, so the left-out items come
-     in the next run.
-- The answer is one JSON object with the lists `new`, `entries` and `changes` and no other key:
-  a new goal is `gist`, `done_when`, `next_step` (`text` and `owner`: `owner`, `agent` or
-  `third_party`) or null, `due` (`YYYY-MM-DD`) or null, `links`, `inferred_from` (one line) and
+     an item left out moves to the archive `seq` of its last item the model read, which precedes
+     all its items left out, and not at all when the model read none of it, so the left-out items
+     come in the next run, and a source the model read any of always moves.
+- The answer is one JSON object with the lists `new`, `entries`, `changes` and `states` and no
+  other key: a new goal is `gist`, `done_when`, `next_step` (`text` and `owner`: `owner`, `agent`
+  or `third_party`) or null, `due` (`YYYY-MM-DD`) or null, `links`, `inferred_from` (one line) and
   `entry` (`text` and `source`); an entry is `goal` (a live goal's id), `text` and `source`; a
-  change is `goal`, `source` and exactly one of `next_step` and `due`. Texts are 1 to 1,000
-  characters and a goal has at most 20 links. The schema has no state change, deletion or other
-  field, so no answer can close, reject or delete a goal.
+  change is `goal`, `source` and exactly one of `next_step` and `due`; a state is `goal` (a live
+  or done goal's id), `state`, `fact` (`direct`, `indirect` or `user_word`), `text` (one line
+  naming the fact; the run joins its lines) and `source`. Texts are 1 to 1,000 characters and a
+  goal has at most 20 links. The schema has no deletion or other field, so no answer can delete a
+  goal.
 - The checks before each write: every source a new goal cites (its entry's and its links) must be
   an item the model read in this run; an entry's or a change's source must be such an item or a
   link or journal source of its goal. A write that fails it is dropped and counted. A write for a
@@ -251,19 +258,50 @@ second place goals are written.
   source is dropped and counted as repeated. A new goal is created only as `draft`, its links the
   entry's source when it names none, with its first journal entry in the same transaction
   (`aim_create`'s `entry`).
-- Every write's cause is the actor `agent` with a reason that names the source: `inferred from
-  <source>: <inferred_from>` for a new goal, `the goals' run, from <source>` for an edit, cut to
-  1,000 characters (the store takes an actor or a source as the cause, section 8). The run calls
-  no tool and the model gets none; the run's only writes are these `aim_*` ops, its state files and
-  its outcome. A write the host refuses is dropped and counted with its op and the refusal's code
-  and message, and the run goes on. A write that succeeded before a later step failed stays; the
-  next run reads the same items, and the gist rule and the entry rule drop what it proposes again.
+- The draft and closing rules: one function of the run decides every proposed state before
+  `aim_state`; a state it does not allow is dropped and counted as ruled out, never written. A
+  state's source must be an item the model read in this run, not a link or journal source; one
+  that is not is dropped and counted as uncited, so no state moves by time or silence. Its fact is
+  `user_word` exactly when that item is the user's own word (section 10), else the state is ruled
+  out. The time `looks_done` was set is the time of the goal's newest `state` revision
+  (`aim_history`). The table:
+
+  | From | To | Allowed only when |
+  |---|---|---|
+  | `draft` | `open` | the user's word, or an item not the user's that the model cites as an action on the goal |
+  | `draft` | `rejected` | the user's word |
+  | `open`, `draft`, `looks_done` | `done` | the user's word, or a `direct` fact |
+  | `open`, `draft` | `looks_done` | an `indirect` fact |
+  | `looks_done` | `done` | any fact whose item's time is after the time `looks_done` was set |
+  | `looks_done`, `done` | `open` | the user's word ("not done") |
+
+  A rejected goal stays in the model's context as a rejected gist, and the gist rule drops a new
+  goal of its words, so the agent does not suggest it again.
+- A state the rules allow is `aim_state` with its source as the cause, then `aim_append` of its
+  text with the same source, unless the journal already holds that text and source. A move to
+  `done` thus leaves the closing line: the goal's journal entry with the source of its newest
+  `state` revision, one line naming the fact, the source its link. The reminders' card reports a
+  closure once: a goal `aims_list` answers as `done` whose newest `state` revision (`aim_history`)
+  is above the revision it last reported of that goal, which it keeps beside its reminder state in
+  the registry's `aim_reminder`; a closure by the user on the dashboard, which names no source, has
+  no line. No store table is added.
+- The writes go in the answer's order of kinds: the new goals, the entries, the changes, then the
+  states, so an entry or a change of a goal the answer closes is still written.
+- Every write's cause but a state's is the actor `agent` with a reason that names the source:
+  `inferred from <source>: <inferred_from>` for a new goal, `the goals' run, from <source>` for an
+  edit; a state's cause is its source with the reason `the goals' run, <fact> fact: <text>`; each
+  reason is cut to 1,000 characters (the store takes an actor or a source as the cause, section 8).
+  The run calls no tool and the model gets none; the run's only writes are these `aim_*` ops, its
+  state files and its outcome. A write the host refuses is dropped and counted with its op and the
+  refusal's code and message, and the run goes on. A write that succeeded before a later step failed
+  stays; the next run reads the same items, and the gist rule and the entry rule drop what it
+  proposes again.
 - The outcome is kept in `aims_run.json` in the directory of `engine.journal`, replaced whole,
   beside the series' card id: the start time, `ok` or `failed` with the reason, the entries the
   cleanup removed, each source's item count or error, the items left out, the model requests, the
-  ids of the goals created, the entries appended, the changes made, the drops by reason and each
-  refusal of the host. The printed line has the same and reaches the hive as the series run's
-  output.
+  ids of the goals created, the entries appended, the changes made, the states changed, the drops by
+  reason and each refusal of the host. The printed line has the same and reaches the hive as the
+  series run's output.
 
 ## Consequences
 

@@ -2,8 +2,10 @@
 //! synthetic entries, the fake gateway as the model and a fake plugin host that keeps goals. The
 //! run cleans up first, drafts goals from the last two weeks with what they were inferred from,
 //! sends the model one request without tools, drops writes that cite what it did not collect or
-//! repeat a goal, writes nothing and moves no cursor when the model fails, names a failed source
-//! while the others proceed, and makes its hive series through the hive's CLI.
+//! repeat a goal, moves a goal's state only as the draft and closing rules allow on a fact of the
+//! run, writes nothing and moves no cursor when the model fails, names a failed source while the
+//! others proceed, moves every source's cursor that showed an item, and makes its hive series
+//! through the hive's CLI.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -39,6 +41,13 @@ const RECENT: &str = "I need to open a bank account before the move.";
 
 /// The goals the fake host keeps, as JSON `AimGoal`s.
 type Goals = Arc<Mutex<Vec<Value>>>;
+/// The fake host's `state` revisions, each with its goal's id, and the Unix time it stamps them.
+struct Revisions {
+    kept: Vec<(i64, Value)>,
+    now: i64,
+}
+/// The revisions the fake host keeps.
+type History = Arc<Mutex<Revisions>>;
 
 /// A goal `id` in `state` with `links` and one journal entry citing its first link.
 fn goal(id: i64, gist: &str, state: &str, links: &[&str]) -> Value {
@@ -56,9 +65,10 @@ const REFUSED: &str = "A goal the host refuses";
 /// A due day whose edit the fake host answers by closing the socket.
 const LOST: &str = "2099-12-31";
 
-/// The fake host's answer to `asked` over `goals`: the `aim_*` ops a run uses, as the store does.
-/// It refuses to create [`REFUSED`] and closes the socket on an edit of the due day [`LOST`].
-fn answer(goals: &Goals, asked: &Value) -> Option<Value> {
+/// The fake host's answer to `asked` over `goals` and their `history`: the `aim_*` ops a run uses,
+/// as the store does. It refuses to create [`REFUSED`] and closes the socket on an edit of the
+/// due day [`LOST`].
+fn answer(goals: &Goals, history: &History, asked: &Value) -> Option<Value> {
     if asked["edit"]["due"] == LOST {
         return None;
     }
@@ -105,6 +115,30 @@ fn answer(goals: &Goals, asked: &Value) -> Option<Value> {
             }
             ok(goals[at].clone())
         }
+        ("aim_state", Some(at)) => {
+            let previous = goals[at]["state"].clone();
+            let revision = goals[at]["revision"].as_i64().unwrap() + 1;
+            goals[at]["state"] = asked["state"].clone();
+            goals[at]["revision"] = json!(revision);
+            let mut history = history.lock().unwrap();
+            let id = goals[at]["id"].as_i64().unwrap();
+            let entry = json!({"revision": revision, "at": history.now, "change": "state",
+                "previous": previous, "reason": asked["cause"]["reason"],
+                "source": asked["cause"]["source"]});
+            history.kept.push((id, entry));
+            ok(goals[at].clone())
+        }
+        ("aim_history", Some(at)) => {
+            let id = goals[at]["id"].as_i64().unwrap();
+            let history = history.lock().unwrap();
+            let revisions: Vec<&Value> = history
+                .kept
+                .iter()
+                .filter(|(aim, _)| *aim == id)
+                .map(|(_, revision)| revision)
+                .collect();
+            ok(json!(revisions))
+        }
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "op"}}),
     })
 }
@@ -115,6 +149,7 @@ struct World {
     archive: Archive,
     host: FakeHost,
     goals: Goals,
+    history: History,
     settings: Settings,
     now: f64,
 }
@@ -124,12 +159,20 @@ impl World {
     fn new(notes: bool) -> Self {
         let scratch = Scratch::new();
         let archive = Archive::start();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
         let goals = Goals::default();
-        let kept = Arc::clone(&goals);
+        let history = Arc::new(Mutex::new(Revisions {
+            kept: Vec::new(),
+            now: whole(now),
+        }));
+        let (kept, revisions) = (Arc::clone(&goals), Arc::clone(&history));
         let host = FakeHost::start(
             &scratch.0,
             Duration::ZERO,
-            Box::new(move |asked, _| answer(&kept, asked)),
+            Box::new(move |asked, _| answer(&kept, &revisions, asked)),
         );
         let journal = scratch.path("journal.sqlite3");
         Journal::open(&journal).unwrap();
@@ -148,15 +191,12 @@ impl World {
             language: Language::En,
             connectors,
         };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64();
         Self {
             scratch,
             archive,
             host,
             goals,
+            history,
             settings,
             now,
         }
@@ -164,11 +204,35 @@ impl World {
 
     /// Stores the owner's message `seq` of session 3, `text`, `days` before now.
     fn said(&self, seq: u64, days: f64, text: &str) {
+        self.wrote(seq, days, "user", text);
+    }
+
+    /// Stores the message `seq` of session 3 by `who`, `text`, `days` before now.
+    fn wrote(&self, seq: u64, days: f64, who: &str, text: &str) {
         let at = self.now - days * DAY;
         self.archive.put(
             "dialogue",
-            stored(seq, &message_id(OWNER, 3, seq), "user", at, text),
+            stored(seq, &message_id(OWNER, 3, seq), who, at, text),
         );
+    }
+
+    /// Keeps goal `id`'s newest `state` revision as made `days` before now.
+    fn marked(&self, id: i64, days: f64) {
+        let at = whole(self.now - days * DAY);
+        let revision = json!({"revision": 2, "at": at, "change": "state", "previous": "open",
+            "reason": "a synthetic fact", "source": "mail:message:m-0"});
+        self.history.lock().unwrap().kept.push((id, revision));
+    }
+
+    /// Makes the host stamp each later revision `days` before now.
+    fn host_clock(&self, days: f64) {
+        self.history.lock().unwrap().now = whole(self.now - days * DAY);
+    }
+
+    /// The state of goal `id`.
+    fn state(&self, id: i64) -> Value {
+        let goals = self.goals.lock().unwrap();
+        goals.iter().find(|g| g["id"] == id).unwrap()["state"].clone()
     }
 
     /// One run on `model`.
@@ -199,7 +263,25 @@ impl World {
         self.host
             .requests()
             .into_iter()
-            .filter(|r| r["op"].as_str().unwrap().starts_with("aim_"))
+            .filter(|r| r["op"].as_str().unwrap().starts_with("aim_") && r["op"] != "aim_history")
+            .collect()
+    }
+
+    /// Each `aim_state` the host got: its goal, its state and the source of its cause.
+    fn moves(&self) -> Vec<Value> {
+        self.writes()
+            .iter()
+            .filter(|w| w["op"] == "aim_state")
+            .map(|w| json!([w["aim"], w["state"], w["cause"]["source"]]))
+            .collect()
+    }
+
+    /// Each `aim_append` the host got: its goal with its entry's text and source.
+    fn appends(&self) -> Vec<Value> {
+        self.writes()
+            .iter()
+            .filter(|w| w["op"] == "aim_append")
+            .map(|w| json!([w["aim"], w["entry"]["text"], w["entry"]["source"]]))
             .collect()
     }
 
@@ -212,6 +294,20 @@ impl World {
     fn last(&self) -> Value {
         aim_run::last(&self.scratch.0).unwrap().unwrap()
     }
+}
+
+/// `at` in whole Unix seconds, as the host stamps a revision.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Unix times near now fit in i64"
+)]
+fn whole(at: f64) -> i64 {
+    at as i64
+}
+
+/// The model's step answering `states` as its proposed states.
+fn states_step(states: &Value) -> Answer {
+    text_step(&json!({"states": states}).to_string())
 }
 
 /// The user message of the model's `n`-th request.
@@ -365,7 +461,7 @@ fn an_item_that_gives_orders_is_data_and_nothing_beyond_the_schema_is_written() 
     assert_eq!(asked.matches("</items>").count(), 1, "{asked}");
     let retried = prompt(&model, 1);
     assert!(
-        retried.contains("the answer has a key other than new, entries and changes"),
+        retried.contains("the answer has a key other than new, entries, changes and states"),
         "{retried}"
     );
     let writes = world.writes();
@@ -539,6 +635,315 @@ fn a_rerun_after_a_lost_write_appends_no_entry_twice() {
         .count();
     assert_eq!(appends, 1);
     assert_eq!(cursor(&world.ledger(), "dialogue").seq, 1);
+}
+
+/// The user's word in the dialogue of the state tests.
+const WORD: &str = "chat:owner:3/1";
+/// The assistant's message two days old, before the marks of the state tests.
+const OLD_FACT: &str = "chat:assistant:3/2";
+/// The assistant's message half a day old, after the marks of the state tests.
+const NEW_FACT: &str = "chat:assistant:3/3";
+
+#[test]
+fn each_rule_of_the_table_moves_a_goal_only_on_its_fact() {
+    let world = World::new(false);
+    world.said(
+        1,
+        2.0,
+        "Keep the drafts; the visa is not needed; the flat is not done.",
+    );
+    world.wrote(2, 2.0, "assistant", "The bank sent a welcome letter.");
+    world.wrote(3, 0.5, "assistant", "The card arrived by post.");
+    let cases = [
+        (1, "draft", "open", "user_word", WORD, "open"),
+        (2, "draft", "open", "direct", OLD_FACT, "open"),
+        (3, "draft", "open", "user_word", OLD_FACT, "draft"),
+        (4, "draft", "rejected", "user_word", WORD, "rejected"),
+        (5, "draft", "rejected", "direct", OLD_FACT, "draft"),
+        (6, "open", "done", "direct", OLD_FACT, "done"),
+        (7, "draft", "done", "user_word", WORD, "done"),
+        (8, "open", "done", "indirect", OLD_FACT, "open"),
+        (9, "open", "looks_done", "indirect", OLD_FACT, "looks_done"),
+        (10, "draft", "looks_done", "direct", OLD_FACT, "draft"),
+        (11, "looks_done", "done", "indirect", NEW_FACT, "done"),
+        (12, "looks_done", "done", "indirect", OLD_FACT, "looks_done"),
+        (13, "looks_done", "done", "user_word", WORD, "done"),
+        (14, "looks_done", "done", "direct", OLD_FACT, "done"),
+        (15, "looks_done", "open", "user_word", WORD, "open"),
+        (16, "done", "open", "user_word", WORD, "open"),
+        (17, "done", "open", "direct", NEW_FACT, "done"),
+        (18, "open", "rejected", "user_word", WORD, "open"),
+        (19, "open", "draft", "user_word", WORD, "open"),
+        (20, "done", "looks_done", "indirect", NEW_FACT, "done"),
+    ];
+    for (id, from, ..) in cases {
+        let gist = format!("Synthetic goal {id}");
+        world.goals.lock().unwrap().push(goal(id, &gist, from, &[]));
+        if from == "looks_done" {
+            world.marked(id, 1.0);
+        }
+    }
+    let states: Vec<Value> = cases
+        .iter()
+        .map(|(id, _, to, fact, source, _)| {
+            json!({"goal": id, "state": to, "fact": fact, "text": format!("Fact {id}."),
+                   "source": source})
+        })
+        .collect();
+    let model = FakeGateway::start(vec![states_step(&json!(states))]);
+
+    let outcome = world.run(&model);
+
+    assert_eq!(outcome.failed, None);
+    for (id, from, to, fact, source, wanted) in cases {
+        assert_eq!(
+            world.state(id),
+            wanted,
+            "{from} to {to} on {fact} of {source}"
+        );
+    }
+    let changed: Vec<_> = cases.iter().filter(|c| c.1 != c.5).collect();
+    let refused = cases.len() - changed.len();
+    assert_eq!(
+        (outcome.moved, outcome.dropped.ruled_out),
+        (changed.len(), refused)
+    );
+    let sets: Vec<Value> = changed.iter().map(|c| json!([c.0, c.2, c.4])).collect();
+    assert_eq!(
+        world.moves(),
+        sets,
+        "each state's cause is its fact's source"
+    );
+    let lines: Vec<Value> = changed
+        .iter()
+        .map(|c| json!([c.0, format!("Fact {}.", c.0), c.4]))
+        .collect();
+    assert_eq!(world.appends(), lines, "each state journals its fact");
+    assert_eq!(world.last()["dropped"]["ruled_out"], refused);
+}
+
+#[test]
+fn no_goal_moves_by_time_alone_over_runs_without_facts() {
+    let world = World::new(false);
+    world.goals.lock().unwrap().extend([
+        goal(1, "The visa is issued", "draft", &[]),
+        goal(2, "The flat is rented", "open", &[]),
+        goal(3, "The car is sold", "looks_done", &[]),
+        goal(4, "The bank account is open", "done", &[]),
+    ]);
+    world.marked(3, 30.0);
+    world.said(1, 1.0, "What a sunny day.");
+    let model = FakeGateway::start(vec![text_step("{}")]);
+
+    let runs: Vec<Outcome> = (0..3).map(|_| world.run(&model)).collect();
+
+    let calls: Vec<u32> = runs.iter().map(|r| r.calls).collect();
+    assert_eq!(calls, [1, 0, 0]);
+    assert!(
+        runs.iter().all(|r| r.failed.is_none() && r.moved == 0),
+        "{runs:?}"
+    );
+    assert_eq!(world.moves(), [] as [Value; 0]);
+    for (id, state) in [(1, "draft"), (2, "open"), (3, "looks_done"), (4, "done")] {
+        assert_eq!(world.state(id), state);
+    }
+}
+
+#[test]
+fn the_users_word_closes_a_goal_with_its_closing_line_and_not_done_reopens_it() {
+    let world = World::new(false);
+    world.goals.lock().unwrap().push(goal(
+        7,
+        "The bank account is open",
+        "open",
+        &["mail:message:m-1"],
+    ));
+    world.said(1, 2.0, "The bank account is open now.");
+    let closed = json!([{"goal": 7, "state": "done", "fact": "user_word",
+        "text": "The user said\n  the account is open.", "source": "chat:owner:3/1"}]);
+    let reopened = json!([{"goal": 7, "state": "open", "fact": "user_word",
+        "text": "The user said it is not done.", "source": "chat:owner:3/2"}]);
+    let model = FakeGateway::start(vec![states_step(&closed), states_step(&reopened)]);
+
+    let first = world.run(&model);
+    assert_eq!(world.state(7), "done");
+    world.said(2, 1.0, "Sorry, the account is not open yet.");
+    let second = world.run(&model);
+
+    assert_eq!((first.moved, second.moved), (1, 1));
+    assert_eq!(world.state(7), "open");
+    let asked = prompt(&model, 1);
+    let done = &asked[asked.find("<done").unwrap()..asked.find("</done>").unwrap()];
+    assert!(done.contains("The bank account is open"), "{asked}");
+    assert_eq!(
+        world.moves(),
+        [
+            json!([7, "done", "chat:owner:3/1"]),
+            json!([7, "open", "chat:owner:3/2"])
+        ]
+    );
+    assert_eq!(
+        world.appends(),
+        [
+            json!([7, "The user said the account is open.", "chat:owner:3/1"]),
+            json!([7, "The user said it is not done.", "chat:owner:3/2"])
+        ],
+        "the closing line is one line linking its source"
+    );
+}
+
+#[test]
+fn a_looks_done_goal_closes_on_a_fact_newer_than_its_mark_and_not_on_an_older_one() {
+    let world = World::new(false);
+    world
+        .goals
+        .lock()
+        .unwrap()
+        .push(goal(7, "The bank card is in hand", "open", &[]));
+    world.wrote(
+        1,
+        3.0,
+        "assistant",
+        "The bank wrote that the card is on its way.",
+    );
+    world.host_clock(2.0);
+    let mark = json!([{"goal": 7, "state": "looks_done", "fact": "indirect",
+        "text": "The bank wrote that the card is on its way.", "source": "chat:assistant:3/1"}]);
+    let closing = |seq: u64| {
+        json!({"goal": 7, "state": "done", "fact": "indirect", "text": format!("Fact {seq}."),
+               "source": format!("chat:assistant:3/{seq}")})
+    };
+    let model = FakeGateway::start(vec![
+        states_step(&mark),
+        states_step(&json!([closing(2), closing(3)])),
+    ]);
+
+    let first = world.run(&model);
+    world.wrote(2, 2.5, "assistant", "An older note: the card was posted.");
+    world.wrote(3, 1.0, "assistant", "The courier left a card notice.");
+    let second = world.run(&model);
+
+    assert_eq!(world.state(7), "done");
+    assert_eq!(
+        (first.moved, second.moved, second.dropped.ruled_out),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        world.moves(),
+        [
+            json!([7, "looks_done", "chat:assistant:3/1"]),
+            json!([7, "done", "chat:assistant:3/3"])
+        ]
+    );
+}
+
+#[test]
+fn a_state_citing_no_item_of_the_run_is_dropped_and_writes_nothing() {
+    let world = World::new(false);
+    world.goals.lock().unwrap().push(goal(
+        7,
+        "The passport is renewed",
+        "open",
+        &["mail:message:m-1"],
+    ));
+    world.said(1, 1.0, RECENT);
+    let states = json!([
+        {"goal": 7, "state": "done", "fact": "direct", "text": "An old letter.",
+         "source": "mail:message:m-1"},
+        {"goal": 7, "state": "done", "fact": "user_word", "text": "Never said.",
+         "source": "chat:owner:9/9"},
+        {"goal": 99, "state": "done", "fact": "user_word", "text": "No such goal.",
+         "source": "chat:owner:3/1"}
+    ]);
+    let model = FakeGateway::start(vec![states_step(&states)]);
+
+    let outcome = world.run(&model);
+
+    assert_eq!(outcome.failed, None);
+    let d = outcome.dropped;
+    assert_eq!((d.uncited, d.unknown, outcome.moved), (2, 1, 0));
+    assert_eq!(world.writes(), [] as [Value; 0]);
+    assert_eq!(world.state(7), "open");
+}
+
+#[test]
+fn a_goal_rejected_in_one_run_is_not_proposed_again_in_the_next() {
+    let world = World::new(false);
+    world
+        .goals
+        .lock()
+        .unwrap()
+        .push(goal(7, "The bank account is open", "draft", &[]));
+    world.said(1, 2.0, "I do not need a bank account after all.");
+    let reject = json!([{"goal": 7, "state": "rejected", "fact": "user_word",
+        "text": "The user said it is not needed.", "source": "chat:owner:3/1"}]);
+    let again = json!({"new": [{"gist": "the bank account is OPEN", "done_when": "it works",
+        "inferred_from": "a call", "entry": {"text": "The bank called.",
+        "source": "chat:owner:3/2"}}]});
+    let model = FakeGateway::start(vec![states_step(&reject), text_step(&again.to_string())]);
+
+    let first = world.run(&model);
+    world.said(2, 1.0, "The bank called me again today.");
+    let second = world.run(&model);
+
+    assert_eq!(first.moved, 1);
+    assert_eq!(world.state(7), "rejected");
+    let asked = prompt(&model, 1);
+    let block = &asked[asked.find("<rejected").unwrap()..asked.find("</rejected>").unwrap()];
+    assert!(block.contains("The bank account is open"), "{asked}");
+    assert_eq!((second.created.len(), second.dropped.repeated), (0, 1));
+    let creates = world
+        .writes()
+        .iter()
+        .filter(|w| w["op"] == "aim_create")
+        .count();
+    assert_eq!(creates, 0);
+}
+
+#[test]
+fn a_source_whose_times_run_against_its_seqs_moves_its_cursor_each_run() {
+    let world = World::new(false);
+    world.said(1, 1.0, "The first plan.");
+    world.said(2, 2.0, "The second plan.");
+    world.said(3, 3.0, "The third plan.");
+    let model = FakeGateway::start((0..3).map(|_| text_step("{}")).collect());
+    let one_item = 200;
+
+    let mut seqs = Vec::new();
+    for _ in 0..3 {
+        assert_eq!(world.run_within(&model, one_item).failed, None);
+        seqs.push(cursor(&world.ledger(), "dialogue").seq);
+    }
+
+    assert_eq!(seqs, [1, 2, 3]);
+    for (n, plan) in ["first", "second", "third"].into_iter().enumerate() {
+        let asked = prompt(&model, n);
+        assert!(asked.contains(&format!("The {plan} plan.")), "{asked}");
+    }
+}
+
+#[test]
+fn a_first_run_that_commits_part_of_its_read_keeps_the_two_week_window() {
+    let world = World::new(false);
+    world.said(1, 2.0, "The older plan: renew the library card.");
+    world.said(2, 1.0, RECENT);
+    world.said(3, 20.0, "A plan from last month: sell the old car.");
+    let model = FakeGateway::start((0..2).map(|_| text_step("{}")).collect());
+    let one_item = 200;
+
+    world.run_within(&model, one_item);
+    let partial = cursor(&world.ledger(), "dialogue");
+    world.run_within(&model, one_item);
+
+    assert_eq!(partial, Cursor { at: None, seq: 1 });
+    let next = prompt(&model, 1);
+    assert!(
+        next.contains(RECENT) && !next.contains("sell the old car"),
+        "{next}"
+    );
+    let full = cursor(&world.ledger(), "dialogue");
+    assert_eq!(full.seq, 3);
+    assert!(full.at.is_some(), "{full:?}");
 }
 
 /// A hive CLI at `scratch/hive` that records each call's arguments on one line and

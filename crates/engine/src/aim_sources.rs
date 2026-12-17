@@ -50,7 +50,7 @@ pub struct Item {
 /// Where a source's collection resumes.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Cursor {
-    /// The start time of the run whose collection last succeeded; `None` before the first.
+    /// The start time of the run that last moved it; `None` while its window holds.
     pub at: Option<f64>,
     /// The archive `seq` of the last entry read; 0 before the first.
     pub seq: u64,
@@ -97,6 +97,17 @@ pub struct State {
     pub status: Status,
     /// Unix time its cursor last moved.
     pub succeeded_at: Option<f64>,
+    /// The earliest item time it reads until its first full read is committed: [`FIRST_WINDOW`]
+    /// before its first collection's run.
+    pub window: Option<f64>,
+}
+
+/// What one collection of a source read, kept until the run commits.
+#[derive(Debug)]
+struct Read {
+    name: String,
+    seq: u64,
+    window: Option<f64>,
 }
 
 /// The state of every source collected, stored in [`FILE`] of one directory.
@@ -104,6 +115,7 @@ pub struct State {
 pub struct Ledger {
     dir: PathBuf,
     states: Vec<State>,
+    reads: Vec<Read>,
 }
 
 impl Ledger {
@@ -121,12 +133,14 @@ impl Ledger {
         Ok(Self {
             dir: dir.to_owned(),
             states,
+            reads: Vec::new(),
         })
     }
 
-    /// Collects `source` for the run started at `start` and leaves its cursor; a source with no
-    /// cursor yet answers only the items of the [`FIRST_WINDOW`] before `start`. A failure is
-    /// stored as the source's status before it is answered.
+    /// Collects `source` for the run started at `start` and leaves its cursor; until a full read
+    /// is committed a source answers only the items of its window, the [`FIRST_WINDOW`] before
+    /// its first collection's start. A failure is stored as the source's status before it is
+    /// answered.
     ///
     /// # Errors
     /// The source's failure, with the store's when [`FILE`] could not be written.
@@ -134,12 +148,23 @@ impl Ledger {
         let name = source.name();
         let old = self.states.iter().find(|s| s.name == name).cloned();
         let cursor = old.as_ref().map_or_else(Cursor::default, |s| s.cursor);
+        let window = old.as_ref().and_then(|s| s.window);
         match source.collect(&cursor, start) {
             Ok(mut collected) => {
-                if cursor.at.is_none() {
-                    let since = start - FIRST_WINDOW;
+                let window = if cursor.at.is_none() {
+                    Some(window.unwrap_or(start - FIRST_WINDOW))
+                } else {
+                    None
+                };
+                if let Some(since) = window {
                     collected.items.retain(|item| item.at >= since);
                 }
+                self.reads.retain(|r| r.name != name);
+                self.reads.push(Read {
+                    name: name.to_owned(),
+                    seq: collected.seq,
+                    window,
+                });
                 Ok(collected)
             }
             Err(reason) => {
@@ -148,6 +173,7 @@ impl Ledger {
                     cursor,
                     status: Status::Error(reason.clone()),
                     succeeded_at: old.and_then(|s| s.succeeded_at),
+                    window,
                 };
                 match self.store(vec![failed]) {
                     Ok(()) => Err(reason),
@@ -157,8 +183,9 @@ impl Ledger {
         }
     }
 
-    /// Moves the cursor of each source of `moved`, its name and the `seq` its collection read, to
-    /// the run's start `start` with status `ok`, in one write of [`FILE`].
+    /// Moves the cursor of each source of `moved`, its name and the `seq` it moves to, with
+    /// status `ok`, in one write of [`FILE`]: to the run's start `start` when that `seq` is all its
+    /// collection read or its window is passed, else keeping its window.
     ///
     /// # Errors
     /// [`FILE`] could not be written; every cursor stays then.
@@ -166,14 +193,22 @@ impl Ledger {
         let now = crate::trace::now();
         let states = moved
             .iter()
-            .map(|&(name, seq)| State {
-                name: name.to_owned(),
-                cursor: Cursor {
-                    at: Some(start),
-                    seq,
-                },
-                status: Status::Ok,
-                succeeded_at: Some(now),
+            .map(|&(name, seq)| {
+                let window = self
+                    .reads
+                    .iter()
+                    .find(|r| r.name == name && seq < r.seq)
+                    .and_then(|r| r.window);
+                State {
+                    name: name.to_owned(),
+                    cursor: Cursor {
+                        at: window.is_none().then_some(start),
+                        seq,
+                    },
+                    status: Status::Ok,
+                    succeeded_at: Some(now),
+                    window,
+                }
             })
             .collect();
         self.store(states)
@@ -477,6 +512,9 @@ fn render(states: &[State]) -> Vec<u8> {
             if let Some(at) = s.succeeded_at {
                 value["succeeded_at"] = json!(at);
             }
+            if let Some(since) = s.window {
+                value["window"] = json!(since);
+            }
             value
         })
         .collect();
@@ -526,17 +564,18 @@ fn state(value: &Value) -> Result<State, String> {
         ),
         _ => return Err(fault("status is neither ok nor error")),
     };
-    let succeeded_at = match value.get("succeeded_at") {
-        None => None,
-        Some(at) => Some(
-            at.as_f64()
-                .ok_or_else(|| fault("succeeded_at is not a number"))?,
-        ),
+    let time = |key: &str| match value.get(key) {
+        None => Ok(None),
+        Some(at) => at
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| fault(&format!("{key} is not a number"))),
     };
     Ok(State {
         name: name.to_owned(),
         cursor: Cursor { at, seq },
         status,
-        succeeded_at,
+        succeeded_at: time("succeeded_at")?,
+        window: time("window")?,
     })
 }
