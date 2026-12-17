@@ -1207,7 +1207,7 @@ impl<R: Retriever> Garden<R> {
         let store = self.conn.read();
         opts.exclude = store.judged_pairs()?;
         let conflicts = judge::any_open_conflict(store)?;
-        let mut sides = HashMap::new();
+        let mut entities = HashMap::new();
         let mut page = c7::MergeTakeResponse { items: Vec::new() };
         let mut bytes = json_len(serde_json::to_vec(&page))?;
         for c in merge::candidates(store, &opts)? {
@@ -1216,20 +1216,20 @@ impl<R: Retriever> Garden<R> {
                 _ => None,
             });
             let mut item = c7::MergeItem {
-                a: self.cached_side(&mut sides, &c.a, now, conflicts)?,
-                b: self.cached_side(&mut sides, &c.b, now, conflicts)?,
+                a: self.cached_side(&mut entities, &c.a, now, conflicts)?,
+                b: self.cached_side(&mut entities, &c.b, now, conflicts)?,
                 kind: wire_kind(c.kind),
                 signals: c.signals.iter().map(|s| wire_signal(*s)).collect(),
                 cosine,
             };
-            let Some(size) = fit(&mut item, MAX_MERGE_ITEM_BYTES)? else {
+            let Some(fitted) = fit(&mut item, MAX_MERGE_ITEM_BYTES)? else {
                 continue;
             };
-            let size = size + usize::from(!page.items.is_empty());
-            if bytes + size > MAX_MERGE_TAKE_BYTES {
+            let added = fitted + usize::from(!page.items.is_empty());
+            if bytes + added > MAX_MERGE_TAKE_BYTES {
                 break;
             }
-            bytes += size;
+            bytes += added;
             page.items.push(item);
         }
         Ok(page)
@@ -1487,7 +1487,7 @@ impl<R: Retriever> Garden<R> {
         conflicts: bool,
     ) -> Result<c7::MergeSide, ApiError> {
         Ok(match sides.entry(id.clone()) {
-            Entry::Occupied(side) => side.get().clone(),
+            Entry::Occupied(found) => found.get().clone(),
             Entry::Vacant(slot) => slot.insert(self.merge_side(id, now, conflicts)?).clone(),
         })
     }
@@ -1582,9 +1582,9 @@ fn fit(item: &mut c7::MergeItem, max: usize) -> Result<Option<usize>, ApiError> 
             .map(|f| json_len(serde_json::to_vec(f)))
             .collect()
     };
-    let mut size = json_len(serde_json::to_vec(item))?;
+    let mut total = json_len(serde_json::to_vec(item))?;
     let (mut a, mut b) = (measure(&item.a.facts)?, measure(&item.b.facts)?);
-    while size > max {
+    while total > max {
         let (side, bytes) = if a.iter().sum::<usize>() >= b.iter().sum::<usize>() {
             (&mut item.a, &mut a)
         } else {
@@ -1594,9 +1594,9 @@ fn fit(item: &mut c7::MergeItem, max: usize) -> Result<Option<usize>, ApiError> 
             return Ok(None);
         };
         side.facts.pop();
-        size -= last + usize::from(!side.facts.is_empty());
+        total -= last + usize::from(!side.facts.is_empty());
     }
-    Ok(Some(size))
+    Ok(Some(total))
 }
 
 /// A garden fact as C7 answers it with the score `relevance`: its stored quote, proof count, pin,
