@@ -23,11 +23,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A weekly release v0.M.P is published only once Assurance passed in full on its code: a run of
-  # assurance.yml concluded success whose commit has the tag's tree (the cut's merge commit has the
-  # tree of the branch commit Assurance ran on), with every job of it run, none skipped but bge (a
-  # scheduled run or a run by hand without mutants, fuzz, sanitizers or e2e does not count). A
-  # pre-release (a tag with a '-': rc, nightly, alpha) passes through.
+  # A release of a release branch, the weekly v0.M.P and its candidates v0.M.P-rc.N, is published
+  # only once Assurance passed in full on its code: a run of assurance.yml concluded success whose
+  # commit has the tag's tree (the cut's merge commit has the tree of the cut commit Assurance ran
+  # on in the cut's pull request), with every job of it a success, none skipped but bge and none
+  # cancelled (a scheduled run or a run by hand without mutants, fuzz, sanitizers or e2e does not
+  # count). A refused tag is published by re-running this run once such an Assurance passed. The
+  # pre-releases of main (nightly, alpha) pass through.
   assurance:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -42,7 +44,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           case "$TAG" in
-            *-*) echo "pre-release $TAG: no Assurance needed"; exit 0 ;;
+            *-rc.*) ;;
+            *-*) echo "pre-release $TAG of main: no Assurance needed"; exit 0 ;;
           esac
           refuse() { echo "::error title=release assurance::$1"; exit 1; }
           tree=$(gh api "repos/$REPO/commits/$TAG" --jq .commit.tree.sha) ||
@@ -54,15 +57,18 @@ jobs:
             [ -n "$id" ] || continue
             t=$(gh api "repos/$REPO/git/commits/$sha" --jq .tree.sha 2>/dev/null) || continue
             [ "$t" = "$tree" ] || continue
-            skipped=$(gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
-              --jq '.jobs[] | select(.conclusion == "skipped" and .name != "bge") | .name')
-            if [ -z "$skipped" ]; then
+            # Every job of the run's latest attempt a success; only bge may be skipped.
+            jobs=$(gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+              --jq '.jobs[] | "\(.conclusion)\t\(.name)"') || continue
+            [ -n "$jobs" ] || continue
+            short=$(printf '%s\n' "$jobs" | awk -F '\t' '$1 != "success" && !($1 == "skipped" && $2 == "bge")')
+            if [ -z "$short" ]; then
               echo "Assurance run $id on $sha passed in full on the tree of $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            echo "run $id on $sha passed but skipped: $(echo "$skipped" | tr "\n" " ")"
+            echo "run $id on $sha is no complete pass: $(printf '%s\n' "$short" | tr '\t\n' ': ')"
           done <<< "$runs"
-          refuse "no Assurance run passed in full on the tree $tree of $TAG; run assurance.yml on the release branch and tag after it passes"
+          refuse "no Assurance run passed in full on the tree $tree of $TAG (every job a success, none cancelled or skipped but bge); let the Assurance of the pull request into the release branch pass, then re-run this run"
 
   # The build, its rebuild comparison, the assets of ci/release_assets.sh and the garden model asset
   # of ci/encoder_asset.py, with read access only.
