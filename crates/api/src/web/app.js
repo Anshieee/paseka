@@ -916,9 +916,12 @@
   }
 
   // The day summary of a past day (ADR-0188): the engine's stored one, or written on this first opening, asked
-  // again every 5 s while it is `pending` (at most 5 minutes), as long as the day's page is shown.
+  // again every 5 s while it is `pending` (at most 15 minutes: a generation may take two model requests and the
+  // archive's walk), as long as this page is shown; a page drawn again starts its own chain and ends this one.
+  let daySummaryBox = null;
   function loadDaySummary(day, box, tries) {
-    const shown = function () { const parts = route(); return parts[0] === 'day' && parts[1] === day; };
+    if (!tries) daySummaryBox = box;
+    const shown = function () { const parts = route(); return daySummaryBox === box && parts[0] === 'day' && parts[1] === day; };
     api('GET', '/api/days/' + day + '/summary').then(function (answer) {
       if (!shown()) return;
       V.clear(box);
@@ -926,7 +929,7 @@
         box.appendChild(daySummary(answer.summary));
       } else if (answer.state === 'pending') {
         box.appendChild(h('p.muted.day-summary-pending', { role: 'status', text: t('day_summary_pending') }));
-        if (tries < 60) window.setTimeout(function () { if (shown()) loadDaySummary(day, box, tries + 1); }, 5000);
+        if (tries < 180) window.setTimeout(function () { if (shown()) loadDaySummary(day, box, tries + 1); }, 5000);
       } else if (answer.state === 'failed') {
         box.appendChild(h('p.notice.notice-warn', { text: answer.reason ? t('day_summary_failed', { m: answer.reason }) : t('day_summary_failed_generic') }));
       } else {

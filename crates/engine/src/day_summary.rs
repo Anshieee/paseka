@@ -238,8 +238,11 @@ pub fn read(dir: &Path, day: &str) -> io::Result<Option<DaySummary>> {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(summary) => Ok(Some(summary)),
             Err(e) => {
+                // The place only: serde's message can quote the stored text, the owner's day.
                 eprintln!(
-                    "paseka-engine: day summary {day}: the stored file is not a summary: {e}"
+                    "paseka-engine: day summary {day}: the stored file is not a summary (line {}, column {})",
+                    e.line(),
+                    e.column()
                 );
                 Ok(None)
             }

@@ -109,3 +109,6 @@ reference agent has no day summary.
   deleted.
 - The owner's messages to the assistant are read, its replies are not: a fact only the
   assistant said is not in a summary.
+- A record forgotten (ADR-0051) after its day's summary was written can still be quoted by that
+  summary until its file is deleted: forgetting removes the record, not the summaries made from
+  it. Making forget also drop the summaries of the record's day is follow-up work.

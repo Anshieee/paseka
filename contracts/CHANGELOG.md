@@ -18,6 +18,7 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   host of 1.2.0: declare `contract = "1.2.0"`. No existing field changes meaning. Fixtures
   `DaysDecl.food`, `Days.week`, `Days.empty`, `DayCell.bad_state`, `DayCell.four_lines` and
   `DayLayer.bad_id`.
+
 ## C6 0.25.0
 - New method `day_summary` (additive, ADR-0188): `DaySummaryRequest` (`day`, a `Day`
   `YYYY-MM-DD`, and `generate`) answered by `DaySummaryAnswer` (`day`, `state` a
