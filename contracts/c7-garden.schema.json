@@ -3018,7 +3018,7 @@
     },
     "DatedKind": {
       "type": "string",
-      "description": "Why a fact falls on a day: `event`, a fact of an `event` entity whose `valid_from` is a date its source gave ahead of the day (00:00 UTC of the day, after the moment the source was observed); `birthday`, the anniversary of a person's `birthday` fact given as a date.",
+      "description": "Why a fact falls on a day: `event`, a fact of an `event` entity whose `valid_from` is a date its source gave ahead of the day (00:00 UTC of the day, after the moment the source was observed); `birthday`, the anniversary of a person's `birthday` fact given as a date (its `valid_from` a UTC midnight before the moment it was observed).",
       "enum": [
         "event",
         "birthday"
@@ -3053,7 +3053,7 @@
         },
         "text": {
           "type": "string",
-          "description": "The fact's text."
+          "description": "The fact's text, cut to 240 characters with an ellipsis."
         },
         "year": {
           "type": "integer",

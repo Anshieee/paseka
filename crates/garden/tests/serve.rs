@@ -442,7 +442,7 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
         }
     );
 
-    // The dentist fact is no dated event; a range ending before it starts is refused.
+    // The dentist fact is no dated event; a range whose `to` is before its `from` is refused.
     let dated: c7::DatedResponse = serde_json::from_slice(&ok(
         &socket,
         "dated",

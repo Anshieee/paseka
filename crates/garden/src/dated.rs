@@ -4,7 +4,8 @@
 //! `YYYY-MM-DD` so, and a fact without a date starts at the moment it was observed) after the
 //! moment the source was observed, so a meeting, a deadline or a party announced before its day
 //! counts and the record of what happened that day does not. A person's `birthday` given as a
-//! date falls on each of its anniversaries, 29 February on 28 February of a common year. Only
+//! date (before the moment it was observed: a birthday without a date starts then) falls on each
+//! of its anniversaries, 29 February on 28 February of a common year. Only
 //! current facts count: never a secret, superseded, expired or merged-away one.
 
 use rusqlite::params;
@@ -17,6 +18,9 @@ use crate::wire::c7;
 pub const MAX_DAYS: i64 = 62;
 /// The most items of one answer.
 pub const MAX_ITEMS: usize = 500;
+/// The most characters of an item's `text`, so that a full answer stays well within a client's
+/// body limit.
+pub const MAX_TEXT: usize = 240;
 
 const DAY: i64 = 86_400;
 
@@ -142,7 +146,7 @@ pub fn dated(
                AND f.valid_from > f.observed_at
              ORDER BY f.valid_from, f.seq"
         ),
-        params![now, first * DAY, (last + 1) * DAY].as_slice(),
+        params![now, first * DAY, (last + 1) * DAY],
     )?;
     let mut seen = std::collections::HashSet::new();
     for row in events {
@@ -158,9 +162,10 @@ pub fn dated(
             "SELECT f.id, f.entity, e.name, f.text, f.valid_from FROM facts f
              JOIN entities e ON e.id = f.entity
              WHERE e.kind = 'person' AND f.attribute = 'birthday' AND {CURRENT}
+               AND f.valid_from < f.observed_at
              ORDER BY f.seq"
         ),
-        params![now].as_slice(),
+        params![now],
     )?;
     let mut people = std::collections::HashSet::new();
     for row in birthdays {
@@ -202,9 +207,19 @@ fn item(day: i64, kind: c7::DatedKind, row: &Row, year: Option<i64>) -> c7::Date
         entity: row.entity.clone(),
         name: row.name.clone(),
         fact: row.fact.clone(),
-        text: row.text.clone(),
+        text: clip(&row.text),
         year,
     }
+}
+
+/// `text` cut to [`MAX_TEXT`] characters, its end an ellipsis when cut.
+fn clip(text: &str) -> String {
+    if text.chars().count() <= MAX_TEXT {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(MAX_TEXT - 1).collect();
+    out.push('…');
+    out
 }
 
 #[cfg(test)]

@@ -42,7 +42,15 @@ fn words(lang: &str) -> (&'static str, &'static str) {
 pub fn entry(socket: &Path, from: &str, to: &str, lang: &str) -> DaysEntry {
     let (label, title) = words(lang);
     let (days, refused) = match dated(socket, from, to) {
-        Ok(answer) => (Some(layer(&answer, from, to, label)), None),
+        Ok(answer) => {
+            if answer.truncated == Some(true) {
+                eprintln!(
+                    "paseka-plugins: important days {from} to {to}: the garden cut its answer at {} items",
+                    answer.items.len()
+                );
+            }
+            (Some(layer(&answer, from, to, label)), None)
+        }
         Err(e) => {
             eprintln!("paseka-plugins: important days {from} to {to}: {e}");
             (

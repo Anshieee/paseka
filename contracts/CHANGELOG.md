@@ -12,7 +12,7 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   A `DatedItem` is one current fact on one day: `day`, `kind` (`DatedKind`: `event`, a fact of an
   `event` entity whose `valid_from` is a date its source gave ahead of the day, after it was
   observed; `birthday`, each anniversary of a
-  person's `birthday` given as a date), `entity`, `name`, `fact`, `text` and, of a birthday, the
+  person's `birthday` given as a date), `entity`, `name`, `fact`, `text` (cut to 240 characters) and, of a birthday, the
   `year` of its date. Reads only; the owner's alone, like every method but `search` and
   `pointers`. No existing method or definition changes. Fixtures `DatedRequest.week`,
   `DatedResponse.two`, `DatedResponse.empty`, `DatedRequest.missing_to`,

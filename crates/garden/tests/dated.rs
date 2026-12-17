@@ -51,6 +51,7 @@ fn garden() -> (Garden, Vec<String>) {
             ("p-ada", "Ada Example"),
             ("p-bob", "Bob Sample"),
             ("p-cleo", "Cleo Sample"),
+            ("p-dana", "Dana Sample"),
         ],
         &[
             attributed(
@@ -81,6 +82,18 @@ fn garden() -> (Garden, Vec<String>) {
                     "Cleo Sample was born on 29 February 2000.",
                     midnight("2000-02-29"),
                     r,
+                ),
+            ),
+            // Imported from a journal section of 22 November: no date of its own, so it starts
+            // when it was observed, 00:00 UTC of the section's day.
+            attributed(
+                "birthday",
+                fact(
+                    "f-dana-born",
+                    "p-dana",
+                    "Dana Sample has a birthday soon.",
+                    midnight("2026-11-22"),
+                    midnight("2026-11-22"),
                 ),
             ),
         ],
@@ -285,4 +298,32 @@ fn a_bad_day_a_reversed_range_and_more_than_62_days_are_invalid() {
         );
     }
     assert!(dated(&g, "2026-12-01", "2027-01-31").is_ok(), "62 days");
+}
+
+#[test]
+fn a_birthday_that_starts_when_it_was_told_is_no_date() {
+    let (g, _) = garden();
+    let answer = dated(&g, "2026-11-15", "2026-11-30").unwrap();
+    assert!(answer.items.is_empty(), "{answer:?}");
+}
+
+#[test]
+fn a_long_text_is_cut_to_240_characters() {
+    let (mut g, _) = garden();
+    let party = event(&mut g, "e-party", "Long party");
+    let text = "word ".repeat(100);
+    g.store_mut()
+        .insert_fact(&fact(
+            "f-party",
+            &party,
+            &text,
+            midnight("2026-12-12"),
+            recorded(),
+        ))
+        .unwrap();
+    let answer = dated(&g, "2026-12-12", "2026-12-12").unwrap();
+    assert_eq!(answer.items.len(), 1);
+    let cut = &answer.items[0].text;
+    assert_eq!(cut.chars().count(), 240);
+    assert!(cut.ends_with('…'), "{cut}");
 }

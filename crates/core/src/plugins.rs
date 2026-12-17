@@ -185,7 +185,12 @@ impl Settings {
         };
         let garden = match optional(config, "garden.socket")? {
             Some(text) if Path::new(&text).is_absolute() => Some(PathBuf::from(text)),
-            Some(_) => return Err("garden.socket must be an absolute path".to_owned()),
+            Some(text) => {
+                eprintln!(
+                    "paseka-plugins: garden.socket {text:?} is not an absolute path; the calendar's important days stay unanswered"
+                );
+                None
+            }
             None => None,
         };
         let bin_dir = launcher
