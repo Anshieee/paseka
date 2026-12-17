@@ -295,6 +295,11 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::CorePromptRestoreRequest>("c6/valid/CorePromptRestoreRequest.version.json");
     roundtrip::<c::CorePromptSetRequest>("c6/valid/CorePromptSetRequest.basic.json");
     roundtrip::<c::CorePrompts>("c6/valid/CorePrompts.seeded.json");
+    roundtrip::<c::DaySummary>("c6/valid/DaySummary.empty_day.json");
+    roundtrip::<c::DaySummaryAnswer>("c6/valid/DaySummaryAnswer.failed.json");
+    roundtrip::<c::DaySummaryAnswer>("c6/valid/DaySummaryAnswer.pending.json");
+    roundtrip::<c::DaySummaryAnswer>("c6/valid/DaySummaryAnswer.ready.json");
+    roundtrip::<c::DaySummaryRequest>("c6/valid/DaySummaryRequest.generate.json");
     roundtrip::<c::Delivery>("c6/valid/Delivery.silent_done.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.no_answer.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.sent.json");
