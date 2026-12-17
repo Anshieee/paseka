@@ -3,7 +3,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
 #   deploy/bootstrap.sh [--channel stable|nightly] [--tag TAG | --release-dir DIR] [--profile full|minimal]
 #     [--system-engine | --sandbox] [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME]
-#     [--model FILE] [--github URL] [--github-api URL]
+#     [--provider claude|chatgpt] [--model FILE] [--github URL] [--github-api URL]
 #   deploy/bootstrap.sh [--channel stable|nightly] [--user NAME] --print-tag
 #   deploy/bootstrap.sh --uninstall
 # As root, for the account NAME (curl ... | sudo sh -s -- --user NAME):
@@ -40,7 +40,8 @@
 # installs with its own script. --release-dir, PASEKA_BOOTSTRAP_RELEASED=1 and --uninstall or
 # --qb-code-file of a readable file *.sh, such as the root record's copy, run this script itself.
 # It asks on /dev/tty for what no flag gives: the language first (its default engine.language of
-# the current paseka.toml, else from LANG), the bot token without echo, the owner's Telegram id and
+# the current paseka.toml, else from LANG), on a fresh install the provider in that language
+# (Enter takes claude), the bot token without echo, the owner's Telegram id and
 # the bot name (Ботик for ru, Buzz for en); on a rerun Enter keeps the current language, token, id
 # and name. Without a terminal it takes the current values and the language's defaults, and fails
 # naming the flag of an answer it lacks.
@@ -48,6 +49,11 @@
 # changes it unasked; --profile minimal installs only the units of the engine, the inbox, the
 # channel, the plugins' host and the dashboard. Either way every plugin stays off until the owner
 # turns it on.
+# The provider is the owner's model subscription, claude or chatgpt: --provider, else the one
+# bootstrap.record names (claude when it names none, as every record of an earlier release), else
+# the answer on a fresh install, whose Enter takes claude, or claude without a terminal. A record
+# names only a provider other than claude. A --provider other than the recorded one fails before
+# any write: this release does not switch an installed provider, nor installs the ChatGPT one.
 # The account install writes paseka.toml from paseka.toml.in and the token file, both mode 0600,
 # under ${XDG_CONFIG_HOME:-$HOME/.config}/paseka, and the brain directories and, when none exists
 # under ${XDG_STATE_HOME:-$HOME/.local/state}/paseka, a SOUL.md from SOUL.md.in with the bot's name
@@ -161,15 +167,17 @@
 # --owner-full-access, runs the account install with --system-engine, then enables the system
 # engine, or restarts it on a change after the same wait for the owner's turn. Without --profile
 # root takes the profile of its record, else the one of NAME's own bootstrap.record, read as NAME,
-# else full. The root record
-# /var/lib/paseka/bootstrap.NAME.record keeps the profile, whether it turned linger on and the
-# system and qb files, group and membership it made new; the copy bootstrap.NAME.sh beside it runs
-# the account uninstall. With profile full, after the checks of NAME's files and before the
-# questions, it installs with apt-get, non-interactive, the Ubuntu packages among restic and
-# sqlite3 whose command is not on PATH; when apt finds no candidate for one, its line names the
-# universe component and add-apt-repository universe. With profile full and a release downloaded
-# by tag, root downloads its model asset after the questions as the account install would, unless
-# NAME's model has the bytes of the asset's .sha256 line, and hands it over as --model FILE.
+# else full, and the provider likewise, else the answer of a fresh install; it passes both to the
+# account install. The root record /var/lib/paseka/bootstrap.NAME.record keeps the profile, the
+# provider as bootstrap.record does, whether it turned linger on and the system and qb files, group
+# and membership it made new; the copy bootstrap.NAME.sh beside it runs the account uninstall.
+# With profile full, after the checks of NAME's files and the questions of the language and the
+# provider and before the others, it installs with apt-get, non-interactive, the Ubuntu packages
+# among restic and sqlite3 whose command is not on PATH; when apt finds no candidate for one, its
+# line names the universe component and add-apt-repository universe. With profile full and a
+# release downloaded by tag, root downloads its model asset after the questions as the account
+# install would, unless NAME's model has the bytes of the asset's .sha256 line, and hands it over
+# as --model FILE.
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files,
 # drop-ins, litestream and garden model, the binaries the install record names and that record, the
 # plugin files install.sh's manifest ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest
@@ -231,7 +239,7 @@ fail() {
 usage() {
   echo "usage: deploy/bootstrap.sh [--channel stable|nightly] [--tag TAG | --release-dir DIR] [--profile full|minimal]" >&2
   echo "         [--system-engine | --sandbox] [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME]" >&2
-  echo "         [--model FILE] [--github URL] [--github-api URL]" >&2
+  echo "         [--provider claude|chatgpt] [--model FILE] [--github URL] [--github-api URL]" >&2
   echo "       deploy/bootstrap.sh [--channel stable|nightly] [--user NAME] --print-tag" >&2
   echo "       deploy/bootstrap.sh --uninstall" >&2
   echo "  as root: deploy/bootstrap.sh --user NAME [--profile full|minimal|system] [--sandbox] [--deny PATH]... [--owner-full-access]" >&2
@@ -241,6 +249,7 @@ usage() {
   echo "       deploy/bootstrap.sh --user NAME --qb-code-file FILE|-" >&2
   echo "  --profile: full on a fresh install, else the recorded one" >&2
   echo "  --channel: else the recorded one, else stable" >&2
+  echo "  --provider: the recorded one, else asked on a fresh install (Enter: claude)" >&2
   exit 2
 }
 
@@ -920,11 +929,12 @@ merge() {
   ' "$1" "$2" "$2"
 }
 
-# Writes bootstrap.record: the profile, the engine mode, the units in $enabled and the unit files,
-# drop-ins, litestream and garden model in $files.
+# Writes bootstrap.record: the profile, a provider other than claude, the engine mode, the units in
+# $enabled and the unit files, drop-ins, litestream and garden model in $files.
 save_record() {
   {
     echo "profile $profile"
+    if [ "$provider" != claude ]; then echo "provider $provider"; fi
     if [ "$engine" = system ]; then echo "engine system"; fi
     for unit in $enabled; do echo "enabled $unit"; done
     printf '%s' "$files" | while IFS= read -r file; do
@@ -934,15 +944,17 @@ save_record() {
   put "$work/record" "$own" 0600
 }
 
-# Reads bootstrap.record into $recorded_profile, $recorded_engine, $recorded (units) and $files
-# (one per line).
+# Reads bootstrap.record into $recorded_profile, $recorded_provider (empty without a record),
+# $recorded_engine, $recorded (units) and $files (one per line).
 read_record() {
-  recorded_profile="" recorded_engine="" recorded="" files=""
+  recorded_profile="" recorded_provider="" recorded_engine="" recorded="" files=""
   [ -e "$own" ] || return 0
   { [ -f "$own" ] && [ -r "$own" ]; } || fail record "cannot read $own"
+  recorded_provider=claude
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "profile minimal" | "profile full") recorded_profile=${line#profile } ;;
+      "provider claude" | "provider chatgpt") recorded_provider=${line#provider } ;;
       "engine system") recorded_engine=system ;;
       "enabled paseka-"*.service | "enabled paseka-"*.timer)
         unit=${line#enabled }
@@ -1312,9 +1324,9 @@ deploy_step() {
   fi
 }
 
-# Sets $lang, $token, $owner and $name from the flags, the terminal, or the current $toml and
-# $tokenfile, and checks them.
-answers_step() {
+# Sets $tty, $lang with its texts and $provider from the flags, the record, the terminal or the
+# current $toml, and checks them.
+language_step() {
   tty=0
   if (true < /dev/tty) 2> /dev/null; then tty=1; fi
   if [ -z "$lang" ]; then
@@ -1341,7 +1353,36 @@ answers_step() {
       language_name=English ;;
     *) fail answers "the language must be ru or en, got $lang" ;;
   esac
+  provider_step
+}
 
+# Sets $provider: --provider, else $recorded_provider, else the answer of a fresh install (Enter
+# and no terminal take claude). Fails on a change of the recorded provider and on chatgpt, which
+# this release does not install, before any write.
+provider_step() {
+  if [ -z "$provider" ]; then
+    provider=${recorded_provider:-claude}
+    if [ -z "$recorded_provider" ] && [ "$tty" -eq 1 ]; then
+      message ask_provider "Your model subscription (claude, chatgpt)"
+      ask "$text" claude
+      provider=$answer
+    fi
+  fi
+  case "$provider" in
+    claude | chatgpt) ;;
+    *) fail answers "the provider must be claude or chatgpt, got $provider" ;;
+  esac
+  if [ -n "$recorded_provider" ] && [ "$provider" != "$recorded_provider" ]; then
+    fail provider "the install runs the provider $recorded_provider, not $provider: this release does not switch an installed provider; nothing was written"
+  fi
+  if [ "$provider" = chatgpt ]; then
+    fail provider "this release does not install the ChatGPT provider yet; nothing was written"
+  fi
+}
+
+# Sets $token, $owner and $name from the flags, the terminal ($tty), or the current $toml and
+# $tokenfile, and checks them.
+answers_step() {
   if [ -n "$token_from" ]; then
     { [ -f "$token_from" ] && [ -r "$token_from" ]; } || fail answers "cannot read the token file $token_from"
     token=$(head -n 1 "$token_from" | tr -d ' \t\r')
@@ -1637,6 +1678,7 @@ account_main() {
 
   release_step
   deploy_step
+  locale=$deploy/bootstrap.ru.txt
 
   if ! verified=$(sh "$deploy/install.sh" --verify "$release" 2>&1 < /dev/null); then
     printf '%s\n' "$verified" >&2
@@ -1651,6 +1693,7 @@ account_main() {
   if [ "$engine" = system ] && [ ! -f "$system_unit" ]; then
     fail engine "the engine's system unit $system_unit is missing; root installs it with bootstrap.sh --user ACCOUNT --profile system"
   fi
+  language_step
   answers_step
   model_step
   hive_plan
@@ -1891,16 +1934,18 @@ qb_paths() {
   gwdrop=$aunits/qb-gateway.service.d/10-paseka-qb.conf
 }
 
-# Reads the root record into $rprofile, $rlinger, $rdir, $rfiles (the engine's system files), $rqb,
-# $rgroup, $rmember, $retc, $qfiles (qbd's files) and $afiles (the account's qb gateway files), each
-# list one entry per line.
+# Reads the root record into $rprofile, $rprovider (empty without a record), $rlinger, $rdir,
+# $rfiles (the engine's system files), $rqb, $rgroup, $rmember, $retc, $qfiles (qbd's files) and
+# $afiles (the account's qb gateway files), each list one entry per line.
 read_root_record() {
-  rprofile="" rlinger=0 rdir=0 rfiles="" rqb=0 rgroup=0 rmember=0 retc=0 qfiles="" afiles=""
+  rprofile="" rprovider="" rlinger=0 rdir=0 rfiles="" rqb=0 rgroup=0 rmember=0 retc=0 qfiles="" afiles=""
   [ -e "$rrecord" ] || return 0
   { [ -f "$rrecord" ] && [ -r "$rrecord" ]; } || fail record "cannot read $rrecord"
+  rprovider=claude
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "profile minimal" | "profile full" | "profile system") rprofile=${line#profile } ;;
+      "provider claude" | "provider chatgpt") rprovider=${line#provider } ;;
       "linger on") rlinger=1 ;;
       "dir $dropdir") rdir=1 ;;
       "file /etc/systemd/system/paseka-engine.service" | "file /etc/systemd/system/paseka-qb-proxy.socket" | \
@@ -1927,6 +1972,7 @@ read_root_record() {
 save_root_record() {
   {
     echo "profile $profile"
+    if [ "$provider" != claude ]; then echo "provider $provider"; fi
     if [ "$rlinger" -eq 1 ]; then echo "linger on"; fi
     if [ "$rdir" -eq 1 ]; then echo "dir $dropdir"; fi
     if [ "$rqb" -eq 1 ]; then echo "qb $qb_bin"; fi
@@ -2835,6 +2881,19 @@ account_profile() {
   echo "${said:-full}"
 }
 
+# Sets $recorded_provider for root mode without a root record: the one the account's own
+# bootstrap.record names, read as the account, claude for a record naming none, empty without one.
+account_provider() {
+  recorded_provider=""
+  [ -n "$home" ] || return 0
+  account_record=$home/.config/paseka/bootstrap.record
+  as_account test -e "$account_record" || return 0
+  # shellcheck disable=SC2016 # an awk program
+  recorded_provider=$(as_account awk '$1 == "provider" && ($2 == "claude" || $2 == "chatgpt") { said = $2 }
+    END { print (said == "" ? "claude" : said) }' "$account_record") ||
+    fail record "cannot read $account_record as $user"
+}
+
 # The install for the account $user, run as root.
 root_main() {
   case "$user" in
@@ -2878,6 +2937,8 @@ root_main() {
 
   read_root_record
   if [ -z "$profile" ]; then profile=${rprofile:-$(account_profile)}; fi
+  recorded_provider=$rprovider
+  if [ ! -e "$rrecord" ]; then account_provider; fi
   if [ "$rprofile" = system ] && [ "$profile" != system ]; then
     fail profile "$user runs the engine as a system unit (profile system); run --uninstall first to change the profile"
   fi
@@ -2908,6 +2969,7 @@ root_main() {
     tokenfile=$home/.config/paseka/telegram.token
     account_files_step
   fi
+  language_step
   if [ "$profile" = full ]; then packages_step; fi
   answers_step
   root_model_step
@@ -3001,7 +3063,8 @@ root_main() {
   fi
 
   if ! as_account sh "$acct/deploy/bootstrap.sh" --release-dir "$acct/release" --lang "$lang" \
-    --token-file "$acct/token" --owner-id "$owner" --bot-name "$name" --channel "$channel" "$@" \
+    --token-file "$acct/token" --owner-id "$owner" --bot-name "$name" --channel "$channel" \
+    --provider "$provider" "$@" \
     > "$work/account.out" 2> "$work/account.err"; then
     cat "$work/account.out"
     cat "$work/account.err" >&2
@@ -3050,7 +3113,7 @@ released_flags() {
       --release-dir) resolve=0; return 0 ;;
       --uninstall) install=0 ;;
       --print-tag) print_tag=1 ;;
-      --tag | --github | --github-api | --qb-code-file | --profile | --lang | --token-file | --owner-id | --bot-name | --model | --user | --deny | --qb-token-url | --channel)
+      --tag | --github | --github-api | --qb-code-file | --profile | --lang | --token-file | --owner-id | --bot-name | --model | --user | --deny | --qb-token-url | --channel | --provider)
         if [ "$#" -lt 2 ]; then resolve=0; return 0; fi
         case "$1" in
           --tag) tag=$2 ;;
@@ -3156,7 +3219,7 @@ released_bootstrap() {
 # truncated download.
 main() {
   released_bootstrap "$@"
-  tag="" release="" profile="" lang="" token_from="" owner="" name="" uninstall_mode=0 base="" model_from=""
+  tag="" release="" profile="" provider="" lang="" token_from="" owner="" name="" uninstall_mode=0 base="" model_from=""
   user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url="" code_from="" channel="" print_tag=0
   github=${PASEKA_GITHUB:-https://github.com}
   api=${PASEKA_GITHUB_API:-https://api.github.com}
@@ -3167,6 +3230,13 @@ main() {
       --print-tag) print_tag=1; shift ;;
       --release-dir) [ "$#" -ge 2 ] || usage; release=$2; shift 2 ;;
       --profile) [ "$#" -ge 2 ] || usage; profile=$2; shift 2 ;;
+      --provider)
+        [ "$#" -ge 2 ] || usage
+        case "$2" in
+          claude | chatgpt) provider=$2 ;;
+          *) echo "bootstrap.sh: usage: --provider takes claude or chatgpt, not \"$2\"" >&2; exit 2 ;;
+        esac
+        shift 2 ;;
       --lang) [ "$#" -ge 2 ] || usage; lang=$2; shift 2 ;;
       --token-file) [ "$#" -ge 2 ] || usage; token_from=$2; shift 2 ;;
       --owner-id) [ "$#" -ge 2 ] || usage; owner=$2; shift 2 ;;
@@ -3186,10 +3256,10 @@ main() {
     esac
   done
   if [ -n "$tag" ] && [ -n "$release" ]; then usage; fi
-  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ]; then usage; fi
+  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$provider$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ]; then usage; fi
   if [ "$uninstall_mode" -eq 1 ] && [ "$full_access$sandbox$system_engine" != 000 ]; then usage; fi
   # --qb-code-file only finishes a sign-in: it takes no other flag but --user.
-  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ] ||
+  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$provider$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ] ||
     [ "$full_access$sandbox$system_engine$uninstall_mode" != 0000 ]; }; then usage; fi
   case "$profile" in
     "" | minimal | full | system) ;;
