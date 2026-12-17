@@ -10,7 +10,7 @@ mod support;
 
 use paseka_garden::api::{ApiError, Garden};
 use paseka_garden::dated::parse_day;
-use paseka_garden::model::{EntityKind, FactId};
+use paseka_garden::model::{EntityKind, Fact, FactId};
 use paseka_garden::wire::c7;
 use support::{attributed, entity, fact, lexical_garden};
 
@@ -39,6 +39,55 @@ fn event(g: &mut Garden, id: &str, name: &str) -> String {
         .0
 }
 
+/// The birthdays of the people of [`garden`].
+fn birthdays() -> Vec<Fact> {
+    let r = recorded();
+    vec![
+        attributed(
+            "birthday",
+            fact(
+                "f-ada-born",
+                "p-ada",
+                "Ada Example was born on 14 December 1990.",
+                midnight("1990-12-14"),
+                r,
+            ),
+        ),
+        attributed(
+            "birthday",
+            fact(
+                "f-bob-born",
+                "p-bob",
+                "Bob Sample has his birthday in mid-December.",
+                midnight("2026-12-14") + 7_200,
+                r,
+            ),
+        ),
+        attributed(
+            "birthday",
+            fact(
+                "f-cleo-born",
+                "p-cleo",
+                "Cleo Sample was born on 29 February 2000.",
+                midnight("2000-02-29"),
+                r,
+            ),
+        ),
+        // Imported from a journal section of 22 November: no date of its own, so it starts
+        // when it was observed, 00:00 UTC of the section's day.
+        attributed(
+            "birthday",
+            fact(
+                "f-dana-born",
+                "p-dana",
+                "Dana Sample has a birthday soon.",
+                midnight("2026-11-22"),
+                midnight("2026-11-22"),
+            ),
+        ),
+    ]
+}
+
 /// The synthetic garden: Ada Example born 14 December 1990, Bob Sample whose birthday has no
 /// given date, Cleo Sample born 29 February 2000; the example app's launch on 16 December with
 /// two facts, a team dinner that day, a meeting written at the moment it was heard of (no given
@@ -53,50 +102,7 @@ fn garden() -> (Garden, Vec<String>) {
             ("p-cleo", "Cleo Sample"),
             ("p-dana", "Dana Sample"),
         ],
-        &[
-            attributed(
-                "birthday",
-                fact(
-                    "f-ada-born",
-                    "p-ada",
-                    "Ada Example was born on 14 December 1990.",
-                    midnight("1990-12-14"),
-                    r,
-                ),
-            ),
-            attributed(
-                "birthday",
-                fact(
-                    "f-bob-born",
-                    "p-bob",
-                    "Bob Sample has his birthday in mid-December.",
-                    midnight("2026-12-14") + 7_200,
-                    r,
-                ),
-            ),
-            attributed(
-                "birthday",
-                fact(
-                    "f-cleo-born",
-                    "p-cleo",
-                    "Cleo Sample was born on 29 February 2000.",
-                    midnight("2000-02-29"),
-                    r,
-                ),
-            ),
-            // Imported from a journal section of 22 November: no date of its own, so it starts
-            // when it was observed, 00:00 UTC of the section's day.
-            attributed(
-                "birthday",
-                fact(
-                    "f-dana-born",
-                    "p-dana",
-                    "Dana Sample has a birthday soon.",
-                    midnight("2026-11-22"),
-                    midnight("2026-11-22"),
-                ),
-            ),
-        ],
+        &birthdays(),
     );
     let launch = event(&mut g, "e-launch", "Launch of the example app");
     let dinner = event(&mut g, "e-dinner", "Team dinner");
