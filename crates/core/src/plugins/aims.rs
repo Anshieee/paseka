@@ -143,7 +143,8 @@ impl State {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    /// The state the store keeps as `text`, none for another text.
+    pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.as_str() == text)
     }
 }
@@ -390,7 +391,10 @@ pub struct Revision {
 }
 
 /// `source` when it has the form `<writer>:<what>:<native id>` of ADR-0189 section 6.
-fn checked_source(source: Option<&str>) -> Result<&str, Error> {
+///
+/// # Errors
+/// [`Error::NoSource`], [`Error::EmptySource`] or [`Error::MalformedSource`].
+pub fn checked_source(source: Option<&str>) -> Result<&str, Error> {
     let source = source.ok_or(Error::NoSource)?;
     if source.trim().is_empty() {
         return Err(Error::EmptySource);
@@ -413,7 +417,11 @@ fn checked_source(source: Option<&str>) -> Result<&str, Error> {
     }
 }
 
-fn check_text(field: &str, text: &str) -> Result<(), Error> {
+/// Checks that `text` of `field` holds `1` to [`MAX_TEXT`] characters, not all white space.
+///
+/// # Errors
+/// [`Error::Invalid`] naming `field`.
+pub fn check_text(field: &str, text: &str) -> Result<(), Error> {
     if text.trim().is_empty() || text.chars().count() > MAX_TEXT {
         return Err(Error::Invalid(format!(
             "{field} is 1 to {MAX_TEXT} characters"

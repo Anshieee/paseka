@@ -13,11 +13,11 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::Scratch;
 use common::checks::{
     CALENDAR, Checks, GMAIL, KEYS, SECRETS, google_scope, put, put_google, put_keys, tg_beside,
 };
 use common::packages::settings;
+use common::{Scratch, client_request};
 use paseka_contracts::plugin_client::{
     ClientOp, ClientRequest, ClientResponse, ConnectorAuthorization, ConnectorCapability,
     ConnectorEntry, ConnectorGrant, ConnectorGrantReason, ConnectorGuideStep, ConnectorService,
@@ -79,32 +79,6 @@ const REDIRECT: &str = "http://127.0.0.1:8760/api/connectors/google/callback";
 /// The session the consents are asked for.
 const SESSION: &str = "session-session-0000";
 
-/// A client request of `op` without any field.
-fn request(op: ClientOp) -> ClientRequest {
-    ClientRequest {
-        op,
-        lang: None,
-        plugin: None,
-        enabled: None,
-        view: None,
-        tool: None,
-        args: None,
-        key: None,
-        value: None,
-        valid_from: None,
-        offer_id: None,
-        used: None,
-        connector: None,
-        dashboard: None,
-        session: None,
-        state: None,
-        code: None,
-        confirm: None,
-        from: None,
-        to: None,
-    }
-}
-
 /// The host's answer to `request`, checked to hold no secret and no code.
 fn ask(socket: &Path, request: &ClientRequest) -> ClientResponse {
     let answer = client::send(socket, request).expect("answer");
@@ -117,7 +91,7 @@ fn ask(socket: &Path, request: &ClientRequest) -> ClientResponse {
 
 /// The host's `connectors` answer in `lang` under [`DASHBOARD`].
 fn connectors_in(socket: &Path, lang: Lang) -> Vec<ConnectorEntry> {
-    let mut asked = request(ClientOp::Connectors);
+    let mut asked = client_request(ClientOp::Connectors, None);
     asked.lang = Some(lang);
     asked.dashboard = Some(DASHBOARD.to_owned());
     let answer = ask(socket, &asked);
@@ -534,7 +508,7 @@ fn google_services_take_the_request_language() {
 
 /// The host's `connector_authorize` answer for google and `session`.
 fn authorize(socket: &Path, session: &str) -> ConnectorAuthorization {
-    let mut asked = request(ClientOp::ConnectorAuthorize);
+    let mut asked = client_request(ClientOp::ConnectorAuthorize, None);
     asked.connector = Some("google".to_owned());
     asked.dashboard = Some(DASHBOARD.to_owned());
     asked.session = Some(session.to_owned());
@@ -545,7 +519,7 @@ fn authorize(socket: &Path, session: &str) -> ConnectorAuthorization {
 
 /// The host's `connector_grant` answer for google, `session`, `state` and the synthetic code.
 fn grant(socket: &Path, session: &str, state: &str) -> ConnectorGrant {
-    let mut asked = request(ClientOp::ConnectorGrant);
+    let mut asked = client_request(ClientOp::ConnectorGrant, None);
     asked.connector = Some("google".to_owned());
     asked.session = Some(session.to_owned());
     asked.state = Some(state.to_owned());

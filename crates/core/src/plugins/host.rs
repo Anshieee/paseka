@@ -6,9 +6,11 @@
 //! under its hourly limit (`notify`, ADR-0177 section 14), the cached list of the plugins' open questions
 //! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), the core data
 //! types from their writers to their readers (`data`, ADR-0160, ADR-0167), the removal of a
-//! package with its types (`remove`, ADR-0167 section 9), and the plugins' days of the
-//! dashboard's calendar (`days`, ADR-0187).
+//! package with its types (`remove`, ADR-0167 section 9), the plugins' days of the
+//! dashboard's calendar (`days`, ADR-0187), and the client ops of the core's goals (`aim_ops`,
+//! ADR-0189 section 3).
 
+pub mod aim_ops;
 pub mod connectors;
 pub mod core_settings;
 pub mod data;
