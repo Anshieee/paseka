@@ -331,6 +331,38 @@
    "description": "{from, to, main_currency, days: [{day, totals: {<Expenses, CUR>: whole}}], sums, rates_missing}"
   }
  },
+ "finances_days": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "from",
+    "to",
+    "today"
+   ],
+   "properties": {
+    "from": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+     "description": "The first logical day YYYY-MM-DD."
+    },
+    "to": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+     "description": "The last logical day YYYY-MM-DD, not before from; at most 42 days in all."
+    },
+    "today": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+     "description": "The host's logical today: days before it are finished and judged, it is open while it runs, later days are no_data."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "C12 Days (ADR-0187): {from, to, layers: [{id: money, label, unit: the main currency's code, days: [{day, state: met|missed|no_data|open, value?: the day's expenses in whole units of the main currency, text?: grouped as the tab shows it, lines?: [the two largest categories with their amounts, what lacked a rate]}], total: {sum?, sum_text?, average?, average_text?, met, judged} of the days before today}]}"
+  }
+ },
  "finances_months": {
   "input": {
    "type": "object",

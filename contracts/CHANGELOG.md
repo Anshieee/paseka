@@ -6,6 +6,19 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 1.2.0
+- A plugin's days for the dashboard's calendar (additive, ADR-0187). `Manifest` gains the
+  optional `[days]` (`DaysDecl`, the `tool` of a `read` tool). The host calls it with `from`,
+  `to` and `today` (at most 42 days) and passes its `Days` answer unchanged: `from`, `to` and up
+  to 8 `DayLayer`s, each an `id` (`food`, `steps`, `sleep`, `weight`, `money`, `goals`,
+  `important` or the plugin's own), `label`, `unit`, one `DayCell` per day (`day`, `state`, the
+  optional `value`, `text` and up to 3 `lines`) and the optional `total` of the finished days
+  (`DayTotal`: `sum`, `average`, their `_text`, `met` and `judged`). `DayState` is `met`,
+  `missed`, `no_data` or `open` (recorded but not judged). A plugin declaring `[days]` needs a
+  host of 1.2.0: declare `contract = "1.2.0"`. No existing field changes meaning. Fixtures
+  `DaysDecl.food`, `Days.week`, `Days.empty`, `DayCell.bad_state`, `DayCell.four_lines` and
+  `DayLayer.bad_id`.
+
 ## C9 0.35.0
 - `[night]` gains the optional integer `person_min_facts` (additive, ADR-0186 section 8): the
   facts about a person stage c holds when `sources` is `*` before the person gets a card in the

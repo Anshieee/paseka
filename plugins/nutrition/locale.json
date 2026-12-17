@@ -2,5 +2,33 @@
   "evening.unknown": {
     "en": "unknown",
     "ru": "неизвестно"
+  },
+  "days.food.label": {
+    "en": "Food",
+    "ru": "Еда"
+  },
+  "days.food.unit": {
+    "en": "kcal",
+    "ru": "ккал"
+  },
+  "days.food.protein": {
+    "en": "protein {value} g",
+    "ru": "белок {value} г"
+  },
+  "days.food.protein_of": {
+    "en": "protein {value} of {min} g",
+    "ru": "белок {value} из {min} г"
+  },
+  "days.food.meals": {
+    "en": "meals: {n}",
+    "ru": "приёмов пищи: {n}"
+  },
+  "days.food.over": {
+    "en": "over by {n} kcal",
+    "ru": "больше на {n} ккал"
+  },
+  "days.food.under": {
+    "en": "under by {n} kcal",
+    "ru": "меньше на {n} ккал"
   }
 }

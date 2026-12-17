@@ -99,7 +99,7 @@ function currentSubtab() { const a = withAttr(main, 'aria-current', 'page')[0]; 
 let release = null;
 routes['GET /api/connectors'] = function () { return new Promise(function (r) { release = function () { r({ body: CONNECTORS }); }; }); };
 const dir = process.argv[2];
-for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
 await settle();
 check(currentSubtab() === 'Connectors', 'the Connectors sub-tab is current, got ' + currentSubtab());
 check(!status().hidden && status().textContent.indexOf('Checking the connectors') === 0, 'a loading line shows while the checks run, got «' + status().textContent + '»');

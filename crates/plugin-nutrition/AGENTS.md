@@ -22,6 +22,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   live weigh-in by time on or before the day, from the 30 days up to it, else from all days before.
   It writes no weight and computes nothing from one. No weigh-in or a run that may not call leave
   the field out; a refusal of `data_query` fails the tool.
+- `nutrition_days` is the C12 `Days` of the dashboard's calendar (`[days]`, ADR-0187,
+  `src/days.rs`): the layer `food`, each day's energy judged with `report::stats` against the
+  targets in force that day, so the calendar and `nutrition_period`'s states never disagree.
+  Its Russian words come from `plugins/nutrition/locale.json`, never from a `.rs`.
 - The store changes only by a new migration in `plugins/nutrition/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The store of a version above 0 and below
   `store::OLDEST`, v0.1.0-alpha.9's, is refused, never upgraded; `tests/schema.rs` pins a fresh

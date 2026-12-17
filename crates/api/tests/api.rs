@@ -81,6 +81,12 @@ fn answers(request: &Value) -> Value {
         "connector_grant" => {
             json!({"ok": true, "result": {"granted": false, "reason": "state"}})
         }
+        "days" => {
+            json!({"ok": true, "result": {"plugins": [{"plugin": "nutrition", "title": "Nutrition",
+            "days": {"from": request["from"], "to": request["to"], "layers": [{"id": "food", "label": "Food",
+            "unit": "kcal", "days": [{"day": request["from"], "state": "met", "value": 1732,
+            "lines": ["protein 104 g"]}], "total": {"sum": 1732, "average": 1732, "met": 1, "judged": 1}}]}}]}})
+        }
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
             "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000,
             "url": "https://example.invalid/questions/w1", "copy": "w1: one piece"}]}),
@@ -647,6 +653,45 @@ fn home_shows_waiting_and_says_what_is_not_available() {
     assert!(home["next"].is_null() && home["next_reason"] == "not_available");
 }
 
+#[test]
+fn days_pass_the_hosts_answer_through() {
+    // The calendar, the Today tiles and the day page read the plugins' days (ADR-0187) as the
+    // host answers them: the API names the range and the language and computes nothing.
+    let bed = bed(true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let answer = bed.server.handle(&request(
+        "GET",
+        "/api/days?from=2026-12-14&to=2026-12-20&lang=en",
+        &c,
+        "",
+    ));
+    assert_eq!(answer.status, 200);
+    let days = body(&answer);
+    let entry = &days["plugins"][0];
+    assert_eq!(entry["plugin"], "nutrition");
+    assert_eq!(entry["days"]["layers"][0]["days"][0]["state"], "met");
+    assert_eq!(entry["days"]["layers"][0]["total"]["sum"], 1732);
+    let asked = bed
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|r| r["op"] == "days")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        asked,
+        json!({"op": "days", "from": "2026-12-14", "to": "2026-12-20", "lang": "en"})
+    );
+    for target in ["/api/days", "/api/days?from=2026-12-14"] {
+        let answer = bed.server.handle(&request("GET", target, &c, ""));
+        assert_eq!(answer.status, 400, "{target}");
+        assert_eq!(body(&answer)["refusal"]["code"], "invalid");
+    }
+}
+
 /// Whether the zone database holds the test's zone; without it the API falls back to UTC.
 fn belgrade() -> bool {
     paseka_civil::ZONEINFO_DIRS
@@ -784,7 +829,7 @@ fn a_views_identical_calls_go_once_in_one_batch() {
 fn the_client_converts_no_epoch() {
     // Times are shown as the plugin or the API writes them in the install's zone (ADR-0130
     // section 4); a Date of Unix seconds would show them in the browser's zone.
-    for name in ["/app.js", "/views.js"] {
+    for name in ["/app.js", "/views.js", "/calendar.js"] {
         let (_, asset) = paseka_api::assets::find(name).unwrap();
         let text = String::from_utf8_lossy(asset.bytes);
         for banned in [

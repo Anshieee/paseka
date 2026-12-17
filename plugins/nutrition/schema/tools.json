@@ -755,6 +755,38 @@
       "description": "{from, to, days: [{day, today, items, complete, totals (with free_sugar_share and sat_fat_share, % of energy), states: {nutrient: met|under|over as nutrition_day judges it; empty on a day without a meal}}], sums, averages (complete days only; a share is the share of the summed grams in the summed energy), averages_days: {nutrient: days averaged}, averages_states: {nutrient: met|under|over of the average against the mean target of its days}, averages_goals: {nutrient: {min, max, days with a target}}, totals_without_today: whether exclude_today left today out}"
     }
   },
+  "nutrition_days": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "today"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "The first logical day YYYY-MM-DD."
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "The last logical day YYYY-MM-DD, not before from; at most 42 days in all."
+        },
+        "today": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "The host's logical today: days before it are finished and judged, it is open while it runs, later days are no_data."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "C12 Days (ADR-0187): {from, to, layers: [{id: food, label, unit: kcal, days: [{day, state: met|missed|no_data|open, value?: kcal, lines?: [protein, meals, over or under by]}], total: {sum?, average?, met, judged} of the days before today}]}"
+    }
+  },
   "nutrition_waiting": {
     "input": {
       "type": "object",

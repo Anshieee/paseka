@@ -18,6 +18,12 @@ answers `weight`, the last weigh-in on or before the day (its kg, day and local 
 shows it in kg. Nothing is computed from it. With no weigh-in, in a run that may not call, or
 while the layer moves the type, the answer has no `weight`.
 
+The dashboard's calendar, the Today page and the day page read the plugin's days (`[days]`,
+`nutrition_days`, ADR-0187): the layer `food`, each day's energy against the energy target in
+force that day as `nutrition_period` judges it (`met`, `missed`, `open` without a target or while
+today runs, `no_data` without a meal), its protein and meals as lines, and the sum and the mean of
+the days before today.
+
 - `plugin.toml`: the manifest (C12 `Manifest`).
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only; a store older than
   v0.1.0-alpha.9's is refused) and the tools' input and output schemas (`tools.json`).

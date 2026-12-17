@@ -97,7 +97,7 @@ async function tab(sleep) {
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
-  for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+  for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
   await settle();
   return { main: document.getElementById('main'), requests: requests };
 }

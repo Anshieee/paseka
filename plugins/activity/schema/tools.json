@@ -694,5 +694,37 @@
    "type": "object",
    "description": "{from, to, last: Stat {value (hours, one decimal) | null, target: null, state: unknown, unit, note}, last_night: the latest live night by its end whose day is to | null (with none, last's note names the day of the period's latest night), naps: [the naps of to], records: [the period's nights and naps oldest first], count}; each sleep {id, revision, kind, day (the date it ended), start_local, end_local, duration_s, asleep_s?, deep_s?, light_s?, rem_s?, awake_s?, score?, text, detail, corrected, sources: [{source, label, start_local, end_local, words?}]}"
   }
+ },
+ "activity_days": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "from",
+    "to",
+    "today"
+   ],
+   "properties": {
+    "from": {
+     "type": "string",
+     "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+     "description": "The first logical day YYYY-MM-DD."
+    },
+    "to": {
+     "type": "string",
+     "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+     "description": "The last logical day YYYY-MM-DD, not before from; at most 42 days in all."
+    },
+    "today": {
+     "type": "string",
+     "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+     "description": "The host's logical today: days before it are finished and judged, it is open while it runs, later days are no_data."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "C12 Days (ADR-0187): {from, to, layers: [steps (the built-in Steps kind against its day goal; lines: the day's other kinds), sleep (the day's night in hours, text h:mm, against sleep_goal_hours; line: bed – waking), weight (the day's last weigh-in in kg, text with one decimal, against the ceiling weight_goal_kg)], each {id, label, unit, days: [{day, state: met|missed|no_data|open, value?, text?, lines?}], total: {sum? (steps only), sum_text?, average?, average_text?, met, judged} of the days before today}}"
+  }
  }
 }

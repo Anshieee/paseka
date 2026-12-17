@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod catalogue;
+mod days;
 mod dish;
 pub mod layer;
 mod meal;

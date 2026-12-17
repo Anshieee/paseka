@@ -39,6 +39,11 @@ pub const ASSETS: &[Asset] = &[
         bytes: include_bytes!("web/views.js"),
     },
     Asset {
+        path: "/calendar.js",
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("web/calendar.js"),
+    },
+    Asset {
         path: "/i18n.js",
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("web/i18n.js"),
@@ -47,6 +52,11 @@ pub const ASSETS: &[Asset] = &[
         path: "/base.css",
         content_type: "text/css; charset=utf-8",
         bytes: include_bytes!("web/base.css"),
+    },
+    Asset {
+        path: "/theme-sheet.css",
+        content_type: "text/css; charset=utf-8",
+        bytes: include_bytes!("web/theme-sheet.css"),
     },
     Asset {
         path: "/theme-tetrad.css",
@@ -71,7 +81,7 @@ pub const ASSETS: &[Asset] = &[
 ];
 
 /// The theme names, the suffix of their `theme-<name>.css`.
-pub const THEMES: &[&str] = &["tetrad", "schitok", "spisok"];
+pub const THEMES: &[&str] = &["sheet", "tetrad", "schitok", "spisok"];
 
 /// The component types of a C12 view spec (ADR-0126 section 7, ADR-0130 section 13) the client renders.
 pub const COMPONENTS: &[&str] = &[
@@ -224,8 +234,9 @@ mod tests {
             "/app.js",
             "/views.js",
             "/i18n.js",
+            "/calendar.js",
             "/base.css",
-            "/theme-tetrad.css",
+            "/theme-sheet.css",
             "/icon.svg",
         ] {
             assert!(

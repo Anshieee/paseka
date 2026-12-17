@@ -18,7 +18,7 @@ use super::host::data;
 use super::layer::Schema;
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "1.1.0";
+pub const CONTRACT: &str = "1.2.0";
 /// The `(major, minor)` of the C12 version before [`CONTRACT`] whose packages are still accepted.
 /// None: the window of C12 0.5 after the break of 1.0.0 closed with v0.1.0 (ADR-0177 section 2).
 pub const PREVIOUS: Option<(u64, u64)> = None;
@@ -209,10 +209,10 @@ fn check_evening(manifest: &Manifest, schedule: &Schedule) -> Result<(), String>
 }
 
 /// The data type rules (ADR-0160 section 1, ADR-0167 sections 5 and 9): a `connector` writes at
-/// least one type and has no tab view (`has_tab`), `[goals]`, `[[uses]]` or `[[reads]]`; each
-/// type a core type or `x.<author>.<type>`, at most once per table; each `tool` and `replay` is
-/// its tool; a delivered type's reader names a `tool`, and a connector's or a delivered type's
-/// writer a `replay`; `[[introduces]]` only of the manifest's `author`.
+/// least one type and has no tab view (`has_tab`), `[goals]`, `[days]` (ADR-0187), `[[uses]]` or
+/// `[[reads]]`; each type a core type or `x.<author>.<type>`, at most once per table; each `tool`
+/// and `replay` is its tool; a delivered type's reader names a `tool`, and a connector's or a
+/// delivered type's writer a `replay`; `[[introduces]]` only of the manifest's `author`.
 ///
 /// # Errors
 /// One line naming what is wrong.
@@ -224,6 +224,7 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
         let foreign = [
             (has_tab, "tab view views/web.json"),
             (manifest.goals.is_some(), "[goals]"),
+            (manifest.days.is_some(), "[days]"),
             (
                 manifest.uses.as_ref().is_some_and(|u| !u.is_empty()),
                 "[[uses]]",
@@ -569,6 +570,17 @@ impl Package {
                 "{}: [goals] tool {} is not a read tool of the plugin",
                 path.display(),
                 goals.tool
+            ));
+        }
+        if let Some(days) = &manifest.days
+            && !tools
+                .iter()
+                .any(|t| t.name == days.tool && t.kind == ToolKind::Read)
+        {
+            return Err(format!(
+                "{}: [days] tool {} is not a read tool of the plugin",
+                path.display(),
+                days.tool
             ));
         }
         check_schedules(&manifest).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -969,6 +981,9 @@ guide_links = ["https://example.invalid/keys", ""]
         assert!(compatible("1.1.0", "1.0.0", None).is_err());
         assert!(compatible("1.0.4", "1.1.0", None).is_ok());
         assert!(compatible("1.1.9", "1.1.0", None).is_ok());
+        assert!(compatible("1.0.0", "1.2.0", None).is_ok());
+        assert!(compatible("1.1.4", "1.2.0", None).is_ok());
+        assert!(compatible("1.3.0", "1.2.0", None).is_err());
         assert!(compatible("0.5.0", "1.0.0", Some((0, 5))).is_ok());
         assert!(compatible("0.5.0", "1.0.0", None).is_err());
         assert!(compatible("0.4.0", "1.0.0", Some((0, 5))).is_err());

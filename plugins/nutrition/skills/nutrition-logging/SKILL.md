@@ -28,6 +28,7 @@ report what it answers.
 - `nutrition_waiting`: open questions to the owner ("Ждёт вас" on the dashboard), asking and
   answering one.
 - `nutrition_goals` is not yours: the host reads it for the core's goal nudges (below).
+- `nutrition_days` is not yours either: the host reads it for the dashboard's calendar.
 - `plugin_settings` (the host's tool, `plugin = "nutrition"`): the targets and the reminder
   times, read and set.
 

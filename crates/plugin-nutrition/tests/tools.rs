@@ -991,6 +991,11 @@ fn a_logged_meal_publishes_its_record_with_its_totals_and_estimate() {
 /// Stores the protein of the one item of the meal `logged` answered as `null`, as a row stored
 /// before every value became required keeps it.
 fn forget_protein(store: &Store, logged: &Value) {
+    forget(store, logged, "protein_g");
+}
+
+/// Drops `key` from the nutrients of the meal `logged`, as a legacy record without it.
+fn forget(store: &Store, logged: &Value, key: &str) {
     let conn = rusqlite::Connection::open(store.dir.0.join("store.sqlite")).unwrap();
     let id = value(logged, "/meal/meal_id").as_i64().unwrap();
     let stored: String = conn
@@ -1001,7 +1006,7 @@ fn forget_protein(store: &Store, logged: &Value) {
         )
         .unwrap();
     let mut nutrients: Value = serde_json::from_str(&stored).unwrap();
-    nutrients["protein_g"] = Value::Null;
+    nutrients[key] = Value::Null;
     conn.execute(
         "UPDATE meal_item SET nutrients = ?1 WHERE meal_id = ?2",
         rusqlite::params![nutrients.to_string(), id],
@@ -1397,4 +1402,194 @@ fn another_refusal_of_data_query_fails_the_day() {
         refused.response.refusal.unwrap().code,
         RefusalCode::NotAllowed
     );
+}
+
+/// A free meal of `kcal` with 5 g of protein, eaten at the local `at`.
+fn kcal_meal(at: &str, kcal: f64) -> Value {
+    json!({"words": "a pie", "at": at, "force": true, "items": [{"description": "pie", "values": {
+        "energy_kcal": kcal, "protein_g": 5, "fat_g": 10, "carbs_g": 30, "sat_fat_g": 1,
+        "free_sugar_g": 2, "fibre_g": 3}}]})
+}
+
+/// The states of the first layer of a `nutrition_days` answer, in day order.
+fn day_states(days: &Value) -> Vec<Value> {
+    days["layers"][0]["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["state"].clone())
+        .collect()
+}
+
+#[test]
+fn the_days_judge_each_finished_day_as_the_week_does_and_total_without_today() {
+    let mut store = Store::new("days-week");
+    store
+        .settings
+        .insert("energy_kcal_range".to_owned(), json!("1500-2000"));
+    store
+        .settings
+        .insert("protein_g_min".to_owned(), json!("100"));
+    store.ok("nutrition_log", kcal_meal("2026-01-12 12:00", 1800.0));
+    store.ok("nutrition_log", kcal_meal("2026-01-13 12:00", 1200.0));
+    store.ok("nutrition_log", kcal_meal("2026-01-13 19:00", 1300.0));
+    // Nothing on the 14th; today, the 15th, runs; the 16th is to come.
+    store.ok("nutrition_log", kcal_meal("2026-01-15 08:00", 900.0));
+    let days = store.ok(
+        "nutrition_days",
+        json!({"from": "2026-01-12", "to": "2026-01-16", "today": "2026-01-15"}),
+    );
+    assert_eq!(
+        (&days["from"], &days["to"]),
+        (&json!("2026-01-12"), &json!("2026-01-16"))
+    );
+    let layers = days["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 1);
+    assert_eq!(
+        (&layers[0]["id"], &layers[0]["label"], &layers[0]["unit"]),
+        (&json!("food"), &json!("Food"), &json!("kcal"))
+    );
+    assert_eq!(
+        day_states(&days),
+        [
+            json!("met"),
+            json!("missed"),
+            json!("no_data"),
+            json!("open"),
+            json!("no_data")
+        ]
+    );
+    let cells = layers[0]["days"].as_array().unwrap();
+    let days_listed: Vec<&Value> = cells.iter().map(|c| &c["day"]).collect();
+    assert_eq!(
+        days_listed,
+        [
+            &json!("2026-01-12"),
+            &json!("2026-01-13"),
+            &json!("2026-01-14"),
+            &json!("2026-01-15"),
+            &json!("2026-01-16")
+        ]
+    );
+    assert_eq!(cells[0]["value"], json!(1800.0));
+    assert_eq!(cells[0]["lines"], json!(["protein 5 of 100 g", "meals: 1"]));
+    assert_eq!(cells[1]["value"], json!(2500.0));
+    assert_eq!(
+        cells[1]["lines"],
+        json!(["protein 10 of 100 g", "meals: 2", "over by 500 kcal"])
+    );
+    assert_eq!(cells[2], json!({"day": "2026-01-14", "state": "no_data"}));
+    assert_eq!(cells[3]["value"], json!(900.0));
+    assert_eq!(cells[4], json!({"day": "2026-01-16", "state": "no_data"}));
+    // The finished days only: the 12th and the 13th, today left out.
+    assert_eq!(
+        layers[0]["total"],
+        json!({"sum": 4300.0, "average": 2150.0, "met": 1, "judged": 2})
+    );
+    // The plugin's own week judges the energy of those days the same way.
+    let week = store.ok("nutrition_period", json!({"to": "2026-01-13", "days": 2}));
+    assert_eq!(value(&week, "/days/0/states/energy_kcal"), json!("met"));
+    assert_eq!(value(&week, "/days/1/states/energy_kcal"), json!("over"));
+}
+
+#[test]
+fn a_finished_day_of_unknown_energy_is_open_and_left_out_of_the_total() {
+    let mut store = Store::new("days-unknown");
+    store
+        .settings
+        .insert("energy_kcal_range".to_owned(), json!("1500-2000"));
+    store.ok("nutrition_log", kcal_meal("2026-01-12 12:00", 1800.0));
+    store.ok("nutrition_log", kcal_meal("2026-01-13 12:00", 1700.0));
+    let legacy = store.ok("nutrition_log", kcal_meal("2026-01-13 19:00", 400.0));
+    forget(&store, &legacy, "energy_kcal");
+    let days = store.ok(
+        "nutrition_days",
+        json!({"from": "2026-01-12", "to": "2026-01-14", "today": "2026-01-14"}),
+    );
+    assert_eq!(
+        day_states(&days),
+        [json!("met"), json!("open"), json!("no_data")]
+    );
+    // As the plugin's week averages: only the 12th, whose energy is complete, counts.
+    assert_eq!(
+        days["layers"][0]["total"],
+        json!({"sum": 1800.0, "average": 1800.0, "met": 1, "judged": 1})
+    );
+}
+
+#[test]
+fn the_days_speak_the_asked_language() {
+    let mut store = Store::new("days-ru");
+    store.lang = ContextLang::Ru;
+    store
+        .settings
+        .insert("energy_kcal_range".to_owned(), json!("1500-2000"));
+    store
+        .settings
+        .insert("protein_g_min".to_owned(), json!("100"));
+    store.ok("nutrition_log", kcal_meal("2026-01-14 12:00", 1000.0));
+    let days = store.ok(
+        "nutrition_days",
+        json!({"from": "2026-01-14", "to": "2026-01-14", "today": "2026-01-15"}),
+    );
+    let layer = &days["layers"][0];
+    assert_eq!(
+        (&layer["label"], &layer["unit"]),
+        (&json!("Еда"), &json!("ккал"))
+    );
+    assert_eq!(layer["days"][0]["state"], json!("missed"));
+    assert_eq!(
+        layer["days"][0]["lines"],
+        json!(["белок 5 из 100 г", "приёмов пищи: 1", "меньше на 500 ккал"])
+    );
+}
+
+#[test]
+fn a_day_without_an_energy_target_is_open_and_not_judged() {
+    let store = Store::new("days-open");
+    store.ok("nutrition_log", kcal_meal("2026-01-13 12:00", 1700.0));
+    store.ok("nutrition_log", kcal_meal("2026-01-14 12:00", 2100.0));
+    let days = store.ok(
+        "nutrition_days",
+        json!({"from": "2026-01-13", "to": "2026-01-15", "today": "2026-01-15"}),
+    );
+    assert_eq!(
+        day_states(&days),
+        [json!("open"), json!("open"), json!("no_data")]
+    );
+    assert_eq!(
+        days["layers"][0]["days"][0]["lines"],
+        json!(["protein 5 g", "meals: 1"])
+    );
+    assert_eq!(
+        days["layers"][0]["total"],
+        json!({"sum": 3800.0, "average": 1900.0, "met": 0, "judged": 0})
+    );
+    // A range with no finished day has no sum and no average.
+    let ahead = store.ok(
+        "nutrition_days",
+        json!({"from": "2026-01-16", "to": "2026-01-17", "today": "2026-01-15"}),
+    );
+    assert_eq!(ahead["layers"][0]["total"], json!({"met": 0, "judged": 0}));
+}
+
+#[test]
+fn the_days_refuse_a_reversed_or_too_long_range_and_bad_dates() {
+    let store = Store::new("days-range");
+    for args in [
+        json!({"from": "2026-01-15", "to": "2026-01-14", "today": "2026-01-15"}),
+        json!({"from": "2026-01-01", "to": "2026-02-12", "today": "2026-01-15"}),
+        json!({"from": "2026-01-01", "to": "2026-01-32", "today": "2026-01-15"}),
+        json!({"from": "2026-01-01", "to": "2026-01-02", "today": "15.01.2026"}),
+        json!({"from": "2026-01-01", "to": "2026-01-02"}),
+    ] {
+        let (code, message) = store.refused("nutrition_days", args.clone());
+        assert_eq!(code, RefusalCode::Invalid, "{args}: {message}");
+    }
+    // Exactly 42 days is a month grid of six weeks.
+    let grid = store.ok(
+        "nutrition_days",
+        json!({"from": "2026-01-01", "to": "2026-02-11", "today": "2026-01-15"}),
+    );
+    assert_eq!(grid["layers"][0]["days"].as_array().unwrap().len(), 42);
 }

@@ -25,8 +25,10 @@ and the category, call a tool and report what it answers.
 - `finances_waiting`: open questions ("Ждёт вас" on the dashboard), asking and answering one.
 - `finances_salary`: the salary question of the month, for the salary reminder (below).
 - `finances_import`: the assistant's own ledger from before the plugin, once, preview first.
-- `plugin_settings` (the host's tool, `plugin = "finances"`): the main currency and the salary
-  plan (`salary_day`, `salary_currency`, `salary_usual`, `salary_time`), read and set.
+- `finances_days` is not yours: the host reads it for the dashboard's calendar (ADR-0187).
+- `plugin_settings` (the host's tool, `plugin = "finances"`): the main currency, the daily
+  budget of the calendar (`daily_budget`, in the main currency; empty is no budget) and the
+  salary plan (`salary_day`, `salary_currency`, `salary_usual`, `salary_time`), read and set.
 
 ## How to log
 
