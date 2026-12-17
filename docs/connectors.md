@@ -78,7 +78,12 @@ JSON string, and removes that file when the run ends, on every outcome. Either p
 `Request.key_file` and the launcher's `--key`. A secret the stash does not hold or cannot open
 ends the run `refused` with code `key_unreadable` naming it, before the unit starts and with no
 file written; a `key_file` that is not set or not a file with `key_not_configured`; both keys set
-with `owner_record`. No value reaches `connectors.log` or stderr. Exit 0
+with `owner_record`. A key that names a registry entry with an OAuth grant, such as `google`, is
+never a file: `secrets` must name it, `key_file` for it is `owner_record`, `Request.key_file` is
+null, and the run's broker holds the grant. The connector then sends each request as a C11
+`BrokerCall` without credentials; the broker sends only the operations the registry declares for
+the grant that a scheduled run may make (`read`), through its sibling `paseka-connectors-https`,
+which refreshes the token and adds it (ADR-0191). No value reaches `connectors.log` or stderr. Exit 0
 for outcome `ok`, 1 for any other, 2 for a usage error, a config without its keys or a connector
 that is not enabled or has no valid manifest. `reset` clears the stored cursor, so the next run
 starts from the beginning of the source; it refuses, exit 1, while a run of the connector is in

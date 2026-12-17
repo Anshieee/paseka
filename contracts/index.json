@@ -92,10 +92,10 @@
   "C11": {
     "file": "c11-connector.schema.json",
     "kind": "json-schema",
-    "version": "0.3.1",
+    "version": "0.4.0",
     "status": "draft",
     "title": "Source connector",
-    "source": "ADR-0056"
+    "source": "ADR-0056, ADR-0191"
   },
   "C12": {
     "file": "c12-plugin.schema.json",

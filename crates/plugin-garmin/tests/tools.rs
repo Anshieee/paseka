@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use paseka_contracts::generated::c12::{Request, Response, Sleep, StepsDay, Weight, Workout};
+use paseka_https::{Https, Reply};
 use paseka_plugin_garmin::handle_with;
-use paseka_plugin_garmin::net::{Https, Reply};
 use paseka_plugin_garmin::time::{date, parse_date};
 use serde_json::{Value, json};
 
@@ -54,6 +54,7 @@ impl Https for Scripted {
         host: &str,
         path: &str,
         headers: &[(&str, &str)],
+        _body: &[u8],
     ) -> Result<Reply, String> {
         assert_eq!(host, "personal.connectapi.garmin.com");
         let mut g = self.0.borrow_mut();

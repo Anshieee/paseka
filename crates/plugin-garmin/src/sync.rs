@@ -5,11 +5,11 @@
 use std::collections::BTreeSet;
 
 use paseka_contracts::generated::c12::DataType;
+use paseka_https::Https;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::garmin::{self, Activity, DaySteps, Night, PAGE, STEPS_SPAN, Trouble, WeighIn};
-use crate::net::Https;
 use crate::store::sql;
 use crate::time::{date, day_of_start, parse_date};
 

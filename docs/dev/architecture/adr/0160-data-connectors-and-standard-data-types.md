@@ -4,6 +4,8 @@ Status: accepted
 Date: 2026-12-03
 Affects: contract:C12, crates/core, crates/plugin-activity, plugins/activity, crates/plugin-garmin, plugins/garmin, crates/api
 Amended by: ADR-0177 (section 1: the face rule of who writes; section 8: `[connector]` replaces `[check]`)
+Amended by: ADR-0191 (section 1: a connector's calls are allowed per caller by the broker that
+holds the grant; a plugin makes only the operations its manifest declares and the owner approved)
 Amended by: ADR-0167 (the core has a data layer that keeps the stored types `weight` and `sleep`
 and the user types and merges the records of two sources of a stored type; sections 1, 2, 3 and 5,
 the consequence "no new store" and two alternatives below), ADR-0165 (weight from connectors).
@@ -52,7 +54,10 @@ What is built today (main at 9b4f06d6):
 ### 1. A data connector is a package of class `connector`
 
 - C12 `PluginClass` gains `connector`. A connector package has a program, `rights.network`,
-  `rights.secrets`, a job (ADR-0151 section 4) and one or more `[[provides]]` (section 3). It has no
+  `rights.secrets`, a job (ADR-0151 section 4) and one or more `[[provides]]` (section 3). The
+  rights of a call through a connector belong to its caller, not to the connector: for a grant the
+  broker holds, a plugin makes only the operations of the registry its manifest declares and the
+  owner approved, whatever their tag (ADR-0191 section 2). It has no
   tab view, no `[evening]`, no `[goals]`, no `[[uses]]` and no `[[consumes]]`; the host refuses such a
   manifest at install. Its tools are its own service: `<name>_status`, `<name>_sync`,
   `<name>_history`, `<name>_waiting` and `<name>_replay` (section 3); none is a product function.

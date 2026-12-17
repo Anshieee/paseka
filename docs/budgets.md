@@ -20,6 +20,7 @@
 | `paseka-plugins` host (static) | ≤ 10 MiB binary: the plugin host carries the core goals (ADR-0189), budget raised by the owner's decision |
 | `paseka-plugin-nutrition`, `paseka-plugin-finances`, `paseka-plugin-activity` (static) | ≤ 2 MiB binary each |
 | `paseka-plugin-garmin` (static) | ≤ 3.5 MiB binary |
+| `paseka-connector-gmail` source connector and `paseka-connectors-https`, the holder of a run's grant (static) | ≤ 3 MiB binary each |
 | `paseka-feedback` and `paseka-feedback-upload` (static) | ≤ 2 MiB `paseka-feedback`, ≤ 2,490,368 B `paseka-feedback-upload` (ADR-0185) |
 | `paseka-priv` root helper (static) | ≤ 768 KiB binary, ≤ 1 MiB peak RSS, 0 wake-ups when idle |
 | `paseka-intake` (static; the developers' side of the feedback, not installed on an owner's host) | ≤ 2 MiB binary |

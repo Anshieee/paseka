@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c11-connector.schema.json",
   "title": "Source connector",
-  "description": "C11 (draft): a source connector, a program the runner `paseka-connectors` starts on a schedule to pull new raw records of one source. Its directory in `connectors.dir` holds the `Manifest` as `connector.json`. Once per run the runner hands it a `Request`; the connector answers `Item`s with cursors over the transport its manifest names (`x-stdio`, `x-mcp`) or an `Error`. The runner puts each item into the archive as a C10 `put` with `source` set to the manifest's `name`; the connector never reaches the archive. Inside a run the connector reaches the network only through the broker (`BrokerRequest`, `BrokerReply`) unless the owner's `connectors.<name>.network` says otherwise. The runner appends one `RunRecord` per run to `connectors.log` (ADR-0056).",
+  "description": "C11 (draft): a source connector, a program the runner `paseka-connectors` starts on a schedule to pull new raw records of one source. Its directory in `connectors.dir` holds the `Manifest` as `connector.json`. Once per run the runner hands it a `Request`; the connector answers `Item`s with cursors over the transport its manifest names (`x-stdio`, `x-mcp`) or an `Error`. The runner puts each item into the archive as a C10 `put` with `source` set to the manifest's `name`; the connector never reaches the archive. Inside a run the connector reaches the network only through the broker (`BrokerRequest`, `BrokerReply`) unless the owner's `connectors.<name>.network` says otherwise. The runner appends one `RunRecord` per run to `connectors.log` (ADR-0056). A run whose manifest's `key` names a grant of the registry asks the broker for calls instead (`BrokerCall`, `BrokerCallReply`): the broker matches each to an operation the registry declares, answers it under its caller's policy, and sends it with the owner's credential, which never reaches the connector (ADR-0191).",
   "x-stdio": {
     "request": "the runner writes the `Request` as one JSON line on stdin and closes it",
     "lines": "the connector writes one `Line` per line on stdout, UTF-8 JSON ended by a newline; the run's last line is `done` or `error`",
@@ -240,17 +240,18 @@
     },
     "LineType": {
       "type": "string",
-      "description": "`item`: an `Item`; `checkpoint`: every item before it may be considered stored at `cursor`; `done`: the run's last line, with the final cursor if it moved; `error`: the run's last line, an `Error`.",
+      "description": "`item`: an `Item`; `checkpoint`: every item before it may be considered stored at `cursor`; `done`: the run's last line, with the final cursor if it moved; `error`: the run's last line, an `Error`. `too_large`: an item the connector cannot deliver whole, by its `external_id`; the runner counts it `too_large` and the run goes on.",
       "enum": [
         "item",
         "checkpoint",
         "done",
-        "error"
+        "error",
+        "too_large"
       ]
     },
     "Line": {
       "type": "object",
-      "description": "One stdout line of a stdio connector: `type` with the fields of its variant inline, the `Item` fields for `item`, `cursor` for `checkpoint` and optionally `done`, the `Error` fields for `error`. The runner stores a cursor only after every item before it was answered.",
+      "description": "One stdout line of a stdio connector: `type` with the fields of its variant inline, the `Item` fields for `item`, `cursor` for `checkpoint` and optionally `done`, the `Error` fields for `error`, `external_id` for `too_large`. The runner stores a cursor only after every item before it was answered.",
       "properties": {
         "type": {
           "$ref": "#/$defs/LineType"
@@ -399,6 +400,29 @@
               ]
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "too_large"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "external_id"
+            ],
+            "propertyNames": {
+              "enum": [
+                "type",
+                "external_id"
+              ]
+            }
+          }
         }
       ]
     },
@@ -505,6 +529,92 @@
       },
       "minProperties": 1,
       "maxProperties": 1,
+      "additionalProperties": false
+    },
+    "OperationTag": {
+      "type": "string",
+      "description": "What an operation of a grant does (ADR-0191): `read` reads the owner's data; `write_self` writes the owner's own data, such as a draft or an event of the owner's calendar; `act_external` acts outside it: mail to people, money, deletion.",
+      "enum": [
+        "read",
+        "write_self",
+        "act_external"
+      ]
+    },
+    "BrokerCall": {
+      "type": "object",
+      "description": "One line the connector of a grant writes on the broker socket: an HTTPS request without credentials, which the broker sends with the owner's credential when it matches an operation the registry declares and the caller's policy allows it. A call has no body.",
+      "properties": {
+        "method": {
+          "type": "string",
+          "description": "The HTTP method.",
+          "pattern": "^[A-Z]{1,16}$"
+        },
+        "host": {
+          "type": "string",
+          "description": "The host, port 443.",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"
+        },
+        "path": {
+          "type": "string",
+          "description": "The path with its query, printable ASCII without a space.",
+          "pattern": "^/[!-~]*$",
+          "maxLength": 3072
+        }
+      },
+      "required": [
+        "method",
+        "host",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "BrokerCallError": {
+      "type": "string",
+      "description": "Why the broker answered a `BrokerCall` without a response: `not_declared` no operation of the run's grant matches it; `refused` the caller's policy refuses the operation's tag; `gated` the operation needs the owner's confirmation, which only the gate gives; `key_unreadable` a secret of the grant is missing or not a client or a grant; `auth_failed` the token endpoint refused the grant or the grant holds no scope of the operation's service; `source_unavailable` the refresh or the request failed in transport or the token endpoint answered HTTP 429 or a 5xx; `too_large` the response is over 16 MiB; `internal` anything else.",
+      "enum": [
+        "not_declared",
+        "refused",
+        "gated",
+        "key_unreadable",
+        "auth_failed",
+        "source_unavailable",
+        "too_large",
+        "internal"
+      ]
+    },
+    "BrokerCallReply": {
+      "type": "object",
+      "description": "The broker's answer line to a `BrokerCall`: `status` and `length`, and then on the socket exactly `length` bytes of the response body; or `error` with `message`, and for `refused` and `gated` the `operation` with its `tag`. No answer holds a credential.",
+      "properties": {
+        "status": {
+          "type": "integer",
+          "description": "The response's HTTP status.",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "length": {
+          "type": "integer",
+          "description": "Bytes of the response body that follow the line.",
+          "minimum": 0,
+          "maximum": 16777216
+        },
+        "error": {
+          "$ref": "#/$defs/BrokerCallError"
+        },
+        "message": {
+          "type": "string",
+          "description": "What failed, naming the call, never a secret or the response's content."
+        },
+        "operation": {
+          "type": "string",
+          "description": "`refused` and `gated`: the operation's name.",
+          "minLength": 1
+        },
+        "tag": {
+          "$ref": "#/$defs/OperationTag"
+        }
+      },
+      "minProperties": 1,
       "additionalProperties": false
     },
     "RunOutcome": {

@@ -17,9 +17,9 @@ use std::path::Path;
 use paseka_contracts::generated::c12::{
     ContextLang, DataType, EventOut, Op, Refusal, RefusalCode, Request, Response, ResponseType,
 };
+use paseka_https::Https;
 use serde_json::{Value, json};
 
-use net::Https;
 use tools::{Ctx, Fail};
 
 /// The stash's name of the owner's Personal API key (`rights.secrets`).
@@ -119,7 +119,7 @@ fn locale(package: &Path) -> serde_json::Map<String, Value> {
 /// The response to `request`, reaching Garmin through the run's broker.
 pub fn handle(request: &Request) -> Response {
     let mut connect = |path: &str| -> Result<Box<dyn Https>, String> {
-        net::Broker::connect(path).map(|b| Box::new(b) as Box<dyn Https>)
+        net::connect(path).map(|b| Box::new(b) as Box<dyn Https>)
     };
     handle_with(request, &mut connect)
 }

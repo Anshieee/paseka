@@ -23,4 +23,10 @@ class = "lib"
 role = "Stash level 1: the one-time Telegram form protocol and the encrypted store of the owner's secrets (ADR-0128)."
 contracts = []
 # Modules that may link this library; a new user needs an ADR (ADR-0072).
-users = ["paseka-backup", "paseka-channels", "paseka-core", "paseka-engine"]
+users = [
+  "paseka-backup",
+  "paseka-channels",
+  "paseka-connector-google",
+  "paseka-core",
+  "paseka-engine",
+]
