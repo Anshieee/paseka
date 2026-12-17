@@ -473,7 +473,7 @@
         },
         "lines": {
           "type": "array",
-          "description": "Two or three short lines of the day's summary in the asked language, such as `белок 96 г` or `зал пропущен`; empty or absent without one.",
+          "description": "Two or three short lines of the day's summary in the asked language, such as `protein 96 g` or `gym skipped`; empty or absent without one.",
           "maxItems": 3,
           "items": {
             "type": "string",
@@ -540,13 +540,13 @@
         },
         "label": {
           "type": "string",
-          "description": "The row's name in the asked language, such as `Еда`.",
+          "description": "The row's name in the asked language, such as `Food`.",
           "minLength": 1,
           "maxLength": 48
         },
         "unit": {
           "type": "string",
-          "description": "The display unit, such as `ккал`; empty without one.",
+          "description": "The display unit, such as `kcal`; empty without one.",
           "maxLength": 16
         },
         "days": {

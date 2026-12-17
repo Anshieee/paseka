@@ -2,7 +2,7 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.7.0"
+version = "0.6.3"
 contract = "1.2.0"
 class = "product"
 default_enabled = false
