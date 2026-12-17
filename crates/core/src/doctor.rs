@@ -982,23 +982,49 @@ fn listening(path: &Path) -> Result<(), String> {
     }
 }
 
-/// The todo that signs in the qb gateway's login `deploy/bootstrap.sh` sets up and reloads the
-/// gateway. First by URL and code, as an agent without a terminal does (ADR-0114): the install run
-/// again as root starts the login and prints its URL, and the root record's copy of the install
-/// takes the code#state with `--qb-code-file -`, in the words of the install's own line. Then, for
-/// a terminal, the command for a shell of the account, which hides the pasted code as bootstrap
-/// does and supplies the runtime directory `su - <account>` leaves unset; it ends the todo, so
-/// the text after `run as this account: ` pastes as it is.
-pub const QB_LOGIN: &str = "sign the gateway in by URL and code: run the install again as root, \
-    sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account>, <account> being this account \
-    (it signs in only a login without a credential file, so move a rejected one away first); \
-    without a terminal it prints a URL: open it in a browser on any device, sign in with the \
-    Claude account of the subscription and within 30 minutes pipe the code#state the page shows \
-    into this command as root: sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> \
-    --qb-code-file -; or, at a terminal (another login of gateway.toml by its name in place of \
-    anthropic-1), run as this account: stty -echo; qb login --config \
-    $HOME/.config/qb/gateway.toml anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl \
-    --user reload qb-gateway.service; stty echo";
+/// The login `deploy/bootstrap.sh` sets up for the Claude subscription, and its kind.
+const BOOTSTRAP_LOGIN: (&str, &str) = ("anthropic-1", "oauth_anthropic");
+
+/// The todo that signs in the gateway's login `name` of kind `kind` and reloads the gateway: by
+/// URL and the paste C4G names for the kind (`redirect_url` for `chatgpt_oauth`, else
+/// `code_state`; ADR-0114), then the terminal command that ends it after `run as this account: `.
+#[must_use]
+pub fn qb_login(name: &str, kind: Option<&str>) -> String {
+    let (account, paste) = if kind == Some("chatgpt_oauth") {
+        (
+            "ChatGPT account",
+            "full address of the localhost page the browser then fails to load \
+             (http://localhost:1455/auth/callback?code=...)",
+        )
+    } else {
+        (
+            "Claude account of the subscription",
+            "code#state the page shows",
+        )
+    };
+    format!(
+        "sign the gateway in by URL and code: run the install again as root, sudo sh \
+         /var/lib/paseka/bootstrap.<account>.sh --user <account>, <account> being this account \
+         (it signs in only a login without a credential file, so move a rejected one away \
+         first); without a terminal it prints a URL: open it in a browser on any device, sign \
+         in with the {account} and within 30 minutes pipe the {paste} into this command as \
+         root: sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file \
+         -; or, at a terminal (another login of gateway.toml by its name in place of {name}), \
+         run as this account: stty -echo; qb login --config $HOME/.config/qb/gateway.toml \
+         {name} && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload \
+         qb-gateway.service; stty echo"
+    )
+}
+
+/// The [`qb_login`] todo of the first of `logins`, or of the login `deploy/bootstrap.sh` sets
+/// up when `logins` is empty.
+#[must_use]
+pub fn sign_in(logins: &[Login]) -> String {
+    logins.first().map_or_else(
+        || qb_login(BOOTSTRAP_LOGIN.0, Some(BOOTSTRAP_LOGIN.1)),
+        |login| qb_login(&login.name, login.kind.as_deref()),
+    )
+}
 
 /// The route aliases the config's turns run on: `engine.default_route`, then
 /// `engine.compression.route` and `engine.no_ask_guard.route` when the config sets them, each
@@ -1023,14 +1049,15 @@ pub fn turn_routes(config: &Config) -> Result<Vec<String>, String> {
 /// /v1/model/routes` answer: each alias of `wanted` is a route of the gateway in state `ready`
 /// (or `degraded`), so a turn can run on it. A route that is not the gateway's, or `unavailable`
 /// (no login of it is usable: never signed in, its credential missing or rejected, so qbd marks
-/// it `auth_dead` at the first turn; or qbd unreachable), fails with the `qb login` todo; an
-/// `exhausted` one fails with its reset.
+/// it `auth_dead` at the first turn; or qbd unreachable), fails with the `qb login` todo
+/// `sign_in` ([`qb_login`]); an `exhausted` one fails with its reset.
 #[must_use]
 pub fn qb_routes(
     socket: &str,
     health: &GatewayHealth,
     wanted: &[String],
     answer: &RoutesAnswer,
+    sign_in: &str,
 ) -> Line {
     let head = format!(
         "health {} at {socket} ({})",
@@ -1083,7 +1110,7 @@ pub fn qb_routes(
     }
     if login {
         todo.push(format!(
-            "check the route names in gateway.toml and systemctl status qbd.socket; {QB_LOGIN}"
+            "check the route names in gateway.toml and systemctl status qbd.socket; {sign_in}"
         ));
     }
     Line::fail(
@@ -1104,10 +1131,21 @@ pub enum Credentials {
     NoConfig,
     /// Each turn route has a login whose credential file exists: those logins, each once.
     Present(Vec<String>),
-    /// A turn route has no login whose credential file exists: its logins with their paths.
-    Missing(Vec<(String, PathBuf)>),
+    /// A turn route has no login whose credential file exists: its logins.
+    Missing(Vec<Login>),
     /// The file cannot be read, is not TOML, or names no usable login: why.
     Broken(String),
+}
+
+/// A `[[logins]]` entry of a gateway config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Login {
+    /// Its `name`.
+    pub name: String,
+    /// Its `kind`, such as `oauth_anthropic` or `chatgpt_oauth`, when it sets one.
+    pub kind: Option<String>,
+    /// Its `credentials` (or `credential`) path.
+    pub credential: PathBuf,
 }
 
 /// The credentials of the gateway config at `path` for the turn routes `wanted` (ADR-0121): the
@@ -1128,7 +1166,7 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
         Err(e) => return Credentials::Broken(format!("line {}: {}", e.line, e.reason)),
     };
     let dir = path.parent().unwrap_or_else(|| Path::new("/"));
-    let mut logins: Vec<(String, PathBuf)> = Vec::new();
+    let mut logins: Vec<Login> = Vec::new();
     for table in doc.tables.iter().filter(|t| t.array && t.name == "logins") {
         let Some(name) = text_of(table, "name") else {
             return Credentials::Broken(format!(
@@ -1144,13 +1182,17 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
                 table.line
             ));
         };
-        logins.push((name, dir.join(credential)));
+        logins.push(Login {
+            name,
+            kind: text_of(table, "kind"),
+            credential: dir.join(credential),
+        });
     }
     if logins.is_empty() {
         return Credentials::Broken("it names no [[logins]]".to_owned());
     }
     let mut present: Vec<String> = Vec::new();
-    let mut missing: Vec<(String, PathBuf)> = Vec::new();
+    let mut missing: Vec<Login> = Vec::new();
     for alias in wanted {
         let route = doc.tables.iter().find(|t| {
             t.array && t.name == "routes" && text_of(t, "alias").as_deref() == Some(alias.as_str())
@@ -1159,9 +1201,9 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
             Some(Value::Strs(names)) => Some(names),
             _ => None,
         });
-        let serving: Vec<&(String, PathBuf)> = logins
+        let serving: Vec<&Login> = logins
             .iter()
-            .filter(|(name, _)| listed.is_none_or(|l| l.contains(name)))
+            .filter(|login| listed.is_none_or(|l| l.contains(&login.name)))
             .collect();
         if serving.is_empty() {
             return Credentials::Broken(format!("route {alias} lists no login of its [[logins]]"));
@@ -1169,8 +1211,8 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
         let signed: Vec<&String> = serving
             .iter()
             .copied()
-            .filter(|(_, file)| fs::metadata(file).is_ok())
-            .map(|(name, _)| name)
+            .filter(|login| fs::metadata(&login.credential).is_ok())
+            .map(|login| &login.name)
             .collect();
         if signed.is_empty() {
             for &login in &serving {
@@ -1211,8 +1253,9 @@ fn text_of(table: &Table, key: &str) -> Option<String> {
 
 /// The qb check of a routes line `routes` ([`qb_routes`]) and the gateway config at `gateway`
 /// for the turn routes `wanted` ([`gateway_credentials`]): a turn route without a login whose
-/// credential file exists fails, naming the logins and ending in the `qb login` todo, also when
-/// `routes` already fails; any other failing `routes` stands as it is.
+/// credential file exists fails, naming the logins and ending in the `qb login` todo of the first
+/// of them ([`sign_in`]), also when `routes` already fails; any other failing `routes` stands as
+/// it is.
 #[must_use]
 pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
     if !routes.ok {
@@ -1223,10 +1266,11 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
             .text
             .strip_prefix("FAIL qb: ")
             .unwrap_or(&routes.text);
-        let login = if failed.ends_with(QB_LOGIN) {
+        let todo = sign_in(&logins);
+        let login = if failed.ends_with(&todo) {
             String::new()
         } else {
-            format!("; {QB_LOGIN}")
+            format!("; {todo}")
         };
         return Line {
             ok: false,
@@ -1264,7 +1308,7 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
                 "{observed}, but the model is not connected: {} (qb login not done)",
                 no_credentials(&logins)
             ),
-            QB_LOGIN,
+            &sign_in(&logins),
         ),
         Credentials::Broken(reason) => Line::fail(
             "qb",
@@ -1278,10 +1322,16 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
 }
 
 /// The logins `logins` of [`Credentials::Missing`] with the credential path each lacks.
-fn no_credentials(logins: &[(String, PathBuf)]) -> String {
+fn no_credentials(logins: &[Login]) -> String {
     let each: Vec<String> = logins
         .iter()
-        .map(|(name, file)| format!("login {name} has no credential at {}", file.display()))
+        .map(|login| {
+            format!(
+                "login {} has no credential at {}",
+                login.name,
+                login.credential.display()
+            )
+        })
         .collect();
     each.join(", ")
 }
@@ -1297,7 +1347,7 @@ fn gateway_config() -> Option<PathBuf> {
 
 /// The qb check: the gateway at `qb.socket` answers C4G `health`, the routes of the config's
 /// turns can run ([`qb_routes`]), and a login of the account's gateway config that can serve
-/// them has its credential file ([`qb_signed_in`]).
+/// them has its credential file ([`qb_signed_in`]); both name the same login to sign in.
 fn qb(config: &Config) -> Line {
     let socket = match string(config, "qb.socket") {
         Ok(socket) => socket,
@@ -1331,8 +1381,16 @@ fn qb(config: &Config) -> Line {
     };
     match gateway_routes(Path::new(&socket)) {
         Ok(answer) => {
-            let routes = qb_routes(&socket, &health, &wanted, &answer);
-            match gateway_config() {
+            let gateway = gateway_config();
+            let missing = if let Some(Credentials::Missing(logins)) =
+                gateway.as_deref().map(|g| gateway_credentials(g, &wanted))
+            {
+                logins
+            } else {
+                Vec::new()
+            };
+            let routes = qb_routes(&socket, &health, &wanted, &answer, &sign_in(&missing));
+            match gateway {
                 Some(gateway) => qb_signed_in(routes, &gateway, &wanted),
                 None if routes.ok => Line::ok(
                     "qb",

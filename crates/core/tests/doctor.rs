@@ -1075,6 +1075,11 @@ fn routes(body: &str) -> RoutesAnswer {
     serde_json::from_str(body).expect("routes")
 }
 
+/// The `qb login` todo of the login `deploy/bootstrap.sh` sets up.
+fn claude_login() -> String {
+    doctor::qb_login("anthropic-1", Some("oauth_anthropic"))
+}
+
 #[test]
 fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
     let main = ["main".to_owned()];
@@ -1086,6 +1091,7 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
         &routes(
             r#"{"routes":[{"alias":"main","state":"unavailable","vendor":"anthropic","model":"m"}]}"#,
         ),
+        &claude_login(),
     );
     assert_eq!(
         line,
@@ -1093,7 +1099,7 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
             "FAIL qb: health ok at {sock} (0.2.0), but route main is unavailable: no login of the \
              gateway can serve it (not signed in, credential missing or rejected, or qbd down), \
              check the route names in gateway.toml and systemctl status qbd.socket; {}",
-            doctor::QB_LOGIN
+            claude_login()
         ))
     );
     assert!(line.text.contains(QB_CODE_FILE), "{}", line.text);
@@ -1109,6 +1115,7 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
         &health(),
         &main,
         &routes(r#"{"routes":[{"alias":"small","state":"ready"}]}"#),
+        &claude_login(),
     );
     assert!(!unknown.ok);
     assert!(
@@ -1119,13 +1126,23 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
         "{}",
         unknown.text
     );
-    assert!(!doctor::qb_routes(sock, &health(), &main, &routes(r#"{"routes":[]}"#)).ok);
+    assert!(
+        !doctor::qb_routes(
+            sock,
+            &health(),
+            &main,
+            &routes(r#"{"routes":[]}"#),
+            &claude_login()
+        )
+        .ok
+    );
 
     let waits = doctor::qb_routes(
         sock,
         &health(),
         &main,
         &routes(r#"{"routes":[{"alias":"main","state":"exhausted","resets_at":86400}]}"#),
+        &claude_login(),
     );
     assert_eq!(
         waits,
@@ -1147,7 +1164,7 @@ const QB_TERMINAL: &str = "stty -echo; qb login --config $HOME/.config/qb/gatewa
 
 #[test]
 fn the_qb_login_todo_gives_the_url_and_code_first_and_ends_with_the_terminal_command() {
-    let todo = doctor::QB_LOGIN;
+    let todo = &claude_login();
     let rerun = todo
         .find(
             "sign the gateway in by URL and code: run the install again as root, sudo sh \
@@ -1183,7 +1200,7 @@ fn qb_passes_when_every_turn_route_is_ready() {
                       {"alias":"main","state":"ready","vendor":"anthropic","model":"m"}]}"#,
     );
     assert_eq!(
-        doctor::qb_routes(sock, &health(), &both, &answer),
+        doctor::qb_routes(sock, &health(), &both, &answer, &claude_login()),
         ok(&format!(
             "ok qb: health ok at {sock} (0.2.0), route main ready anthropic/m, route compact ready"
         ))
@@ -1192,7 +1209,7 @@ fn qb_passes_when_every_turn_route_is_ready() {
         r#"{"routes":[{"alias":"compact","state":"unavailable"},
                       {"alias":"main","state":"ready"}]}"#,
     );
-    assert!(!doctor::qb_routes(sock, &health(), &both, &one_down).ok);
+    assert!(!doctor::qb_routes(sock, &health(), &both, &one_down, &claude_login()).ok);
 }
 
 #[test]
@@ -1209,17 +1226,18 @@ fn the_turn_routes_are_the_default_route_and_the_ones_the_config_sets() {
     assert_eq!(missing, Err("missing engine.default_route".to_owned()));
 }
 
-/// A gateway config in `dir` of the form `deploy/qb/gateway.toml.in` fills: login `anthropic-1`
-/// with its credential under `dir/credentials` and the route `main` open to every login.
-fn gateway(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+/// A gateway config in `dir` of the form `deploy/qb/gateway.toml.in` fills: the one login `name`
+/// of kind `kind` with its credential under `dir/credentials` and the route `main` open to every
+/// login.
+fn gateway(dir: &Path, name: &str, kind: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let path = dir.join("gateway.toml");
-    let credential = dir.join("credentials/anthropic-1.json");
+    let credential = dir.join(format!("credentials/{name}.json"));
     fs::write(
         &path,
         format!(
             "socket = \"{0}/gateway.sock\"\nqbd_socket = \"/run/qb/qb.sock\"\n\
              qbd_bearer_file = \"{0}/credentials/qbd-bearer\"\n\n[[logins]]\n\
-             name = \"anthropic-1\"\nkind = \"oauth_anthropic\"\ncredentials = \"{1}\"\n\n\
+             name = \"{name}\"\nkind = \"{kind}\"\ncredentials = \"{1}\"\n\n\
              [[routes]]\nalias = \"main\"\nrole = \"paseka\"\ndifficulty = 1\n",
             dir.display(),
             credential.display()
@@ -1235,13 +1253,14 @@ fn ready_main() -> Line {
         &health(),
         &["main".to_owned()],
         &routes(r#"{"routes":[{"alias":"main","state":"ready"}]}"#),
+        &claude_login(),
     )
 }
 
 #[test]
 fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
     let dir = Scratch::new();
-    let (path, credential) = gateway(&dir.0);
+    let (path, credential) = gateway(&dir.0, "anthropic-1", "oauth_anthropic");
     let main = ["main".to_owned()];
     let routes = ready_main();
     assert!(routes.ok, "{}", routes.text);
@@ -1253,7 +1272,7 @@ fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
              ready, but the model is not connected: login anthropic-1 has no credential at {} \
              (qb login not done), {}",
             credential.display(),
-            doctor::QB_LOGIN
+            claude_login()
         ))
     );
     assert!(line.text.contains(QB_CODE_FILE), "{}", line.text);
@@ -1272,6 +1291,95 @@ fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
             "ok qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
             ready, credential of login anthropic-1 present"
         )
+    );
+}
+
+/// The command for a shell of the account that signs in login `chatgpt-1` at a terminal.
+const CHATGPT_TERMINAL: &str = "stty -echo; qb login --config $HOME/.config/qb/gateway.toml \
+                                chatgpt-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl \
+                                --user reload qb-gateway.service; stty echo";
+
+/// `line` fails naming login `chatgpt-1` without `credential` and its sign-in steps once, and no
+/// step of the `oauth_anthropic` sign-in.
+fn asks_for_the_chatgpt_sign_in(line: &Line, credential: &Path) {
+    assert!(!line.ok, "{}", line.text);
+    for part in [
+        format!(
+            "login chatgpt-1 has no credential at {} (qb login not done)",
+            credential.display()
+        ),
+        "sign in with the ChatGPT account and within 30 minutes pipe the full address of the \
+         localhost page the browser then fails to load \
+         (http://localhost:1455/auth/callback?code=...) into this command as root: "
+            .to_owned(),
+        QB_CODE_FILE.to_owned(),
+    ] {
+        assert!(line.text.contains(&part), "{part}: {}", line.text);
+    }
+    assert!(
+        line.text
+            .ends_with(&format!("run as this account: {CHATGPT_TERMINAL}")),
+        "{}",
+        line.text
+    );
+    assert_eq!(
+        line.text.matches("sign the gateway in").count(),
+        1,
+        "{}",
+        line.text
+    );
+    for claude in ["anthropic-1", "Claude", "code#state"] {
+        assert!(!line.text.contains(claude), "{claude}: {}", line.text);
+    }
+}
+
+#[test]
+fn qb_asks_a_chatgpt_install_to_sign_in_its_chatgpt_login() {
+    let dir = Scratch::new();
+    let (path, credential) = gateway(&dir.0, "chatgpt-1", "chatgpt_oauth");
+    let main = ["main".to_owned()];
+    asks_for_the_chatgpt_sign_in(
+        &doctor::qb_signed_in(ready_main(), &path, &main),
+        &credential,
+    );
+
+    let doctor::Credentials::Missing(missing) = doctor::gateway_credentials(&path, &main) else {
+        panic!("chatgpt-1 has no credential");
+    };
+    let down = doctor::qb_routes(
+        "/run/user/1000/qb-gateway/gateway.sock",
+        &health(),
+        &main,
+        &routes(r#"{"routes":[{"alias":"main","state":"unavailable"}]}"#),
+        &doctor::sign_in(&missing),
+    );
+    asks_for_the_chatgpt_sign_in(&doctor::qb_signed_in(down, &path, &main), &credential);
+
+    fs::create_dir(dir.0.join("credentials")).expect("credentials dir");
+    fs::write(&credential, "{}").expect("credential");
+    assert_eq!(
+        doctor::qb_signed_in(ready_main(), &path, &main),
+        ok(
+            "ok qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
+            ready, credential of login chatgpt-1 present"
+        )
+    );
+}
+
+#[test]
+fn a_login_of_another_kind_gets_the_claude_sign_in_under_its_own_name() {
+    let dir = Scratch::new();
+    let (path, credential) = gateway(&dir.0, "key-1", "api_key");
+    let line = doctor::qb_signed_in(ready_main(), &path, &["main".to_owned()]);
+    assert_eq!(
+        line,
+        fail(&format!(
+            "FAIL qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
+             ready, but the model is not connected: login key-1 has no credential at {} \
+             (qb login not done), {}",
+            credential.display(),
+            claude_login().replace("anthropic-1", "key-1")
+        ))
     );
 }
 
@@ -1424,10 +1532,11 @@ fn qb_reads_a_live_gateway_config_with_quoted_dotted_and_inline_tables() {
     // Route compact runs only on login-b, which has no credential file.
     assert_eq!(
         doctor::gateway_credentials(&path, &["main".to_owned(), "compact".to_owned()]),
-        doctor::Credentials::Missing(vec![(
-            "login-b".to_owned(),
-            dir.0.join("credentials/login-b.json")
-        )])
+        doctor::Credentials::Missing(vec![doctor::Login {
+            name: "login-b".to_owned(),
+            kind: Some("oauth_anthropic".to_owned()),
+            credential: dir.0.join("credentials/login-b.json"),
+        }])
     );
 
     // Without login-a's credential the ready route main fails as before.
@@ -1480,6 +1589,7 @@ fn qb_keeps_the_routes_verdict_without_a_gateway_config() {
         &health(),
         &["main".to_owned()],
         &routes(r#"{"routes":[{"alias":"main","state":"unavailable"}]}"#),
+        &claude_login(),
     );
     assert_eq!(
         doctor::qb_signed_in(down.clone(), &path, &["main".to_owned()]),
@@ -1496,13 +1606,14 @@ fn main_in(state: &str) -> Line {
         &routes(&format!(
             r#"{{"routes":[{{"alias":"main","state":"{state}","resets_at":86400}}]}}"#
         )),
+        &claude_login(),
     )
 }
 
 #[test]
 fn a_failing_routes_line_names_the_missing_credential_and_keeps_the_qb_login_todo() {
     let dir = Scratch::new();
-    let (path, credential) = gateway(&dir.0);
+    let (path, credential) = gateway(&dir.0, "anthropic-1", "oauth_anthropic");
     let main = ["main".to_owned()];
     let down = main_in("unavailable");
     assert!(!down.ok, "{}", down.text);
@@ -1516,7 +1627,7 @@ fn a_failing_routes_line_names_the_missing_credential_and_keeps_the_qb_login_tod
              credential missing or rejected, or qbd down), check the route names in \
              gateway.toml and systemctl status qbd.socket; {}",
             credential.display(),
-            doctor::QB_LOGIN
+            claude_login()
         ))
     );
 
@@ -1529,7 +1640,7 @@ fn a_failing_routes_line_names_the_missing_credential_and_keeps_the_qb_login_tod
              but route main is exhausted until 1970-01-02T00:00:00Z: every login of it waits, \
              wait for the reset or add a login to the gateway; {}",
             credential.display(),
-            doctor::QB_LOGIN
+            claude_login()
         ))
     );
     assert!(
