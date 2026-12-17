@@ -7,12 +7,14 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod aim_sources_setup;
+mod fake_archive;
 mod fake_gateway;
 
 use aim_sources_setup::{
-    Archive, NOTES, OWNER, chat, connector, cursor, item, listed, log, message_id, run_record,
+    Archive, NOTES, OWNER, chat, connector, cursor, item, log, message_id, run_record,
     runner_state, sources, status, unreachable_chat, write_log, write_runner,
 };
+use fake_archive::stored;
 use fake_gateway::Scratch;
 use paseka_engine::aim_sources::{Cursor, Item, Ledger, Source, Status};
 use paseka_engine::wire::c11::RunOutcome;
@@ -23,7 +25,7 @@ fn a_success_moves_the_cursor_to_the_run_start() {
     let archive = Archive::start();
     archive.put(
         "dialogue",
-        listed(1, &message_id(OWNER, 3, 1), "user", 100.0, "plan the move"),
+        stored(1, &message_id(OWNER, 3, 1), "user", 100.0, "plan the move"),
     );
     let source = chat(&archive);
     let mut ledger = Ledger::load(&scratch.0).unwrap();
@@ -57,14 +59,14 @@ fn an_archive_error_keeps_the_cursor_and_the_items_come_again() {
     let archive = Archive::start();
     archive.put(
         "dialogue",
-        listed(1, &message_id(OWNER, 3, 1), "user", 100.0, "first"),
+        stored(1, &message_id(OWNER, 3, 1), "user", 100.0, "first"),
     );
     let source = chat(&archive);
     let mut ledger = Ledger::load(&scratch.0).unwrap();
     ledger.collect(&source, 200.0).unwrap();
     archive.put(
         "dialogue",
-        listed(2, &message_id(OWNER, 3, 2), "user", 250.0, "second"),
+        stored(2, &message_id(OWNER, 3, 2), "user", 250.0, "second"),
     );
     archive.refuse_next("POST /v1/list");
 
@@ -88,7 +90,7 @@ fn an_archive_error_keeps_the_cursor_and_the_items_come_again() {
 fn a_failed_connector_run_keeps_the_cursor_and_its_items_come_after_an_ok_run() {
     let scratch = Scratch::new();
     let archive = Archive::start();
-    archive.put(NOTES, listed(1, "n-1", "someone", 100.0, "a note"));
+    archive.put(NOTES, stored(1, "n-1", "someone", 100.0, "a note"));
     write_log(
         &log(&scratch),
         &[
@@ -119,15 +121,15 @@ fn an_entry_stored_during_a_run_comes_with_the_next_run() {
     let archive = Archive::start();
     archive.put(
         "dialogue",
-        listed(1, &message_id(OWNER, 3, 1), "user", 100.0, "before"),
+        stored(1, &message_id(OWNER, 3, 1), "user", 100.0, "before"),
     );
     archive.put(
         "dialogue",
-        listed(2, &message_id(OWNER, 3, 2), "user", 200.0, "at the start"),
+        stored(2, &message_id(OWNER, 3, 2), "user", 200.0, "at the start"),
     );
     archive.put(
         "dialogue",
-        listed(3, &message_id(OWNER, 3, 3), "user", 250.0, "after"),
+        stored(3, &message_id(OWNER, 3, 3), "user", 250.0, "after"),
     );
     let source = chat(&archive);
     let mut ledger = Ledger::load(&scratch.0).unwrap();
@@ -165,7 +167,7 @@ fn a_failed_pull_of_the_dialogue_is_an_error_not_an_empty_list() {
     let archive = Archive::start();
     archive.put(
         "dialogue",
-        listed(1, &message_id(OWNER, 3, 1), "user", 100.0, "hello"),
+        stored(1, &message_id(OWNER, 3, 1), "user", 100.0, "hello"),
     );
     archive.fail_pulls();
     let mut ledger = Ledger::load(&scratch.0).unwrap();
@@ -182,7 +184,7 @@ fn a_source_missing_from_the_archive_is_an_error_not_an_empty_list() {
     let archive = Archive::start();
     archive.put(
         "dialogue",
-        listed(1, &message_id(OWNER, 3, 1), "user", 100.0, "hello"),
+        stored(1, &message_id(OWNER, 3, 1), "user", 100.0, "hello"),
     );
     write_log(
         &log(&scratch),
@@ -202,7 +204,7 @@ fn a_source_missing_from_the_archive_is_an_error_not_an_empty_list() {
 fn a_connector_without_an_outcome_of_its_last_run_is_an_error_not_an_empty_list() {
     let scratch = Scratch::new();
     let archive = Archive::start();
-    archive.put(NOTES, listed(1, "n-1", "someone", 100.0, "a note"));
+    archive.put(NOTES, stored(1, "n-1", "someone", 100.0, "a note"));
     let source = connector(&archive, &scratch);
     let mut ledger = Ledger::load(&scratch.0).unwrap();
 
@@ -239,7 +241,7 @@ fn every_status_is_answered_in_one_call_and_survives_a_reload() {
     let archive = Archive::start();
     archive.put(
         "dialogue",
-        listed(1, &message_id(OWNER, 3, 1), "user", 100.0, "hello"),
+        stored(1, &message_id(OWNER, 3, 1), "user", 100.0, "hello"),
     );
     write_log(
         &log(&scratch),
@@ -265,11 +267,11 @@ fn the_users_and_the_assistants_messages_map_to_chat_sources() {
     let scratch = Scratch::new();
     let archive = Archive::start();
     let entries = [
-        listed(1, "owner:main/7", "system", 100.0, "session row"),
-        listed(2, &message_id(OWNER, 7, 1), "user", 101.0, "book the hall"),
-        listed(3, &message_id(OWNER, 7, 2), "assistant", 102.0, "booked"),
-        listed(4, &message_id(OWNER, 7, 3), "tool", 103.0, "tool output"),
-        listed(
+        stored(1, "owner:main/7", "system", 100.0, "session row"),
+        stored(2, &message_id(OWNER, 7, 1), "user", 101.0, "book the hall"),
+        stored(3, &message_id(OWNER, 7, 2), "assistant", 102.0, "booked"),
+        stored(4, &message_id(OWNER, 7, 3), "tool", 103.0, "tool output"),
+        stored(
             5,
             &message_id("cron:daily", 8, 1),
             "user",
@@ -294,7 +296,7 @@ fn the_users_and_the_assistants_messages_map_to_chat_sources() {
 fn a_connectors_items_carry_its_name_as_the_writer() {
     let scratch = Scratch::new();
     let archive = Archive::start();
-    archive.put(NOTES, listed(1, "box 1/100%", "someone", 100.0, "a note"));
+    archive.put(NOTES, stored(1, "box 1/100%", "someone", 100.0, "a note"));
     write_log(
         &log(&scratch),
         &[run_record(NOTES, 90.0, RunOutcome::Ok, None)],

@@ -152,8 +152,9 @@ second place goals are written.
 - The cursor is the start time of the last successful collection and the archive `seq` of the last
   entry it read. A collection reads the entries after that `seq` and stops at the first one the
   archive stored at or after the run's start time, so an entry stored during a run is read by the
-  next run. A collection that succeeds moves the cursor to the run's start time and that entry's
-  predecessor, and only then; a failed collection leaves it, so the next run reads the same items.
+  next run. A collection that succeeds moves the cursor to the run's start time and the `seq` of
+  the last entry it read before that stop or the source's end, and only then; a failed collection
+  leaves it, so the next run reads the same items.
 - A source's status is `ok` or `error` with its reason. A failed collection is `error`, and the run
   gets the error, never an empty list: the archive unreachable or answering an error, a pull of the
   dialogue (C10 `sync`) that fails or answers `synced: false`, the source missing from C10

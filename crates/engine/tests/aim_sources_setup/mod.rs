@@ -1,28 +1,27 @@
-//! The fake C10 archive with its synthetic entries, the connectors' synthetic run records and
-//! runner state files, the sources on them and readers of their items and states, for the tests
-//! of the goals' sources. A test crate uses it with `mod fake_gateway; mod aim_sources_setup;`.
+//! The fake C10 archive of the goals' sources on the shared `fake_archive`, the connectors'
+//! synthetic run records and runner state files, the sources on them and readers of their items
+//! and states. A test crate uses it with `mod fake_gateway; mod fake_archive; mod
+//! aim_sources_setup;`.
 
 #![allow(dead_code, reason = "each test crate uses its own part of the helpers")]
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use paseka_engine::aim_sources::{Chat, Connector, Cursor, Item, Ledger, Status};
 use paseka_engine::night::client;
 use paseka_engine::wire::{c10, c11};
 use serde_json::json;
 
+use crate::fake_archive::{self, Entries};
 use crate::fake_gateway::{FakeGateway, Scratch, json_bytes};
 
 /// The owner's session key of the synthetic dialogue.
 pub(crate) const OWNER: &str = "owner:main";
 /// The synthetic connector's name.
 pub(crate) const NOTES: &str = "notes";
-
-/// Entries of the fake archive by source, in the order put.
-type Entries = Arc<Mutex<Vec<(String, c10::Listed)>>>;
 
 /// A fake archive answering C10 `sync`, `sources` and `list` from the entries put into it.
 pub(crate) struct Archive {
@@ -48,48 +47,7 @@ impl Archive {
                 json_bytes(200, &serde_json::to_vec(&answer).unwrap())
             }),
         );
-        let named = Arc::clone(&entries);
-        fake.respond(
-            "POST /v1/sources",
-            Box::new(move |_| {
-                let entries = named.lock().unwrap();
-                let mut sources: Vec<c10::SourceStats> = Vec::new();
-                for (source, e) in entries.iter() {
-                    match sources.iter_mut().find(|s| s.source == *source) {
-                        Some(s) => {
-                            s.entries += 1;
-                            s.last_seq = s.last_seq.max(e.seq);
-                        }
-                        None => sources.push(c10::SourceStats {
-                            source: source.clone(),
-                            entries: 1,
-                            last_seq: e.seq,
-                        }),
-                    }
-                }
-                sources.sort_by(|a, b| a.source.cmp(&b.source));
-                let answer = c10::SourcesResponse { sources };
-                json_bytes(200, &serde_json::to_vec(&answer).unwrap())
-            }),
-        );
-        let listed = Arc::clone(&entries);
-        fake.respond(
-            "POST /v1/list",
-            Box::new(move |request| {
-                let list: c10::ListRequest = serde_json::from_slice(&request.body).unwrap();
-                let after = list.after.unwrap_or(0);
-                let limit = usize::try_from(list.limit.unwrap_or(100)).unwrap();
-                let entries = listed.lock().unwrap();
-                let rest: Vec<&c10::Listed> = entries
-                    .iter()
-                    .filter(|(source, e)| list.source == *source && e.seq > after)
-                    .map(|(_, e)| e)
-                    .collect();
-                let page: Vec<&c10::Listed> = rest.iter().take(limit).copied().collect();
-                let answer = json!({"entries": page, "more": rest.len() > limit});
-                json_bytes(200, &serde_json::to_vec(&answer).unwrap())
-            }),
-        );
+        fake_archive::serve(&fake, &entries);
         Self {
             fake,
             entries,
@@ -134,28 +92,6 @@ pub(crate) fn unreachable_chat(scratch: &Scratch) -> Chat {
         client::Archive::new(scratch.path("absent.sock")),
         OWNER.to_owned(),
     )
-}
-
-/// An entry `seq` of `external_id` by `who`, stored at `put_at` and made a second before it.
-pub(crate) fn listed(
-    seq: u64,
-    external_id: &str,
-    who: &str,
-    put_at: f64,
-    text: &str,
-) -> c10::Listed {
-    c10::Listed {
-        seq,
-        id: format!("{seq:064x}"),
-        external_id: external_id.to_owned(),
-        who: Some(who.to_owned()),
-        at: Some(put_at - 1.0),
-        kind: "application/json".to_owned(),
-        put_at,
-        text: text.to_owned(),
-        text_truncated: None,
-        text_len: None,
-    }
 }
 
 /// The dialogue's `external_id` of message `seq` of `session` under the session key `key`.
