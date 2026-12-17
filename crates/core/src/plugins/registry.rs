@@ -852,7 +852,7 @@ impl Registry {
             .map_err(|e| sql(&e))
     }
 
-    /// The reminder state of every core goal that was reminded of, by the goal's id.
+    /// The reminder state of every core goal the reminders have seen, by the goal's id.
     ///
     /// # Errors
     /// A database error.
@@ -907,8 +907,8 @@ impl Registry {
     }
 }
 
-/// A core goal's reminder state, kept from its last used reminder (ADR-0143, "Core goals in
-/// the channel").
+/// A core goal's reminder state, kept from its last used reminder, or from the first time the
+/// reminders saw the goal (ADR-0143, "Core goals in the channel").
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AimMark {
     /// The goal's id in the aims' store.

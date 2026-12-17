@@ -1012,6 +1012,11 @@ fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
         confirm: None,
         from: None,
         to: None,
+        aim: None,
+        cause: None,
+        goal: None,
+        edit: None,
+        entry: None,
     }
 }
 

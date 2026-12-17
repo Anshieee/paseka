@@ -46,6 +46,20 @@ pub enum ClientOp {
     PluginRemove,
     /// The days `from` to `to` of every enabled plugin with `[days]`, a `DaysAnswer`.
     Days,
+    /// The core's goals (ADR-0189) in `state`, or all, an `AimsList`.
+    AimsList,
+    /// The revisions of goal `aim`, oldest first, an `AimRevision` list.
+    AimHistory,
+    /// Creates `goal` in `state` (`open` or `draft`) for `cause`, the written `AimGoal`.
+    AimCreate,
+    /// Applies `edit` to goal `aim` for `cause`, the written `AimGoal`.
+    AimEdit,
+    /// Sets goal `aim` to `state` for `cause`, the written `AimGoal`.
+    AimState,
+    /// Appends `entry` to the journal of goal `aim`, an `AimAppended`.
+    AimAppend,
+    /// Trims every journal to the store's limit, the removed `AimEntry` list, oldest first.
+    AimsCleanup,
 }
 
 /// The language of an answer's texts.
@@ -106,7 +120,8 @@ pub struct ClientRequest {
     /// `connector_authorize`, `connector_grant`: an opaque id of the asking session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// `connector_grant`: the `state` the consent page sent back.
+    /// `connector_grant`: the `state` the consent page sent back. `aims_list`, `aim_create`,
+    /// `aim_state`: a goal's state, as `AimState` names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// `connector_grant`: the authorization code; the host never keeps or logs it.
@@ -121,6 +136,22 @@ pub struct ClientRequest {
     /// `days`: the last day, at most 42 days in all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Day>,
+    /// `aim_history`, `aim_edit`, `aim_state`, `aim_append`: the goal's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<i64>,
+    /// `aim_create`, `aim_edit`, `aim_state`: who caused the write and why; the host stamps the
+    /// time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<AimCause>,
+    /// `aim_create`: the new goal's fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<AimNew>,
+    /// `aim_edit`: the one field to change and its new value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<AimEdit>,
+    /// `aim_append`: the journal entry; the host stamps its time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<AimNewEntry>,
 }
 
 /// The host's answer: `ok` with `result`, or `refusal`.
@@ -654,4 +685,196 @@ pub enum ConnectorState {
     Connected,
     /// The check failed or could not run.
     Failing,
+}
+
+/// The cause of a write of a goal: exactly one of `actor` and `source`, and a reason.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimCause {
+    /// The user or the agent, when no source caused it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<AimActor>,
+    /// The source `<writer>:<what>:<native id>` that caused it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Why, in words, `1` to `1000` characters.
+    pub reason: String,
+}
+
+/// Who changed a goal when no source did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AimActor {
+    /// The user.
+    Owner,
+    /// The agent.
+    Agent,
+}
+
+/// The fields of a goal to create.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimNew {
+    /// The state of the world to reach.
+    pub gist: String,
+    /// The closing condition.
+    pub done_when: String,
+    /// The next step and who owns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<AimNextStep>,
+    /// The due day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Day>,
+    /// The primary sources, each `<writer>:<what>:<native id>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+}
+
+/// One edit of one field of a goal, named by the field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AimEdit {
+    /// A new gist.
+    Gist(String),
+    /// A new closing condition.
+    DoneWhen(String),
+    /// A new next step, or `null` for none.
+    NextStep(Option<AimNextStep>),
+    /// A new due day, or `null` for none.
+    Due(Option<Day>),
+    /// New links.
+    Links(Vec<String>),
+}
+
+/// A journal entry to append.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimNewEntry {
+    /// What happened.
+    pub text: String,
+    /// Its source `<writer>:<what>:<native id>`; an entry without one is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// A goal's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AimState {
+    /// Live, confirmed or set by the user.
+    Open,
+    /// Live, created automatically and waiting for the user's check.
+    Draft,
+    /// An indirect fact suggests it is reached.
+    LooksDone,
+    /// Reached.
+    Done,
+    /// The user said it is not needed.
+    Rejected,
+}
+
+/// One goal with its journal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimGoal {
+    /// Its id in the store.
+    pub id: i64,
+    /// The state of the world to reach.
+    pub gist: String,
+    /// The closing condition.
+    pub done_when: String,
+    /// The next step and who owns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<AimNextStep>,
+    /// The due day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Day>,
+    /// The primary sources.
+    pub links: Vec<String>,
+    /// Its state; `draft` is the draft mark.
+    pub state: AimState,
+    /// The current revision, `1` for a goal never changed.
+    pub revision: i64,
+    /// When it was created, Unix seconds.
+    pub created_at: i64,
+    /// Its journal, oldest first; the last entry is the newest.
+    pub journal: Vec<AimEntry>,
+}
+
+/// One journal entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimEntry {
+    /// Its id, growing with each append.
+    pub id: i64,
+    /// Its goal's id.
+    pub aim: i64,
+    /// When, Unix seconds.
+    pub at: i64,
+    /// What happened.
+    pub text: String,
+    /// Its source.
+    pub source: String,
+}
+
+/// The answer of `aims_list`: the newest goals in id order, at most `200`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimsList {
+    /// The goals.
+    pub aims: Vec<AimGoal>,
+    /// True when older goals were left out to keep the bound.
+    pub cut: bool,
+}
+
+/// The answer of `aim_append`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimAppended {
+    /// The new entry.
+    pub entry: AimEntry,
+    /// The oldest entries removed to keep the journal's limit, oldest first.
+    pub removed: Vec<AimEntry>,
+}
+
+/// What a revision changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AimChange {
+    /// The goal was created.
+    Created,
+    /// Its gist.
+    Gist,
+    /// Its closing condition.
+    DoneWhen,
+    /// Its next step.
+    NextStep,
+    /// Its due day.
+    Due,
+    /// Its links.
+    Links,
+    /// Its state.
+    State,
+}
+
+/// One revision of a goal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimRevision {
+    /// The revision the change made.
+    pub revision: i64,
+    /// When, Unix seconds.
+    pub at: i64,
+    /// What changed.
+    pub change: AimChange,
+    /// The previous value as JSON, `null` for `created`.
+    pub previous: serde_json::Value,
+    /// Why, in words.
+    pub reason: String,
+    /// The source that caused it, when a source did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The actor that caused it, when no source did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<AimActor>,
 }

@@ -624,7 +624,8 @@ blended into an ordinary reply, never a message of their own here.
      it reminds at the anchor plus each of the step days, then every so many days after the last
      of them;
    - `movement`, a step of the agent or someone else: the journal holds an entry newer than the
-     one seen at the goal's last used reminder;
+     one seen at the goal's last used reminder, or, before any, newer than its newest entry when
+     the reminders first saw the goal;
    - `silence`, such a step: neither news nor a used reminder for the silence days.
 
    A goal with no next step reminds only by its due day. Among due goals a due day comes first,
@@ -649,9 +650,10 @@ blended into an ordinary reply, never a message of their own here.
    `goal_nudges` off turns the whole channel off, goals included.
 6. **Where the state lives.** In the host's registry `host.sqlite`, never in `aims.sqlite`: table
    `goal_offer_item` keeps each offer's items, so a report knows the goals it carried, and table
-   `aim_reminder` keeps per goal, by its id, the state of its last used reminder: the anchor and
-   the index of the next step reminder, the due day and the logical day of the last due reminder,
-   the newest entry seen and the time of the use. `goals_context` reads the goals from the store
+   `aim_reminder` keeps per goal, by its id, the state of its last used reminder, or of the first
+   time the reminders saw it: the anchor and the index of the next step reminder, the due day and
+   the logical day of the last due reminder, the newest entry seen and the time of the use.
+   `goals_context` reads the goals from the store
    in-process (`Host::open` opens `aims.sqlite`); the scheduled run creates and moves them.
    The plugin host's binary budget is 10 MiB by the owner's decision (`docs/budgets.md`).
 

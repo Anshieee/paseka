@@ -102,6 +102,11 @@ fn request(op: ClientOp) -> ClientRequest {
         confirm: None,
         from: None,
         to: None,
+        aim: None,
+        cause: None,
+        goal: None,
+        edit: None,
+        entry: None,
     }
 }
 

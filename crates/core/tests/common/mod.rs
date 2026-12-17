@@ -1,7 +1,7 @@
 //! Helpers shared by the `paseka-core` integration tests: owner-only scratch roots, hex and
 //! packet signing, the golden fixture paths, the `serve` daemon, an in-process inbox, the
-//! fake's test packages, the goal nudges' quiet window and the builders of synthetic goals and of a
-//! host reminding of them.
+//! fake's test packages, the goal nudges' quiet window, the builders of synthetic goals and of a
+//! host reminding of them, and the client socket of a host serving the goals' ops.
 
 // Each test crate compiles this module and uses only a subset of it.
 #![allow(dead_code)]
@@ -12,20 +12,25 @@ pub(crate) mod http;
 pub(crate) mod inbox;
 pub(crate) mod packages;
 
-use std::fmt::Write;
+use std::fmt::Write as _;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
-use paseka_contracts::plugin_client::{AimOfferItem, GoalOfferEntry};
+use paseka_contracts::generated::c12::Refusal;
+use paseka_contracts::plugin_client::{AimOfferItem, ClientResponse, GoalOfferEntry};
 use paseka_core::inbox::{EventRow, canonical};
-use paseka_core::plugins::Host;
 use paseka_core::plugins::aims::{Aims, By, Cause, JOURNAL_LIMIT, NewAim, NewEntry, State};
+use paseka_core::plugins::{Host, client};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::Sha256;
 
@@ -357,4 +362,59 @@ pub(crate) fn offered_aim(host: &Host, at: i64) -> (String, AimOfferItem) {
         .cloned()
         .unwrap_or_else(|| panic!("no goal first in {offer:?}"));
     (offer.id, goal)
+}
+
+/// Serves the client socket of a host over an empty install in `scratch` on a thread of its own,
+/// and answers the socket and a second handle of the host's goals' store whose journals keep
+/// `limit` entries.
+pub(crate) fn aim_socket(scratch: &Scratch, limit: usize) -> (PathBuf, Aims) {
+    let settings = packages::settings(scratch);
+    let socket = settings.socket.clone();
+    let listener = client::bind(&socket).expect("bind the client socket");
+    let host = Arc::new(Host::open(settings).expect("the host"));
+    let store = Aims::open(&host.settings().state.join("aims.sqlite"), limit)
+        .expect("the host's goals' store");
+    thread::spawn(move || client::serve(&host, &listener));
+    (socket, store)
+}
+
+/// The host's answer at `socket` to the request line `request`.
+pub(crate) fn ask_socket(socket: &Path, request: &Value) -> ClientResponse {
+    let mut stream = UnixStream::connect(socket).expect("connect to the client socket");
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .expect("send the request");
+    let mut answer = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut answer)
+        .expect("read the answer");
+    serde_json::from_str(&answer).expect("a ClientResponse")
+}
+
+/// The result of the host's answer at `socket` to `request`, which must succeed, as a `T`.
+pub(crate) fn aim_ok<T: DeserializeOwned>(socket: &Path, request: &Value) -> T {
+    let answer = ask_socket(socket, request);
+    assert!(answer.ok, "{request}: {:?}", answer.refusal);
+    serde_json::from_value(answer.result.expect("a result")).expect("the op's answer type")
+}
+
+/// The refusal of the host's answer at `socket` to `request`, which must be refused.
+pub(crate) fn aim_refused(socket: &Path, request: &Value) -> Refusal {
+    let answer = ask_socket(socket, request);
+    assert!(!answer.ok, "{request}: {:?}", answer.result);
+    answer.refusal.expect("a refusal")
+}
+
+/// The wire cause of a write by the agent for `reason`.
+pub(crate) fn agent_cause(reason: &str) -> Value {
+    json!({"actor": "agent", "reason": reason})
+}
+
+/// An `aim_create` request of a synthetic goal `gist` in `state` with `extra` fields of the goal.
+pub(crate) fn create_request(gist: &str, state: &str, extra: &Value) -> Value {
+    let mut goal = json!({"gist": gist, "done_when": "a synthetic confirmation arrives"});
+    let fields = extra.as_object().expect("the goal's extra fields").clone();
+    goal.as_object_mut().expect("the goal").extend(fields);
+    json!({"op": "aim_create", "goal": goal, "state": state,
+           "cause": agent_cause("the agent found it")})
 }
