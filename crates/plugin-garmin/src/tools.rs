@@ -3,12 +3,12 @@
 //! for you", and the replay of the stored records as `data.<type>` events.
 
 use paseka_contracts::generated::c12::{DataType, EventOut, RefusalCode};
+use paseka_https::Https;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 use crate::data::{self, Pick};
 use crate::garmin::{Activity, Trouble};
-use crate::net::Https;
 use crate::sync::{self, Fetched, Found, Source};
 use crate::time::{date, local_at, parse_date};
 use crate::{KEY_SECRET, garmin};

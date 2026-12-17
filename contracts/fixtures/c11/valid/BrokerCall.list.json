@@ -1,0 +1,5 @@
+{
+  "method": "GET",
+  "host": "gmail.googleapis.com",
+  "path": "/gmail/v1/users/me/messages?maxResults=500&q=newer_than%3A30d"
+}

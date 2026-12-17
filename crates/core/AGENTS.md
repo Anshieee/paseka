@@ -74,8 +74,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   is a valid C11 manifest, never runs git, and is the only party that puts connector items into
   C10. It never reads a key file. For the owner's `secrets` it reads those stash secrets with
   `paseka-stash` from `config::stash_dir` (the plugin host's stash too) and writes them into a
-  0600 key file of the run in `connectors.run_dir`, removed when the run ends (`KeyFile`). A run
-  record holds no item content and no key value.
+  0600 key file of the run in `connectors.run_dir`, removed when the run ends (`KeyFile`), unless
+  the key is a registry grant: then only the broker gets them (ADR-0191). A run record holds no
+  item content and no key value.
+- The broker answers a grant's `BrokerCall`s only for an operation the registry declares and
+  `connectors::policy::decide` allows for the caller; the scheduled runner calls as `background`.
+  The grant, the refresh and the TLS are in the binary `paseka-connectors-https`
+  (`connectors/holder.rs`), the only one of the crate that links `paseka-https`; keep every other
+  binary free of TLS (`ci/budgets.sh` checks `paseka-connectors`).
 - A connector runs only through `systemd-run` with the properties of ADR-0056 section 5.1 and the
   launcher `paseka-connectors exec`, which refuses before executing anything unless it finds its
   seccomp filter and its own run unit, then restricts itself with the Landlock rules of section

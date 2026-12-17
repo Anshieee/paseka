@@ -127,7 +127,7 @@ impl Host {
             listed: listed.to_vec(),
             allow: Vec::new(),
         };
-        let broker = Broker::listen(&path, policy).map_err(internal)?;
+        let broker = Broker::listen(&path, policy, None).map_err(internal)?;
         Ok(Some((broker, path.display().to_string())))
     }
 }

@@ -1,0 +1,6 @@
+{
+  "method": "GET",
+  "host": "gmail.googleapis.com",
+  "path": "/gmail/v1/users/me/messages",
+  "headers": {"Authorization": "Bearer synthetic"}
+}

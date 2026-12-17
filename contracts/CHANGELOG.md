@@ -6,6 +6,22 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C11 0.4.0
+- Calls through the broker with the owner's credential (ADR-0191). A connector whose manifest's
+  `key` names a grant of the registry (`google`) writes `BrokerCall` lines (`method`, `host`,
+  `path` with its query, no credential, no body) on the broker socket; the broker answers each
+  with a `BrokerCallReply`: `status` and `length`, followed by `length` bytes of the response
+  body, or `error` (`BrokerCallError`: `not_declared`, `refused`, `gated`, `key_unreadable`,
+  `auth_failed`, `source_unavailable`, `too_large`, `internal`) with `message`, and for `refused`
+  and `gated` the `operation` and its `tag` (`OperationTag`: `read`, `write_self`,
+  `act_external`). The registry declares the operations; the manifest is unchanged.
+- `LineType` gains `too_large`, a line with `external_id` only (a new `allOf` branch of `Line`,
+  which makes this a minor bump): an item the connector cannot deliver whole, which the runner
+  counts `too_large` as an item over the line's cap. No existing message changes meaning.
+  Fixtures `BrokerCall.list`, `BrokerCallReply.ok`, `BrokerCallReply.refused`, `Line.too_large`,
+  `BrokerCall.extra_headers`, `BrokerCall.relative_path`, `BrokerCallReply.unknown_error` and
+  `Line.too_large_with_text`.
+
 ## C9 0.36.0
 - `[connectors.<name>]` gains the optional string `secrets` (additive, ADR-0056 section 5.4):
   comma-separated stash secret names that make up the key the manifest's `key` names, instead

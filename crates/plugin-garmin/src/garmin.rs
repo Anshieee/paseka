@@ -3,9 +3,9 @@
 //! one is asked with the key); the data are read with plain GETs. The answers are mapped here
 //! into the store's rows; numbers Garmin sends as floats are rounded once, here.
 
+use paseka_https::{Https, Reply};
 use serde_json::Value;
 
-use crate::net::{Https, Reply};
 use crate::time::seconds_of;
 
 /// The Personal API's host, the one entry of the manifest's `rights.network`.
@@ -429,6 +429,7 @@ pub fn new_token(https: &mut dyn Https, key: &str, now: i64) -> Result<(String, 
             HOST,
             TOKEN_PATH,
             &[("Accept", "*/*"), ("Authorization", &auth)],
+            b"",
         )
         .map_err(Trouble::Failed)?;
     if !(200..300).contains(&reply.status) {
@@ -454,6 +455,7 @@ pub fn get(https: &mut dyn Https, token: &str, path: &str) -> Result<Value, Trou
             HOST,
             path,
             &[("Accept", "application/json"), ("Authorization", &auth)],
+            b"",
         )
         .map_err(Trouble::Failed)?;
     if !(200..300).contains(&reply.status) {
