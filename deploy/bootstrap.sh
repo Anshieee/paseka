@@ -53,7 +53,10 @@
 # bootstrap.record names (claude when it names none, as every record of an earlier release), else
 # the answer on a fresh install, whose Enter takes claude, or claude without a terminal. A record
 # names only a provider other than claude. A --provider other than the recorded one fails before
-# any write: this release does not switch an installed provider, nor installs the ChatGPT one.
+# any write: this release does not switch an installed provider. The provider picks the context
+# window paseka.toml gives the routes, and in root mode qb's config pair. Provider chatgpt sets no
+# hive up: profile full installs every other unit of its own and says in one line that the hive's
+# heads need a Claude account.
 # The account install writes paseka.toml from paseka.toml.in and the token file, both mode 0600,
 # under ${XDG_CONFIG_HOME:-$HOME/.config}/paseka, and the brain directories and, when none exists
 # under ${XDG_STATE_HOME:-$HOME/.local/state}/paseka, a SOUL.md from SOUL.md.in with the bot's name
@@ -81,15 +84,15 @@
 # on the user manager's PATH, of version 0.3.14 or a later 0.3. While replication is
 # enabled and no litestream is there, it downloads the Litestream release of litestream.toml
 # beside this script, x86_64 only, and installs its litestream (mode 0755) into ~/.local/bin after
-# the archive matches the pinned sha256, recorded like the unit files. In any profile, while
-# hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
+# the archive matches the pinned sha256, recorded like the unit files. In any profile of provider
+# claude, while hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
 # paseka-hive.service, paseka-hive-steward.timer and paseka-hive-rotation.timer are among the units
 # it enables and restarts; install.sh has migrated the hive's store and switched hive/current before
 # that, so the restart runs the dispatcher and paseka-hive-mcp.service on the new release
 # (docs/install.md, Hive).
-# Profile full sets the hive up while there is no hive.toml, the release ships the hive and python3
-# 3.12 or newer is on PATH: paseka.toml gets [engine.mcp.hive], [hive_mcp] and hive in
-# engine.mcp_servers; beside it go the token of paseka-hive-mcp and the env file the engine sends
+# Profile full of provider claude sets the hive up while there is no hive.toml, the release ships
+# the hive and python3 3.12 or newer is on PATH: paseka.toml gets [engine.mcp.hive], [hive_mcp]
+# and hive in engine.mcp_servers; beside it go the token of paseka-hive-mcp and the env file the engine sends
 # it, both in secrets/, an empty hive-scripts.env, hive-watchdog.env naming the hive's CLI and
 # config, and the release's hive texts in hive-texts/, each kept when it exists. When neither
 # ~/.local/bin/claude nor a claude on PATH is there it runs Claude Code's installer (PASEKA_CLAUDE_INSTALLER,
@@ -133,7 +136,10 @@
 # else the current file's, and a base_url line of the current file right after the login's kind
 # line, carried over; with the hive's routes and its heads' front on 127.0.0.1:18790), the qbd
 # bearer, the front's client token hive-front.token and the credential directory, and qb's user unit
-# qb-gateway.service with the drop-in qb/qb-gateway.conf, enabled. A rerun replaces qbd.toml and
+# qb-gateway.service with the drop-in qb/qb-gateway.conf, enabled. Provider chatgpt takes the two
+# templates of qb/chatgpt/ instead, the login chatgpt-1 of vendor openai with the routes main,
+# compact and small only, no front and no hive-front.token, and the usage ledger in
+# ~/.config/qb/usage (0700), which a rerun keeps. A rerun replaces qbd.toml and
 # gateway.toml with this release's, filled with this host's values, when it finds them as it
 # wrote them: with the sha256 /var/lib/paseka/bootstrap.NAME.sha256 holds for each, or without
 # one (an install of v0.1.0-alpha.9) with the bytes of that release's template, kept in
@@ -189,8 +195,9 @@
 # bootstrap.sha256 and bootstrap.channel with the record. As root it first disables and removes the system units of the
 # root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
 # qbd files, each FILE.new its sha256 file names, the group or membership and the qb binary, turns
-# linger off only when it turned it on, and keeps the account, its home and the qb credentials,
-# naming them. A failure exits 1 (2 for usage) with one line naming the step.
+# linger off only when it turned it on, removes the usage ledger's directory of provider chatgpt,
+# and keeps the account, its home and the qb credentials, naming them. A failure exits 1 (2 for
+# usage) with one line naming the step.
 set -eu
 
 repo=pasekahq/paseka
@@ -198,7 +205,7 @@ asset=paseka-x86_64-unknown-linux-musl.tar.gz
 nl="
 "
 minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-api.service"
-# The hive's units (ADR-0158), in any profile while hive.toml exists.
+# The hive's units (ADR-0158), in any profile of provider claude while hive.toml exists.
 hive_units="paseka-hive.service paseka-hive-steward.timer paseka-hive-rotation.timer"
 full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-connectors.service
   paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer
@@ -214,7 +221,6 @@ rootdir=/var/lib/paseka
 qb_bin=/usr/local/bin/qb
 qb_etc=/etc/qb
 qb_group=qb-clients
-qb_login=anthropic-1
 # How long, in seconds, a qb login started without a terminal waits for its code.
 qb_wait=1800
 # The sign-in on a host without a browser, which the output without a terminal points to.
@@ -786,11 +792,11 @@ fill() {
   ' "$template"
 }
 
-# paseka.toml.in with its placeholders filled, the lines of the full profile kept or dropped, those
-# of the embedder kept only once model_step verified the model and those of the hive only on the
-# run that sets the hive up (hive_plan).
+# paseka.toml.in with its placeholders filled, the lines of the full profile and of the provider
+# kept or dropped, those of the embedder kept only once model_step verified the model and those of
+# the hive only on the run that sets the hive up (hive_plan).
 render() {
-  fill "$deploy/paseka.toml.in" "$profile${embedder:+ $embedder}${hive:+ $hive}" STATE="$statedir" \
+  fill "$deploy/paseka.toml.in" "$profile $provider${embedder:+ $embedder}${hive:+ $hive}" STATE="$statedir" \
     RUNTIME="$runtime/paseka" RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" \
     INSTALL_LANG="$lang" TOKEN_FILE="$tokenfile" BIN="$bindir" MODEL_DIR="$modeldir" \
     DATA="$data_home/paseka" CONF="$confdir" MCP_SERVERS="$servers"
@@ -1357,8 +1363,7 @@ language_step() {
 }
 
 # Sets $provider: --provider, else $recorded_provider, else the answer of a fresh install (Enter
-# and no terminal take claude). Fails on a change of the recorded provider and on chatgpt, which
-# this release does not install, before any write.
+# and no terminal take claude). Fails on a change of the recorded provider before any write.
 provider_step() {
   if [ -z "$provider" ]; then
     provider=${recorded_provider:-claude}
@@ -1374,9 +1379,6 @@ provider_step() {
   esac
   if [ -n "$recorded_provider" ] && [ "$provider" != "$recorded_provider" ]; then
     fail provider "the install runs the provider $recorded_provider, not $provider: this release does not switch an installed provider; nothing was written"
-  fi
-  if [ "$provider" = chatgpt ]; then
-    fail provider "this release does not install the ChatGPT provider yet; nothing was written"
   fi
 }
 
@@ -1463,13 +1465,16 @@ dropin() {
   fi
 }
 
-# Profile full sets the hive up (ADR-0158) while there is no hive.toml, the release ships the hive
-# and python3 3.12 or newer, which install.sh needs for it, is on PATH: sets $hive to hive then,
-# else empty, and $servers to the engine's mcp_servers, the current list with hive added on that
-# run, which takes engine.mcp_servers from the template like an answer.
+# Profile full of provider claude sets the hive up (ADR-0158) while there is no hive.toml, the
+# release ships the hive and python3 3.12 or newer, which install.sh needs for it, is on PATH:
+# sets $hive to hive then, else empty, and $servers to the engine's mcp_servers, the current list
+# with hive added on that run, which takes engine.mcp_servers from the template like an answer.
+# Profile full of provider chatgpt says in one line why it has no hive.
 hive_plan() {
   hive="" servers=plugins
-  if [ "$profile" = full ] && [ ! -e "$confdir/hive.toml" ] && [ ! -L "$confdir/hive.toml" ] &&
+  if [ "$profile" = full ] && [ "$provider" = chatgpt ]; then
+    echo "left the hive out: its heads need a Claude account, and this release does not run the hive on ChatGPT"
+  elif [ "$profile" = full ] && [ ! -e "$confdir/hive.toml" ] && [ ! -L "$confdir/hive.toml" ] &&
     [ -f "$release/hive-py/bin/paseka-hive" ] && command -v python3 > /dev/null 2>&1 &&
     python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 12))' > /dev/null 2>&1 < /dev/null; then
     hive=hive
@@ -1802,8 +1807,13 @@ account_main() {
   if [ "$engine" = system ] && [ "$profile" = minimal ]; then shown=system; fi
   units=$minimal_units
   if [ "$profile" = full ]; then units=$full_units; fi
-  if [ -f "$confdir/hive.toml" ] && [ -L "$bindir/paseka-hive" ]; then units="$units $hive_units"; fi
+  if [ "$provider" = claude ] && [ -f "$confdir/hive.toml" ] && [ -L "$bindir/paseka-hive" ]; then
+    units="$units $hive_units"
+  fi
   units=$(printf '%s' "$units" | tr -s ' \n' '  ')
+  if [ "$provider" = chatgpt ]; then
+    units=$(printf '%s' " $units " | sed -e 's/ paseka-hive-mcp\.service / /' -e 's/ paseka-hive-watchdog\.timer / /')
+  fi
   if [ "$engine" = system ]; then
     units=$(printf '%s' " $units " | sed 's/ paseka-engine\.service / /')
   fi
@@ -1875,7 +1885,7 @@ account_main() {
   echo "installed paseka $identity, profile $shown, bot $name for the owner id $owner"
   echo "systemctl --user: ${calls:-no call}"
   echo "config $toml and bot token $tokenfile (mode 0600); rename the bot with engine.bot_name there"
-  if [ -L "$bindir/paseka-hive" ] && [ ! -f "$confdir/hive.toml" ]; then
+  if [ "$provider" = claude ] && [ -L "$bindir/paseka-hive" ] && [ ! -f "$confdir/hive.toml" ]; then
     echo "the hive $("$bindir/paseka-hive" --version | sed 's/^paseka-hive //') is installed and off: write $confdir/hive.toml from $hivedir/current/config.example.toml and run bootstrap.sh again to start it (docs/install.md)"
   fi
   if [ "$engine" = system ]; then
@@ -1924,14 +1934,23 @@ listed() {
 qb_paths() {
   qbconf=$home/.config/qb
   qbcreds=$qbconf/credentials
+  qbusage=$qbconf/usage
   gw=$qbconf/gateway.toml
   gwnew=$gw.new
   bearer=$qbcreds/qbd-bearer
   front=$qbcreds/hive-front.token
-  cred=$qbcreds/$qb_login.json
   aunits=$home/.config/systemd/user
   gwunit=$aunits/qb-gateway.service
   gwdrop=$aunits/qb-gateway.service.d/10-paseka-qb.conf
+}
+
+# Sets $qb_login, the gateway's login of the provider $1, and $cred, its credential file.
+qb_login_of() {
+  case "$1" in
+    chatgpt) qb_login=chatgpt-1 ;;
+    *) qb_login=anthropic-1 ;;
+  esac
+  cred=$qbcreds/$qb_login.json
 }
 
 # Reads the root record into $rprofile, $rprovider (empty without a record), $rlinger, $rdir,
@@ -2152,23 +2171,29 @@ qb_system_step() {
   fi
 }
 
-# As $user: the qb config and credential directories (0700), the qbd bearer made once and kept 0600,
-# and qb's gateway unit with its drop-in unless a unit this script did not install is there;
-# gateway.toml is qb_config_step's. Sets $bearer_sha, $qb_unit_ours and $qb_units_changed.
+# As $user: the qb config and credential directories (0700), for provider chatgpt the usage
+# ledger's directory (0700), the qbd bearer made once and kept 0600, for provider claude the
+# front's token of the hive's heads likewise, and qb's gateway unit with its drop-in unless a unit
+# this script did not install is there; gateway.toml is qb_config_step's. Sets $bearer_sha,
+# $qb_unit_ours and $qb_units_changed.
 qb_account_step() {
-  reason=$(as_account install -d -m 0700 "$qbconf" "$qbcreds" 2>&1) || fail qb "cannot make $qbcreds as $user: $reason"
+  set -- "$qbconf" "$qbcreds"
+  if [ "$provider" = chatgpt ]; then set -- "$@" "$qbusage"; fi
+  reason=$(as_account install -d -m 0700 "$@" 2>&1) || fail qb "cannot make $qbcreds as $user: $reason"
   # shellcheck disable=SC2016 # expanded by the account's shell
   made=$(as_account sh -c 'umask 077; [ -e "$1" ] && exec chmod 0600 "$1"
     : > "$1.new" && chmod 0600 "$1.new" && head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" &&
     mv "$1.new" "$1" && echo made' sh "$bearer" 2>&1) ||
     fail qb "cannot write $bearer as $user: $made"
   if [ "$made" = made ]; then echo "wrote the qbd bearer $bearer (mode 0600)"; fi
-  # shellcheck disable=SC2016 # expanded by the account's shell
-  made=$(as_account sh -c 'umask 077; [ -s "$1" ] && exec chmod 0600 "$1"
-    : > "$1.new" && chmod 0600 "$1.new" && head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" &&
-    mv "$1.new" "$1" && echo made' sh "$front" 2>&1) ||
-    fail qb "cannot write $front as $user: $made"
-  if [ "$made" = made ]; then echo "wrote the token of the gateway's front for the hive's heads $front (mode 0600)"; fi
+  if [ "$provider" = claude ]; then
+    # shellcheck disable=SC2016 # expanded by the account's shell
+    made=$(as_account sh -c 'umask 077; [ -s "$1" ] && exec chmod 0600 "$1"
+      : > "$1.new" && chmod 0600 "$1.new" && head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" &&
+      mv "$1.new" "$1" && echo made' sh "$front" 2>&1) ||
+      fail qb "cannot write $front as $user: $made"
+    if [ "$made" = made ]; then echo "wrote the token of the gateway's front for the hive's heads $front (mode 0600)"; fi
+  fi
   said=$(as_account sha256sum "$bearer" 2>&1) || fail qb "sha256sum $bearer as $user: $said"
   bearer_sha=${said%% *}
   case "$bearer_sha" in
@@ -2246,26 +2271,32 @@ with_base() {
   # shellcheck disable=SC2016 # an awk program
   BASE_URL=$gw_base awk '
     { print }
-    $0 == "kind = \"oauth_anthropic\"" && ENVIRON["BASE_URL"] != "" { print "base_url = \"" ENVIRON["BASE_URL"] "\"" }
+    ($0 == "kind = \"oauth_anthropic\"" || $0 == "kind = \"chatgpt_oauth\"") && ENVIRON["BASE_URL"] != "" {
+      print "base_url = \"" ENVIRON["BASE_URL"] "\""
+    }
   ' "$1"
 }
 
 # qb's config pair (ADR-0114 section 2, amendment of 2026-12-07): /etc/qb/qbd.toml and, as $user,
-# gateway.toml, each filled from this release's template with this host's values: the login, the
-# sha256 of the gateway's bearer, the account's paths and the login's token_url, --qb-token-url's or
-# else the current gateway.toml's, and its base_url, the current gateway.toml's (with_base). A file
-# there is as this script wrote it when it has the bytes whose sha256 $rsums holds for it or, with
-# none, those of the template of $qb_baseline in qb/$qb_baseline filled the same way (the bearer's
-# sha256 taken from that qbd.toml). Such files are replaced, both or neither: an edited file this
-# release changes stays, with one line naming FILE.new, this release's file to merge by hand, and
-# holds the other one as it is too until the owner removes FILE.new; an edited one this release does
-# not change stays, and so does a gateway.toml this script did not write, outside the pair. A
+# gateway.toml, each filled from this release's template of the provider, in qb/ for claude and in
+# qb/chatgpt/ for chatgpt, with this host's values: the login, the sha256 of the gateway's bearer,
+# the account's paths and the login's token_url, --qb-token-url's or else the current
+# gateway.toml's, and its base_url, the current gateway.toml's (with_base). A file there is as this
+# script wrote it when it has the bytes whose sha256 $rsums holds for it or, with none, those of
+# the template of $qb_baseline in qb/$qb_baseline filled the same way (the bearer's sha256 taken
+# from that qbd.toml); that release installed only claude, so a chatgpt file never matches it.
+# Such files are replaced, both or neither: an edited file this release changes stays, with one
+# line naming FILE.new, this release's file to merge by hand, and holds the other one as it is too
+# until the owner removes FILE.new; an edited one this release does not change stays, and so does
+# a gateway.toml this script did not write, outside the pair. A
 # qbd.toml that does not admit the gateway's bearer is replaced in any case, an edited one kept as
 # qbd.toml.bak.<UTC time>. $rsums then holds the sha256 of each file as this script wrote it. Sets
 # $gateway_changed and $conf_changed when a file the running qb reads changed.
 qb_config_step() {
   conf=$qb_etc/qbd.toml
   confnew=$conf.new
+  templates=$deploy/qb
+  if [ "$provider" = chatgpt ]; then templates=$deploy/qb/chatgpt; fi
   baseline=$deploy/qb/$qb_baseline
   { [ -f "$baseline/gateway.toml.in" ] && [ -f "$baseline/qbd.toml.in" ]; } ||
     fail qb "$baseline lacks the qb templates of $qb_baseline"
@@ -2292,8 +2323,9 @@ qb_config_step() {
   url=${qb_token_url:-$gw_url}
   keep=""
   if [ -n "$url" ]; then keep=token_url; fi
-  fill "$deploy/qb/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
-    LOGIN="$qb_login" TOKEN_URL="$url" > "$work/gateway.fill" || fail qb "cannot fill $deploy/qb/gateway.toml.in"
+  fill "$templates/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
+    LOGIN="$qb_login" TOKEN_URL="$url" USAGE="$qbusage" > "$work/gateway.fill" ||
+    fail qb "cannot fill $templates/gateway.toml.in"
   with_base "$work/gateway.fill" > "$work/gateway.toml" || fail qb "cannot write $work/gateway.toml"
   keep=""
   if [ -n "$gw_url" ]; then keep=token_url; fi
@@ -2306,8 +2338,8 @@ qb_config_step() {
     conf_bearer=$(sed -n 's/^bearer_sha256 = "\([0-9a-f]*\)"$/\1/p' "$conf" | head -n 1)
   fi
   if [ -e "$confnew" ]; then conf_there=1; fi
-  fill "$deploy/qb/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="$bearer_sha" > "$work/qbd.toml" ||
-    fail qbd "cannot fill $deploy/qb/qbd.toml.in"
+  fill "$templates/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="$bearer_sha" > "$work/qbd.toml" ||
+    fail qbd "cannot fill $templates/qbd.toml.in"
   fill "$baseline/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="${conf_bearer:-$bearer_sha}" > "$work/qbd.base" ||
     fail qbd "cannot fill $baseline/qbd.toml.in"
 
@@ -2707,8 +2739,8 @@ qb_login_step() {
   calls="$calls${calls:+; }reloaded qb-gateway.service of $user"
 }
 
-# Stops and removes, as $user, the qb gateway files of the root record, and names the qb
-# credentials it keeps.
+# Stops and removes, as $user, the qb gateway files of the root record and, for provider chatgpt,
+# the usage ledger's directory, and names the qb credentials it keeps.
 qb_account_uninstall() {
   if [ -n "$afiles" ]; then
     if listed "$gwunit" "$afiles" && as_account test -e "$gwunit"; then
@@ -2730,6 +2762,10 @@ qb_account_uninstall() {
       echo "removed $dir"
     fi
     reason=$(as_account systemctl --user daemon-reload 2>&1) || fail qb "systemctl --user daemon-reload as $user: $reason"
+  fi
+  if [ "$rprovider" = chatgpt ] && { as_account test -e "$qbusage" || as_account test -L "$qbusage"; }; then
+    reason=$(as_account rm -rf "$qbusage" 2>&1) || fail qb "cannot remove $qbusage as $user: $reason"
+    echo "removed $qbusage"
   fi
   for file in "$bearer" "$front" "$cred"; do
     if as_account test -e "$file"; then echo "kept the qb credential $file"; fi
@@ -2799,6 +2835,7 @@ root_uninstall() {
   fi
   read_root_record
   [ -n "$home" ] || fail account "no account $user, which $rrecord names"
+  qb_login_of "$rprovider"
   { [ -f "$kept_script" ] && [ -r "$kept_script" ]; } || fail record "cannot read $kept_script"
   need systemctl systemd
   qb_login_unwait
@@ -2970,6 +3007,7 @@ root_main() {
     account_files_step
   fi
   language_step
+  qb_login_of "$provider"
   if [ "$profile" = full ]; then packages_step; fi
   answers_step
   root_model_step
@@ -2981,6 +3019,7 @@ root_main() {
     uid=$(printf '%s\n' "$entry" | cut -d: -f3)
     home=$(printf '%s\n' "$entry" | cut -d: -f6)
     qb_paths
+    qb_login_of "$provider"
     echo "created the account $user (uid $uid) with its home $home"
   else
     echo "took the account $user (uid $uid, home $home)"

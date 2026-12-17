@@ -352,6 +352,13 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
 - The routes stay as they were: `main` on `claude-opus-5-5`, `compact` and `small` on
   `claude-sonnet-5-5`, and no route below Sonnet (owner decision 2026-12-06). Job `release` fails
   on a template under `deploy/qb` that names a Haiku model.
+- The provider picks the pair's templates: `qb/` for claude, `qb/chatgpt/` for chatgpt. The
+  ChatGPT pair has the vendor `openai` with the windows of `anthropic`, the login `chatgpt-1` of
+  kind `chatgpt_oauth`, the role's step 0 on `gpt-6-luna` with effort `medium` and step 1 on
+  `gpt-6-sol` with effort `low`, the routes `main`, `compact` and `small` only, no `[fronts]`
+  and no `hive-front.token`, and a `[usage]` ledger (`keep_days = 90`) in `~/.config/qb/usage`,
+  made 0700 as the account and removed by the uninstall. Profile full of provider chatgpt sets
+  no hive up. v0.1.0-alpha.9 installed only claude, so the baseline has no ChatGPT pair.
 - The templates' header comments said that a rerun keeps the file. They now describe the upgrade,
   so the first upgrade from alpha.9 replaces an untouched pair once.
 

@@ -45,12 +45,17 @@ a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` wi
 and offering it at the language prompt on a pseudo-terminal, both changing nothing, a stored
 language ``de`` named in one line and replaced by ``ru`` of a Russian ``LANG`` without a terminal,
 in another HOME a fresh install on a pseudo-terminal asking the provider after the language
-``ru`` in Russian (the question of ``deploy/bootstrap.ru.txt``), ``chatgpt`` there and
-``--provider chatgpt`` without a terminal failing with one line and nothing written, Enter taking
-``claude`` with a record naming no provider, a rerun on a terminal taking it unasked,
-``--provider claude`` accepted, ``--provider chatgpt`` over it and ``--provider claude`` over a
-record of ``chatgpt`` failing naming both and nothing written, ``--provider gemini`` and an empty
-one exiting 2 with one line,
+``ru`` in Russian (the question of ``deploy/bootstrap.ru.txt``), Enter taking ``claude`` with a
+record naming no provider, a rerun on a terminal taking it unasked, ``--provider claude``
+accepted, ``--provider chatgpt`` over it failing naming both and nothing written,
+``--provider gemini`` and an empty one exiting 2 with one line, in another HOME ``chatgpt`` typed
+at that question with profile minimal giving each route of ``paseka.toml`` the window 128000 with
+a comment naming the ChatGPT models, its record naming ``provider chatgpt`` beside lines of the
+baseline's grammar, a rerun changing nothing and ``--provider claude`` over it failing naming
+both, in another HOME ``--provider chatgpt`` of profile full setting no hive up and saying why in
+one line, with no hive file, ``claude-hive`` or Claude Code, ``paseka.toml`` without the hive's
+tables and the other units of profile full enabled or left out as for claude, a rerun printing
+the line again and changing nothing,
 ``--profile minimal`` disabling the units of profile full, a rerun without ``--profile`` keeping
 minimal and ``--profile full`` enabling them again (the hive's units staying with ``hive.toml``),
 ``hive-watchdog.env`` removed making a rerun leave the watchdog timer out and disable it without
@@ -168,7 +173,19 @@ units`` naming ``system paseka-engine.service`` and its ``journalctl -u``, and a
 listens on at ``engine.c6_socket`` its ``FAIL sockets`` with ``Connection refused``; an idempotent
 rerun naming profile ``system``; an uninstall removing the system units, qb, the
 account install and the linger it turned on while keeping the account, its home, ``paseka.toml``,
-the token, the state and the qb credentials; a second uninstall doing nothing.
+the token, the state and the qb credentials; a second uninstall doing nothing. Then, on a second
+throwaway account with a ``paseka.toml`` naming the fake Bot API, a fresh install with
+``--provider chatgpt``, ``--profile minimal`` and ``--qb-token-url``: ``qbd.toml`` of vendor
+``openai`` with the claude vendor's windows, login ``chatgpt-1``, the role's steps ``gpt-6-luna``
+with effort medium and ``gpt-6-sol`` with effort low and the gateway as client by bearer,
+``gateway.toml`` with the ``chatgpt_oauth`` login, its credential and token_url, the routes
+``main``, ``compact`` and ``small`` only and the usage ledger in a 0700 directory of the account,
+no front or its token, ``paseka.toml`` with the window 128000, both records naming ``provider
+chatgpt`` beside lines of the baseline's grammar, and the gateway's ladder running those models;
+a rerun leaving the three files, the records and the usage directory as they were, an owner's
+edit of ``gateway.toml`` kept, and a ``base_url`` line after its login's kind taken as merged
+with the gateway active on it; an uninstall removing the usage directory with qb, keeping the
+bearer.
 
 Every check also requires that no output holds the bot token, nor in mode ``root`` the sign-in
 code, a qb token or the qbd bearer. In mode ``account`` each check's result is one GitHub annotation;
@@ -287,6 +304,23 @@ HIVE_MODELS = {"claude-large": "claude-opus-5-5", "claude-small": "claude-sonnet
                "judge-light": "claude-sonnet-5-5", "judge-standard": "claude-opus-5-5",
                "judge-deep": "claude-opus-5-5", "steward": "claude-sonnet-5-5"}
 WINDOW = 1000000
+# Provider chatgpt (ADR-0114): the login of its gateway, the vendor and the windows of its qbd.toml,
+# the window paseka.toml gives each route, and the model the role runs on each route's step.
+CHATGPT_LOGIN = "chatgpt-1"
+CHATGPT_VENDOR = "openai"
+QB_WINDOWS = [{"name": "five_hour", "length_s": 18000, "t_burn_s": 1800},
+              {"name": "seven_day", "length_s": 604800, "t_burn_s": 43200}]
+CHATGPT_WINDOW = 128000
+CHATGPT_MODELS = {"main": "gpt-6-sol", "compact": "gpt-6-luna", "small": "gpt-6-luna"}
+# The one line of a profile full install of provider chatgpt, which sets no hive up, and the units
+# of profile full it leaves out with the hive's.
+HIVE_SKIPPED = ("left the hive out: its heads need a Claude account, and this release does not run "
+                "the hive on ChatGPT")
+HIVE_TOOLS = ("paseka-hive-mcp.service", "paseka-hive-watchdog.timer")
+# The units a fresh profile full of provider chatgpt enables on a PATH without restic.
+CHATGPT_FULL = (*MINIMAL, *(u for u in FULL_READY if u not in HIVE_TOOLS))
+# The line a record of provider chatgpt holds beside the lines of the baseline's grammar.
+CHATGPT_RECORD = "provider chatgpt"
 # What install.sh no longer prints as lines of their own: its one info line and the one line of
 # the units left out say it.
 NOISE = ("binaries replaced outside install.sh cannot be named", "no [host.io] in",
@@ -317,6 +351,8 @@ WRAPPER_TEMPLATE = ROOT / "deploy/claude-hive.in"
 # The root test's stand-in Claude Code on root's PATH.
 CLAUDE_STAND_IN = "/usr/local/bin/claude"
 ACCOUNT = "pasekaboot"
+# The throwaway account of the root install of provider chatgpt.
+CHATGPT_ACCOUNT = "pasekachat"
 SYSTEM_DIR = Path("/etc/systemd/system")
 SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service",
                 "paseka-system-alert@.service")
@@ -619,15 +655,15 @@ def web_settings(bindir: Path, statedir: Path) -> dict[str, str]:
             "web_store": f"{statedir}/engine/web"}
 
 
-def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool) -> str:
-    """``paseka.toml`` with the window of each route, the web tools' keys with ``web_helper``
-    naming an installed executable and, for profile full only, the tables [memory], [garden] and
-    [night] of the template."""
+def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool, window: int = WINDOW) -> str:
+    """``paseka.toml`` with the window ``window`` of each route, the web tools' keys with
+    ``web_helper`` naming an installed executable and, for profile full only, the tables [memory],
+    [garden] and [night] of the template."""
     config = tomllib.loads(toml.read_text(encoding="utf-8"))
     engine = config.get("engine", {})
     windows = {a: engine.get("routes", {}).get(a, {}).get("context_length") for a in ROUTES}
-    if windows != dict.fromkeys(ROUTES, WINDOW):
-        raise Failure(f"paseka.toml has the windows {windows}, not {WINDOW} for each of {ROUTES}")
+    if windows != dict.fromkeys(ROUTES, window):
+        raise Failure(f"paseka.toml has the windows {windows}, not {window} for each of {ROUTES}")
     web = web_settings(bindir, statedir)
     got = {k: engine.get(k) for k in web}
     if got != web:
@@ -643,8 +679,26 @@ def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool) -> str:
                       f"not {want}")
     if not full and tables:
         raise Failure(f"paseka.toml of profile minimal has {sorted(tables)}")
-    return (f"context_length {WINDOW} on {', '.join(ROUTES)}, {web} with an executable helper"
+    return (f"context_length {window} on {', '.join(ROUTES)}, {web} with an executable helper"
             + (f", [night] {want}" if full else ", no table of profile full"))
+
+
+def chatgpt_comment(text: str) -> None:
+    """A paseka.toml ``text`` of provider chatgpt, whose comments name its models and no Claude
+    model."""
+    comments = [x for x in text.splitlines() if x.startswith("#")]
+    named = [m for m in set(CHATGPT_MODELS.values()) if not any(m in x for x in comments)]
+    claude = [x for x in comments if "claude-" in x]
+    if named or claude:
+        raise Failure(f"paseka.toml's comments name no {named} or name a Claude model: {claude}")
+
+
+def chatgpt_record(record: list[str], grammar: re.Pattern[str]) -> None:
+    """A ``record`` of provider chatgpt: its provider line once, every other line one of
+    ``grammar``, the baseline's, which a record of provider claude keeps to alone."""
+    later = [x for x in record if x != CHATGPT_RECORD and not grammar.fullmatch(x)]
+    if record.count(CHATGPT_RECORD) != 1 or later:
+        raise Failure(f"want one line {CHATGPT_RECORD!r} and the baseline's lines besides, got {record}")
 
 
 def expect_soul(statedir: Path, name: str, language: str) -> str:
@@ -1494,28 +1548,22 @@ def run(release: Path, work: Path) -> bool:
     chooser_args = ("--release-dir", str(release), "--profile", "minimal", "--token-file",
                     str(bootstrap.token_file), "--owner-id", OWNER, "--bot-name", RU_NAME)
 
+    language = "Language / "
+
+    def choose(provider: bytes) -> Callable[[str, int], bytes | None]:
+        """Types ru at the language prompt, then ``provider`` at the Russian provider question."""
+        def answer(seen: str, typed: int) -> bytes | None:
+            if typed == 0 and language in seen:
+                return b"ru\n"
+            if typed == 1 and provider_question() in seen:
+                return provider
+            return None
+        return answer
+
     def provider_asked() -> str:
         """A fresh install on a terminal asks the provider after the language, in that language:
-        chatgpt fails before any write, Enter takes claude, which the record keeps by naming no
-        provider."""
+        Enter takes claude, which the record keeps by naming no provider."""
         chooser.mkdir()
-        language = "Language / "
-
-        def choose(provider: bytes) -> Callable[[str, int], bytes | None]:
-            def answer(seen: str, typed: int) -> bytes | None:
-                if typed == 0 and language in seen:
-                    return b"ru\n"
-                if typed == 1 and provider_question() in seen:
-                    return provider
-                return None
-            return answer
-
-        stopped = bootstrap.tty(chooser, chooser_args, choose(b"chatgpt\n"))
-        lines = [x for x in stopped.stdout.splitlines() if "ChatGPT" in x]
-        if stopped.returncode != 1 or len(lines) != 1 or \
-                "does not install the ChatGPT provider yet" not in lines[0] or snapshot(chooser):
-            raise Failure(f"chatgpt at the question: exit {stopped.returncode}, lines {lines}, "
-                          f"wrote {sorted(snapshot(chooser))}")
         asked = bootstrap.tty(chooser, chooser_args, choose(b"\n"))
         ok(asked)
         out = asked.stdout
@@ -1525,13 +1573,13 @@ def run(release: Path, work: Path) -> bool:
         later = [x for x in record if not BASELINE_RECORD.fullmatch(x)]
         if "profile minimal" not in record or later:
             raise Failure(f"the record of a claude install holds {record}")
-        return (f"language ru typed, then {provider_question()!r}: chatgpt {lines[0]!r}, nothing "
-                f"written; Enter installed claude, its record in lines {QB_BASELINE} reads")
+        return (f"language ru typed, then {provider_question()!r}: Enter installed claude, its "
+                f"record in lines {QB_BASELINE} reads")
 
     def provider_kept() -> str:
         """A rerun without --provider takes the recorded one without asking, a record without a
-        provider reading as claude; --provider claude is accepted, and a provider other than the
-        recorded one, either way round, fails naming both before any write."""
+        provider reading as claude; --provider claude is accepted, and --provider chatgpt over it
+        fails naming both before any write."""
         before = snapshot(chooser)
         rerun = (*chooser_args, "--lang", "ru")
         silent = bootstrap.tty(chooser, rerun, lambda seen, typed: None)
@@ -1546,41 +1594,113 @@ def run(release: Path, work: Path) -> bool:
                            "provider", "claude", "chatgpt")
         if changed(before, snapshot(chooser)):
             raise Failure(f"the reruns changed {changed(before, snapshot(chooser))}")
-        kept = chooser_record.read_bytes()
-        lines = kept.decode().splitlines()
-        chooser_record.write_text("\n".join([lines[0], "provider chatgpt", *lines[1:]]) + "\n",
-                                  encoding="utf-8")
-        try:
-            marked = snapshot(chooser)
-            back = refused(bootstrap(chooser, (*rerun, "--provider", "claude")),
-                           "provider", "claude", "chatgpt")
-            recorded_chatgpt = refused(bootstrap(chooser, rerun), "provider", "ChatGPT provider yet")
-            if changed(marked, snapshot(chooser)):
-                raise Failure(f"the runs over provider chatgpt changed "
-                              f"{changed(marked, snapshot(chooser))}")
-        finally:
-            chooser_record.write_bytes(kept)
         return (f"recorded claude kept unasked on a terminal, --provider claude accepted; "
-                f"--provider chatgpt {switched!r}; over a record of chatgpt --provider claude "
-                f"{back!r} and no flag {recorded_chatgpt!r}; nothing written")
+                f"--provider chatgpt {switched!r}; nothing written")
 
     def provider_refused() -> str:
         """--provider of another value than claude or chatgpt, an empty one too, exits 2 with one
-        line naming it and both values before any write; chatgpt on a fresh install without a
-        terminal fails before any write."""
+        line naming it and both values before any write."""
         before = snapshot(chooser)
         said = [refused(bootstrap(chooser, (*chooser_args, "--provider", value)),
                         f'"{value}"', "claude", "chatgpt", status=2) for value in ("gemini", "")]
         if changed(before, snapshot(chooser)):
             raise Failure(f"a refused --provider changed {changed(before, snapshot(chooser))}")
-        empty = work / "provider-fresh"
-        empty.mkdir()
-        fresh_chatgpt = refused(bootstrap(empty, (*chooser_args, "--provider", "chatgpt")),
-                                "provider", "ChatGPT provider yet")
-        if snapshot(empty):
-            raise Failure(f"chatgpt on a fresh install wrote {sorted(snapshot(empty))}")
-        return (f"{said}; on a fresh install without a terminal --provider chatgpt "
-                f"{fresh_chatgpt!r}; nothing written")
+        return f"{said}; nothing written"
+
+    # The HOMEs of provider chatgpt: profile minimal chosen on a terminal, profile full by flag.
+    chatgpt_minimal = work / "chatgpt-minimal"
+    chatgpt_full = work / "chatgpt-full"
+
+    def chatgpt_paths(at: Path) -> tuple[Path, Path, Path, list[str]]:
+        """paseka.toml, the state and bin directories of the HOME ``at`` and its record's lines."""
+        record = (at / ".config/paseka/bootstrap.record").read_text(encoding="utf-8").splitlines()
+        return (at / ".config/paseka/paseka.toml", at / ".local/state/paseka", at / ".local/bin",
+                record)
+
+    def chatgpt_chosen() -> str:
+        """chatgpt typed at the provider question of a fresh profile minimal install: paseka.toml
+        gives each route the window 128000 with a comment naming the ChatGPT models, the record
+        names provider chatgpt beside lines of the baseline's grammar, the units of profile
+        minimal are enabled and no line speaks of the hive. A rerun without a terminal or
+        --provider takes the recorded chatgpt and changes nothing; --provider claude over it fails
+        naming both before any write."""
+        chatgpt_minimal.mkdir()
+        calls = len(bootstrap.calls())
+        done = bootstrap.tty(chatgpt_minimal, chooser_args, choose(b"chatgpt\n"))
+        ok(done)
+        toml_at, state_at, bin_at, record = chatgpt_paths(chatgpt_minimal)
+        config = expect_config(toml_at, state_at, bin_at, full=False, window=CHATGPT_WINDOW)
+        chatgpt_comment(toml_at.read_text(encoding="utf-8"))
+        chatgpt_record(record, BASELINE_RECORD)
+        want = ["--user daemon-reload", "--user enable --now " + " ".join(MINIMAL)]
+        if recorded(chatgpt_minimal) != list(MINIMAL) or new_calls(calls) != want or \
+                HIVE_SKIPPED in done.stdout:
+            raise Failure(f"recorded {recorded(chatgpt_minimal)}, calls {new_calls(calls)}, want "
+                          f"{want}, or a line on the hive: {done.stdout[-1500:]}")
+        before, calls = snapshot(chatgpt_minimal), len(bootstrap.calls())
+        rerun = (*chooser_args, "--lang", "ru")
+        again = bootstrap(chatgpt_minimal, rerun)
+        ok(again)
+        if "nothing changed" not in again.stdout or new_calls(calls) or \
+                changed(before, snapshot(chatgpt_minimal)):
+            raise Failure(f"a rerun of chatgpt changed {changed(before, snapshot(chatgpt_minimal))}, "
+                          f"called {new_calls(calls)}: {again.stdout[-800:]}")
+        back = refused(bootstrap(chatgpt_minimal, (*rerun, "--provider", "claude")),
+                       "provider", "claude", "chatgpt")
+        if changed(before, snapshot(chatgpt_minimal)):
+            raise Failure(f"--provider claude over chatgpt changed "
+                          f"{changed(before, snapshot(chatgpt_minimal))}")
+        return (f"chatgpt typed at {provider_question()!r}, profile minimal: {config}, the comment "
+                f"naming {sorted(set(CHATGPT_MODELS.values()))}, the record with "
+                f"{CHATGPT_RECORD!r}, {want}; a rerun changed nothing; --provider claude {back!r}")
+
+    def chatgpt_without_hive() -> str:
+        """--provider chatgpt of a fresh profile full sets no hive up and says why in one line:
+        no hive.toml, hive texts, hive tokens, env files, claude-hive or Claude Code, its installer
+        never fetched, paseka.toml without the hive's tables and with the window 128000; every
+        other unit of profile full enabled or left out as for claude. A rerun prints the line
+        again and changes nothing."""
+        chatgpt_full.mkdir()
+        fetched, calls = Fake.seen.count(CLAUDE_INSTALLER), len(bootstrap.calls())
+        args = ("--release-dir", str(release), "--provider", "chatgpt", *answers)
+        done = bootstrap(chatgpt_full, args)
+        ok(done)
+        lines = done.stdout.splitlines()
+        if lines.count(HIVE_SKIPPED) != 1 or any(x.startswith("the hive ") for x in lines):
+            raise Failure(f"want the line {HIVE_SKIPPED!r} once and none on the hive installed "
+                          f"and off: {done.stdout[-1500:]}")
+        toml_at, state_at, bin_at, record = chatgpt_paths(chatgpt_full)
+        conf_at = toml_at.parent
+        config = expect_config(toml_at, state_at, bin_at, full=True, window=CHATGPT_WINDOW)
+        chatgpt_comment(toml_at.read_text(encoding="utf-8"))
+        chatgpt_record(record, BASELINE_RECORD)
+        parsed = tomllib.loads(toml_at.read_text(encoding="utf-8"))
+        servers, mcp = parsed["engine"]["mcp_servers"], sorted(parsed["engine"].get("mcp", {}))
+        if servers != "plugins" or mcp != ["plugins"] or "hive_mcp" in parsed:
+            raise Failure(f"paseka.toml's mcp_servers {servers!r}, [engine.mcp] tables {mcp} or "
+                          "a [hive_mcp] name the hive")
+        present = [str(p) for p in (conf_at / "hive.toml", conf_at / "hive-texts", conf_at / "secrets",
+                                    conf_at / "hive-scripts.env", conf_at / "hive-watchdog.env",
+                                    state_at / "hive", bin_at / "claude-hive", bin_at / "claude")
+                   if p.exists()]
+        if present or Fake.seen.count(CLAUDE_INSTALLER) != fetched:
+            raise Failure(f"chatgpt wrote the hive's {present} or fetched Claude Code's installer")
+        want = ["--user daemon-reload", "--user enable --now " + " ".join(CHATGPT_FULL)]
+        if new_calls(calls) != want or recorded(chatgpt_full) != list(CHATGPT_FULL):
+            raise Failure(f"calls {new_calls(calls)}, want {want}; recorded {recorded(chatgpt_full)}")
+        backup = skipped(done, "restic")
+        lacking = unconfigured(done, NEEDS_CONFIG)
+        before, calls = snapshot(chatgpt_full), len(bootstrap.calls())
+        again = bootstrap(chatgpt_full, ("--release-dir", str(release)))
+        ok(again)
+        if "nothing changed" not in again.stdout or again.stdout.splitlines().count(HIVE_SKIPPED) != 1 \
+                or new_calls(calls) or changed(before, snapshot(chatgpt_full)):
+            raise Failure(f"a rerun changed {changed(before, snapshot(chatgpt_full))}, called "
+                          f"{new_calls(calls)}, or lacks the hive's line: {again.stdout[-800:]}")
+        return (f"--provider chatgpt, profile full: {HIVE_SKIPPED!r} once; no hive file, "
+                f"claude-hive or Claude Code; {config}, mcp_servers plugins; {want}; left out "
+                f"{BACKUP_TIMER} ({backup}) and {sorted(lacking)} as for claude; a rerun printed "
+                "the line again and changed nothing")
 
     def recorded(at: Path) -> list[str]:
         lines = (at / ".config/paseka/bootstrap.record").read_text(encoding="utf-8").splitlines()
@@ -1928,6 +2048,8 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap asks the provider on a fresh install", provider_asked),
             check("bootstrap keeps the recorded provider", provider_kept),
             check("bootstrap refuses another provider value", provider_refused),
+            check("bootstrap provider chatgpt chosen on a terminal, profile minimal", chatgpt_chosen),
+            check("bootstrap provider chatgpt, profile full without the hive", chatgpt_without_hive),
             check("bootstrap --profile minimal kept by a rerun", minimal_kept),
             check("bootstrap full profile leaves out a unit until it is configured", configured),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
@@ -2182,12 +2304,12 @@ print(body.decode(errors="replace"))
 
 def run_root(release: Path, work: Path, qb: Path) -> bool:
     work.mkdir(parents=True, exist_ok=True)
-    try:
-        pwd.getpwnam(ACCOUNT)
-    except KeyError:
-        pass
-    else:
-        raise Failure(f"the account {ACCOUNT} exists before the test")
+    for name in (ACCOUNT, CHATGPT_ACCOUNT):
+        try:
+            pwd.getpwnam(name)
+        except KeyError:
+            continue
+        raise Failure(f"the account {name} exists before the test")
     version, artifact, qb_routes = qb_pin(qb)
     try:
         vendor = http.server.ThreadingHTTPServer(VENDOR, Vendor)
@@ -2208,6 +2330,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     cwd = work / "cwd"
     cwd.mkdir()
     rrecord = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.record")
+    chatgpt_rrecord = Path(f"/var/lib/paseka/bootstrap.{CHATGPT_ACCOUNT}.record")
     rsums = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.sha256")
     kept_locale = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.ru.txt")
     linger = Path(f"/var/lib/systemd/linger/{ACCOUNT}")
@@ -2242,22 +2365,24 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     # A notice of its own; Notices.write splits qb_fold, which passes GitHub's cut of 4096
     # characters, into notices under it.
     upgrade_fold = "bootstrap as root, qb's config on an upgrade"
+    chatgpt_fold = "bootstrap as root, provider chatgpt"
 
-    def account() -> tuple[int, Path]:
-        entry = pwd.getpwnam(ACCOUNT)
+    def account(name: str = ACCOUNT) -> tuple[int, Path]:
+        entry = pwd.getpwnam(name)
         return entry.pw_uid, Path(entry.pw_dir)
 
-    def qb_paths(home: Path) -> dict[str, str]:
+    def qb_paths(home: Path, login: str = QB_LOGIN) -> dict[str, str]:
         creds = f"{home}/.config/qb/credentials"
         units = f"{home}/.config/systemd/user"
         return {"conf": f"{home}/.config/qb", "creds": creds, "gateway": f"{home}/.config/qb/gateway.toml",
-                "bearer": f"{creds}/qbd-bearer", "cred": f"{creds}/{QB_LOGIN}.json",
+                "bearer": f"{creds}/qbd-bearer", "cred": f"{creds}/{login}.json",
+                "front": f"{creds}/hive-front.token", "usage": f"{home}/.config/qb/usage",
                 "unit": f"{units}/qb-gateway.service",
                 "dropin": f"{units}/qb-gateway.service.d/10-paseka-qb.conf"}
 
-    def as_account(*command: str) -> subprocess.CompletedProcess[str]:
-        uid, home = account()
-        return sudo("runuser", "-u", ACCOUNT, "--", "env", "-i", f"HOME={home}",
+    def as_account(*command: str, name: str = ACCOUNT) -> subprocess.CompletedProcess[str]:
+        uid, home = account(name)
+        return sudo("runuser", "-u", name, "--", "env", "-i", f"HOME={home}",
                     f"XDG_RUNTIME_DIR=/run/user/{uid}", "PATH=/usr/bin:/bin", *command)
 
     def journal(text: str) -> str:
@@ -3273,6 +3398,163 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 "linger it turned on removed; the account, its home, paseka.toml, the token, the "
                 "state and the qb credentials kept and named")
 
+    def chatgpt_files() -> tuple[dict[str, str], str, str]:
+        """The qb paths of the chatgpt account, its paseka.toml and its bootstrap.record."""
+        _, home = account(CHATGPT_ACCOUNT)
+        return (qb_paths(home, CHATGPT_LOGIN), f"{home}/.config/paseka/paseka.toml",
+                f"{home}/.config/paseka/bootstrap.record")
+
+    def chatgpt_root() -> str:
+        """Once the claude install is gone, a fresh root install with --provider chatgpt and
+        --qb-token-url on a throwaway account the test makes with a paseka.toml naming the fake Bot
+        API: qbd.toml of vendor openai with the windows of the claude vendor, login chatgpt-1, the
+        role's two steps of the ChatGPT models and the gateway as client by bearer; gateway.toml
+        with the chatgpt_oauth login, its credential and token_url, the routes main, compact and
+        small only, the usage ledger in a directory of the account of mode 0700 and no front;
+        no hive-front.token; paseka.toml, merged into the test's seed and so without the
+        template's comments, with the window 128000; both records naming provider chatgpt besides
+        lines of the baseline's grammar. The gateway runs, its ladder of the role
+        naming main on gpt-6-sol and compact and small on gpt-6-luna."""
+        left = qb_absent()
+        if left:
+            raise Failure(f"the claude install left {left}, which a fresh qb install would refuse")
+        made = sudo("useradd", "--create-home", "--user-group", "--shell", "/bin/bash", CHATGPT_ACCOUNT)
+        if made.returncode != 0:
+            raise Failure(f"useradd {CHATGPT_ACCOUNT}: {made.stderr.strip()}")
+        uid, home = account(CHATGPT_ACCOUNT)
+        paths, toml, record = chatgpt_files()
+        owned = ("-o", CHATGPT_ACCOUNT, "-g", CHATGPT_ACCOUNT)
+        for step in (("install", "-d", *owned, "-m", "0700", f"{home}/.config", f"{home}/.config/paseka"),
+                     ("install", *owned, "-m", "0600", str(seed), toml)):
+            if sudo(*step).returncode != 0:
+                raise Failure(f"sudo {step} failed")
+        done = sudo("sh", str(SCRIPT), "--user", CHATGPT_ACCOUNT, "--profile", "minimal", "--provider",
+                    "chatgpt", "--tag", TAG, *github, "--qb-token-url", token_url, *answers, cwd=cwd)
+        ok(done)
+        bearer = root_read(paths["bearer"])
+        if len(bearer) != 64 or bearer in done.stdout:
+            raise Failure("the bearer is not 64 hex digits or the output holds it")
+        SECRETS["chatgpt qbd bearer"] = bearer
+        cheap = [{"vendor": CHATGPT_VENDOR, "model": CHATGPT_MODELS["compact"], "effort": "medium",
+                  "tier": 1}]
+        top = [{"vendor": CHATGPT_VENDOR, "model": CHATGPT_MODELS["main"], "effort": "low", "tier": 1}]
+        want_qbd = {"journal": {"mode": "off"},
+                    "vendors": [{"name": CHATGPT_VENDOR, "windows": QB_WINDOWS}],
+                    "logins": [{"name": CHATGPT_LOGIN, "vendor": CHATGPT_VENDOR}],
+                    "roles": [{"name": QB_ROLE, "ladder": [{"difficulty": 0, "candidates": cheap},
+                                                           {"difficulty": 1, "candidates": top}]}],
+                    "clients": [{"name": "gateway", "bearer_sha256": digest(bearer), "role": QB_ROLE}]}
+        qbd = tomllib.loads(root_read(f"{QB_ETC}/qbd.toml"))
+        if qbd != want_qbd:
+            raise Failure(f"qbd.toml holds {qbd}, not {want_qbd}")
+        want_gateway = {
+            "socket": f"/run/user/{uid}/qb-gateway/gateway.sock", "qbd_socket": "/run/qb/qb.sock",
+            "qbd_bearer_file": paths["bearer"],
+            "logins": [{"name": CHATGPT_LOGIN, "kind": "chatgpt_oauth", "credentials": paths["cred"],
+                        "token_url": token_url}],
+            "routes": [{"alias": alias, "role": QB_ROLE, "difficulty": int(alias == "main")}
+                       for alias in ROUTES],
+            "usage": {"file": f"{paths['usage']}/usage.jsonl", "keep_days": 90}}
+        gateway = tomllib.loads(root_read(paths["gateway"]))
+        if gateway != want_gateway:
+            raise Failure(f"gateway.toml holds {gateway}, not {want_gateway}")
+        listed = entries(paths["conf"])
+        if listed.get(paths["usage"], "- - -").split()[:3] != [str(uid), "700", "d"] or \
+                paths["front"] in listed:
+            raise Failure(f"want the directory {paths['usage']} of uid {uid} and mode 0700 and no "
+                          f"{paths['front']}, found {listed}")
+        windows = tomllib.loads(root_read(toml))["engine"]["routes"]
+        if {a: windows.get(a, {}).get("context_length") for a in ROUTES} != \
+                dict.fromkeys(ROUTES, CHATGPT_WINDOW):
+            raise Failure(f"paseka.toml has the windows {windows}, not {CHATGPT_WINDOW} for each of {ROUTES}")
+        chatgpt_record(root_read(record).splitlines(), BASELINE_RECORD)
+        chatgpt_record(root_read(str(chatgpt_rrecord)).splitlines(), BASELINE_ROOT_RECORD)
+        found_steps: dict[str, list[str | None]] = {}
+        status = ""
+        for _ in range(20):
+            asked = as_account("python3", "-I", "-c", LADDER, want_gateway["socket"], QB_ROLE,
+                               name=CHATGPT_ACCOUNT)
+            status, _, body = asked.stdout.partition("\n")
+            try:
+                steps = json.loads(body).get("steps", [])
+            except (ValueError, AttributeError):
+                steps = []
+            found_steps = {route: [c.get("model") for c in step.get("candidates", [])]
+                           for step in steps for route in step.get("routes", [])}
+            if found_steps == {alias: [model] for alias, model in CHATGPT_MODELS.items()}:
+                break
+            time.sleep(0.5)
+        else:
+            raise Failure(f"the gateway's ladder of role {QB_ROLE} answered {status!r} with the "
+                          f"routes' models {found_steps}, not {CHATGPT_MODELS}")
+        return (f"on {CHATGPT_ACCOUNT}, --provider chatgpt --profile minimal: qbd.toml of vendor "
+                f"{CHATGPT_VENDOR} with the claude vendor's windows, login {CHATGPT_LOGIN} and the "
+                f"ladder {CHATGPT_MODELS} with efforts medium and low; gateway.toml with the "
+                f"chatgpt_oauth login, its token_url, the routes {', '.join(ROUTES)} only and "
+                f"[usage] in {paths['usage']} (0700, the account's), no front or its token; "
+                f"paseka.toml's window {CHATGPT_WINDOW}; both records with {CHATGPT_RECORD!r}; "
+                f"the gateway's ladder answers {status!r} with those models")
+
+    def chatgpt_again() -> str:
+        """A rerun of the chatgpt install takes the recorded provider and leaves qbd.toml,
+        gateway.toml, paseka.toml, the records and the usage directory as they were, each file
+        named unchanged; an owner's edit of gateway.toml is kept as for claude, and a base_url line
+        the owner put after the login's kind line is carried over and taken as merged, the gateway
+        running on it."""
+        paths, toml, record = chatgpt_files()
+        gw, conf = paths["gateway"], f"{QB_ETC}/qbd.toml"
+        watched = (gw, conf, toml, record, str(chatgpt_rrecord))
+        before = {path: root_read(path) for path in watched}
+        usage = entries(paths["conf"]).get(paths["usage"])
+        rerun = ("sh", str(SCRIPT), "--user", CHATGPT_ACCOUNT, "--release-dir", str(release))
+        done = sudo(*rerun)
+        ok(done)
+        lines_of(done, *(f"unchanged {path}" for path in (conf, gw, toml)))
+        if "nothing changed: " not in done.stdout or \
+                {path: root_read(path) for path in watched} != before or \
+                entries(paths["conf"]).get(paths["usage"]) != usage:
+            raise Failure(f"the rerun changed a file or the usage directory: {done.stdout[-1500:]}")
+        put_as(gw, before[gw] + "# an edit of the owner\n", CHATGPT_ACCOUNT, "0600")
+        edited = sudo(*rerun)
+        ok(edited)
+        lines_of(edited, f"kept {gw}, edited since bootstrap.sh wrote it; this release has no change for it",
+                 f"unchanged {conf}")
+        if root_read(gw) != before[gw] + "# an edit of the owner\n" or \
+                sudo("test", "-e", f"{gw}.new").returncode == 0:
+            raise Failure(f"the edited {gw} changed or a {gw}.new was offered")
+        kind = 'kind = "chatgpt_oauth"\n'
+        based = before[gw].replace(kind, f'{kind}base_url = "{base_url}"\n')
+        put_as(gw, based, CHATGPT_ACCOUNT, "0600")
+        merged = sudo(*rerun)
+        ok(merged)
+        lines_of(merged, f"took {gw} as merged by hand since bootstrap.sh wrote it; qb restarts to read it")
+        recorded_sums = sums(root_read(f"/var/lib/paseka/bootstrap.{CHATGPT_ACCOUNT}.sha256"))
+        if root_read(gw) != based or recorded_sums.get(gw) != digest(based):
+            raise Failure(f"{gw} with the base_url is not kept and recorded as written")
+        state = as_account("systemctl", "--user", "is-active", "qb-gateway.service",
+                           name=CHATGPT_ACCOUNT).stdout.strip()
+        if state != "active" or root_read(conf) != before[conf]:
+            raise Failure(f"qb-gateway.service is {state} on the base_url, or qbd.toml changed")
+        return (f"a rerun: unchanged {conf}, {gw} and {toml}, the records and {paths['usage']} as "
+                f"they were; an owner's edit of {gw} kept with its line; a base_url line after the "
+                "chatgpt_oauth kind taken as merged and the gateway active on it")
+
+    def chatgpt_uninstall() -> str:
+        """The uninstall of the chatgpt install removes the usage directory with qb, qbd, the
+        gateway's files and the root record, and keeps the bearer, naming it."""
+        _, home = account(CHATGPT_ACCOUNT)
+        paths, _, _ = chatgpt_files()
+        done = sudo("sh", str(SCRIPT), "--user", CHATGPT_ACCOUNT, "--uninstall")
+        ok(done)
+        lines_of(done, f"removed {paths['usage']}", f"kept the qb credential {paths['bearer']}")
+        listed = entries(str(home))
+        left = qb_absent() + [p for p in (paths["usage"], paths["gateway"]) if p in listed]
+        left += [str(chatgpt_rrecord)] if chatgpt_rrecord.exists() else []
+        if left or paths["bearer"] not in listed:
+            raise Failure(f"the uninstall left {left} or removed {paths['bearer']}")
+        return (f"{paths['usage']}, qb, qbd, gateway.toml and the root record removed; the bearer "
+                "kept and named")
+
     def uninstall_again() -> str:
         _, home = account()
         before = entries(str(home))
@@ -3322,9 +3604,18 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             ]
         else:
             results.append(False)
+        if notices.check(chatgpt_fold, "a fresh install of provider chatgpt", chatgpt_root):
+            results += [
+                notices.check(chatgpt_fold, "a rerun of provider chatgpt", chatgpt_again),
+                notices.check(chatgpt_fold, "uninstall of provider chatgpt", chatgpt_uninstall),
+            ]
+        else:
+            results.append(False)
     finally:
         if rrecord.exists():
             sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
+        if chatgpt_rrecord.exists():
+            sudo("sh", str(SCRIPT), "--user", CHATGPT_ACCOUNT, "--uninstall")
         shutil.rmtree(shared, ignore_errors=True)
         if placed_claude:
             sudo("rm", "-f", CLAUDE_STAND_IN)
