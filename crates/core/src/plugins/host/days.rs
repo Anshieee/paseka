@@ -251,8 +251,10 @@ mod tests {
     }
 
     fn days(layers: Vec<Value>) -> Days {
-        serde_json::from_value(json!({"from": "2026-12-16", "to": "2026-12-17", "layers": layers}))
-            .unwrap()
+        serde_json::from_value(
+            json!({"from": "2026-12-16", "to": "2026-12-17", "layers": Value::Array(layers)}),
+        )
+        .unwrap()
     }
 
     #[test]
