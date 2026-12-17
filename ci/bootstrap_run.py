@@ -44,6 +44,13 @@ engine's owner session stops running its turn,
 a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` without a terminal
 and offering it at the language prompt on a pseudo-terminal, both changing nothing, a stored
 language ``de`` named in one line and replaced by ``ru`` of a Russian ``LANG`` without a terminal,
+in another HOME a fresh install on a pseudo-terminal asking the provider after the language
+``ru`` in Russian (the question of ``deploy/bootstrap.ru.txt``), ``chatgpt`` there and
+``--provider chatgpt`` without a terminal failing with one line and nothing written, Enter taking
+``claude`` with a record naming no provider, a rerun on a terminal taking it unasked,
+``--provider claude`` accepted, ``--provider chatgpt`` over it and ``--provider claude`` over a
+record of ``chatgpt`` failing naming both and nothing written, ``--provider gemini`` and an empty
+one exiting 2 with one line,
 ``--profile minimal`` disabling the units of profile full, a rerun without ``--profile`` keeping
 minimal and ``--profile full`` enabling them again (the hive's units staying with ``hive.toml``),
 ``hive-watchdog.env`` removed making a rerun leave the watchdog timer out and disable it without
@@ -95,7 +102,8 @@ symbolic link and a root-owned ``paseka.toml`` refused
 before any write; without ``--profile`` profile full asking ``apt-get`` for ``restic``, and with
 the account's own ``bootstrap.record`` of profile minimal no ``apt-get`` call, both stopping at the
 missing token file; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
-Enter at the name prompt giving ``bot_name`` the language's default and ``language`` ``ru``, installing qb, qbd and the
+Enter at the Russian provider question taking ``claude`` and Enter at the name prompt giving
+``bot_name`` the language's default and ``language`` ``ru``, installing qb, qbd and the
 gateway, its paste instruction and summary line those of ``deploy/bootstrap.ru.txt`` (every Russian
 line below is compared with that locale file, its placeholders filled), its ``qb login`` taking a
 scripted paste and writing the credential 0600 of the account,
@@ -121,7 +129,9 @@ pseudo-terminal whose ``qb login`` (a fake ``qb`` that exits 1 there) fails, exi
 root summary line last after the paste instruction and a warning that the model is not signed in
 with the root command, which, run as root without ``XDG_RUNTIME_DIR``, signs the gateway in and
 reloads it until doctor prints ``ok qb``; an idempotent rerun skipping the login, its summary
-line saying it made no ``systemctl`` call; qb files that are v0.1.0-alpha.9's templates with this
+line saying it made no ``systemctl`` call; the root record naming no provider, a rerun with
+``--provider chatgpt`` failing naming both before any write and one with ``--provider claude``
+changing nothing; qb files that are v0.1.0-alpha.9's templates with this
 host's values and a login's base_url, beside records holding only lines of v0.1.0-alpha.9 and no
 sums file, replaced by the script of a later release (this ``deploy/`` with a line more in each qb
 template) with its templates, the login's token_url and base_url, the bearer and the credential
@@ -524,11 +534,11 @@ def ok(done: subprocess.CompletedProcess[str]) -> None:
         raise Failure(f"exit {done.returncode}: {done.stderr.strip()} (stdout: {done.stdout[-1500:]})")
 
 
-def refused(done: subprocess.CompletedProcess[str], *words: str) -> str:
-    """The one stderr line of a run that exits 1, holding ``words``."""
+def refused(done: subprocess.CompletedProcess[str], *words: str, status: int = 1) -> str:
+    """The one stderr line of a run that exits ``status``, holding ``words``."""
     lines = done.stderr.strip().splitlines()
-    if done.returncode != 1 or len(lines) != 1 or not all(w in lines[0] for w in words):
-        raise Failure(f"want exit 1 with one stderr line naming {words}, got exit "
+    if done.returncode != status or len(lines) != 1 or not all(w in lines[0] for w in words):
+        raise Failure(f"want exit {status} with one stderr line naming {words}, got exit "
                       f"{done.returncode}: {done.stderr!r}")
     return lines[0]
 
@@ -1478,6 +1488,100 @@ def run(release: Path, work: Path) -> bool:
         new[0].unlink()
         return f"stored language de under LANG ru_RU.UTF-8, no terminal: {note!r}, language ru written"
 
+    # A HOME of profile minimal whose fresh install answers the provider question.
+    chooser = work / "provider"
+    chooser_record = chooser / ".config/paseka/bootstrap.record"
+    chooser_args = ("--release-dir", str(release), "--profile", "minimal", "--token-file",
+                    str(bootstrap.token_file), "--owner-id", OWNER, "--bot-name", RU_NAME)
+
+    def provider_asked() -> str:
+        """A fresh install on a terminal asks the provider after the language, in that language:
+        chatgpt fails before any write, Enter takes claude, which the record keeps by naming no
+        provider."""
+        chooser.mkdir()
+        language = "Language / "
+
+        def choose(provider: bytes) -> Callable[[str, int], bytes | None]:
+            def answer(seen: str, typed: int) -> bytes | None:
+                if typed == 0 and language in seen:
+                    return b"ru\n"
+                if typed == 1 and provider_question() in seen:
+                    return provider
+                return None
+            return answer
+
+        stopped = bootstrap.tty(chooser, chooser_args, choose(b"chatgpt\n"))
+        lines = [x for x in stopped.stdout.splitlines() if "ChatGPT" in x]
+        if stopped.returncode != 1 or len(lines) != 1 or \
+                "does not install the ChatGPT provider yet" not in lines[0] or snapshot(chooser):
+            raise Failure(f"chatgpt at the question: exit {stopped.returncode}, lines {lines}, "
+                          f"wrote {sorted(snapshot(chooser))}")
+        asked = bootstrap.tty(chooser, chooser_args, choose(b"\n"))
+        ok(asked)
+        out = asked.stdout
+        if out.count(provider_question()) != 1 or out.index(language) > out.index(provider_question()):
+            raise Failure(f"want the Russian provider question once after the language: {out[:1500]}")
+        record = chooser_record.read_text(encoding="utf-8").splitlines()
+        later = [x for x in record if not BASELINE_RECORD.fullmatch(x)]
+        if "profile minimal" not in record or later:
+            raise Failure(f"the record of a claude install holds {record}")
+        return (f"language ru typed, then {provider_question()!r}: chatgpt {lines[0]!r}, nothing "
+                f"written; Enter installed claude, its record in lines {QB_BASELINE} reads")
+
+    def provider_kept() -> str:
+        """A rerun without --provider takes the recorded one without asking, a record without a
+        provider reading as claude; --provider claude is accepted, and a provider other than the
+        recorded one, either way round, fails naming both before any write."""
+        before = snapshot(chooser)
+        rerun = (*chooser_args, "--lang", "ru")
+        silent = bootstrap.tty(chooser, rerun, lambda seen, typed: None)
+        ok(silent)
+        if provider_question() in silent.stdout or "nothing changed" not in silent.stdout:
+            raise Failure(f"a rerun on a terminal asked or changed: {silent.stdout[-1500:]}")
+        claude = bootstrap(chooser, (*rerun, "--provider", "claude"))
+        ok(claude)
+        if "nothing changed" not in claude.stdout:
+            raise Failure(f"--provider claude changed: {claude.stdout[-800:]}")
+        switched = refused(bootstrap(chooser, (*rerun, "--provider", "chatgpt")),
+                           "provider", "claude", "chatgpt")
+        if changed(before, snapshot(chooser)):
+            raise Failure(f"the reruns changed {changed(before, snapshot(chooser))}")
+        kept = chooser_record.read_bytes()
+        lines = kept.decode().splitlines()
+        chooser_record.write_text("\n".join([lines[0], "provider chatgpt", *lines[1:]]) + "\n",
+                                  encoding="utf-8")
+        try:
+            marked = snapshot(chooser)
+            back = refused(bootstrap(chooser, (*rerun, "--provider", "claude")),
+                           "provider", "claude", "chatgpt")
+            recorded_chatgpt = refused(bootstrap(chooser, rerun), "provider", "ChatGPT provider yet")
+            if changed(marked, snapshot(chooser)):
+                raise Failure(f"the runs over provider chatgpt changed "
+                              f"{changed(marked, snapshot(chooser))}")
+        finally:
+            chooser_record.write_bytes(kept)
+        return (f"recorded claude kept unasked on a terminal, --provider claude accepted; "
+                f"--provider chatgpt {switched!r}; over a record of chatgpt --provider claude "
+                f"{back!r} and no flag {recorded_chatgpt!r}; nothing written")
+
+    def provider_refused() -> str:
+        """--provider of another value than claude or chatgpt, an empty one too, exits 2 with one
+        line naming it and both values before any write; chatgpt on a fresh install without a
+        terminal fails before any write."""
+        before = snapshot(chooser)
+        said = [refused(bootstrap(chooser, (*chooser_args, "--provider", value)),
+                        f'"{value}"', "claude", "chatgpt", status=2) for value in ("gemini", "")]
+        if changed(before, snapshot(chooser)):
+            raise Failure(f"a refused --provider changed {changed(before, snapshot(chooser))}")
+        empty = work / "provider-fresh"
+        empty.mkdir()
+        fresh_chatgpt = refused(bootstrap(empty, (*chooser_args, "--provider", "chatgpt")),
+                                "provider", "ChatGPT provider yet")
+        if snapshot(empty):
+            raise Failure(f"chatgpt on a fresh install wrote {sorted(snapshot(empty))}")
+        return (f"{said}; on a fresh install without a terminal --provider chatgpt "
+                f"{fresh_chatgpt!r}; nothing written")
+
     def recorded(at: Path) -> list[str]:
         lines = (at / ".config/paseka/bootstrap.record").read_text(encoding="utf-8").splitlines()
         return [line.removeprefix("enabled ") for line in lines if line.startswith("enabled ")]
@@ -1821,6 +1925,9 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap changed bot name", renamed),
             check("bootstrap rerun offers the stored language", language_kept),
             check("bootstrap replaces a stored language other than ru or en", language_unknown),
+            check("bootstrap asks the provider on a fresh install", provider_asked),
+            check("bootstrap keeps the recorded provider", provider_kept),
+            check("bootstrap refuses another provider value", provider_refused),
             check("bootstrap --profile minimal kept by a rerun", minimal_kept),
             check("bootstrap full profile leaves out a unit until it is configured", configured),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
@@ -1958,12 +2065,19 @@ def paste(seen: str, typed: int) -> bytes | None:
     return f"{QB_CODE}#{found.group(1)}\n".encode() if typed == 0 and found else None
 
 
-def default_name_then_paste(seen: str, typed: int) -> bytes | None:
-    """Enter at the bot name prompt, which keeps the language's default, then the sign-in's
-    paste."""
+def provider_question() -> str:
+    """The Russian provider question of a fresh install as ``ask`` prints it, claude its default."""
+    return f"{russian_text('ask_provider')} [claude]: "
+
+
+def default_provider_and_name_then_paste(seen: str, typed: int) -> bytes | None:
+    """Enter at the Russian provider question, which takes claude, and at the bot name prompt,
+    which keeps the language's default, then the sign-in's paste."""
     if typed == 0:
+        return b"\n" if provider_question() in seen else None
+    if typed == 1:
         return b"\n" if f"[{RU_NAME}]: " in seen else None
-    return paste(seen, typed - 1)
+    return paste(seen, typed - 2)
 
 
 def russian_text(key: str) -> str:
@@ -2505,13 +2619,16 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         grants = len(Vendor.grants)
         done = sudo_tty("sh", str(SCRIPT), "--user", ACCOUNT, "--profile", "minimal", "--tag", TAG,
                         *github, "--qb-token-url", token_url, "--lang", "ru", "--token-file",
-                        str(token_file), "--owner-id", OWNER, answer=default_name_then_paste, cwd=cwd)
+                        str(token_file), "--owner-id", OWNER, answer=default_provider_and_name_then_paste,
+                        cwd=cwd)
         ok(done)
         uid, home = account()
         paths = qb_paths(home)
         if not {f'bot_name = "{RU_NAME}"', 'language = "ru"'} <= set(
                 root_read(f"{home}/.config/paseka/paseka.toml").splitlines()):
             raise Failure(f"paseka.toml lacks language ru or the bot {RU_NAME}, the default of --lang ru")
+        if done.stdout.count(provider_question()) != 1:
+            raise Failure(f"want the Russian provider question once: {done.stdout[:1500]}")
         lines = [x for x in done.stdout.splitlines() if x.strip()]
         russian_line(lines, russian("login_paste", login=QB_LOGIN))
         russian_summary(lines, profile="minimal", where="", gateway=paths["gateway"])
@@ -2550,8 +2667,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"qbd.socket {state}, group {group!r}, qb-gateway.service {gateway}")
         return (f"qb {version} checked and installed, qbd.socket enabled with /etc/qb/qbd.toml 0644, "
                 f"{ACCOUNT} in {QB_GROUP}, its gateway.toml, bearer and credential directory 0600/0700 "
-                f"and qb-gateway.service active, language ru, bot_name the ru default {RU_NAME} after Enter at its "
-                "prompt; the paste instruction and the summary line those of the Russian locale; "
+                f"and qb-gateway.service active, language ru, provider claude after Enter at the "
+                f"Russian question, bot_name the ru default {RU_NAME} after Enter at its prompt; "
+                "the paste instruction and the summary line those of the Russian locale; "
                 "qb login on a pseudo-terminal sent the pasted code to "
                 "the fake vendor and wrote the credential 0600; no output holds the code, a token or "
                 "the bearer")
@@ -2740,6 +2858,27 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"the rerun changed {diff[:5]}")
         return ("a rerun without a terminal: qb kept, the login skipped, no file written, no "
                 "systemctl call, which its Russian summary line says")
+
+    def root_provider() -> str:
+        """The root record of the claude install names no provider and reads as claude: a rerun
+        with --provider chatgpt fails naming both before any write, and --provider claude, which
+        root passes to the account install, changes nothing."""
+        before = installed_files()
+        record = root_read(str(rrecord)).splitlines()
+        if any(x.startswith("provider") for x in record):
+            raise Failure(f"the root record of a claude install names a provider: {record}")
+        rerun = ("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
+        switched = refused(sudo(*rerun, "--provider", "chatgpt"), "provider", "claude", "chatgpt")
+        kept = sudo(*rerun, "--provider", "claude")
+        ok(kept)
+        if "nothing changed: " not in kept.stdout:
+            raise Failure(f"--provider claude does not say nothing changed: {kept.stdout[-1500:]}")
+        after = installed_files()
+        diff = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+        if diff:
+            raise Failure(f"the reruns changed {diff[:5]}")
+        return (f"a root record without a provider line: --provider chatgpt {switched!r}; "
+                "--provider claude passed to the account install, nothing changed")
 
     def later_template(name: str, step: int) -> str:
         """The qb template ``name`` of a later release: this checkout's with ``step`` more lines."""
@@ -3159,6 +3298,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 notices.check(qb_fold, "paseka doctor", doctor),
                 notices.check(qb_fold, "qb login skipped or failed", skipped_login),
                 notices.check(qb_fold, "idempotent", qb_again),
+                notices.check(qb_fold, "the recorded provider", root_provider),
             ]
             upgraded = notices.check(upgrade_fold, "qb's config of the baseline upgraded around a drained engine",
                                      qb_upgrade)
