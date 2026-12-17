@@ -37,8 +37,9 @@ const TRANSIENT_CLASSES: &[&str] = &["unavailable", "overloaded"];
 /// How the message of qb's own busy `overloaded` starts (qb's `GATEWAY_BUSY`), as opposed to a
 /// vendor's overload.
 const GATEWAY_BUSY: &str = "qb gateway busy, not the vendor";
-/// The class of a gateway whose route has no usable login.
-const AUTH_CLASSES: &[&str] = &["auth"];
+/// The classes of a gateway whose route has no usable login: a refused login, or `no_route`
+/// when qb has marked every login of the route dead.
+const AUTH_CLASSES: &[&str] = &["auth", "no_route"];
 
 /// A turn as the engine thread submitted it, which it takes again when the engine hands the
 /// turn back unstarted.
@@ -418,9 +419,9 @@ fn gateway_busy(line: &str) -> bool {
 
 /// The failed-run branch of the reference's empty-answer normalisation over the turn's line,
 /// with no raw line in the chat: qb's busy answer gives the busy-gateway reply, another
-/// transient gateway error the transient reply, the gateway's `auth` class the auth reply,
-/// and a line no other branch takes its provider category reply; those replies are in
-/// `language`.
+/// transient gateway error the transient reply, the gateway's `auth` and `no_route` classes the
+/// auth reply, and a line no other branch takes its provider category reply; those replies are
+/// in `language`.
 fn failure_text(error: &str, language: Language) -> &'static str {
     let lower = error.to_lowercase();
     if lower.contains("session storage") {

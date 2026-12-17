@@ -17,6 +17,7 @@ locale README.ru.md
 locale crates/api/src/web/i18n.js
 locale crates/channels/src/uncertain.ru.txt
 locale crates/channels/src/uncertain_full.ru.txt
+locale crates/channels/src/tg/auth.ru.txt
 locale crates/channels/src/tg/dashboard.ru.txt
 locale crates/channels/src/tg/gateway_busy.ru.txt
 locale crates/channels/src/tg/r2.ru.txt
@@ -119,7 +120,7 @@ debt   crates/channels/src/ingress/prepare.rs 1
 debt   crates/channels/src/ingress/reaction.rs 12
 debt   crates/channels/src/tg/feedback.rs 3
 debt   crates/channels/src/tg/guest_gate.rs 1
-debt   crates/channels/src/tg/provider.rs 12
+debt   crates/channels/src/tg/provider.rs 9
 debt   crates/channels/src/tg/stash.rs 38
 debt   crates/channels/tests/c6.rs 53
 debt   crates/channels/tests/e2e.rs 51
