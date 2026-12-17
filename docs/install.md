@@ -78,7 +78,8 @@ curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstr
 
 Run as the account, it checks the archive against its `.sha256` line, has `deploy/install.sh
 --verify` check `SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
-for the language, the bot token (not echoed, never printed), the owner's Telegram id (sending
+for the language, on a fresh install the model subscription (`claude`, the default on Enter, or
+`chatgpt`), the bot token (not echoed, never printed), the owner's Telegram id (sending
 `/start` to the Telegram bot `@userinfobot` gets it as the reply) and the bot's name (`Ботик` for
 `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in`, the language as
 `engine.language` in it, and the token file `telegram.token` beside it, both mode 0600,
@@ -87,7 +88,12 @@ exists, and enables and starts the units of the profile with `systemctl --user`:
 install, which runs the memory archive, the garden, the night gardener and the backup beside the
 bot, or `minimal`, the five units of the bot, the inbox, the plugin host and the dashboard (see
 [Profiles](#profiles)). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
---profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. To install
+--profile full --provider claude --lang en --token-file <file> --owner-id <id> --bot-name <name>`.
+`--provider chatgpt` installs for a ChatGPT subscription: the routes get its context window, root
+mode below sets qb up for it, and profile `full` leaves the hive out, since its heads need a
+Claude account. `bootstrap.record`
+keeps the provider, a rerun takes it unasked, and a `--provider` other than the recorded one
+fails before any write: an installed provider is not switched. To install
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
 directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
@@ -117,12 +123,25 @@ qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin w
 two steps, `claude-sonnet-5-5` and `claude-opus-5-5`, the gateway as a client by
 `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
 names, `main` on the Opus step and `compact` and `small` on the Sonnet one, the qbd bearer and
-the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`, enabled. A
+the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`, enabled. With
+`--provider chatgpt` the pair comes from `deploy/qb/chatgpt/`: `qbd.toml` with the vendor
+`openai`, one ChatGPT subscription login `chatgpt-1` and the role `paseka` with the steps
+`gpt-6-luna` (effort medium) and `gpt-6-sol` (effort low), and `gateway.toml` with that login of
+kind `chatgpt_oauth`, `main` on the `gpt-6-sol` step and `compact` and `small` on the
+`gpt-6-luna` one, without the hive's routes and front, and the usage ledger in
+`~/.config/qb/usage` (0700). A
 rerun replaces the two files with the release's while they are as the script wrote them and
 keeps an edited one (see the upgrade below). With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
-subscription and paste the `code#state` the page shows (not echoed). The install waits for the
+subscription and paste the `code#state` the page shows (not echoed). For ChatGPT, sign in with
+the ChatGPT account of the subscription; the browser then opens
+`http://localhost:1455/auth/callback?code=...`, which fails to load, and the paste is that
+page's full address from the address bar. The install waits for the
 paste; an empty line skips the sign-in. When the credential exists it skips the login and says so.
+Before a ChatGPT sign-in the install prints one `warning:` line: qb signs in as the vendor's own
+CLI client (the Codex CLI), which OpenAI's terms may not allow for other software; OpenAI's
+documented route for self-hosted machines is Sign in with ChatGPT, which qb does not offer; the
+owner decides whether to sign in this way. A Claude sign-in prints no such line.
 With `--lang ru`, or `ru` at the language prompt, the sign-in's instructions and warnings and the
 summary line are in Russian, from `deploy/bootstrap.ru.txt`; the root record keeps that file
 beside its copy of the script as `/var/lib/paseka/bootstrap.<account>.ru.txt`, and
@@ -133,12 +152,15 @@ nobody needs a shell on the host. The install starts `qb login` as the account i
 unit `paseka-qb-login-<account>.service`, which waits 30 minutes for the code, and ends with its
 summary line and exit 0 after one line that the model is not signed in, naming the command that
 finishes the sign-in, and the authorize URL on a line of its own; that line also points to the
-[headless sign-in](#headless-sign-in) for a host without a browser. The owner opens the URL on any
+[headless sign-in](#headless-sign-in) for a host without a browser, for ChatGPT to the
+[headless sign-in with ChatGPT](#headless-sign-in-with-chatgpt). The owner opens the URL on any
 device, signs in with the Claude account of the subscription and hands back the `code#state` the
-page shows; the agent pipes it into that command as root:
+page shows, or for ChatGPT signs in with the ChatGPT account and hands back the full address of the
+localhost page the browser fails to load; the agent pipes it into that command as root:
 
 ```sh
 printf '%s\n' '<code#state>' | sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -
+printf '%s\n' 'http://localhost:1455/auth/callback?code=<code>&state=<state>' | sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -
 ```
 
 It hands the code to the waiting login (`--qb-code-file FILE` reads it from the first line of a
@@ -329,6 +351,26 @@ XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service
 refuses to replace a credential file that exists unless given `--force`. The token has no
 refresh token: when it expires, repeat these steps. `paseka doctor` prints `ok qb` once the
 gateway is signed in.
+
+## Headless sign-in with ChatGPT
+
+On a ChatGPT install, sign the gateway in with the Codex CLI's credential instead. On any machine
+with a browser and the Codex CLI, run `codex login` and sign in with the ChatGPT account of the
+subscription; it writes `~/.codex/auth.json`. Copy that file to the host as `~/codex-auth.json`
+of the account, mode 0600, then in a shell of the account (`sudo su - <account>`) import it into
+the gateway's login and reload the gateway:
+
+```sh
+qb login import --config ~/.config/qb/gateway.toml --from codex --source ~/codex-auth.json chatgpt-1
+rm ~/codex-auth.json
+XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service
+```
+
+`qb login import` copies the tokens into the login's credential file and prints no value; it
+refuses to replace a credential file that exists unless given `--force`. The Codex CLI and the
+gateway then share one refresh token, which works once: the first refresh by either leaves the
+other with a dead token, so stop using the Codex CLI with that account, as qb's warning line
+says. `paseka doctor` prints `ok qb` once the gateway is signed in.
 
 ## Profiles
 

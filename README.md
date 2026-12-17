@@ -33,7 +33,9 @@ binaries, the task hive with its own Python venv and the systemd user units. It 
 Telegram bot token and id, and starts the services: the bot, the memory archive, the garden of
 facts with its vector search and night gardener, backups, the dashboard, the task hive, and the
 plugins, which stay off until you say yes when the bot offers one (`--profile minimal` leaves out
-the memory, the garden, the backups and the hive).
+the memory, the garden, the backups and the hive). For a ChatGPT subscription instead of Claude,
+add `--provider chatgpt`: the hive then stays out, and the sign-in and OpenAI's terms are in
+[install](docs/install.md).
 
 - **Upgrade:** run the same command again and press Enter at each question to keep the answer.
   It stays on the install's channel and runs the newest release's own `bootstrap.sh`, which

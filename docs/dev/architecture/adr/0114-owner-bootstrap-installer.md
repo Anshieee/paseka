@@ -210,7 +210,13 @@ nothing installs into root's home.
     locale file beside the script; the root record keeps it beside its copy as
     `bootstrap.NAME.ru.txt`, removed with the copy, and `--qb-code-file` takes NAME's
     `engine.language`. The output without a terminal points to the headless sign-in of
-    `docs/install.md` (`claude setup-token`, then `qb login import --from claude-code`).
+    `docs/install.md` (`claude setup-token`, then `qb login import --from claude-code`). Provider
+    chatgpt's lines of this step, each under its own locale key, name the ChatGPT account and the
+    full address of the localhost page the browser fails to load where claude's name the Claude
+    account and `code#state`, its headless pointer names the import of the Codex CLI's
+    `auth.json` (`qb login import --from codex`), and before its sign-in one `warning:` line says
+    that qb signs in as the vendor's own CLI client, which the vendor's terms may not allow for
+    other software, and that the owner decides; `--qb-code-file` takes the recorded provider.
   - The root record keeps the qb binary, the group, the membership, `/etc/qb`, qbd's files and
     NAME's gateway files the script made new.
 

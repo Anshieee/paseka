@@ -133,7 +133,8 @@ each exiting 0 with a warning naming the root command to run next, and a run on 
 pseudo-terminal whose ``qb login`` (a fake ``qb`` that exits 1 there) fails, exiting 0 with the
 root summary line last after the paste instruction and a warning that the model is not signed in
 with the root command, which, run as root without ``XDG_RUNTIME_DIR``, signs the gateway in and
-reloads it until doctor prints ``ok qb``; an idempotent rerun skipping the login, its summary
+reloads it until doctor prints ``ok qb``, neither run warning that qb signs in as the vendor's own
+client; an idempotent rerun skipping the login, its summary
 line saying it made no ``systemctl`` call; the root record naming no provider, a rerun with
 ``--provider chatgpt`` failing naming both before any write and one with ``--provider claude``
 changing nothing; qb files that are v0.1.0-alpha.9's templates with this
@@ -181,11 +182,19 @@ with effort medium and ``gpt-6-sol`` with effort low and the gateway as client b
 ``gateway.toml`` with the ``chatgpt_oauth`` login, its credential and token_url, the routes
 ``main``, ``compact`` and ``small`` only and the usage ledger in a 0700 directory of the account,
 no front or its token, ``paseka.toml`` with the window 128000, both records naming ``provider
-chatgpt`` beside lines of the baseline's grammar, and the gateway's ladder running those models;
+chatgpt`` beside lines of the baseline's grammar, the gateway's ladder running those models, and
+before the summary line the warning that qb signs in as the Codex CLI, the ChatGPT sign-in naming
+the Codex CLI import and ``--qb-code-file -``, and the authorize URL;
 a rerun leaving the three files, the records and the usage directory as they were, an owner's
 edit of ``gateway.toml`` kept, and a ``base_url`` line after its login's kind taken as merged
-with the gateway active on it; an uninstall removing the usage directory with qb, keeping the
-bearer.
+with the gateway active on it; in Russian, without the credential and a terminal, that warning,
+the ChatGPT sign-in line pointing to the Codex CLI import and the URL, a synthetic redirect address
+piped into ``--qb-code-file -`` signing the gateway in through the waiting login with a
+``chatgpt_oauth`` credential holding the account of the fake vendor's ``id_token``, a missing code
+file and an empty input each ending with its ChatGPT warning, and on a pseudo-terminal the warning
+and the ChatGPT paste instruction, an empty paste ending with the ChatGPT failure warning whose root
+command signs in with the redirect address typed; an uninstall removing the usage directory with
+qb, keeping the bearer.
 
 Every check also requires that no output holds the bot token, nor in mode ``root`` the sign-in
 code, a qb token or the qbd bearer. In mode ``account`` each check's result is one GitHub annotation;
@@ -195,6 +204,7 @@ GitHub's cut of 4096 characters. Any failed check makes the exit status 1.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.server
 import io
@@ -212,6 +222,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import urllib.parse
 from pathlib import Path
 from typing import Callable
 
@@ -390,6 +401,16 @@ RU_NAME = "Ботик"
 LOCALE = ROOT / "deploy/bootstrap.ru.txt"
 # The sign-in on a host without a browser, which the output without a terminal points to.
 HEADLESS_DOC = "https://github.com/pasekahq/paseka/blob/main/docs/install.md#headless-sign-in"
+HEADLESS_CHATGPT_DOC = f"{HEADLESS_DOC}-with-chatgpt"
+# Provider chatgpt's sign-in: the redirect the browser fails to load, whose full address the owner
+# pastes, and the id_token the fake vendor answers its form-encoded exchange with, a JWT naming a
+# synthetic ChatGPT account.
+CHATGPT_REDIRECT = "http://localhost:1455/auth/callback"
+CHATGPT_ID_TOKEN = ".".join(
+    base64.urlsafe_b64encode(json.dumps(part).encode()).decode().rstrip("=")
+    for part in ({"alg": "none"},
+                 {"exp": 1900000000, "https://api.openai.com/auth": {"chatgpt_account_id": "acct-synthetic"}})
+) + ".c2ln"
 # The commands paseka-backup.timer needs, which no test PATH holds unless a test provides them.
 BACKUP_TOOLS = ("restic", "sqlite3")
 BACKUP_TIMER = "paseka-backup.timer"
@@ -2144,21 +2165,24 @@ def entries(*paths: str) -> dict[str, str]:
 
 
 class Vendor(http.server.BaseHTTPRequestHandler):
-    """The OAuth token endpoint of a sign-in: answers every POST with the synthetic tokens and
-    records the ``grant_type`` and ``code`` of its JSON body."""
+    """The OAuth token endpoint of a sign-in: answers every POST with the synthetic tokens, and a
+    body that is no JSON, provider chatgpt's form, also with ``CHATGPT_ID_TOKEN``; records the
+    ``grant_type`` and ``code`` of the JSON or form body."""
 
     protocol_version = "HTTP/1.1"
     grants: list[tuple[str, str]] = []
 
     def do_POST(self) -> None:  # noqa: N802 - the handler's name is fixed by http.server
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        tokens: dict[str, object] = {"access_token": QB_ACCESS, "refresh_token": QB_REFRESH,
+                                     "expires_in": 31536000}
         try:
             sent = json.loads(body)
         except ValueError:
-            sent = {}
+            sent = dict(urllib.parse.parse_qsl(body.decode("utf-8", "replace")))
+            tokens["id_token"] = CHATGPT_ID_TOKEN
         self.grants.append((str(sent.get("grant_type")), str(sent.get("code"))))
-        answer = json.dumps({"access_token": QB_ACCESS, "refresh_token": QB_REFRESH,
-                             "expires_in": 31536000}).encode()
+        answer = json.dumps(tokens).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(answer)))
@@ -2181,10 +2205,33 @@ def qb_pin(qb: Path) -> tuple[str, str, dict[str, bytes]]:
     return pin["version"], artifact, routes
 
 
+def printed_state(seen: str) -> str | None:
+    """The state of the authorize URL in ``seen`` once it is printed whole."""
+    found = re.search(r"[?&]state=([A-Za-z0-9_-]+)\s", seen)
+    return found.group(1) if found else None
+
+
 def paste(seen: str, typed: int) -> bytes | None:
     """The sign-in's paste, once, when the authorize URL with its state is printed whole."""
-    found = re.search(r"[?&]state=([A-Za-z0-9_-]+)\s", seen)
-    return f"{QB_CODE}#{found.group(1)}\n".encode() if typed == 0 and found else None
+    state = printed_state(seen)
+    return f"{QB_CODE}#{state}\n".encode() if typed == 0 and state else None
+
+
+def redirect(state: str) -> str:
+    """Provider chatgpt's paste of the sign-in of ``state``: the full address of the redirect the
+    browser fails to load, with the code."""
+    return f"{CHATGPT_REDIRECT}?code={QB_CODE}&scope=openid&state={state}"
+
+
+def redirect_paste(seen: str, typed: int) -> bytes | None:
+    """Provider chatgpt's paste, once, when the authorize URL with its state is printed whole."""
+    state = printed_state(seen)
+    return f"{redirect(state)}\n".encode() if typed == 0 and state else None
+
+
+def empty_paste(seen: str, typed: int) -> bytes | None:
+    """An empty line, once, when the authorize URL with its state is printed whole."""
+    return b"\n" if typed == 0 and printed_state(seen) else None
 
 
 def provider_question() -> str:
@@ -2891,7 +2938,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         root command to run next. Then a run on a pseudo-terminal whose qb login exits 1 ends with
         exit 0 and the root summary line after the paste instruction and a warning with the root
         command, which, run as root without XDG_RUNTIME_DIR on a pseudo-terminal that types the
-        paste, signs the gateway in and reloads it: doctor's qb line is ok again each time."""
+        paste, signs the gateway in and reloads it: doctor's qb line is ok again each time. Neither
+        run prints provider chatgpt's warning that qb signs in as the vendor's own client."""
         uid, home = account()
         paths = qb_paths(home)
         cred = paths["cred"]
@@ -2899,6 +2947,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         kept = f"/var/lib/paseka/bootstrap.{ACCOUNT}.sh"
         finish = f"sh {kept} --user {ACCOUNT} --qb-code-file -"
         missing = f"{kept}.no-code"
+        terms = russian("login_terms_chatgpt", "warning: ")
         grants = len(Vendor.grants)
         if sudo("mv", cred, away).returncode != 0:
             raise Failure(f"sudo mv {cred} failed")
@@ -2917,6 +2966,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             state = re.fullmatch(r"https://\S*[?&]state=([A-Za-z0-9_-]+)\S*", lines[-2])
             if not state:
                 raise Failure(f"the line after it is no authorize URL with a state: {lines[-2]!r}")
+            if any(terms.fullmatch(x) for x in lines):
+                raise Failure(f"a claude install warns about qb's client: {lines[-5:]}")
             if root_read(str(kept_locale)) != \
                     LOCALE.read_text(encoding="utf-8"):
                 raise Failure(f"the root record keeps no copy of {LOCALE.name} beside {kept}")
@@ -2945,6 +2996,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                                "--bot-name", RU_NAME, answer=lambda seen, typed: None, cwd=cwd)
             ok(skipped)
             command = login_command(skipped)
+            if any(terms.fullmatch(x) for x in skipped.stdout.splitlines()):
+                raise Failure(f"a claude install on a terminal warns about qb's client: "
+                              f"{skipped.stdout[-800:]}")
             if sudo("mv", real, str(QB_BIN)).returncode != 0:
                 raise Failure(f"sudo mv {real} {QB_BIN} failed")
             sudo_tty("env", "-u", "XDG_RUNTIME_DIR", "sh", "-c", command, answer=paste, cwd=cwd)
@@ -3414,7 +3468,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         no hive-front.token; paseka.toml, merged into the test's seed and so without the
         template's comments, with the window 128000; both records naming provider chatgpt besides
         lines of the baseline's grammar. The gateway runs, its ladder of the role
-        naming main on gpt-6-sol and compact and small on gpt-6-luna."""
+        naming main on gpt-6-sol and compact and small on gpt-6-luna. Before the summary line the
+        English sign-in without a terminal: the warning that qb signs in as the Codex CLI, the line
+        naming the ChatGPT account, the Codex CLI import and --qb-code-file -, the authorize URL."""
         left = qb_absent()
         if left:
             raise Failure(f"the claude install left {left}, which a fresh qb install would refuse")
@@ -3431,6 +3487,15 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         done = sudo("sh", str(SCRIPT), "--user", CHATGPT_ACCOUNT, "--profile", "minimal", "--provider",
                     "chatgpt", "--tag", TAG, *github, "--qb-token-url", token_url, *answers, cwd=cwd)
         ok(done)
+        finish = (f"sh /var/lib/paseka/bootstrap.{CHATGPT_ACCOUNT}.sh --user {CHATGPT_ACCOUNT} "
+                  "--qb-code-file -")
+        terms, wait, url = [x for x in done.stdout.splitlines() if x.strip()][-4:-1]
+        if not terms.startswith("warning: qb signs in as the vendor's own CLI client (the Codex CLI)") or \
+                not all(word in wait for word in ("sign in with the ChatGPT account", "Codex CLI",
+                                                   HEADLESS_CHATGPT_DOC, "localhost")) or \
+                not wait.endswith(finish) or not re.fullmatch(r"https://\S*[?&]state=\S+", url):
+            raise Failure(f"want the warning, the ChatGPT sign-in naming {finish!r} and the URL "
+                          f"before the summary line: {[terms, wait, url]}")
         bearer = root_read(paths["bearer"])
         if len(bearer) != 64 or bearer in done.stdout:
             raise Failure("the bearer is not 64 hex digits or the output holds it")
@@ -3493,7 +3558,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 f"chatgpt_oauth login, its token_url, the routes {', '.join(ROUTES)} only and "
                 f"[usage] in {paths['usage']} (0700, the account's), no front or its token; "
                 f"paseka.toml's window {CHATGPT_WINDOW}; both records with {CHATGPT_RECORD!r}; "
-                f"the gateway's ladder answers {status!r} with those models")
+                f"the gateway's ladder answers {status!r} with those models; the English warning "
+                f"and ChatGPT sign-in naming {finish!r} before the URL")
 
     def chatgpt_again() -> str:
         """A rerun of the chatgpt install takes the recorded provider and leaves qbd.toml,
@@ -3538,6 +3604,82 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return (f"a rerun: unchanged {conf}, {gw} and {toml}, the records and {paths['usage']} as "
                 f"they were; an owner's edit of {gw} kept with its line; a base_url line after the "
                 "chatgpt_oauth kind taken as merged and the gateway active on it")
+
+    def chatgpt_signin() -> str:
+        """Provider chatgpt's sign-in in Russian, without the credential: a run without a terminal
+        exits 0 with the root summary line last after the warning that qb signs in as the vendor's
+        own client, the line naming the Codex CLI import and --qb-code-file - with the ChatGPT
+        wording, and the authorize URL; a synthetic redirect address piped into that command signs
+        the gateway in through the waiting login with a chatgpt_oauth credential; a missing code
+        file and an empty input end with the ChatGPT warnings. On a pseudo-terminal, after the
+        warning and the ChatGPT paste instruction, an empty paste ends with the ChatGPT failure
+        warning, whose root command, run with the redirect address typed, signs the gateway in."""
+        paths, _, _ = chatgpt_files()
+        cred = paths["cred"]
+        kept = f"/var/lib/paseka/bootstrap.{CHATGPT_ACCOUNT}.sh"
+        finish = f"sh {kept} --user {CHATGPT_ACCOUNT} --qb-code-file -"
+        missing = f"{kept}.no-code"
+        terms = russian("login_terms_chatgpt", "warning: ")
+        summary = russian("summary", user=CHATGPT_ACCOUNT)
+
+        def signed(grants: int, after: str) -> None:
+            credential = json.loads(root_read(cred))
+            if Vendor.grants[grants:] != [("authorization_code", QB_CODE)] or \
+                    credential.get("type") != "chatgpt_oauth" or credential.get("access_token") != QB_ACCESS \
+                    or credential.get("account_id") != "acct-synthetic":
+                raise Failure(f"after {after} the fake vendor got {Vendor.grants[grants:]} and the "
+                              f"credential holds the fields {sorted(credential)}")
+
+        if sudo("test", "-e", cred).returncode == 0:
+            raise Failure(f"{cred} exists before the sign-in")
+        grants = len(Vendor.grants)
+        plain = sudo("sh", str(SCRIPT), "--user", CHATGPT_ACCOUNT, "--release-dir", str(release),
+                     "--lang", "ru")
+        ok(plain)
+        lines = [x for x in plain.stdout.splitlines() if x.strip()]
+        warned_at, _ = russian_line(lines, terms)
+        at, said = russian_line(lines, russian("login_no_terminal_wait_chatgpt", login=CHATGPT_LOGIN,
+                                               minutes="30", command=finish))
+        state = re.fullmatch(r"https://\S*[?&]state=([A-Za-z0-9_-]+)\S*", lines[-2])
+        if not russian("login_headless_chatgpt", doc=HEADLESS_CHATGPT_DOC).fullmatch(said["headless"]) \
+                or (warned_at, at) != (len(lines) - 4, len(lines) - 3) or not state \
+                or not summary.fullmatch(lines[-1]):
+            raise Failure(f"want the warning, the line naming {finish!r} and {HEADLESS_CHATGPT_DOC}, "
+                          f"the authorize URL and the summary line last: {lines[-5:]}")
+        code = sudo("sh", "-c", finish, stdin=f"{redirect(state.group(1))}\n".encode())
+        ok(code)
+        if not russian("code_signed", user=CHATGPT_ACCOUNT).fullmatch(code.stdout.rstrip().splitlines()[-1]):
+            raise Failure(f"{finish!r} said {code.stdout!r}")
+        signed(grants, repr(finish))
+        unread = warned(sudo("sh", kept, "--user", CHATGPT_ACCOUNT, "--qb-code-file", missing),
+                        "code_unreadable_chatgpt", file=missing,
+                        command=f"sh {kept} --user {CHATGPT_ACCOUNT} --qb-code-file {missing}")
+        empty = warned(sudo("sh", "-c", finish, stdin=b"\n"), "code_empty_input_chatgpt", command=finish)
+        if sudo("rm", "-f", cred).returncode != 0:
+            raise Failure(f"sudo rm {cred} failed")
+        grants = len(Vendor.grants)
+        skipped = sudo_tty("sh", str(SCRIPT), "--user", CHATGPT_ACCOUNT, "--release-dir", str(release),
+                           *answers[2:], "--lang", "ru", answer=empty_paste, cwd=cwd)
+        ok(skipped)
+        lines = [x for x in skipped.stdout.splitlines() if x.strip()]
+        warned_at, _ = russian_line(lines, terms)
+        asked, _ = russian_line(lines, russian("login_paste_chatgpt", login=CHATGPT_LOGIN))
+        failed, said = russian_line(lines, russian("login_failed_chatgpt", "warning: "))
+        if not warned_at < asked < failed < len(lines) - 1 or not summary.fullmatch(lines[-1]):
+            raise Failure(f"the warning, the paste instruction, the failure and the summary line "
+                          f"are out of order: {lines[-8:]}")
+        if Vendor.grants[grants:]:
+            raise Failure(f"an empty paste reached the fake vendor: {Vendor.grants[grants:]}")
+        sudo_tty("env", "-u", "XDG_RUNTIME_DIR", "sh", "-c", said["command"], answer=redirect_paste,
+                 cwd=cwd)
+        signed(grants, repr(said["command"]))
+        return (f"in Russian, without the credential and a terminal, exit 0: {lines[warned_at]!r}, "
+                f"then the line naming {HEADLESS_CHATGPT_DOC} and {finish!r}, the URL and the summary "
+                f"line; a synthetic redirect address piped into it wrote the chatgpt_oauth credential "
+                f"with the account of the id_token; a missing code file: {unread}; an empty input: "
+                f"{empty}; on a terminal the warning, the ChatGPT paste instruction and, after an "
+                f"empty paste, the failure warning with status {said['status']}, whose command signed "
+                "in with the redirect address typed")
 
     def chatgpt_uninstall() -> str:
         """The uninstall of the chatgpt install removes the usage directory with qb, qbd, the
@@ -3607,6 +3749,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if notices.check(chatgpt_fold, "a fresh install of provider chatgpt", chatgpt_root):
             results += [
                 notices.check(chatgpt_fold, "a rerun of provider chatgpt", chatgpt_again),
+                notices.check(chatgpt_fold, "the sign-in of provider chatgpt", chatgpt_signin),
                 notices.check(chatgpt_fold, "uninstall of provider chatgpt", chatgpt_uninstall),
             ]
         else:

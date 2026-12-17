@@ -156,11 +156,15 @@
 # agent installing over ssh) it starts qb login as NAME in the transient unit
 # paseka-qb-login-NAME.service, which waits 30 minutes for the code on a FIFO only root opens, and
 # prints the authorize URL on a line of its own after the command that finishes the sign-in:
-# --user NAME --qb-code-file FILE (- for its input) hands the code#state the page shows to that
-# login, waits for it and reloads NAME's gateway, through the copy bootstrap.NAME.sh the root
-# record keeps; a code it cannot hand over or qb refuses ends with a warning line naming the root
-# command to run next and exit 0, and a rerun starts a new login with a new URL. Its output
-# without a terminal also points to the sign-in on a host without a browser. When that unit
+# --user NAME --qb-code-file FILE (- for its input) hands the code to that login, the code#state
+# the page shows for claude, for chatgpt the full address of the localhost page the browser opens
+# after the sign-in and fails to load, waits for it and reloads NAME's gateway, through the copy
+# bootstrap.NAME.sh the root record keeps; a code it cannot hand over or qb refuses ends with a
+# warning line naming the root command to run next and exit 0, and a rerun starts a new login
+# with a new URL. Its output without a terminal also points to the sign-in on a host without a
+# browser of the provider, for chatgpt the import of the Codex CLI's auth.json. Before any sign-in
+# provider chatgpt prints one warning line: qb signs in as the vendor's own CLI client, which the
+# vendor's terms may not allow for other software, and the owner decides. When that unit
 # cannot start, or qb login fails on a terminal (an empty paste skips it), it prints the root
 # command that runs the login as NAME and reloads the gateway. Either way the run ends as one
 # that signed in. For language ru the lines of the sign-in and the summary line come from
@@ -223,8 +227,10 @@ qb_etc=/etc/qb
 qb_group=qb-clients
 # How long, in seconds, a qb login started without a terminal waits for its code.
 qb_wait=1800
-# The sign-in on a host without a browser, which the output without a terminal points to.
+# The sign-in on a host without a browser of each provider, which the output without a terminal
+# points to.
 headless_doc=https://github.com/$repo/blob/main/docs/install.md#headless-sign-in
+headless_chatgpt_doc=https://github.com/$repo/blob/main/docs/install.md#headless-sign-in-with-chatgpt
 # How long, in seconds, a restart of the engine waits for the owner's turn to end.
 turn_wait=120
 # The compatibility baseline (ADR-0173): its qb templates, kept in qb/ under its tag as
@@ -2611,6 +2617,15 @@ warn() {
   echo "warning: $text"
 }
 
+# Sets $text to the sign-in message of $provider: for claude message's key $1 and English $2, for
+# chatgpt the key $1_chatgpt and the English $3, each filled from the NAME=VALUE arguments after $3.
+signin_message() {
+  key=$1 text=$2
+  if [ "$provider" = chatgpt ]; then key=${1}_chatgpt text=$3; fi
+  shift 3
+  message "$key" "$text" "$@"
+}
+
 # Fails the step login when $user's gateway does not reload after its sign-in.
 qb_reload() {
   if ! reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1); then
@@ -2620,11 +2635,12 @@ qb_reload() {
   fi
 }
 
-# --qb-code-file: hands the code#state in the first line of $code_from (- for this script's
-# input) to the qb login that waits in $waitunit, waits up to 60 s for it to end and, once it
-# wrote the credential, reloads $user's gateway. It prints qb's own lines after the URL, which
-# hold no value, and never the code. It speaks the account's engine.language, the Russian from
-# the locale file beside this script. Only a missing account or a failed reload exit 1: every
+# --qb-code-file: hands the code in the first line of $code_from (- for this script's input), the
+# code#state of provider claude or the redirect address of provider chatgpt, to the qb login that
+# waits in $waitunit, waits up to 60 s for it to end and, once it wrote the credential, reloads
+# $user's gateway. It prints qb's own lines after the URL, which hold no value, and never the
+# code. It speaks the account's engine.language, the Russian from the locale file beside this
+# script, of the recorded provider. Only a missing account or a failed reload exit 1: every
 # sign-in that does not happen ends with a warning naming the root command to run next.
 qb_code_main() {
   toml=""
@@ -2635,6 +2651,9 @@ qb_code_main() {
     message code_no_account "there is no account {user}" user="$user"
     fail login "$text"
   fi
+  read_root_record
+  root_provider
+  provider=${recorded_provider:-claude}
   retry="sh $kept_script --user $user --qb-code-file $code_from"
   again="sh $kept_script --user $user"
   code=""
@@ -2643,18 +2662,24 @@ qb_code_main() {
   elif [ -f "$code_from" ] && [ -r "$code_from" ]; then
     IFS= read -r code < "$code_from" || true
   else
-    warn code_unreadable "cannot read {file}; put the code#state the page showed in its first line and run as root: {command}" \
+    signin_message code_unreadable "cannot read {file}; put the code#state the page showed in its first line and run as root: {command}" \
+      "cannot read {file}; put the full address of the localhost page the browser opened after the sign-in in its first line and run as root: {command}" \
       file="$code_from" command="$retry"
+    echo "warning: $text"
     return 0
   fi
   code=$(printf '%s' "$code" | tr -d ' \t\r')
   if [ -z "$code" ] && [ "$code_from" = - ]; then
-    warn code_empty_input "no code#state in the input; pipe the code#state the page showed into this command as root: {command}" \
+    signin_message code_empty_input "no code#state in the input; pipe the code#state the page showed into this command as root: {command}" \
+      "no address in the input; pipe the full address of the localhost page the browser opened after the sign-in into this command as root: {command}" \
       command="$retry"
+    echo "warning: $text"
     return 0
   elif [ -z "$code" ]; then
-    warn code_empty_file "no code#state in the first line of {file}; put the code#state the page showed there and run as root: {command}" \
+    signin_message code_empty_file "no code#state in the first line of {file}; put the code#state the page showed there and run as root: {command}" \
+      "no address in the first line of {file}; put the full address of the localhost page the browser opened after the sign-in there and run as root: {command}" \
       file="$code_from" command="$retry"
+    echo "warning: $text"
     return 0
   fi
   if ! systemctl is-active --quiet "$waitunit" < /dev/null || [ ! -p "$waitdir/in" ]; then
@@ -2696,7 +2721,8 @@ qb_code_main() {
 # echo, unless the login's credential exists. Without a terminal it starts the login that waits
 # for --qb-code-file and prints its URL; when that cannot start, or qb login fails on the
 # terminal, an empty paste among the causes, it prints the root command that signs in later. The
-# run goes on either way. The lines the owner acts on are in $lang.
+# run goes on either way. The lines the owner acts on are in $lang and name the sign-in of
+# $provider; provider chatgpt first warns that qb signs in as the vendor's own client.
 qb_login_step() {
   # The command sets the account's XDG_RUNTIME_DIR itself: su - leaves it unset.
   run="stty -echo; runuser -u $user -- env -i HOME=$home PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/$uid sh -c 'cd / && $qb_bin login --config $gw $qb_login && systemctl --user reload qb-gateway.service'; stty echo"
@@ -2704,23 +2730,32 @@ qb_login_step() {
     echo "kept the qb credential $cred; qb login skipped"
     return 0
   fi
+  doc=$headless_doc
+  if [ "$provider" = chatgpt ]; then
+    doc=$headless_chatgpt_doc
+    warn login_terms_chatgpt "qb signs in as the vendor's own CLI client (the Codex CLI), which OpenAI's terms may not allow for other software; the documented route for self-hosted machines is Sign in with ChatGPT; whether to sign in this way is the owner's decision"
+  fi
   if [ "$tty" -eq 0 ]; then
-    message login_headless "on a host without a browser, sign in with claude setup-token on any machine that has one and import its token as {doc} shows" \
-      doc="$headless_doc"
+    signin_message login_headless "on a host without a browser, sign in with claude setup-token on any machine that has one and import its token as {doc} shows" \
+      "on a host without a browser, sign in with the Codex CLI on any machine that has one and import its auth.json as {doc} shows" \
+      doc="$doc"
     headless=$text
     if qb_login_wait; then
-      message login_no_terminal_wait "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; qb login {login} waits {minutes} minutes: open the URL on the next line in a browser on any device, sign in with the Claude account of the subscription and pipe the code#state the page shows into this command as root: {command}" \
+      signin_message login_no_terminal_wait "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; qb login {login} waits {minutes} minutes: open the URL on the next line in a browser on any device, sign in with the Claude account of the subscription and pipe the code#state the page shows into this command as root: {command}" \
+        "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; qb login {login} waits {minutes} minutes: open the URL on the next line in a browser on any device, sign in with the ChatGPT account of the subscription and pipe the full address of the localhost page the browser opens after the sign-in and fails to load into this command as root: {command}" \
         headless="$headless" login="$qb_login" minutes="$((qb_wait / 60))" command="sh $kept_script --user $user --qb-code-file -"
       echo "$text"
       echo "$url"
       return 0
     fi
-    message login_no_terminal "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; to sign the gateway in with the owner's Claude subscription, run as root: {command}" \
+    signin_message login_no_terminal "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; to sign the gateway in with the owner's Claude subscription, run as root: {command}" \
+      "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; to sign the gateway in with the owner's ChatGPT subscription, run as root: {command}" \
       headless="$headless" command="$run"
     echo "$text"
     return 0
   fi
-  message login_paste "qb login {login}: open the URL below in a browser on any device, sign in with the Claude account of the subscription and paste the code#state the page shows here (it is not echoed); the install waits for the paste, and an empty line (Enter alone) skips the sign-in, after which it prints the root command that signs in later" \
+  signin_message login_paste "qb login {login}: open the URL below in a browser on any device, sign in with the Claude account of the subscription and paste the code#state the page shows here (it is not echoed); the install waits for the paste, and an empty line (Enter alone) skips the sign-in, after which it prints the root command that signs in later" \
+    "qb login {login}: open the URL below in a browser on any device, sign in with the ChatGPT account of the subscription and paste here the full address of the localhost page the browser opens after the sign-in and fails to load, from its address bar (it is not echoed); the install waits for the paste, and an empty line (Enter alone) skips the sign-in, after which it prints the root command that signs in later" \
     login="$qb_login"
   echo "$text"
   echo_off=1
@@ -2731,8 +2766,10 @@ qb_login_step() {
   echo_off=""
   echo > /dev/tty
   if [ "$status" -ne 0 ]; then
-    warn login_failed "qb login exited {status}: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: {command}" \
+    signin_message login_failed "qb login exited {status}: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: {command}" \
+      "qb login exited {status}: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's ChatGPT subscription, run as root: {command}" \
       status="$status" command="$run"
+    echo "warning: $text"
     return 0
   fi
   qb_reload
@@ -2918,6 +2955,13 @@ account_profile() {
   echo "${said:-full}"
 }
 
+# Sets $recorded_provider for root mode once read_root_record ran: the root record's, else
+# account_provider's.
+root_provider() {
+  recorded_provider=$rprovider
+  if [ ! -e "$rrecord" ]; then account_provider; fi
+}
+
 # Sets $recorded_provider for root mode without a root record: the one the account's own
 # bootstrap.record names, read as the account, claude for a record naming none, empty without one.
 account_provider() {
@@ -2974,8 +3018,7 @@ root_main() {
 
   read_root_record
   if [ -z "$profile" ]; then profile=${rprofile:-$(account_profile)}; fi
-  recorded_provider=$rprovider
-  if [ ! -e "$rrecord" ]; then account_provider; fi
+  root_provider
   if [ "$rprofile" = system ] && [ "$profile" != system ]; then
     fail profile "$user runs the engine as a system unit (profile system); run --uninstall first to change the profile"
   fi
