@@ -643,7 +643,7 @@ fn goal_nudges_tool(lang: &str) -> Value {
             "properties": {
                 "set": {
                     "type": "object",
-                    "description": "Setting key to its new value: quiet_start, quiet_end (HH:MM), goal_nudges (bool), goal_nudges_intensity (rarely, normally, often), goal_nudges_max_per_day (1-6), goal_nudges_min_gap_hours (1-12), goal_nudges_exclude (plugin names), goal_nudges_lone_message (bool), aim_reminders (bool), aim_reminders_step_days (days 1-365, comma-separated), aim_reminders_step_every_days (1-365), aim_reminders_due_days (days 0-30, comma-separated), aim_reminders_silence_days (1-365); an empty text restores the default.",
+                    "description": "Setting key to its new value: quiet_start, quiet_end (HH:MM), goal_nudges (bool), goal_nudges_intensity (rarely, normally, often), goal_nudges_max_per_day (1-6), goal_nudges_min_gap_hours (1-12), goal_nudges_exclude (plugin names), goal_nudges_lone_message (bool), aim_reminders (bool), aim_reminders_step_days (days 1-365, comma-separated), aim_reminders_step_every_days (1-365), aim_reminders_due_days (days 0-30, comma-separated), aim_reminders_silence_days (1-365), aim_reminders_still_needed_days (days 1-365, comma-separated, the last repeating); an empty text restores the default.",
                     "additionalProperties": {"type": ["string", "number", "boolean", "array"]}
                 },
                 "pause_until": {"type": "string", "description": "YYYY-MM-DD or today; empty resumes."}

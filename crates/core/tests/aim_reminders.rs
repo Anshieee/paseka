@@ -6,6 +6,9 @@
 
 mod common;
 
+use std::path::PathBuf;
+
+use common::inbox::{inbox_event, serve_inbox};
 use common::{
     AIM_AT, DAY, Scratch, aim, aim_host, cause, entry, mail, offered_aim, stage_goal_gap,
     turned_on_before_today,
@@ -14,9 +17,10 @@ use paseka_contracts::generated::c12::RefusalCode;
 use paseka_contracts::plugin_client::{
     AimWhy, GoalNudgedAim, GoalNudgedItem, GoalsNone, GoalsNudgedOutcome,
 };
-use paseka_core::plugins::aims::{Actor, By, NewAim, State, Step, Who};
+use paseka_core::plugins::aims::{Actor, Aims, By, NewAim, State, Step, Who};
 use paseka_core::plugins::host::now;
-use serde_json::json;
+use paseka_core::plugins::{Host, Settings};
+use serde_json::{Value, json};
 
 const HOUR: i64 = 3_600;
 
@@ -482,6 +486,7 @@ fn the_cadence_is_core_settings_with_defaults_checked_and_in_force() {
         ("aim_reminders_step_every_days", "7"),
         ("aim_reminders_due_days", "0,1"),
         ("aim_reminders_silence_days", "14"),
+        ("aim_reminders_still_needed_days", "3,7,14,30"),
     ] {
         assert_eq!(shown(key), Some((default, default)), "{key}");
     }
@@ -492,6 +497,7 @@ fn the_cadence_is_core_settings_with_defaults_checked_and_in_force() {
         ("aim_reminders_step_every_days", "0"),
         ("aim_reminders_due_days", "31"),
         ("aim_reminders_silence_days", "366"),
+        ("aim_reminders_still_needed_days", "0,3"),
     ] {
         assert_eq!(
             host.set_core_setting(key, value, "en").unwrap_err().code,
@@ -543,5 +549,288 @@ fn the_cadence_is_core_settings_with_defaults_checked_and_in_force() {
     assert_eq!(
         host.goals_context(t + 9 * DAY + HOUR, "en").none,
         Some(GoalsNone::NoGaps)
+    );
+}
+
+/// [`aim_host`] with an owner inbox served in `scratch`, and the inbox's root.
+fn aim_host_with_inbox(scratch: &Scratch, t: i64) -> (Host, Aims, PathBuf) {
+    let (host, store) = aim_host(scratch, t);
+    let (root, socket) = serve_inbox(&scratch.0);
+    let settings = Settings {
+        inbox: Some((root.clone(), socket)),
+        ..host.settings().clone()
+    };
+    drop(host);
+    (Host::open(settings).expect("the host"), store, root)
+}
+
+/// The id of the due-day message of the logical day of `at`.
+fn due_event(host: &Host, at: i64) -> String {
+    format!("core:goals:{}:due", host.day_of(at))
+}
+
+#[test]
+fn a_draft_asks_whether_it_is_still_needed_less_often_each_time() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let new = NewAim {
+        state: State::Draft,
+        ..aim("a synthetic gym is joined")
+    };
+    let by = By::Actor(Actor::Agent);
+    let id = store
+        .create(&new, &cause(by, "the agent found it", 0), None)
+        .unwrap()
+        .id;
+    // Days from the creation, then from each used ask: 3, 7, 14, then every 30.
+    let mut since = t;
+    for days in [3, 7, 14, 30, 30] {
+        let at = since + days * DAY;
+        assert_eq!(
+            host.goals_context(at - HOUR / 2, "en").none,
+            Some(GoalsNone::NoGaps),
+            "before the ask after {days} days"
+        );
+        let (offer, goal) = offered_aim(&host, at);
+        assert_eq!((goal.id, goal.why), (id, AimWhy::StillNeeded), "{days}");
+        host.goals_nudged(&offer, true, at + 60).unwrap();
+        since = at + 60;
+    }
+    assert_eq!(store.get(id).unwrap().state, State::Draft);
+}
+
+#[test]
+fn a_skipped_still_needed_ask_stays_due_and_silence_never_closes_the_draft() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let new = NewAim {
+        state: State::Draft,
+        ..aim("a synthetic visa is issued")
+    };
+    let letter = mail(6);
+    let id = store
+        .create(
+            &new,
+            &cause(By::Source(&letter), "the letter asks", 0),
+            None,
+        )
+        .unwrap()
+        .id;
+    let at = t + 3 * DAY;
+    let (offer, _) = offered_aim(&host, at);
+    let skipped = host.goals_nudged(&offer, false, at + 60).unwrap();
+    assert_eq!(
+        skipped.items,
+        [GoalNudgedItem::Aim(GoalNudgedAim {
+            id,
+            why: AimWhy::StillNeeded,
+            outcome: GoalsNudgedOutcome::Skipped
+        })]
+    );
+    let (_, goal) = offered_aim(&host, at + 31 * 60);
+    assert_eq!((goal.id, goal.why), (id, AimWhy::StillNeeded));
+    // A year of silence: never answered, the ask stays due and the draft stays a draft.
+    let (_, goal) = offered_aim(&host, t + 365 * DAY);
+    assert_eq!((goal.id, goal.why), (id, AimWhy::StillNeeded));
+    assert_eq!(store.get(id).unwrap().state, State::Draft);
+}
+
+#[test]
+fn a_goal_the_run_closed_is_reported_once_and_a_reopened_or_user_closed_one_never() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let owner = By::Actor(Actor::Owner);
+    let mut ids = Vec::new();
+    for (n, gist) in [
+        (7, "a synthetic account is open"),
+        (8, "a synthetic card is issued"),
+        (9, "a synthetic loan is repaid"),
+    ] {
+        let id = store
+            .create(&aim(gist), &cause(owner, "the user set it", 0), None)
+            .unwrap()
+            .id;
+        let letter = mail(n);
+        let line = format!("the synthetic bank confirmed: {gist}");
+        let closed = cause(By::Source(&letter), "the goals' run, direct fact", 1);
+        store.set_state(id, State::Done, &closed).unwrap();
+        store.append(id, &entry(&line, Some(&letter), 1)).unwrap();
+        ids.push(id);
+    }
+    let [run, reopened, by_user] = ids[..] else {
+        panic!("{ids:?}")
+    };
+    store
+        .set_state(reopened, State::Open, &cause(owner, "not done", 2))
+        .unwrap();
+    store
+        .set_state(by_user, State::Open, &cause(owner, "not done", 2))
+        .unwrap();
+    store
+        .set_state(by_user, State::Done, &cause(owner, "the user closed it", 3))
+        .unwrap();
+    let at = t + HOUR;
+    let (offer, goal) = offered_aim(&host, at);
+    assert_eq!((goal.id, goal.why), (run, AimWhy::Closed));
+    assert_eq!(
+        (goal.news.as_deref(), goal.link.as_deref()),
+        (
+            Some("the synthetic bank confirmed: a synthetic account is open"),
+            Some(mail(7).as_str())
+        )
+    );
+    assert_eq!((goal.next_step, goal.due), (None, None));
+    host.goals_nudged(&offer, false, at + 60).unwrap();
+    let (offer, goal) = offered_aim(&host, at + 31 * 60);
+    assert_eq!(
+        (goal.id, goal.why),
+        (run, AimWhy::Closed),
+        "a skip keeps it due"
+    );
+    host.goals_nudged(&offer, true, at + 32 * 60).unwrap();
+    assert_eq!(
+        host.goals_context(at + 5 * HOUR, "en").none,
+        Some(GoalsNone::NoGaps),
+        "reported once; a reopened goal and the user's closure are not"
+    );
+}
+
+#[test]
+fn the_due_day_message_goes_once_on_the_due_day_only() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    let owner = By::Actor(Actor::Owner);
+    let mut due_on = |days: i64, gist: &str| {
+        let due = host.day_of(t + days * DAY);
+        let new = NewAim {
+            due: Some(&due),
+            ..aim(gist)
+        };
+        store
+            .create(&new, &cause(owner, "the user set it", 0), None)
+            .unwrap()
+            .id
+    };
+    let parcel = due_on(1, "a synthetic parcel is collected");
+    due_on(2, "a synthetic form is filed");
+    let replied = due_on(4, "a synthetic permit is renewed");
+    // The day before: no message, only the reply line.
+    let check = host.lone_at(t);
+    assert_eq!(host.due_message(check - 60), Some(check));
+    host.due_message(check);
+    assert_eq!(inbox_event(&root, &due_event(&host, t)).0, None);
+    // On the due day at the check: one message, then none again that day.
+    let check = host.lone_at(t + DAY);
+    let next = host.due_message(check).unwrap();
+    assert_eq!(next, host.lone_at(t + 2 * DAY));
+    let (packet, n) = inbox_event(&root, &due_event(&host, check));
+    assert_eq!(n, 1);
+    let packet = packet.unwrap();
+    assert_eq!(packet["kind"], json!("goal_nudge"));
+    let payload: Value = serde_json::from_str(packet["payload"].as_str().unwrap()).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{payload}");
+    assert_eq!(
+        (&items[0]["kind"], &items[0]["id"], &items[0]["why"]),
+        (&json!("aim"), &json!(parcel), &json!("due"))
+    );
+    assert_eq!(host.due_message(check + 60), Some(next));
+    assert_eq!(
+        host.goals_context(check + 30 * 60, "en").none,
+        Some(GoalsNone::MinGap),
+        "it counts as the day's used nudge"
+    );
+    // A check the host first makes in the quiet window is missed, and the day after has none.
+    host.due_message(t + 2 * DAY + 15 * HOUR);
+    assert_eq!(inbox_event(&root, &due_event(&host, t + 2 * DAY)).0, None);
+    host.due_message(host.lone_at(t + 3 * DAY));
+    assert_eq!(inbox_event(&root, &due_event(&host, t + 3 * DAY)).0, None);
+    // A due-day reminder used in a reply leaves no message.
+    let (offer, goal) = offered_aim(&host, t + 4 * DAY);
+    assert_eq!((goal.id, goal.why), (replied, AimWhy::Due));
+    host.goals_nudged(&offer, true, t + 4 * DAY + 60).unwrap();
+    host.due_message(host.lone_at(t + 4 * DAY));
+    assert_eq!(inbox_event(&root, &due_event(&host, t + 4 * DAY)).0, None);
+    assert_eq!(
+        inbox_event(&root, &due_event(&host, t + DAY)).1,
+        1,
+        "one in all"
+    );
+}
+
+#[test]
+fn a_closing_report_and_the_due_day_message_share_n_with_plugin_gaps() {
+    let scratch = Scratch::new();
+    let t = now();
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    host.set_core_setting("goal_nudges_min_gap_hours", "1", "en")
+        .unwrap();
+    host.enable("fake", "en").unwrap();
+    turned_on_before_today(&host, "fake");
+    stage_goal_gap(&scratch);
+    host.refresh_all_goals();
+    let owner = By::Actor(Actor::Owner);
+    let closed = store
+        .create(
+            &aim("a synthetic account is open"),
+            &cause(owner, "the user set it", 0),
+            None,
+        )
+        .unwrap()
+        .id;
+    let letter = mail(10);
+    let run = cause(By::Source(&letter), "the goals' run, direct fact", 1);
+    store.set_state(closed, State::Done, &run).unwrap();
+    store
+        .append(
+            closed,
+            &entry("the synthetic bank opened it", Some(&letter), 1),
+        )
+        .unwrap();
+    // The closure and the gap in one offer, then the gap alone: N = 2 used.
+    let offer = host.goals_context(t, "en").offer.expect("the closure");
+    assert_eq!(
+        offer.items[0].aim().map(|g| (g.id, g.why)),
+        Some((closed, AimWhy::Closed))
+    );
+    assert_eq!(
+        offer.items[1].gap().map(|g| g.label.as_str()),
+        Some("steps")
+    );
+    host.goals_nudged(&offer.id, true, t + 60).unwrap();
+    let offer = host
+        .goals_context(t + HOUR + 120, "en")
+        .offer
+        .expect("the gap");
+    assert_eq!(offer.items.len(), 1);
+    host.goals_nudged(&offer.id, true, t + HOUR + 180).unwrap();
+    // A goal due today then waits: no reply line and no message over N.
+    let today = host.day_of(t);
+    let new = NewAim {
+        due: Some(&today),
+        ..aim("a synthetic parcel is collected")
+    };
+    store
+        .create(&new, &cause(owner, "the user set it", 0), None)
+        .unwrap();
+    assert_eq!(
+        host.goals_context(t + 2 * HOUR + 240, "en").none,
+        Some(GoalsNone::MaxPerDay)
+    );
+    let check = host.lone_at(t);
+    host.due_message(check);
+    assert_eq!(inbox_event(&root, &due_event(&host, check)).0, None);
+    let audit: Vec<String> = host
+        .audit_lines("core")
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect();
+    assert!(
+        audit.contains(&format!("due-day message of {today}: none (max_per_day)")),
+        "{audit:?}"
     );
 }
