@@ -274,8 +274,9 @@ ADR-0047 section 2.
 | `places_profile` | one row of the bed profile; a key other than `ban` keeps one row, and a row as stored answers `unchanged` |
 
 `seedbed_done` decides each record in its own unit of work: a candidate without `valid_from`
-starts at the record's `written_at`, every proposal row names the record in `seed`, and a record
-already processed answers its stored outcome and writes nothing (ADR-0055 section 5). A failed
+starts at its `observed_at` when set, otherwise at the seed record's `written_at`. Every proposal
+row names the record in `seed`, and an already processed record answers its stored outcome and
+writes nothing (ADR-0055 section 5). A failed
 item answers `500 store_failed` and leaves the items before it processed. The night gardener
 `paseka-engine night` (ADR-0078), run by the user timer `paseka-night.timer`, calls these two
 methods; until it processes them, `search` and `pointers` find the records as unprocessed.
