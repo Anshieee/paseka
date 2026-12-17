@@ -34,7 +34,7 @@ use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
 };
 use paseka_garden::profile::Profile;
-use paseka_garden::serve::{MAX_BODY, MAX_HEAD, Server, Settings, TIMEOUT, open};
+use paseka_garden::serve::{MAX_BODY, MAX_HEAD, OwnerSettings, Server, Settings, TIMEOUT, open};
 use paseka_garden::store::{ForgetQueued, OWNER, SeedMark, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, SystemClock, Wake};
@@ -1129,9 +1129,32 @@ fn the_owner_of_the_config_is_one_entity_kept_at_open_with_every_alias_it_was_gi
 }
 
 #[test]
+fn dotted_owner_keys_under_garden_are_read_as_the_owner_table() {
+    let scratch = Scratch::new();
+    let owner = |extra: &str| {
+        Settings::read(Some(&scratch.config_with(extra)))
+            .unwrap()
+            .owner
+    };
+    let want = Some(OwnerSettings {
+        name: "x".to_owned(),
+        aliases: vec!["y".to_owned()],
+    });
+    assert_eq!(
+        owner("[garden.owner]\nname = \"x\"\naliases = [\"y\"]\n"),
+        want
+    );
+    assert_eq!(owner("owner.name = \"x\"\nowner.aliases = [\"y\"]\n"), want);
+}
+
+#[test]
 fn a_bad_owner_table_is_refused_naming_the_key() {
     let scratch = Scratch::new();
     for (extra, want) in [
+        (
+            "owner.aliases = [\"Ada\"]\n",
+            "garden.owner.name is missing",
+        ),
         (
             "[garden.owner]\naliases = [\"Ada\"]\n",
             "garden.owner.name is missing",
