@@ -262,6 +262,50 @@ fn a_core_goal_is_one_line_of_the_block_and_the_reply_line_is_reported_used_or_s
 }
 
 #[test]
+fn a_drafts_ask_is_a_question_and_a_closure_is_its_closing_line_with_the_link() {
+    let fake = FakeGateway::start(vec![text_step("Noted.")]);
+    let dir = Scratch::new();
+    let host = FakeHost::start(
+        &dir.0,
+        Duration::ZERO,
+        Box::new(|asked, _| {
+            Some(match asked["op"].as_str() {
+                Some("goals_context") => {
+                    let draft = json!({
+                        "kind": "aim", "id": 8, "gist": "a synthetic gym is joined",
+                        "why": "still_needed"
+                    });
+                    let closed = json!({
+                        "kind": "aim", "id": 9, "gist": "a synthetic account is open",
+                        "why": "closed", "news": "the synthetic bank\nconfirmed it",
+                        "link": "mail:message:<9@example.test>"
+                    });
+                    let offer = json!({"id": "c-1", "lang": "en", "items": [draft, closed]});
+                    json!({"ok": true, "result": {"offer": offer}})
+                }
+                _ => nudged(asked),
+            })
+        }),
+    );
+    let engine = serve(&fake, &dir, Some(&host.socket));
+
+    let (_, reply) = owner_turn(&engine, "Note this down.", "telegram");
+    assert_eq!(reply.as_deref(), Some("Noted."));
+    let sent = last_user_texts(&fake, 0);
+    let [_, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert!(
+        context.ends_with(
+            "\n\n- goal 8: a synthetic gym is joined | why now: a draft; ask the owner: is it \
+             still needed?\n- goal 9: a synthetic account is open | why now: closed: the \
+             synthetic bank confirmed it | link: mail:message:<9@example.test>\n</goals-today>"
+        ),
+        "{context}"
+    );
+}
+
+#[test]
 fn no_offer_from_the_host_means_no_block_no_line_and_no_report() {
     for reason in [
         "quiet",

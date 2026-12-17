@@ -157,6 +157,11 @@ fn aim_line(item: &AimOfferItem) -> String {
             None => "news in its journal".to_owned(),
         },
         AimWhy::Silence => "no news for a long time".to_owned(),
+        AimWhy::StillNeeded => "a draft; ask the owner: is it still needed?".to_owned(),
+        AimWhy::Closed => match (&item.news, &item.link) {
+            (Some(news), Some(link)) => format!("closed: {} | link: {link}", one_line(news)),
+            _ => "closed".to_owned(),
+        },
     };
     let _ = write!(line, " | why now: {why}");
     line

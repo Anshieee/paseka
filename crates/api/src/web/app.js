@@ -1274,7 +1274,7 @@
   const GOAL_KEYS = ['goal_nudges', 'goal_nudges_intensity', 'goal_nudges_exclude',
     'goal_nudges_lone_message', 'goal_nudges_max_per_day', 'goal_nudges_min_gap_hours',
     'aim_reminders', 'aim_reminders_step_days', 'aim_reminders_step_every_days',
-    'aim_reminders_due_days', 'aim_reminders_silence_days'];
+    'aim_reminders_due_days', 'aim_reminders_silence_days', 'aim_reminders_still_needed_days'];
   const OWN_KEYS = ['summary_time', 'quiet_start', 'quiet_end'].concat(GOAL_KEYS);
 
   // One core setting saved by the host, which checks and refuses it; the note says how it went.
@@ -1425,7 +1425,8 @@
           days('aim_reminders_step_days', 'text', 'aims_step_pre', 'aims_step_post'),
           days('aim_reminders_step_every_days', 'number', 'aims_every_pre', 'aims_every_post'),
           days('aim_reminders_due_days', 'text', 'aims_due_pre', 'aims_due_post'),
-          days('aim_reminders_silence_days', 'number', 'aims_silence_pre', 'aims_silence_post')),
+          days('aim_reminders_silence_days', 'number', 'aims_silence_pre', 'aims_silence_post'),
+          days('aim_reminders_still_needed_days', 'text', 'aims_draft_pre', 'aims_draft_post')),
         h('p.small.muted', { text: t('aims_more_note') }),
       ] : null));
     V.append(box, [
@@ -1481,7 +1482,7 @@
       { section: goals, title: t('goals_n'), words: t('goals_words') + ' ' + t('goals_n_pre') + ' ' + t('goals_n_post') + ' ' + t('goals_more') + ' goal_nudges_max_per_day', href: '#/settings' },
       { section: goals, title: t('goals_m'), words: t('goals_words') + ' ' + t('goals_m_pre') + ' ' + t('goals_m_post') + ' ' + t('goals_more') + ' goal_nudges_min_gap_hours', href: '#/settings' },
       { section: goals, title: t('aims_on'), words: t('goals_words') + ' ' + t('aims_words') + ' aim_reminders', href: '#/settings' },
-      { section: goals, title: t('aims_cadence'), words: t('goals_words') + ' ' + t('aims_words') + ' ' + t('goals_more') + ' ' + t('aims_step_pre') + ' ' + t('aims_every_pre') + ' ' + t('aims_due_pre') + ' ' + t('aims_silence_pre') + ' aim_reminders_step_days aim_reminders_step_every_days aim_reminders_due_days aim_reminders_silence_days', href: '#/settings' },
+      { section: goals, title: t('aims_cadence'), words: t('goals_words') + ' ' + t('aims_words') + ' ' + t('goals_more') + ' ' + t('aims_step_pre') + ' ' + t('aims_every_pre') + ' ' + t('aims_due_pre') + ' ' + t('aims_silence_pre') + ' ' + t('aims_draft_pre') + ' aim_reminders_step_days aim_reminders_step_every_days aim_reminders_due_days aim_reminders_silence_days aim_reminders_still_needed_days', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_name'), words: (s.server && s.server.name) || '', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_address'), words: (s.server && s.server.address) || '', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_version'), words: s.version || '', href: '#/settings' },

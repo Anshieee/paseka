@@ -10,7 +10,8 @@
 //! (ADR-0143, amendment of 2026-12-06).
 //!
 //! The core's goals (`plugins::aims`, ADR-0189) remind through the same offers under the same
-//! budget: a live goal is due by its cadence ([`Cadence`], [`reminders`]), and a used offer moves
+//! budget: a live goal is due by its cadence ([`Cadence`], [`reminders`]), a draft asks whether it
+//! is still needed, a goal the run closed reports its closing line once, and a used offer moves
 //! each goal it carried to its next reminder, kept in the registry's `aim_reminder`. The first
 //! time the reminders see a goal its newest journal entry counts as seen.
 //!
@@ -29,12 +30,12 @@ use paseka_contracts::plugin_client::{
 use serde_json::{Map, Value, json};
 
 use super::core_settings::{
-    AIM_DUE_DAYS, AIM_REMINDERS, AIM_SILENCE_DAYS, AIM_STEP_DAYS, AIM_STEP_EVERY, EXCLUDE,
-    GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
+    AIM_DUE_DAYS, AIM_REMINDERS, AIM_SILENCE_DAYS, AIM_STEP_DAYS, AIM_STEP_EVERY, AIM_STILL_NEEDED,
+    EXCLUDE, GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
     day_list, set_values,
 };
 use super::{DEADLINE, Host, aim_ops, answer, internal, is_day, lock, parse_hhmm, refusal};
-use crate::plugins::aims::{self, Aim, Aims, Change, State, Who};
+use crate::plugins::aims::{self, Aim, Aims, Change, Entry, Revision, State, Who};
 use crate::plugins::layer::date_days;
 use crate::plugins::manifest::Package;
 use crate::plugins::registry::{AimMark, OfferLedger};
@@ -236,6 +237,9 @@ pub struct Cadence {
     pub due_days: Vec<i64>,
     /// `aim_reminders_silence_days`: silent days after which a step of someone else reminds.
     pub silence_days: i64,
+    /// `aim_reminders_still_needed_days`: days before each `still_needed` ask of a draft,
+    /// ascending, the last repeating.
+    pub still_needed: Vec<i64>,
 }
 
 impl Default for Cadence {
@@ -246,6 +250,7 @@ impl Default for Cadence {
             step_every: 7,
             due_days: vec![0, 1],
             silence_days: 14,
+            still_needed: vec![3, 7, 14, 30],
         }
     }
 }
@@ -267,6 +272,14 @@ impl Cadence {
         days * DAY
     }
 
+    /// Seconds after a draft's creation or its last ask of its ask `index`, 0 the first; none
+    /// without ask days.
+    pub fn ask_after(&self, index: i64) -> Option<i64> {
+        let last = self.still_needed.len().saturating_sub(1);
+        let at = usize::try_from(index).unwrap_or(0).min(last);
+        self.still_needed.get(at).map(|days| days * DAY)
+    }
+
     /// The index of the first step reminder after `anchor` that falls later than `at`.
     pub fn next_after(&self, anchor: i64, at: i64) -> i64 {
         let mut index = 0;
@@ -277,14 +290,26 @@ impl Cadence {
     }
 }
 
-/// A live goal as its reminders read it: the goal with its journal, and when its current next
-/// step was set (its last revision of the step, else its creation).
+/// A goal as its reminders read it: the goal with its journal, when its current next step was
+/// set (its last revision of the step, else its creation), and the closing line of a `done` goal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AimView {
     /// The goal.
     pub aim: Aim,
     /// When its next step was set, Unix seconds.
     pub step_set: i64,
+    /// Its closing line, for a `done` goal a source closed.
+    pub closing: Option<Closing>,
+}
+
+/// The closing line of a goal: the `state` revision that closed it and its journal entry of that
+/// revision's source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closing {
+    /// The newest `state` revision.
+    pub revision: i64,
+    /// The newest journal entry with that revision's source.
+    pub line: Entry,
 }
 
 impl AimView {
@@ -310,7 +335,8 @@ fn due_day(c: &Cadence, due: &str, today: &str) -> bool {
 }
 
 /// Why the goal of `view` reminds at `now` in the logical day `today` after its last used
-/// reminder `mark`, none when it does not. Only an `open`, `draft` or `looks_done` goal reminds.
+/// reminder `mark`, none when it does not. Only an `open`, `draft` or `looks_done` goal reminds;
+/// a `done` goal with a closing line above the revision last reported reports it.
 pub fn due_reason(
     c: &Cadence,
     now: i64,
@@ -319,6 +345,10 @@ pub fn due_reason(
     mark: Option<&AimMark>,
 ) -> Option<AimWhy> {
     let aim = &view.aim;
+    if aim.state == State::Done {
+        let closing = view.closing.as_ref()?;
+        return (closing.revision > mark.map_or(0, |m| m.reported)).then_some(AimWhy::Closed);
+    }
     if !matches!(aim.state, State::Open | State::Draft | State::LooksDone) {
         return None;
     }
@@ -328,6 +358,13 @@ pub fn due_reason(
             .is_none_or(|m| m.due_for.as_deref() != Some(due) || m.due_on.as_deref() != Some(today))
     {
         return Some(AimWhy::Due);
+    }
+    if aim.state == State::Draft {
+        let since = mark.map_or(0, |m| m.asked_at).max(aim.created_at);
+        let after = c.ask_after(mark.map_or(0, |m| m.asked));
+        if after.is_some_and(|after| now >= since + after) {
+            return Some(AimWhy::StillNeeded);
+        }
     }
     let step = aim.next_step.as_ref()?;
     let anchor = view.anchor();
@@ -349,6 +386,17 @@ pub fn due_reason(
 /// The offer's item of the goal of `view`, due for `why`.
 pub fn aim_item(view: &AimView, why: AimWhy) -> AimOfferItem {
     let aim = &view.aim;
+    if let Some(closing) = view.closing.as_ref().filter(|_| why == AimWhy::Closed) {
+        return AimOfferItem {
+            id: aim.id,
+            gist: aim.gist.clone(),
+            next_step: None,
+            due: None,
+            why,
+            news: Some(closing.line.text.clone()),
+            link: Some(closing.line.source.clone()),
+        };
+    }
     AimOfferItem {
         id: aim.id,
         gist: aim.gist.clone(),
@@ -360,12 +408,13 @@ pub fn aim_item(view: &AimView, why: AimWhy) -> AimOfferItem {
         } else {
             None
         },
+        link: None,
     }
 }
 
 /// The due reminders of `views` at `now` in the logical day `today`, given each goal's last used
-/// reminder in `marks`: a due day first, then a user's step, movement and silence, each in goal
-/// order.
+/// reminder in `marks`: a due day first, then a closure, a draft's ask, a user's step, movement
+/// and silence, each in goal order.
 pub fn reminders(
     c: &Cadence,
     now: i64,
@@ -375,9 +424,11 @@ pub fn reminders(
 ) -> Vec<AimOfferItem> {
     let order = |why: AimWhy| match why {
         AimWhy::Due => 0,
-        AimWhy::Step => 1,
-        AimWhy::Movement => 2,
-        AimWhy::Silence => 3,
+        AimWhy::Closed => 1,
+        AimWhy::StillNeeded => 2,
+        AimWhy::Step => 3,
+        AimWhy::Movement => 4,
+        AimWhy::Silence => 5,
     };
     let mut due: Vec<(u8, i64, AimOfferItem)> = views
         .iter()
@@ -391,23 +442,35 @@ pub fn reminders(
     due.into_iter().map(|(_, _, item)| item).collect()
 }
 
-/// The reminder state of the goal of `view` after a reminder of it was used at `at` in the
-/// logical day `today`: the step cadence moves past `at`, a due day's reminder of `today` is
-/// spent, and the journal's newest entry is seen.
+/// The reminder state of the goal of `view` after a reminder of it due for `why` was used at
+/// `at` in the logical day `today`: the step cadence moves past `at`, a due day's reminder of
+/// `today` is spent, the journal's newest entry is seen, a `still_needed` ask is counted and a
+/// `closed` closure is reported.
 pub fn advanced(
     c: &Cadence,
     at: i64,
     today: &str,
     view: &AimView,
     mark: Option<&AimMark>,
+    why: AimWhy,
 ) -> AimMark {
+    let kept = mark.cloned().unwrap_or_default();
     let anchor = view.anchor();
     let due = view.aim.due.as_deref().filter(|due| due_day(c, due, today));
-    let (due_for, due_on) = match (due, mark) {
-        (Some(due), _) => (Some(due.to_owned()), Some(today.to_owned())),
-        (None, Some(m)) => (m.due_for.clone(), m.due_on.clone()),
-        (None, None) => (None, None),
+    let (due_for, due_on) = match due {
+        Some(due) => (Some(due.to_owned()), Some(today.to_owned())),
+        None => (kept.due_for, kept.due_on),
     };
+    let (asked, asked_at) = if why == AimWhy::StillNeeded {
+        (kept.asked + 1, at)
+    } else {
+        (kept.asked, kept.asked_at)
+    };
+    let reported = view
+        .closing
+        .as_ref()
+        .filter(|_| why == AimWhy::Closed)
+        .map_or(kept.reported, |closing| closing.revision);
     AimMark {
         aim: view.aim.id,
         anchor,
@@ -416,6 +479,9 @@ pub fn advanced(
         due_on,
         seen_entry: view.newest(),
         last_used: at,
+        asked,
+        asked_at,
+        reported,
     }
 }
 
@@ -432,17 +498,40 @@ fn first_seen(view: &AimView) -> AimMark {
 
 /// The goal `aim` as its reminders read it from `store`.
 fn view_of(store: &Aims, aim: Aim) -> Result<AimView, aims::Error> {
-    let step_set = if aim.next_step.is_some() {
-        store
-            .history(aim.id)?
-            .iter()
-            .rev()
-            .find(|r| r.change == Change::NextStep)
-            .map_or(aim.created_at, |r| r.at)
+    let done = aim.state == State::Done;
+    let history = if aim.next_step.is_some() || done {
+        store.history(aim.id)?
     } else {
-        aim.created_at
+        Vec::new()
     };
-    Ok(AimView { aim, step_set })
+    let step_set = history
+        .iter()
+        .rev()
+        .find(|r| r.change == Change::NextStep)
+        .filter(|_| aim.next_step.is_some())
+        .map_or(aim.created_at, |r| r.at);
+    let closing = if done {
+        closing_of(&aim, &history)
+    } else {
+        None
+    };
+    Ok(AimView {
+        aim,
+        step_set,
+        closing,
+    })
+}
+
+/// The closing line of `aim` with its revisions `history`: its newest `state` revision when a
+/// source caused it, and its newest journal entry of that source.
+fn closing_of(aim: &Aim, history: &[Revision]) -> Option<Closing> {
+    let closed = history.iter().rev().find(|r| r.change == Change::State)?;
+    let source = closed.source.as_deref()?;
+    let line = aim.journal.iter().rev().find(|e| e.source == source)?;
+    Some(Closing {
+        revision: closed.revision,
+        line: line.clone(),
+    })
 }
 
 /// The gate of ADR-0143 section 5 at `at`: the items of an offer, or why there is none. The
@@ -529,21 +618,27 @@ impl Host {
         Cadence {
             on: self.core_value(AIM_REMINDERS) != "false",
             step_days: days(AIM_STEP_DAYS, &fallback.step_days),
+            still_needed: days(AIM_STILL_NEEDED, &fallback.still_needed),
             step_every: number(AIM_STEP_EVERY, fallback.step_every),
             due_days: days(AIM_DUE_DAYS, &fallback.due_days),
             silence_days: number(AIM_SILENCE_DAYS, fallback.silence_days),
         }
     }
 
-    /// The live goals of the store (`open`, `draft`, `looks_done`) in id order.
+    /// The live goals of the store (`open`, `draft`, `looks_done`) and the `done` ones changed
+    /// since the closure `marks` last reported, in id order.
     ///
     /// # Errors
     /// The store failed.
-    fn live_aims(&self) -> Result<Vec<AimView>, aims::Error> {
+    fn aim_views(&self, marks: &[AimMark]) -> Result<Vec<AimView>, aims::Error> {
         let store = lock(&self.aims);
         let mut views = Vec::new();
-        for state in [State::Open, State::Draft, State::LooksDone] {
+        for state in [State::Open, State::Draft, State::LooksDone, State::Done] {
             for aim in store.list(Some(state))? {
+                let mark = marks.iter().find(|m| m.aim == aim.id);
+                if state == State::Done && mark.is_some_and(|m| aim.revision <= m.reported) {
+                    continue;
+                }
                 views.push(view_of(&store, aim)?);
             }
         }
@@ -558,31 +653,32 @@ impl Host {
         if !c.on {
             return Vec::new();
         }
-        let views = match self.live_aims() {
-            Ok(views) => views,
+        let marks = lock(&self.registry).aim_marks();
+        let read = marks.and_then(|marks| {
+            let views = self.aim_views(&marks).map_err(|e| e.to_string())?;
+            let marks = self.seen_marks(&views, marks)?;
+            Ok((views, marks))
+        });
+        match read {
+            Ok((views, marks)) => reminders(&c, now, &self.day_of(now), &views, &marks),
             Err(e) => {
                 eprintln!("paseka-plugins: {e}");
-                return Vec::new();
+                Vec::new()
             }
-        };
-        let marks = match self.seen_marks(&views) {
-            Ok(marks) => marks,
-            Err(e) => {
-                eprintln!("paseka-plugins: {e}");
-                return Vec::new();
-            }
-        };
-        reminders(&c, now, &self.day_of(now), &views, &marks)
+        }
     }
 
-    /// The reminder state of each goal of `views`, storing the [`first_seen`] state of each goal
-    /// the reminders had not seen yet.
+    /// `marks` and the [`first_seen`] state of each goal of `views` the reminders had not seen
+    /// yet, which is stored.
     ///
     /// # Errors
     /// The registry failed.
-    fn seen_marks(&self, views: &[AimView]) -> Result<Vec<AimMark>, String> {
+    fn seen_marks(
+        &self,
+        views: &[AimView],
+        mut marks: Vec<AimMark>,
+    ) -> Result<Vec<AimMark>, String> {
         let registry = lock(&self.registry);
-        let mut marks = registry.aim_marks()?;
         for view in views {
             if marks.iter().all(|m| m.aim != view.aim.id) {
                 let mark = first_seen(view);
@@ -593,9 +689,9 @@ impl Host {
         Ok(marks)
     }
 
-    /// Moves goal `id` to its next reminder after one was used at `at`; a failure is one stderr
-    /// line.
-    fn advance_aim(&self, id: i64, at: i64) {
+    /// Moves goal `id` to its next reminder after one due for `why` was used at `at`; a failure
+    /// is one stderr line.
+    fn advance_aim(&self, id: i64, why: AimWhy, at: i64) {
         let c = self.cadence();
         let view = {
             let store = lock(&self.aims);
@@ -611,7 +707,7 @@ impl Host {
         let registry = lock(&self.registry);
         let moved = registry.aim_marks().and_then(|marks| {
             let mark = marks.iter().find(|m| m.aim == id);
-            registry.set_aim_mark(&advanced(&c, at, &self.day_of(at), &view, mark))
+            registry.set_aim_mark(&advanced(&c, at, &self.day_of(at), &view, mark, why))
         });
         if let Err(e) = moved {
             eprintln!("paseka-plugins: goal {id} not moved to its next reminder: {e}");
@@ -845,7 +941,7 @@ impl Host {
         };
         if settled && outcome == GoalsNudgedOutcome::Used {
             for aim in items.iter().filter_map(GoalOfferEntry::aim) {
-                self.advance_aim(aim.id, now);
+                self.advance_aim(aim.id, aim.why, now);
             }
         }
         Ok(GoalsNudged {

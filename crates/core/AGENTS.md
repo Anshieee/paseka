@@ -246,10 +246,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   another version refused): each goal, a `revision` row for its creation and each edit or change
   of state, in the same transaction, naming a source or an actor, and a journal whose every entry
   has a source `<writer>:<what>:<native id>`, trimmed to the limit on append and by `cleanup`.
-  `Host::open` opens it, and `goals_context` reads its live goals in-process: a due goal rides in
-  the goal nudges' offers under their budget, and a used offer moves it to its next reminder, kept
-  per goal in the registry's `aim_reminder` with each offer's items in `goal_offer_item`
-  (`plugins/host/goals.rs`, ADR-0143, "Core goals in the channel"). Other processes reach it only
+  `Host::open` opens it, and `goals_context` reads its goals in-process: a due goal (a draft's
+  still-needed ask and a closure the run made included) rides in the goal nudges' offers under
+  their budget, and a used offer moves it to its next reminder, kept per goal in the registry's
+  `aim_reminder` with each offer's items in `goal_offer_item` (`plugins/host/goals.rs`, ADR-0143,
+  "Core goals in the channel"). On a goal's due day, at the lone message's check time, a due-day
+  reminder not used in a reply goes as one `goal_nudge` event `core:goals:<day>:due` under the
+  quiet window, the last call, the pause and N (`plugins/host/lone.rs`, the pure `lone::due_day`). Other processes reach it only
   through the client ops `aims_list`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`,
   ADR-0189 section 3), one store call each. `tests/aims.rs` drives the store,
   `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock, and
