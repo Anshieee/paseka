@@ -617,6 +617,9 @@ fn c10_fixtures_match_the_types() {
 #[test]
 fn c11_fixtures_match_the_types() {
     use paseka_contracts::generated::c11 as c;
+    roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.list.json");
+    roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.ok.json");
+    roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.refused.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.not_allowed.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.ok.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.ok_ipv6.json");
@@ -630,6 +633,7 @@ fn c11_fixtures_match_the_types() {
     roundtrip::<c::Line>("c11/valid/Line.done_cursor.json");
     roundtrip::<c::Line>("c11/valid/Line.error.json");
     roundtrip::<c::Line>("c11/valid/Line.item.json");
+    roundtrip::<c::Line>("c11/valid/Line.too_large.json");
     roundtrip::<c::Manifest>("c11/valid/Manifest.mcp_no_network.json");
     roundtrip::<c::Manifest>("c11/valid/Manifest.notes.json");
     roundtrip::<c::Page>("c11/valid/Page.empty_first.json");
@@ -642,6 +646,7 @@ fn c11_fixtures_match_the_types() {
     roundtrip::<c::RunRecord>("c11/valid/RunRecord.ok.json");
     roundtrip::<c::RunRecord>("c11/valid/RunRecord.refused.json");
     roundtrip::<c::RunRecord>("c11/valid/RunRecord.too_large_17.json");
+    refused::<c::BrokerCall>("c11/invalid/BrokerCall.extra_headers.json");
     refused::<c::BrokerRequest>("c11/invalid/BrokerRequest.extra_port.json");
     refused::<c::Item>("c11/invalid/Item.extra_source.json");
     refused::<c::Line>("c11/invalid/Line.extra_source.json");
