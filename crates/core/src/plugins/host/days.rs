@@ -47,6 +47,100 @@ pub fn check_range(from: &str, to: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The most layers of one plugin's `Days`, the lines of one cell, and the lengths of the strings
+/// C12 bounds, in characters (C12 `Days`, `DayLayer`, `DayCell`, `DayTotal`).
+const MAX_LAYERS: usize = 8;
+const MAX_CELLS: usize = 42;
+const MAX_LINES: usize = 3;
+const MAX_LABEL: usize = 48;
+const MAX_UNIT: usize = 16;
+const MAX_TEXT: usize = 32;
+const MAX_LINE: usize = 120;
+
+/// Checks a plugin's `Days` against the bounds of C12 that serde does not hold: the asked range,
+/// the layer ids, the counts and the lengths of the strings, and one cell per day inside the
+/// range. The dashboard draws a layer's id into the page, so an answer outside them is refused.
+///
+/// # Errors
+/// The first bound the answer breaks, in words.
+pub fn check_days(days: &Days, from: &str, to: &str) -> Result<(), String> {
+    if days.from != from || days.to != to {
+        return Err(format!(
+            "asked for {from} to {to}, answered {} to {}",
+            days.from, days.to
+        ));
+    }
+    if days.layers.len() > MAX_LAYERS {
+        return Err(format!(
+            "{} layers, more than {MAX_LAYERS}",
+            days.layers.len()
+        ));
+    }
+    let len = |s: &str| s.chars().count();
+    let range = date_days(from).zip(date_days(to));
+    for layer in &days.layers {
+        let id = &layer.id;
+        let mut chars = id.chars();
+        let id_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            && id.len() <= 32;
+        if !id_ok {
+            return Err(format!(
+                "the layer id {id:?} is not ^[a-z][a-z0-9_]{{0,31}}$"
+            ));
+        }
+        if layer.label.is_empty() || len(&layer.label) > MAX_LABEL {
+            return Err(format!(
+                "the label of layer {id} is empty or over {MAX_LABEL} characters"
+            ));
+        }
+        if len(&layer.unit) > MAX_UNIT {
+            return Err(format!(
+                "the unit of layer {id} is over {MAX_UNIT} characters"
+            ));
+        }
+        if layer.days.len() > MAX_CELLS {
+            return Err(format!("layer {id} has more than {MAX_DAYS} days"));
+        }
+        for cell in &layer.days {
+            let inside = date_days(&cell.day)
+                .zip(range)
+                .is_some_and(|(d, (first, last))| (first..=last).contains(&d));
+            if !inside {
+                return Err(format!(
+                    "layer {id} has a day {:?} outside {from} to {to}",
+                    cell.day
+                ));
+            }
+            if cell.text.as_deref().is_some_and(|t| len(t) > MAX_TEXT) {
+                return Err(format!(
+                    "layer {id}, {}: the text is over {MAX_TEXT} characters",
+                    cell.day
+                ));
+            }
+            let lines = cell.lines.as_deref().unwrap_or_default();
+            if lines.len() > MAX_LINES || lines.iter().any(|l| l.is_empty() || len(l) > MAX_LINE) {
+                return Err(format!(
+                    "layer {id}, {}: more than {MAX_LINES} lines, or one empty or over {MAX_LINE} characters",
+                    cell.day
+                ));
+            }
+        }
+        if let Some(total) = &layer.total {
+            let long = [&total.sum_text, &total.average_text]
+                .into_iter()
+                .flatten()
+                .any(|t| len(t) > MAX_TEXT);
+            if long || total.met > total.judged {
+                return Err(format!(
+                    "the total of layer {id} has a text over {MAX_TEXT} characters or more met days than judged"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Host {
     /// The days `from` to `to` (a range [`check_range`] accepts) of every enabled plugin with
     /// `[days]`, in name order, each its title in `lang` and either the C12 `Days` its tool
@@ -92,17 +186,9 @@ impl Host {
             .zip(answered)
             .map(|((package, tool), answered)| {
                 let checked = answered.and_then(|days| {
-                    if days.from == from && days.to == to {
-                        Ok(days)
-                    } else {
-                        Err(refusal(
-                            RefusalCode::Internal,
-                            format!(
-                                "asked for {from} to {to}, answered {} to {}",
-                                days.from, days.to
-                            ),
-                        ))
-                    }
+                    check_days(&days, from, to)
+                        .map(|()| days)
+                        .map_err(|e| refusal(RefusalCode::Internal, e))
                 });
                 let (days, refused) = match checked {
                     Ok(days) => (Some(days), None),
@@ -156,6 +242,58 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layer(id: &str) -> Value {
+        json!({"id": id, "label": "Food", "unit": "kcal", "days": [
+            {"day": "2026-12-16", "state": "met", "value": 2010, "lines": ["3 meals"]},
+            {"day": "2026-12-17", "state": "open"}
+        ], "total": {"sum": 2010, "met": 1, "judged": 1}})
+    }
+
+    fn days(layers: Vec<Value>) -> Days {
+        serde_json::from_value(json!({"from": "2026-12-16", "to": "2026-12-17", "layers": layers}))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_answer_within_the_bounds_of_c12_passes() {
+        let ok = days(vec![layer("food"), layer("steps_2")]);
+        assert_eq!(check_days(&ok, "2026-12-16", "2026-12-17"), Ok(()));
+    }
+
+    #[test]
+    fn an_answer_outside_the_bounds_of_c12_is_refused() {
+        let mut long_line = layer("food");
+        long_line["days"][0]["lines"] = json!(["x".repeat(121)]);
+        let mut four = layer("food");
+        four["days"][0]["lines"] = json!(["a", "b", "c", "d"]);
+        let mut outside = layer("food");
+        outside["days"][0]["day"] = json!("2026-12-01");
+        let mut over = layer("food");
+        over["total"]["met"] = json!(2);
+        let mut long_text = layer("food");
+        long_text["days"][0]["text"] = json!("x".repeat(33));
+        for (what, bad) in [
+            ("a space in the id", days(vec![layer("food x")])),
+            ("an id with a capital", days(vec![layer("Food")])),
+            ("an empty id", days(vec![layer("")])),
+            ("nine layers", days(vec![layer("food"); 9])),
+            ("a line over 120 characters", days(vec![long_line])),
+            ("four lines", days(vec![four])),
+            ("a day outside the range", days(vec![outside])),
+            ("more met than judged", days(vec![over])),
+            ("a text over 32 characters", days(vec![long_text])),
+        ] {
+            assert!(
+                check_days(&bad, "2026-12-16", "2026-12-17").is_err(),
+                "{what}"
+            );
+        }
+        assert!(
+            check_days(&days(vec![]), "2026-12-15", "2026-12-17").is_err(),
+            "another range"
+        );
+    }
 
     #[test]
     fn a_range_of_one_to_forty_two_days_in_order_is_accepted() {

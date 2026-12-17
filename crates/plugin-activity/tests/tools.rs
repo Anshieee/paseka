@@ -1273,6 +1273,44 @@ fn a_layer_without_its_goal_is_open_and_todays_steps_are_met_once_reached() {
 }
 
 #[test]
+fn a_finished_day_of_other_kinds_counts_no_steps_against_the_goal() {
+    // As the Activity tab's week judges it: with a day goal of steps, a day of a run alone is 0
+    // steps, missed; without a goal it stays open and has no value.
+    for (goal, state, value, judged) in [
+        (true, "missed", json!(0), 1),
+        (false, "open", Value::Null, 0),
+    ] {
+        let s = Store::with_lang(
+            if goal { "days-run-goal" } else { "days-run" },
+            ContextLang::En,
+        );
+        s.kind("steps", "steps", "sum");
+        s.kind("run", "km", "sum");
+        if goal {
+            s.ok(
+                "activity_goal_set",
+                json!({"kind": "steps", "period": "day", "min": 5000, "from": "2026-01-01"}),
+            );
+        }
+        s.ok(
+            "activity_log",
+            json!({"words": "ran 5 km", "kind": "run", "amount": 5, "at": "2026-01-14 09:00"}),
+        );
+        let days = days_of(
+            &s,
+            json!({"from": "2026-01-14", "to": "2026-01-15", "today": "2026-01-15"}),
+            &[],
+            &[],
+            &[],
+        );
+        let steps = day_layer(&days, "steps");
+        assert_eq!(layer_states(steps), [state, "no_data"], "goal {goal}");
+        assert_eq!(steps["days"][0]["value"], value, "goal {goal}");
+        assert_eq!(steps["total"]["judged"], json!(judged), "goal {goal}");
+    }
+}
+
+#[test]
 fn the_days_refuse_a_reversed_or_too_long_range_and_bad_dates() {
     let s = Store::new("days-range");
     for args in [

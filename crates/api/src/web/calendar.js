@@ -15,7 +15,7 @@ window.PasekaCalendar = (function () {
   // The week setting (`paseka.week`): the 7 days ending on the anchor (default), or the calendar week from Monday or
   // from Sunday (the owner's decision of 2026-12-17).
   const WEEK_MODES = ['rolling', 'monday', 'sunday'];
-  // The layers the dashboard knows, in the mockup's order; any other id comes after them in the plugins' order.
+  // The layers the dashboard knows, in the mockup's order; any other id comes after all of them in the plugins' order.
   const ORDER = ['food', 'steps', 'sleep', 'weight', 'money', 'goals', 'important'];
   // Rows shown even before anything answers them: the places of the goals (#668) and the timeline's important days.
   const PLACES = ['goals', 'important'];
@@ -23,6 +23,8 @@ window.PasekaCalendar = (function () {
   const MARKS = ['goals', 'important'];
   // The four tiles of Today, in their order.
   const TILES = ['food', 'steps', 'sleep', 'weight'];
+  // A layer id as C12 bounds it; only such an id goes into a class name or an element id (the host refuses others).
+  const ID = /^[a-z][a-z0-9_]{0,31}$/;
 
   // ---------- dates ----------
 
@@ -85,7 +87,8 @@ window.PasekaCalendar = (function () {
   // ---------- the plugins' layers ----------
 
   // The rows of a `days` answer, one per layer: the known ids in their order, then the others; the places of the goals
-  // and the important days when nothing answered them. A plugin's refusal is a note (`failed`), not a row.
+  // and the important days when nothing answered them. A plugin's refusal is a note (`failed`), not a row; a layer
+  // whose id is not C12's is left out.
   function layers(answer) {
     const rows = [];
     const failed = [];
@@ -93,6 +96,7 @@ window.PasekaCalendar = (function () {
     entries.forEach(function (entry) {
       if (!entry || !entry.days) { if (entry) failed.push(entry); return; }
       (entry.days.layers || []).forEach(function (layer) {
+        if (!layer || typeof layer.id !== 'string' || !ID.test(layer.id)) return;
         const cells = {};
         (layer.days || []).forEach(function (cell) { cells[cell.day] = cell; });
         rows.push({ id: layer.id, label: layer.label, unit: layer.unit || '', plugin: entry.plugin, title: entry.title, cells: cells, total: layer.total || null });
@@ -101,7 +105,7 @@ window.PasekaCalendar = (function () {
     PLACES.forEach(function (id) {
       if (!rows.some(function (r) { return r.id === id; })) rows.push({ id: id, label: t('cal_layer_' + id), unit: '', plugin: null, title: '', cells: {}, total: null, place: true });
     });
-    const rank = function (r) { const i = ORDER.indexOf(r.id); return i < 0 ? ORDER.length - PLACES.length : i; };
+    const rank = function (r) { const i = ORDER.indexOf(r.id); return i < 0 ? ORDER.length : i; };
     const ranked = rows.map(function (r, i) { return { r: r, i: i }; });
     ranked.sort(function (a, b) { return rank(a.r) - rank(b.r) || a.i - b.i; });
     return { rows: ranked.map(function (x) { return x.r; }), failed: failed };

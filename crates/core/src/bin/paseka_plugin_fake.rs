@@ -10,8 +10,8 @@
 //! `args.events` (without them, those of `events.json` in its store, or none without that file),
 //! a `<name>_waiting` with the open questions of `waiting.json` in its store (none without that
 //! file), `fake_days` (`{"from", "to", "today"}`) with the `days.json` in its store or, without
-//! that file, C12 `Days` of `from` to `to` with one layer `fake` whose one cell is `today`'s, and
-//! `fake_refuse` with a refusal.
+//! that file, C12 `Days` of `from` to `to` with one layer `fake` labelled `today <today>` whose one
+//! cell is `to`'s, and `fake_refuse` with a refusal.
 
 #![forbid(unsafe_code)]
 
@@ -154,8 +154,9 @@ fn days_of(request: &Value) -> io::Result<Value> {
         Ok(text) => Ok(serde_json::from_str(&text)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let args = &request["args"];
-            let cell = json!({"day": args["today"], "state": "open"});
-            let layer = json!({"id": "fake", "label": "Fake", "unit": "", "days": [cell]});
+            let cell = json!({"day": args["to"], "state": "open"});
+            let label = format!("today {}", args["today"].as_str().unwrap_or_default());
+            let layer = json!({"id": "fake", "label": label, "unit": "", "days": [cell]});
             Ok(json!({"from": args["from"], "to": args["to"], "layers": [layer]}))
         }
         Err(e) => Err(e),

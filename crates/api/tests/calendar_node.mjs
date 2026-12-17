@@ -41,6 +41,11 @@ function days(from, to) {
   return {
     plugins: [
       { plugin: 'activity', title: 'Sport and movement', refusal: { code: 'internal', message: 'the store is busy' } },
+      // A layer id outside C12's pattern is left out; an id the dashboard does not know comes after all it knows.
+      { plugin: 'oddsynth', title: 'Odd', days: { from: from, to: to, layers: [
+        { id: 'bad id', label: 'Broken', unit: '', days: [] },
+        { id: 'zzz', label: 'Other', unit: '', days: list.map(function (day) { return { day: day, state: 'open', value: 1 }; }) },
+      ] } },
       { plugin: 'goalsynth', title: 'Goals', days: { from: from, to: to, layers: [{ id: 'goals', label: 'Goals / deadlines', unit: '', days: goals }] } },
       { plugin: 'nutrition', title: 'Nutrition', days: { from: from, to: to, layers: [
         { id: 'sleep', label: 'Sleep', unit: 'h', days: sleep, total: { average: 7.5, average_text: '7:30', met: 5, judged: 5 } },
@@ -52,12 +57,15 @@ function days(from, to) {
 function next(day) { const d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); }
 
 const asked = [];
+const HOME = { today: TODAY, waiting: [{ plugin: 'nutrition', id: 1, question: 'One piece or two?', options: ['one', 'two'] }], prompt_proposals: [],
+  done: [{ at_local: TODAY + ' 09:10', text: 'Reconciled the statement' }], next: [{ text: 'Book a cardiologist' }] };
+let home = HOME;
 const store = { 'paseka.lang': 'en' };
 const routes = {
   'GET /api/bootstrap': function () { return { body: { session: { language: 'en', version: 'test', board: true, models: false }, settings: { today: TODAY }, plugins: [NUTRITION] } }; },
   'GET /api/settings': function () { return { body: { today: TODAY } }; },
   'GET /api/plugins': function () { return { body: [NUTRITION] }; },
-  'GET /api/home': function () { return { body: { today: TODAY, waiting: [{ plugin: 'nutrition', id: 1, question: 'One piece or two?', options: ['one', 'two'] }], prompt_proposals: [], done: [], next: [] } }; },
+  'GET /api/home': function () { return { body: home }; },
   'GET /api/board': function () { return { body: { columns: [{ key: 'queued', count: 1, cards: [{ id: 'h_1', title: 'Reconcile the statement', state: 'queued' }] }], age_s: 3 } }; },
   'GET /api/core-settings': function () { return { body: [] }; },
   'GET /api/days': function (query) { asked.push(query); return { body: days(query.from, query.to) }; },
@@ -160,7 +168,7 @@ function tones(row) {
   check(t !== null, 'a week matrix');
   if (t) {
     const order = t.querySelectorAll('tr.cal-row').map(function (tr) { return Array.from(tr.own).find(function (c) { return c.startsWith('cal-row-'); }).slice(8); });
-    check(order.join(' ') === 'food sleep goals important', 'the rows in the mockup\'s order with the places, got ' + order.join(' '));
+    check(order.join(' ') === 'food sleep goals important zzz', 'the rows in the mockup\'s order with the places, got ' + order.join(' '));
     // 11 odd missed, 12 met, 13 missed, 14 met, 15 missed, 16 met, 17 today plain.
     check(tones(rowOf('food')) === 'cal-missed cal-met cal-missed cal-met cal-missed cal-met cal-today', 'food tones by the plugin\'s states, got ' + tones(rowOf('food')));
     check(tones(rowOf('sleep')).split(' ')[4] === 'cal-none', 'a day without data is grey, got ' + tones(rowOf('sleep')));
@@ -207,7 +215,7 @@ function tones(row) {
   const deadlines = main.querySelectorAll('span.cal-mw-goals').map(function (s) { return s.textContent; });
   check(deadlines.length === 3 && deadlines[0].indexOf('Bank') >= 0, 'the goals layer shows its deadlines as words, got ' + deadlines.join(' | '));
   const dots = cells[5].querySelectorAll('i.cal-dot');
-  check(dots.length === 2, 'a past day has one dot per judged layer, got ' + dots.length);
+  check(dots.length === 3, 'a past day has one dot per judged layer, got ' + dots.length);
   // The filter hides a layer and keeps that choice.
   const box = main.all().find(function (e) { return e.tagName === 'INPUT' && e.getAttribute('id') === 'layer-sleep'; });
   check(box && box.checked === true, 'a layer filter per row');
@@ -215,7 +223,7 @@ function tones(row) {
     box.checked = false;
     box.dispatch('change');
     check(store['paseka.layers_off'] === 'sleep', 'the filter is kept, got ' + store['paseka.layers_off']);
-    check(main.querySelectorAll('.cal-md')[5].querySelectorAll('i.cal-dot').length === 1, 'a hidden layer has no dot');
+    check(main.querySelectorAll('.cal-md')[5].querySelectorAll('i.cal-dot').length === 2, 'a hidden layer has no dot');
   }
   store['paseka.layers_off'] = '';
   store['paseka.week'] = 'rolling';
@@ -227,7 +235,7 @@ function tones(row) {
   const last = asked[asked.length - 1];
   check(last.from === '2026-12-16' && last.to === '2026-12-16', 'the day page asks for its day, got ' + JSON.stringify(last));
   const recs = main.querySelectorAll('li.cal-rec');
-  check(recs.length === 3, 'one record per answered layer, no place rows, got ' + recs.length);
+  check(recs.length === 4, 'one record per answered layer, no place rows, got ' + recs.length);
   const food = recs.find(function (r) { return r.querySelector('.cal-rec-n').textContent === 'Food'; });
   check(food && food.classList.contains('cal-met'), 'the day\'s food record is green by the plugin');
   const link = food && food.querySelector('a.cal-rec-p');
@@ -259,6 +267,19 @@ function tones(row) {
   await go('#/agents');
   check(main.getAttribute('data-page') === 'agents', 'Agents is a page of its own');
   check(main.querySelectorAll('section.bcol').length === 1, 'Agents draws the board');
+  const done = main.querySelector('section.blk-done');
+  check(done && done.textContent.indexOf('09:10') >= 0 && done.textContent.indexOf('Reconciled the statement') >= 0, 'Agents shows what was done today, got ' + (done && done.textContent));
+  const nextBlk = main.querySelector('section.blk-next');
+  check(nextBlk && nextBlk.textContent.indexOf('Book a cardiologist') >= 0, 'Agents shows what is next, got ' + (nextBlk && nextBlk.textContent));
+}
+
+// ---------- Today without the list of questions ----------
+{
+  home = Object.assign({}, HOME, { waiting: undefined, waiting_refusal: { code: 'internal', message: 'the inbox is down' } });
+  await go('#/');
+  const sub = main.querySelector('p.today-sub');
+  check(sub && sub.textContent === '3 things due today or tomorrow', 'a refused list of questions is not "none waits", got ' + (sub && sub.textContent));
+  home = HOME;
 }
 
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }

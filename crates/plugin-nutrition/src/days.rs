@@ -185,7 +185,13 @@ pub(crate) fn days(conn: &Connection, ctx: &Ctx, args: &DaysArgs) -> Result<Valu
             }
         };
         if n < today {
-            tally.add(value, state);
+            // As `nutrition_period` averages: only a day whose energy total is complete counts,
+            // with its exact value, so the calendar and the plugin's own week agree.
+            let counted = totals
+                .get("energy_kcal")
+                .filter(|t| t.complete)
+                .and_then(|t| t.value);
+            tally.add(counted, state);
         }
         let lines = food_lines(ctx, &judged, meals, state);
         cells.push(cell(&day, state, value, &lines));

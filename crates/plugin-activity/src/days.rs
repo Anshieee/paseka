@@ -225,8 +225,9 @@ fn workout_lines(kinds: &[Kind], steps: Option<&Kind>, of_day: &[Entry], ctx: &C
 }
 
 /// The layer `steps`: a day with an entry of any kind has data; its value is the built-in
-/// "Steps" kind's when it has an entry that day, judged against its day goal; the other kinds
-/// are its lines. Today is `met` once a goal without a maximum is reached.
+/// "Steps" kind's (0 without a Steps entry while a day goal is in force), judged against its day
+/// goal as `activity_period` judges it; the other kinds are its lines. Today is `met` once a goal
+/// without a maximum is reached.
 fn steps_layer(conn: &Connection, ctx: &Ctx, r: Range) -> Result<Value, Fail> {
     let kinds = all_kinds(conn)?;
     let steps = kinds
@@ -242,17 +243,20 @@ fn steps_layer(conn: &Connection, ctx: &Ctx, r: Range) -> Result<Value, Fail> {
             cells.push(empty(&day));
             continue;
         }
-        let counted = steps.filter(|k| of_day.iter().any(|e| e.kind_id == k.id));
-        let (value, state) = if let Some(k) = counted {
-            let milli = value_of(k, &of_day);
+        // As `activity_period` judges a day: with a day goal of Steps in force, a day of other
+        // kinds only counts its steps as 0; without a goal and without steps it is not judged.
+        let mut value = None;
+        let mut state = "open";
+        if let Some(k) = steps {
             let goal = goal_on(conn, k.id, "day", &day)?;
-            let met = goal.map(|g| state_of(milli, g) == "met");
-            let irreversible = goal.is_some_and(|g| g.max.is_none());
-            let whole = (milli + amount::SCALE / 2).div_euclid(amount::SCALE);
-            (Some(whole), judged(n, r.today, met, irreversible))
-        } else {
-            (None, "open")
-        };
+            if goal.is_some() || of_day.iter().any(|e| e.kind_id == k.id) {
+                let milli = value_of(k, &of_day);
+                let met = goal.map(|g| state_of(milli, g) == "met");
+                let irreversible = goal.is_some_and(|g| g.max.is_none());
+                value = Some((milli + amount::SCALE / 2).div_euclid(amount::SCALE));
+                state = judged(n, r.today, met, irreversible);
+            }
+        }
         if n < r.today {
             tally.add(value, state);
         }

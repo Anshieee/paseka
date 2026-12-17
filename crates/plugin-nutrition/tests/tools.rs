@@ -991,6 +991,11 @@ fn a_logged_meal_publishes_its_record_with_its_totals_and_estimate() {
 /// Stores the protein of the one item of the meal `logged` answered as `null`, as a row stored
 /// before every value became required keeps it.
 fn forget_protein(store: &Store, logged: &Value) {
+    forget(store, logged, "protein_g");
+}
+
+/// Drops `key` from the nutrients of the meal `logged`, as a legacy record without it.
+fn forget(store: &Store, logged: &Value, key: &str) {
     let conn = rusqlite::Connection::open(store.dir.0.join("store.sqlite")).unwrap();
     let id = value(logged, "/meal/meal_id").as_i64().unwrap();
     let stored: String = conn
@@ -1001,7 +1006,7 @@ fn forget_protein(store: &Store, logged: &Value) {
         )
         .unwrap();
     let mut nutrients: Value = serde_json::from_str(&stored).unwrap();
-    nutrients["protein_g"] = Value::Null;
+    nutrients[key] = Value::Null;
     conn.execute(
         "UPDATE meal_item SET nutrients = ?1 WHERE meal_id = ?2",
         rusqlite::params![nutrients.to_string(), id],
@@ -1485,6 +1490,31 @@ fn the_days_judge_each_finished_day_as_the_week_does_and_total_without_today() {
     let week = store.ok("nutrition_period", json!({"to": "2026-01-13", "days": 2}));
     assert_eq!(value(&week, "/days/0/states/energy_kcal"), json!("met"));
     assert_eq!(value(&week, "/days/1/states/energy_kcal"), json!("over"));
+}
+
+#[test]
+fn a_finished_day_of_unknown_energy_is_open_and_left_out_of_the_total() {
+    let mut store = Store::new("days-unknown");
+    store
+        .settings
+        .insert("energy_kcal_range".to_owned(), json!("1500-2000"));
+    store.ok("nutrition_log", kcal_meal("2026-01-12 12:00", 1800.0));
+    store.ok("nutrition_log", kcal_meal("2026-01-13 12:00", 1700.0));
+    let legacy = store.ok("nutrition_log", kcal_meal("2026-01-13 19:00", 400.0));
+    forget(&store, &legacy, "energy_kcal");
+    let days = store.ok(
+        "nutrition_days",
+        json!({"from": "2026-01-12", "to": "2026-01-14", "today": "2026-01-14"}),
+    );
+    assert_eq!(
+        day_states(&days),
+        [json!("met"), json!("open"), json!("no_data")]
+    );
+    // As the plugin's week averages: only the 12th, whose energy is complete, counts.
+    assert_eq!(
+        days["layers"][0]["total"],
+        json!({"sum": 1800.0, "average": 1800.0, "met": 1, "judged": 1})
+    );
 }
 
 #[test]

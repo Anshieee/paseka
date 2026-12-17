@@ -110,7 +110,8 @@ fn days_answers_each_enabled_plugin_with_days_in_name_order_and_a_failure_as_its
     assert_eq!(days.layers.len(), 1);
     assert_eq!(days.layers[0].id, "fake");
     assert_eq!(days.layers[0].days.len(), 1);
-    assert_eq!(days.layers[0].days[0].day, today);
+    assert_eq!(days.layers[0].label, format!("today {today}"));
+    assert_eq!(days.layers[0].days[0].day, "2026-12-17");
     assert_eq!(days.layers[0].days[0].state, DayState::Open);
     assert_eq!(days_lines(&host, "alpha"), Vec::<String>::new());
 

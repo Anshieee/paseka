@@ -602,10 +602,54 @@
     return (parts[0] === 'agents' || parts[0] === 'board') && !parts[1];
   }
 
-  // Agents (ADR-0187): the hive's board, moved off Today; the board's own page when the hive is set up.
+  // "Done today" and "next" of the agents (`/api/home`'s `done` and `next`), moved off Today with the board. While the
+  // server reads a newer board snapshot (`board_refreshing`), they are asked again once, two seconds later.
+  function agentsLists(main) {
+    const done = block(t('home_done'), '.blk-done');
+    const next = block(t('home_next'), '.blk-next');
+    const doneBox = h('div.home-box', null, h('p.muted', { text: t('loading') }));
+    const nextBox = h('div.home-box');
+    done.appendChild(doneBox);
+    next.appendChild(nextBox);
+    main.appendChild(h('div.agents-lists', null, done, next));
+    const draw = function (home) {
+      [[done, doneBox, home.done, home.done_reason, 'home_done_none'], [next, nextBox, home.next, home.next_reason, 'home_next_none']].forEach(function (five) {
+        const blockEl = five[0];
+        const box = five[1];
+        const entries = five[2];
+        V.clear(box);
+        blockEl.hidden = false;
+        if (Array.isArray(entries)) {
+          box.appendChild(entries.length ? V.fold(h('ul.plain-list.home-list'), entries.map(homeItem), 5) : h('p.empty', { text: t(five[4]) }));
+        } else if (five[3] === 'unavailable') {
+          box.appendChild(h('p.muted', { text: t('home_unavailable') }));
+        } else {
+          // Nothing gives this list on this install: the block is left out.
+          blockEl.hidden = true;
+        }
+      });
+    };
+    api('GET', '/api/home').then(function (home) {
+      draw(home);
+      if (home.board_refreshing) {
+        window.setTimeout(function () {
+          if (!onAgents() || !doneBox.isConnected) return;
+          api('GET', '/api/home').then(draw, function () {});
+        }, 2000);
+      }
+    }, function (err) {
+      if (err.status === 401) return;
+      V.clear(doneBox);
+      doneBox.appendChild(h('p.muted', { text: t('home_unavailable') }));
+      next.hidden = true;
+    });
+  }
+
+  // Agents (ADR-0187): what the agents did today and do next, and the hive's board, moved off Today.
   function renderBoard() {
     const main = page(t('board_title'));
     main.setAttribute('data-page', 'agents');
+    agentsLists(main);
     if (!state.session.board) {
       main.appendChild(h('p.notice', { text: t('board_not_configured') }));
       return;
@@ -733,7 +777,8 @@
         }
       }
       if (proposals.length) list.appendChild(proposalList(proposals));
-      counts.waiting = state.waitingCount;
+      // Without the list of questions the summary line does not claim there are none.
+      counts.waiting = home.waiting_refusal ? null : state.waitingCount;
       drawSub();
     };
     const settling = function () { return list.querySelector('li.q.is-busy, li.q.is-answered') !== null; };
@@ -2277,7 +2322,8 @@
     if (parts[0] === 'login') { render(); return; }
     if (parts[0] !== 'tab') state.day = null;
     prefetchPage(parts);
-    if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || (parts[0] === 'settings' && (parts[1] === 'plugins' || parts[1] === 'connectors'))) {
+    // Today, the calendar and a day page read the logical today, which the shell's settings give.
+    if (!parts.length || parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || parts[0] === 'calendar' || parts[0] === 'day' || (parts[0] === 'settings' && (parts[1] === 'plugins' || parts[1] === 'connectors'))) {
       refreshShell().then(render, render);
     } else {
       render();
