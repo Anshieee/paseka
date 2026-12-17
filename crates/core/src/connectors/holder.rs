@@ -106,8 +106,8 @@ pub fn main(loopback: Option<&str>) -> ExitCode {
 }
 
 /// Answers the calls on `input` through `https` until `input` ends: the first line is the
-/// [`Credential`], each later one a [`Held`] call, answered by one C11 `BrokerCallReply` line and
-/// the body that line announces.
+/// grant's credential, each later one a call the broker allowed, answered by one C11
+/// `BrokerCallReply` line and the body that line announces.
 ///
 /// # Errors
 /// `input` or `output` fails, or a line is not one the broker writes.
