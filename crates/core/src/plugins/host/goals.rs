@@ -22,8 +22,9 @@ use paseka_contracts::generated::c12::{
     GoalItem, GoalItemState, GoalPeriod, GoalState, Op, Refusal, RefusalCode, RequestFace,
 };
 use paseka_contracts::plugin_client::{
-    AimNextStep, AimOfferItem, AimStepOwner, AimWhy, GoalNudgedItem, GoalOffer, GoalOfferEntry,
-    GoalOfferItem, GoalsContext, GoalsNone, GoalsNudged, GoalsNudgedOutcome, Lang,
+    AimNextStep, AimOfferItem, AimStepOwner, AimWhy, GoalNudgedAim, GoalNudgedGap, GoalNudgedItem,
+    GoalOffer, GoalOfferEntry, GoalOfferItem, GoalsContext, GoalsNone, GoalsNudged,
+    GoalsNudgedOutcome, Lang,
 };
 use serde_json::{Map, Value, json};
 
@@ -831,16 +832,16 @@ impl Host {
             items: items
                 .into_iter()
                 .map(|item| match item {
-                    GoalOfferEntry::Plugin(gap) => GoalNudgedItem::Plugin {
+                    GoalOfferEntry::Plugin(gap) => GoalNudgedItem::Plugin(GoalNudgedGap {
                         plugin: gap.plugin,
                         label: gap.label,
                         outcome,
-                    },
-                    GoalOfferEntry::Aim(aim) => GoalNudgedItem::Aim {
+                    }),
+                    GoalOfferEntry::Aim(aim) => GoalNudgedItem::Aim(GoalNudgedAim {
                         id: aim.id,
                         why: aim.why,
                         outcome,
-                    },
+                    }),
                 })
                 .collect(),
         })

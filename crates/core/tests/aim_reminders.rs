@@ -11,7 +11,9 @@ use common::{
     turned_on_before_today,
 };
 use paseka_contracts::generated::c12::RefusalCode;
-use paseka_contracts::plugin_client::{AimWhy, GoalNudgedItem, GoalsNone, GoalsNudgedOutcome};
+use paseka_contracts::plugin_client::{
+    AimWhy, GoalNudgedAim, GoalNudgedItem, GoalsNone, GoalsNudgedOutcome,
+};
 use paseka_core::plugins::aims::{Actor, By, NewAim, State, Step, Who};
 use paseka_core::plugins::host::now;
 use serde_json::json;
@@ -52,11 +54,11 @@ fn a_step_the_owner_owns_reminds_one_two_and_four_days_after_it_was_set_then_wee
         let used = host.goals_nudged(&offer, true, at + 60).unwrap();
         assert_eq!(
             used.items,
-            [GoalNudgedItem::Aim {
+            [GoalNudgedItem::Aim(GoalNudgedAim {
                 id,
                 why: AimWhy::Step,
                 outcome: GoalsNudgedOutcome::Used
-            }]
+            })]
         );
     }
 }
@@ -176,11 +178,11 @@ fn a_skipped_reminder_stays_due_and_only_a_used_one_moves_the_goal_on() {
     let skipped = host.goals_nudged(&offer, false, at + 60).unwrap();
     assert_eq!(
         skipped.items,
-        [GoalNudgedItem::Aim {
+        [GoalNudgedItem::Aim(GoalNudgedAim {
             id,
             why: AimWhy::Step,
             outcome: GoalsNudgedOutcome::Skipped
-        }]
+        })]
     );
     assert_eq!(
         host.goals_context(at + 20 * 60, "en").none,

@@ -3,7 +3,7 @@
 //! and the console. Not part of C12 and with no contract id (ADR-0177 section 1); the C12 types
 //! they name are imported from [`crate::generated::c12`].
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::generated::c12::{
     DataTypeName, Day, Days, GoalPeriod, PluginClass, PluginName, Refusal, SettingType, ToolName,
@@ -277,7 +277,7 @@ pub struct GoalOffer {
 }
 
 /// One item of an offer, named by its `kind`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GoalOfferEntry {
     /// A gap of a plugin's goal.
@@ -302,6 +302,31 @@ impl GoalOfferEntry {
             Self::Plugin(_) => None,
         }
     }
+}
+
+impl<'de> Deserialize<'de> for GoalOfferEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (kind, rest) = untag(d)?;
+        let entry = match kind.as_str() {
+            "plugin" => serde_json::from_value(rest).map(Self::Plugin),
+            "aim" => serde_json::from_value(rest).map(Self::Aim),
+            _ => return Err(de::Error::unknown_variant(&kind, &["plugin", "aim"])),
+        };
+        entry.map_err(de::Error::custom)
+    }
+}
+
+/// The `kind` of an internally tagged object and the object without it, read through
+/// `serde_json::Value`: serde's buffered tagged form costs the engine more code than its budgets
+/// leave room for.
+fn untag<'de, D: Deserializer<'de>>(d: D) -> Result<(String, serde_json::Value), D::Error> {
+    let mut value = serde_json::Value::deserialize(d)?;
+    let Some(serde_json::Value::String(kind)) =
+        value.as_object_mut().and_then(|o| o.remove("kind"))
+    else {
+        return Err(de::Error::missing_field("kind"));
+    };
+    Ok((kind, value))
 }
 
 /// One gap of an offer, with the plugin's own numbers.
@@ -442,27 +467,50 @@ pub struct GoalsNudged {
 }
 
 /// How one item of a reported offer counts, named by its `kind`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GoalNudgedItem {
     /// A plugin's gap.
-    Plugin {
-        /// The plugin of the goal.
-        plugin: PluginName,
-        /// The goal's label.
-        label: String,
-        /// How it counts.
-        outcome: GoalsNudgedOutcome,
-    },
-    /// A core goal's reminder; a used one moves the goal to its next reminder.
-    Aim {
-        /// The goal's id.
-        id: i64,
-        /// Why it was due.
-        why: AimWhy,
-        /// How it counts.
-        outcome: GoalsNudgedOutcome,
-    },
+    Plugin(GoalNudgedGap),
+    /// A core goal's reminder.
+    Aim(GoalNudgedAim),
+}
+
+impl<'de> Deserialize<'de> for GoalNudgedItem {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (kind, rest) = untag(d)?;
+        let item = match kind.as_str() {
+            "plugin" => serde_json::from_value(rest).map(Self::Plugin),
+            "aim" => serde_json::from_value(rest).map(Self::Aim),
+            _ => return Err(de::Error::unknown_variant(&kind, &["plugin", "aim"])),
+        };
+        item.map_err(de::Error::custom)
+    }
+}
+
+/// How a plugin's gap of a reported offer counts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalNudgedGap {
+    /// The plugin of the goal.
+    pub plugin: PluginName,
+    /// The goal's label.
+    pub label: String,
+    /// How it counts.
+    pub outcome: GoalsNudgedOutcome,
+}
+
+/// How a core goal's reminder of a reported offer counts; a used one moves the goal to its next
+/// reminder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalNudgedAim {
+    /// The goal's id.
+    pub id: i64,
+    /// Why it was due.
+    pub why: AimWhy,
+    /// How it counts.
+    pub outcome: GoalsNudgedOutcome,
 }
 
 /// The answer of `days` (ADR-0187 section 2): one entry per enabled plugin with `[days]`, in
