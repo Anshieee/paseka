@@ -27,7 +27,7 @@ prints `ok <name> <version>`, or the one line of what is wrong and exits 1. The 
 package that fails to load with that one line: a key C12 removed (`[evening]`, `[[prompt]]`,
 `[[event]]`, `[[on]]`, `events` in a `[[uses]]`, `[[input]]`, `[budget]`) names its replacement
 whatever the package's `contract` says, and a `contract` the host does not take names both versions
-(the host speaks C12 1.1.0: it takes 1.0.x and 1.1.x; a later minor or another major is refused,
+(the host speaks C12 1.2.0: it takes 1.0.x, 1.1.x and 1.2.x; a later minor or another major is refused,
 0.5.x too). A refused package stays installed: `paseka plugin list` and `paseka doctor` show it as
 off with its line, the dashboard lists it as off, `paseka plugin enable` refuses it with the same
 line, it serves no tools even when it was on, and the other packages run. Fixed, it comes back on or
@@ -176,6 +176,16 @@ whose `tool` or `replay` is not its own tool, that misses a required `tool` or `
 that introduces a type without `author`, of another author or introduced by another installed
 package, or whose schema file is missing or not of the flat form.
 
+## The plugins' days
+
+A plugin with `[days]` (C12 1.2.0, ADR-0187) names one of its `read` tools; a connector has none.
+The dashboard's Today page and calendar ask the host's client socket for the operation `days` with
+`from` and `to`, at most 42 days with `to` not before `from`. The host calls that tool of every
+plugin that is on with the range and today's logical day, all at once, and answers in the order
+of the plugins' names each plugin's title with the C12 `Days` it answered, or with the refusal
+its run met, which is also one line of the plugin's audit. One plugin's failure leaves the
+others' days in the answer.
+
 ## Removing a package
 
 A package that is off is removed with the operation `plugin_remove` (ADR-0167 section 9) of the
@@ -206,7 +216,8 @@ calories, protein, fat and carbs, per meal, per day, for the week and for any pe
 you set. It also keeps dishes cooked once and eaten in parts, a catalogue of products with
 versions (the seed catalogue is generic and every value in it an estimate) and the questions it
 waits on, for example when it had to guess an amount. Its tab in the dashboard is "Nutrition and macros"
-(Nutrition) and shows these numbers.
+(Nutrition) and shows these numbers. Its row in the calendar is "Food": each day's calories against
+the energy target you had that day, open without one.
 
 The plugin's schedules are reminder series of the hive: the next ones show under "next" on Home.
 One evening summary of the core carries the block of every plugin that is on and has an evening
@@ -237,6 +248,8 @@ The salary (ADR-0150): name its day of the month and currency in Settings → Pl
 (or tell the assistant), and on that day the assistant asks whether it came in, how much and on
 which day; unanswered, it asks again the next day, three times at most, and stops once the salary
 is logged. It never writes an amount you did not name, not even the usual one.
+Its row in the calendar is "Finances": each day's expenses in the main currency, judged only against
+a daily budget you set in Settings → Plugins → "Finances" (`daily_budget`), open without one.
 
 ## Sport and movement ("Sport and movement")
 
@@ -250,7 +263,10 @@ without an entry counts as 0. Kinds and goals are also edited in Settings → Pl
 движение». Its tab shows one block per goal with what remains, the day's entries and the week by
 kind; its block in the evening summary is each goal against the day. Steps and
 workouts come from any connected data connector (Garmin below) by type; the calorie balance is out
-of scope.
+of scope. Its rows in the calendar are "Sport / steps" (the day's steps against the steps goal,
+the day's workouts beside them), "Sleep" and "Weight", judged only against the goals you set in
+Settings → Plugins → "Sport and movement" (`sleep_goal_hours`, hours a night at least, and
+`weight_goal_kg`, kg at most), open without them.
 
 ## Garmin
 

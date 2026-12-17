@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod days;
 pub mod import;
 pub mod money;
 pub mod payday;
@@ -58,6 +59,13 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
         day_start,
         day: c.day.clone(),
         settings: request.settings.clone(),
+        dated: request
+            .dated
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|d| (d.key.clone(), d.valid_from.clone(), d.value.clone()))
+            .collect(),
         ru: matches!(c.lang, ContextLang::Ru),
         words: locale(Path::new(&request.package)),
     })

@@ -8,8 +8,10 @@
 //! - `activity_weight_correct` calls `data_correct`;
 //! - `activity_weight` reads with `data_query`: the day's weight is the day's last record by time.
 //!
-//! A weigh-in is not a kind: it has no day's sum, no goal and no place in the week's matrix.
+//! A weigh-in is not a kind: it has no day's sum and no place in the week's matrix; its only goal
+//! is the calendar's optional ceiling `weight_goal_kg` (`crate::days`, ADR-0187).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use rusqlite::Connection;
@@ -116,6 +118,19 @@ fn between(host: &mut Calls<'_>, from: &str, to: &str) -> Result<Vec<Weigh>, Fai
         .collect::<Result<Vec<_>, _>>()?;
     out.sort_by_key(|w| (w.at, w.id));
     Ok(out)
+}
+
+/// The weight of each day of `from..=to` that has a weigh-in, by day, as `(day, grams)`: the
+/// day's last live weigh-in by time, as `activity_weight`'s day series picks it.
+///
+/// # Errors
+/// The refusal of `data_query`, a record that is not a weigh-in.
+pub fn by_day(host: &mut Calls<'_>, from: &str, to: &str) -> Result<Vec<(String, i64)>, Fail> {
+    let mut last: BTreeMap<String, i64> = BTreeMap::new();
+    for w in between(host, from, to)? {
+        last.insert(w.day, w.grams);
+    }
+    Ok(last.into_iter().collect())
 }
 
 /// The live weigh-in `id` from the layer.

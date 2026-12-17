@@ -208,6 +208,12 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             let used = *need(request.used.as_ref(), "used")?;
             to_value(&host.goals_nudged(id, used, super::host::now())?)
         }
+        ClientOp::Days => {
+            let from = need(request.from.as_deref(), "from")?;
+            let to = need(request.to.as_deref(), "to")?;
+            super::host::days::check_range(from, to)?;
+            to_value(&host.days(from, to, lang))
+        }
     }
 }
 

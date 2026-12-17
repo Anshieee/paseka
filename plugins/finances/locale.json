@@ -2,5 +2,17 @@
   "evening.open_questions": {
     "en": "open questions",
     "ru": "открытых вопросов"
+  },
+  "days.money.label": {
+    "en": "Finances",
+    "ru": "Финансы"
+  },
+  "days.money.no_category": {
+    "en": "no category",
+    "ru": "без категории"
+  },
+  "days.money.no_rate": {
+    "en": "no rate: {left}",
+    "ru": "без курса: {left}"
   }
 }

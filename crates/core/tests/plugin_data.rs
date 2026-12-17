@@ -311,6 +311,10 @@ fn the_host_refuses_a_connector_that_breaks_its_class() {
             "a connector has no [goals]",
         ),
         (
+            connector() + &writes("workout", "fake_keep") + "\n[days]\ntool = \"fake_keep\"\n",
+            "a connector has no [days]",
+        ),
+        (
             connector()
                 + &writes("workout", "fake_keep")
                 + "\n[[uses]]\nplugin = \"moves\"\nversion = \"^0.1\"\nrequired = false\n",

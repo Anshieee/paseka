@@ -5,12 +5,14 @@
 //! evening message (`lone`, ADR-0143 section 8), a plugin's `notify` into the owner inbox
 //! under its hourly limit (`notify`, ADR-0177 section 14), the cached list of the plugins' open questions
 //! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), the core data
-//! types from their writers to their readers (`data`, ADR-0160, ADR-0167), and the removal of a
-//! package with its types (`remove`, ADR-0167 section 9).
+//! types from their writers to their readers (`data`, ADR-0160, ADR-0167), the removal of a
+//! package with its types (`remove`, ADR-0167 section 9), and the plugins' days of the
+//! dashboard's calendar (`days`, ADR-0187).
 
 pub mod connectors;
 pub mod core_settings;
 pub mod data;
+pub mod days;
 pub mod evening;
 pub mod goals;
 pub mod jobs;

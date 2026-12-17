@@ -665,6 +665,9 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.meal.json");
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.sleep.json");
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.weight.json");
+    roundtrip::<c::Days>("c12/valid/Days.empty.json");
+    roundtrip::<c::Days>("c12/valid/Days.week.json");
+    roundtrip::<c::DaysDecl>("c12/valid/DaysDecl.food.json");
     roundtrip::<c::Event>("c12/valid/Event.data_meal_change.json");
     roundtrip::<c::Event>("c12/valid/Event.data_user_change.json");
     roundtrip::<c::Event>("c12/valid/Event.data_weight.json");

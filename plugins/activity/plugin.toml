@@ -2,8 +2,8 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.6.2"
-contract = "1.0.0"
+version = "0.6.3"
+contract = "1.2.0"
 class = "product"
 default_enabled = false
 title_en = "Sport and movement"
@@ -30,6 +30,11 @@ quiet_hours = true
 # The goals for the core's goal nudges (ADR-0143): the only reminders about a goal (the owner's answer 5).
 [goals]
 tool = "activity_goals"
+
+# The plugin's days for the dashboard's calendar, the Today page and the day page (ADR-0187): the
+# host calls `activity_days` with from, to and today and passes its C12 `Days` unchanged.
+[days]
+tool = "activity_days"
 
 [[tool]]
 name = "activity_log"
@@ -194,6 +199,15 @@ input = "schema/tools.json#/activity_sleep/input"
 output = "schema/tools.json#/activity_sleep/output"
 
 [[tool]]
+name = "activity_days"
+kind = "read"
+faces = ["client"]
+description_en = "The days of the shared calendar (C12 Days, ADR-0187): from from to to, at most 42 days, the layers steps (the built-in Steps against its day goal as activity_period judges it, the day's other kinds as lines), sleep (the day's night against sleep_goal_hours) and weight (the day's last weigh-in against the ceiling weight_goal_kg); met, missed, open without a goal or while today runs, no_data without a record; the totals of the days before today."
+description_ru = "Дни общего календаря (C12 Days): с from по to, не больше 42 дней, слои «шаги» (против цели на день, занятия дня строками), «сон» (против цели по сну) и «вес» (против потолка веса), итоги дней до сегодняшнего."
+input = "schema/tools.json#/activity_days/input"
+output = "schema/tools.json#/activity_days/output"
+
+[[tool]]
 name = "activity_data"
 kind = "write"
 faces = []
@@ -213,6 +227,26 @@ label_en = "Primary source"
 label_ru = "Основной источник"
 dated = false
 options = ["garmin"]
+
+# The goals of the calendar's sleep and weight (ADR-0187): dated and with no default, so a day is
+# judged by the goal it had and a layer without its goal is open, never judged.
+[[setting]]
+key = "sleep_goal_hours"
+type = "decimal"
+default = ""
+label_en = "Sleep, at least, hours a night"
+label_ru = "Сон, не меньше, часов за ночь"
+dated = true
+unit = "h"
+
+[[setting]]
+key = "weight_goal_kg"
+type = "decimal"
+default = ""
+label_en = "Weight, at most, kg"
+label_ru = "Вес, не больше, кг"
+dated = true
+unit = "kg"
 
 # Steps and workouts from any connector, by type (ADR-0160 section 3): optional, the plugin works
 # with no connector.

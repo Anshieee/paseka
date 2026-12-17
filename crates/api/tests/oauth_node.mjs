@@ -102,7 +102,7 @@ function press(box) { box.checked = !box.checked; box.dispatch('click', { preven
 function outcome() { return main.querySelector('p.conn-outcome'); }
 
 const dir = process.argv[2];
-for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
 await settle();
 
 // The checkboxes follow `granted`, in order, with no generic /secret line; an entry without services is unchanged.

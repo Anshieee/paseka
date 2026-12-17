@@ -38,6 +38,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   never needs a change of `app.js` or `views.js`. Strings are in `i18n.js`, Russian and English.
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.
+- **Today and the calendar** (ADR-0187): `GET /api/days?from=&to=` asks the host's `days` (every enabled plugin's
+  `[days]` tool, C12 `Days`) and passes its answer unchanged. Today's tiles, the week matrix, the month grid and the
+  day page (`src/web/calendar.js`) read only that answer: a cell is coloured only by the plugin's `DayState` (`met`
+  green, `missed` amber, `no_data` grey, `open` plain), today and later days never; the totals are the plugin's
+  `DayTotal`. The client computes dates only: the week is the 7 days ending on its day by default, or the calendar
+  week from Monday or Sunday by the browser's setting `paseka.week`; a month grid is whole weeks, at most 42 days.
+  The agents' board is the section Agents (`#/agents`), not Today.
 - **The hive** (ADR-0130 section 8, ADR-0145): with `hive_mcp.hive_command` and `hive_mcp.hive_config`
   set, `src/board/reader.rs` reads the hive only through its long-lived reader `<hive_command> reader`
   (argv, never a shell, cleared environment, `HIVE_CONFIG`), started once and asked over its

@@ -1009,6 +1009,8 @@ fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
         state: None,
         code: None,
         confirm: None,
+        from: None,
+        to: None,
     }
 }
 
@@ -1066,7 +1068,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         .to_owned();
 
     let on = cli(&config, &["enable", "nutrition"]);
-    assert!(on.starts_with("nutrition 0.3.3 on"), "{on}");
+    assert!(on.starts_with("nutrition 0.3.4 on"), "{on}");
 
     let init = post(
         port,
@@ -1150,7 +1152,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     );
 
     let off = cli(&config, &["disable", "nutrition"]);
-    assert!(off.starts_with("nutrition 0.3.3 off"), "{off}");
+    assert!(off.starts_with("nutrition 0.3.4 off"), "{off}");
     assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(!answer.ok);
@@ -1161,7 +1163,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
     let listed = cli(&config, &["list"]);
     assert!(
-        listed.lines().any(|l| l.starts_with("nutrition 0.3.3 on")),
+        listed.lines().any(|l| l.starts_with("nutrition 0.3.4 on")),
         "{listed}"
     );
     assert!(

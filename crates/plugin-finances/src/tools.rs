@@ -84,6 +84,8 @@ pub struct Ctx {
     pub day: String,
     /// The owner's current settings, key to text.
     pub settings: Map<String, Value>,
+    /// The history of the dated settings as `(key, valid_from, value)`.
+    pub dated: Vec<(String, String, String)>,
     /// Whether the asked language is Russian (else English).
     pub ru: bool,
     /// The package's `locale.json`: a text by key, `{en, ru}`; empty when the package has none.
@@ -106,6 +108,26 @@ impl Ctx {
     /// The text of `ru` or `en` in the asked language.
     pub fn say<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
         if self.ru { ru } else { en }
+    }
+
+    /// The text of setting `key` in force on `day`: the dated history when it has one, else the
+    /// current value; none when it is empty.
+    pub fn setting_on(&self, key: &str, day: &str) -> Option<String> {
+        let history: Vec<&(String, String, String)> =
+            self.dated.iter().filter(|(k, _, _)| k == key).collect();
+        let value = if history.is_empty() {
+            self.settings
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        } else {
+            history
+                .iter()
+                .filter(|(_, from, _)| from.as_str() <= day)
+                .max_by(|a, b| a.1.cmp(&b.1))
+                .map(|(_, _, v)| v.clone())
+        };
+        value.filter(|v| !v.trim().is_empty())
     }
 
     /// The text of `key` from the package's `locale.json` in the asked language, else `en`.
@@ -182,6 +204,7 @@ pub fn call(
         "finances_period" => report::period(conn, ctx, &parse(args)?).map(Done::only),
         "finances_months" => report::months(conn, ctx, &parse(args)?).map(Done::only),
         "finances_day" => report::day(conn, ctx, &parse(args)?).map(Done::only),
+        "finances_days" => crate::days::days(conn, ctx, &parse(args)?).map(Done::only),
         "finances_evening" => report::evening(conn, ctx, &parse(args)?),
         other => Err(Fail {
             code: RefusalCode::UnknownTool,
