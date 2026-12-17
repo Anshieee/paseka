@@ -9,6 +9,7 @@ pub mod agent;
 pub mod archive;
 pub mod compress;
 pub mod config;
+pub mod day_summary;
 pub mod events;
 pub mod executor;
 pub mod feedback;

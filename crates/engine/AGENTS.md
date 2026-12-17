@@ -38,7 +38,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   owner-designed addition, not a port.
 - Synchronous: no async runtime, no background threads or timers when idle, except a lane's idle
   compaction in `serve` (ADR-0025 section 4), whose thread waits only after a turn left its
-  session at the compaction threshold and ends with that compaction or the next turn's start.
+  session at the compaction threshold and ends with that compaction or the next turn's start,
+  and the one `day-summary` thread of a day summary being written (ADR-0188), which ends with it.
 - `paseka-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
 - The owner's stash (`src/tools/stash.rs`, ADR-0128) is an owner-designed addition, not a
   port: `secrets_list` lists names and comments, never values; `Registry::execute` and
@@ -100,6 +101,23 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   verdicts to `merge_done` only with `--apply`, and writes names, reasons and outcomes per pair to
   the new file `--out`. Its tests are the unit tests in `src/night/`, `tests/night.rs` on the fake
   gateway as gateway, garden and archive, and `ci/night_run.py` on the released binaries.
+- The day summary (`src/day_summary.rs`, ADR-0188) is an owner-designed addition, not a port:
+  C6 `day_summary` answers the stored summary of a past logical day (`engine.timezone`,
+  `engine.day_start`), one `DaySummary` JSON file per day in `day-summaries/` beside the journal,
+  0700/0600, written whole through a temporary file and never rewritten; `serve` is its only
+  writer. With `generate`, a day without one starts one generation on the thread `day-summary`,
+  at most one at a time and `day_summary::MAX_GENERATIONS` in 24 hours; a failure is kept in
+  memory and answered `failed` for `day_summary::RETRY_AFTER`, never as a file. A generation reads
+  the archive (C10 `sources`, then `list` twice: the metadata of every entry, then the text of the
+  window's entries), keeping what the night's screen keeps, never an entry of `who` `assistant`,
+  and of `dialogue` only the owner's messages of `engine.owner_session` that are not forgotten;
+  and the plugin host's `days` of the day as raw JSON (ADR-0187). It sends one request without
+  tools on `night.route`, asked once more when malformed, the records framed as data, about what
+  happened to the owner and never what agents did; a day with no record is stored empty without a
+  request. Stage f of `night`, on by default, only asks `serve` for the previous day over
+  `engine.c6_socket` and never changes the night's exit status. Tests: `tests/day_summary.rs`
+  (`serve` with the fake gateway as model and archive, and `night --stage f`) and the unit tests
+  of `day_summary`.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
