@@ -29,8 +29,12 @@ garden (a plugin's `rights.garden` names only the fact kinds it may propose).
    `{items, truncated?}`: per day, then birthdays before events, then by name, at most 500. An
    item is `day`, `kind` (`event` or `birthday`), `entity`, `name`, `fact`, `text` and, of a
    birthday, the `year` of its date. An event is a current fact of an `event` entity whose
-   `valid_from` is a UTC midnight inside the range, listed once per entity and day by its
-   earliest fact. A birthday is a current `birthday` fact of a `person` given as a date, listed on
+   `valid_from` is a UTC midnight inside the range and after the fact's `observed_at`: its source
+   named the day ahead of it, as a meeting, a deadline, a party or a release is announced. The
+   night also dates what a record says happened on the record's own day; those facts are the
+   day's log, which the day summary tells (ADR-0188), not its important days, and on the
+   reference host they were most of the dated events (up to 83 a day against at most 21 named
+   ahead). An event is listed once per entity and day, by its earliest fact. A birthday is a current `birthday` fact of a `person` given as a date, listed on
    each anniversary inside the range and never before the year of the date; 29 February falls on
    28 February of a common year. A secret, superseded, expired or merged-away fact is never
    listed. The method only reads, and like every method but `search` and `pointers` it is the
@@ -52,9 +56,9 @@ garden (a plugin's `rights.garden` names only the fact kinds it may propose).
 
 ## Consequences
 
-- Every dated event the night extracts, and every birthday given as a date, appears on the
-  owner's calendar the morning after it is written, with no new store and nothing for the owner
-  to enter.
+- Every event the night extracts with a date named ahead of it, and every birthday given as a
+  date, appears on the owner's calendar the morning after it is written, with no new store and
+  nothing for the owner to enter. An event first heard of on its own day or later does not.
 - Facts written with a date their source gave but about a day that is not important to the owner
   (a release date in a chat, a slot at a bank) show too: the layer lists what the garden holds as
   dated, and no model judges importance. A ranking or a filter is a later decision.

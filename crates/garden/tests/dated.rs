@@ -1,7 +1,8 @@
 //! C7 `dated` (ADR-0190): the facts that fall on the days of a range, the owner's important days.
-//! An event counts on the day its source gave (`valid_from` at 00:00 UTC), once per entity and
-//! day; a birthday given as a date on each anniversary; nothing superseded, expired or without a
-//! given date. All people and events are fictional.
+//! An event counts on the day its source gave ahead of it (`valid_from` at 00:00 UTC, after the
+//! source was observed), once per entity and day; a birthday given as a date on each anniversary;
+//! nothing superseded, expired, told on its own day or without a given date. All people and
+//! events are fictional.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -41,7 +42,8 @@ fn event(g: &mut Garden, id: &str, name: &str) -> String {
 /// The synthetic garden: Ada Example born 14 December 1990, Bob Sample whose birthday has no
 /// given date, Cleo Sample born 29 February 2000; the example app's launch on 16 December with
 /// two facts, a team dinner that day, a meeting written at the moment it was heard of (no given
-/// date), a fair superseded, a sale expired and a trip in January.
+/// date), a fair superseded, a sale expired, a report dated the day it was told of and a trip in
+/// January, all but the report told of on 1 December.
 fn garden() -> (Garden, Vec<String>) {
     let r = recorded();
     let mut g = lexical_garden(
@@ -89,6 +91,7 @@ fn garden() -> (Garden, Vec<String>) {
     let fair = event(&mut g, "e-fair", "Winter fair");
     let sale = event(&mut g, "e-sale", "Bakery sale");
     let trip = event(&mut g, "e-trip", "Trip to the coast");
+    let report = event(&mut g, "e-report", "Quarterly report written");
     let day = midnight("2026-12-16");
     let mut expiring = fact(
         "f-sale",
@@ -135,6 +138,14 @@ fn garden() -> (Garden, Vec<String>) {
             r,
         ),
         expiring,
+        // Told on its own day: the day's log, not an important day.
+        fact(
+            "f-report",
+            &report,
+            "The quarterly report was written on 15 December.",
+            midnight("2026-12-15"),
+            midnight("2026-12-15") + 36_000,
+        ),
         fact(
             "f-trip",
             &trip,
@@ -143,7 +154,7 @@ fn garden() -> (Garden, Vec<String>) {
             r,
         ),
     ];
-    let ids = [launch, dinner, meeting, fair, sale, trip].to_vec();
+    let ids = [launch, dinner, meeting, fair, sale, trip, report].to_vec();
     {
         let mut store = g.store_mut();
         store.insert_facts(&facts).unwrap();
@@ -211,7 +222,7 @@ fn a_week_lists_the_birthday_and_the_dated_events_once_each() {
                 None
             ),
         ],
-        "no undated birthday or meeting, no superseded fair, no expired sale"
+        "no undated birthday or meeting, no superseded fair, no expired sale, no report told on its day"
     );
     assert_eq!(answer.items[1].entity, ids[0]);
     assert_eq!(

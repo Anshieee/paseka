@@ -18,7 +18,8 @@ the engine calls the daemon: its turns, and the night gardener `paseka-engine ni
 nothing new from them. The engine's tool `garden_review` reads `reconcile_review` and `merge_review`.
 The plugin host `paseka-plugins` reads only `dated` (`dated.rs`), the facts that fall on the days
 of a range, for the calendar's important days (ADR-0190): an event's fact whose `valid_from` is a
-UTC midnight, a person's `birthday` given as a date on each anniversary; it writes nothing.
+UTC midnight after its `observed_at` (a day named ahead), a person's `birthday` given as a date on
+each anniversary; it writes nothing.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 

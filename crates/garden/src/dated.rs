@@ -1,7 +1,9 @@
 //! The dated facts of a range of days (C7 `dated`, ADR-0190): what the owner's calendar shows as
 //! important days. A fact of an `event` entity falls on the day of its `valid_from` when that is
-//! a date its source gave, 00:00 UTC of the day (the night writes a given `YYYY-MM-DD` so, and a
-//! fact without a date starts at the moment it was observed); a person's `birthday` given as a
+//! a date its source gave ahead of the day: 00:00 UTC of the day (the night writes a given
+//! `YYYY-MM-DD` so, and a fact without a date starts at the moment it was observed) after the
+//! moment the source was observed, so a meeting, a deadline or a party announced before its day
+//! counts and the record of what happened that day does not. A person's `birthday` given as a
 //! date falls on each of its anniversaries, 29 February on 28 February of a common year. Only
 //! current facts count: never a secret, superseded, expired or merged-away one.
 
@@ -137,6 +139,7 @@ pub fn dated(
             "SELECT f.id, f.entity, e.name, f.text, f.valid_from FROM facts f
              JOIN entities e ON e.id = f.entity
              WHERE e.kind = 'event' AND {CURRENT} AND f.valid_from >= ?2 AND f.valid_from < ?3
+               AND f.valid_from > f.observed_at
              ORDER BY f.valid_from, f.seq"
         ),
         params![now, first * DAY, (last + 1) * DAY].as_slice(),
