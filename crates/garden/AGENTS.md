@@ -11,11 +11,15 @@ ADR-0156; the engine no longer calls `pointers`), and C7 `search` and `propose` 
 (ADR-0047 section 9): `garden.second_level` accepts only `none`. The daemon and its embedder
 helper, the binary of the package `paseka-garden-embed` (`crates/garden-embed`, ADR-0104), are
 released, installed and run by `deploy/systemd/paseka-garden.service` (ADR-0075). Of the other modules,
-only the engine calls the daemon today: its turns, and the night gardener `paseka-engine night`
+the engine calls the daemon: its turns, and the night gardener `paseka-engine night`
 (ADR-0078), run by the user timer `paseka-night.timer`, which calls `seedbed_take`,
 `seedbed_done`, `forget_take`, `forget_done`, `reconcile_take`, `reconcile_done`, `merge_take` and
 `merge_done`; until it processes them, seedbed records do not become facts and the digest receives
 nothing new from them. The engine's tool `garden_review` reads `reconcile_review` and `merge_review`.
+The plugin host `paseka-plugins` reads only `dated` (`dated.rs`), the facts that fall on the days
+of a range, for the calendar's important days (ADR-0190): an event's fact whose `valid_from` is a
+UTC midnight after its `observed_at` (a day named ahead), a person's `birthday` given as a date on
+each anniversary; it writes nothing.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 

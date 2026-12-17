@@ -1,7 +1,8 @@
 //! The plugins' days (ADR-0187 section 2): the client op `days` calls the `[days]` read tool of
 //! every enabled plugin with `{"from", "to", "today"}`, all at once, and answers per plugin, in
 //! name order, its C12 `Days` of the asked range or the refusal it met. One plugin's failure is
-//! its entry's refusal and one audit line, never the whole answer's.
+//! its entry's refusal and one audit line, never the whole answer's. The core's own entry of the
+//! garden's important days follows them (ADR-0190).
 
 use std::thread;
 use std::time::Instant;
@@ -10,7 +11,7 @@ use paseka_contracts::generated::c12::{Days, Op, Refusal, RefusalCode, RequestFa
 use paseka_contracts::plugin_client::{DaysAnswer, DaysEntry};
 use serde_json::{Map, Value, json};
 
-use super::{DEADLINE, Host, answer, refusal};
+use super::{DEADLINE, Host, answer, important, refusal};
 use crate::plugins::layer::date_days;
 use crate::plugins::manifest::{Package, text_in};
 
@@ -144,8 +145,10 @@ pub fn check_days(days: &Days, from: &str, to: &str) -> Result<(), String> {
 impl Host {
     /// The days `from` to `to` (a range [`check_range`] accepts) of every enabled plugin with
     /// `[days]`, in name order, each its title in `lang` and either the C12 `Days` its tool
-    /// answered for that range or the refusal it met, with an audit line. The runs go at once,
-    /// so the answer waits at most one run's deadline.
+    /// answered for that range or the refusal it met, with an audit line; then, with
+    /// `garden.socket` set, the core's own entry `garden` of the important days
+    /// ([`important::entry`], ADR-0190). The runs and the garden's call go at once, so the
+    /// answer waits at most one run's deadline.
     pub fn days(&self, from: &str, to: &str, lang: &str) -> DaysAnswer {
         let asked: Vec<(Package, String)> = self
             .packages()
@@ -160,28 +163,43 @@ impl Host {
         args.insert("to".into(), json!(to));
         args.insert("today".into(), json!(self.day_of(super::now())));
         let args = &args;
-        let answered: Vec<Result<Days, Refusal>> = thread::scope(|scope| {
-            let runs: Vec<_> = asked
-                .iter()
-                .map(|(package, tool)| {
+        let garden = self.settings.garden.as_deref();
+        let (answered, garden_entry): (Vec<Result<Days, Refusal>>, Option<DaysEntry>) =
+            thread::scope(|scope| {
+                let garden_run = garden.map(|socket| {
                     thread::Builder::new()
-                        .name("plugin-days".into())
-                        .spawn_scoped(scope, move || self.days_of(package, tool, args, lang))
-                })
-                .collect();
-            runs.into_iter()
-                .map(|run| match run {
-                    Ok(run) => run.join().unwrap_or_else(|_| {
-                        Err(refusal(RefusalCode::Internal, "the run's thread panicked"))
-                    }),
-                    Err(e) => Err(refusal(
-                        RefusalCode::Internal,
-                        format!("the run's thread: {e}"),
-                    )),
-                })
-                .collect()
-        });
-        let plugins = asked
+                        .name("garden-dated".into())
+                        .spawn_scoped(scope, move || important::entry(socket, from, to, lang))
+                });
+                let runs: Vec<_> = asked
+                    .iter()
+                    .map(|(package, tool)| {
+                        thread::Builder::new()
+                            .name("plugin-days".into())
+                            .spawn_scoped(scope, move || self.days_of(package, tool, args, lang))
+                    })
+                    .collect();
+                let answered = runs
+                    .into_iter()
+                    .map(|run| match run {
+                        Ok(run) => run.join().unwrap_or_else(|_| {
+                            Err(refusal(RefusalCode::Internal, "the run's thread panicked"))
+                        }),
+                        Err(e) => Err(refusal(
+                            RefusalCode::Internal,
+                            format!("the run's thread: {e}"),
+                        )),
+                    })
+                    .collect();
+                let garden_entry = garden_run.map(|run| match run {
+                    Ok(run) => run
+                        .join()
+                        .unwrap_or_else(|_| important::failed(lang, "the run's thread panicked")),
+                    Err(e) => important::failed(lang, &format!("the run's thread: {e}")),
+                });
+                (answered, garden_entry)
+            });
+        let mut plugins: Vec<DaysEntry> = asked
             .iter()
             .zip(answered)
             .map(|((package, tool), answered)| {
@@ -205,9 +223,11 @@ impl Host {
                     title: text_in(&package.manifest.title, lang),
                     days,
                     refusal: refused,
+                    core: false,
                 }
             })
             .collect();
+        plugins.extend(garden_entry);
         DaysAnswer { plugins }
     }
 

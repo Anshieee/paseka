@@ -727,6 +727,7 @@ a.cal-md:hover { border-color: var(--text); }
 .cal-dot.cal-open, .cal-dot.cal-today { background: transparent; border: 1px solid var(--muted); }
 .cal-mw { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--day-missed); }
 .cal-mw-important { color: var(--day-mark); }
+.cal-mw.cal-met, .cal-mw.cal-missed { color: var(--c); }
 
 .day-nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
 .day-back { color: var(--muted); text-decoration: none; font-size: 14px; }

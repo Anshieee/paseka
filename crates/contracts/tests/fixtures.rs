@@ -410,6 +410,9 @@ fn c6_fixtures_match_the_types() {
 #[test]
 fn c7_fixtures_match_the_types() {
     use paseka_contracts::generated::c7 as c;
+    roundtrip::<c::DatedRequest>("c7/valid/DatedRequest.week.json");
+    roundtrip::<c::DatedResponse>("c7/valid/DatedResponse.empty.json");
+    roundtrip::<c::DatedResponse>("c7/valid/DatedResponse.two.json");
     roundtrip::<c::DigestItem>("c7/valid/DigestItem.ambiguous_entity.json");
     roundtrip::<c::DigestItem>("c7/valid/DigestItem.judged.json");
     roundtrip::<c::DigestRequest>("c7/valid/DigestRequest.empty.json");
@@ -510,6 +513,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SeedbedTakeRequest>("c7/valid/SeedbedTakeRequest.full.json");
     roundtrip::<c::SeedbedTakeResponse>("c7/valid/SeedbedTakeResponse.empty.json");
     roundtrip::<c::SeedbedTakeResponse>("c7/valid/SeedbedTakeResponse.two.json");
+    refused::<c::DatedRequest>("c7/invalid/DatedRequest.extra_view.json");
     refused::<c::DigestRequest>("c7/invalid/DigestRequest.extra_view.json");
 }
 

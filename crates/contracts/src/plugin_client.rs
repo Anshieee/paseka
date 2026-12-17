@@ -488,6 +488,10 @@ pub struct DaysEntry {
     /// Why its days are missing: its run failed, or its answer is not the asked range's `Days`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<Refusal>,
+    /// True for the entry the core answers itself, not a plugin, so it has no tab: `garden`,
+    /// the important days of the garden's dated facts (ADR-0190). Absent = false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub core: bool,
 }
 
 /// The answer of `connector_authorize`: exactly one of `url` and `todo`.

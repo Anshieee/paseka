@@ -99,7 +99,8 @@ window.PasekaCalendar = (function () {
         if (!layer || typeof layer.id !== 'string' || !ID.test(layer.id)) return;
         const cells = {};
         (layer.days || []).forEach(function (cell) { cells[cell.day] = cell; });
-        rows.push({ id: layer.id, label: layer.label, unit: layer.unit || '', plugin: entry.plugin, title: entry.title, cells: cells, total: layer.total || null });
+        // An entry the core answers itself (`core`, the garden's important days) has no plugin tab to link to.
+        rows.push({ id: layer.id, label: layer.label, unit: layer.unit || '', plugin: entry.core ? null : entry.plugin, title: entry.title, cells: cells, total: layer.total || null });
       });
     });
     PLACES.forEach(function (id) {
@@ -198,7 +199,10 @@ window.PasekaCalendar = (function () {
       const cells = range.days.map(function (day) {
         const cell = row.cells[day];
         const text = cellText(cell);
-        const cls = '.cal-c.' + tone(cell, day, today) + (isMark(row) && text ? '.cal-mark' : '');
+        // A mark (a deadline, an important day) is drawn as a mark unless its source judged it: a deadline met or
+        // missed keeps its green or amber.
+        const judged = cell && (cell.state === 'met' || cell.state === 'missed') && day < today;
+        const cls = '.cal-c.' + tone(cell, day, today) + (isMark(row) && text && !judged ? '.cal-mark' : '');
         const lines = cell && Array.isArray(cell.lines) ? cell.lines.join(' · ') : '';
         const inner = text || (day < today && !row.place ? '·' : '');
         return h('td' + cls, { title: lines || null }, inner ? dayLink(day, today, inner) : null);
@@ -237,7 +241,8 @@ window.PasekaCalendar = (function () {
         const cell = row.cells[day];
         if (!cell) return null;
         const items = Array.isArray(cell.lines) && cell.lines.length ? cell.lines : (cellText(cell) ? [cellText(cell)] : []);
-        return items.map(function (text) { return h('span.cal-mw.cal-mw-' + row.id, { title: text, text: (row.id === 'important' ? '★ ' : '⏱ ') + text }); });
+        const judged = day < today && (cell.state === 'met' || cell.state === 'missed') ? '.' + tone(cell, day, today) : '';
+        return items.map(function (text) { return h('span.cal-mw.cal-mw-' + row.id + judged, { title: text, text: (row.id === 'important' ? '★ ' : '⏱ ') + text }); });
       });
       const cls = '.cal-md' + (out ? '.is-out' : '') + (day === today ? '.is-today' : '') + (day < today ? '.is-past' : '');
       const inner = [h('span.cal-mdn', { text: String(date(day).getUTCDate()) }), dots, words];

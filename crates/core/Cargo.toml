@@ -51,4 +51,4 @@ workspace = true
 [package.metadata.paseka]
 class = 2
 role = "Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11), product plugins' host `paseka-plugins` (C12)."
-contracts = ["C1", "C2", "C4G", "C6", "C9", "C10", "C11", "C12"]
+contracts = ["C1", "C2", "C4G", "C6", "C7", "C9", "C10", "C11", "C12"]
