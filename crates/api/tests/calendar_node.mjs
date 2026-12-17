@@ -4,7 +4,8 @@
 // those days; the month grid starts on the setting's weekday; a cell is green, amber or grey only by the plugin's
 // state, today and later days stay plain; the totals are the plugin's; the places of the goals and the important days
 // are rows even before anything answers them; Today draws its tiles and the goals due from the same answer; a past
-// day's page lists the layers with links into the plugins on that day; Agents is the board, off Today.
+// day's page lists the layers with links into the plugins on that day and draws its summary (ADR-0188); Agents is the
+// board, off Today.
 // usage: node calendar_node.mjs <dir of i18n.js, views.js, calendar.js and app.js>; exit 0 when every check holds.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -62,12 +63,21 @@ const HOME = { today: TODAY, waiting: [{ plugin: 'nutrition', id: 1, question: '
 let home = HOME;
 const store = { 'paseka.lang': 'en' };
 const routes = {
-  'GET /api/bootstrap': function () { return { body: { session: { language: 'en', version: 'test', board: true, models: false }, settings: { today: TODAY }, plugins: [NUTRITION] } }; },
+  'GET /api/bootstrap': function () { return { body: { session: { language: 'en', version: 'test', board: true, models: false, day_summaries: true }, settings: { today: TODAY }, plugins: [NUTRITION] } }; },
   'GET /api/settings': function () { return { body: { today: TODAY } }; },
   'GET /api/plugins': function () { return { body: [NUTRITION] }; },
   'GET /api/home': function () { return { body: home }; },
   'GET /api/board': function () { return { body: { columns: [{ key: 'queued', count: 1, cards: [{ id: 'h_1', title: 'Reconcile the statement', state: 'queued' }] }], age_s: 3 } }; },
   'GET /api/core-settings': function () { return { body: [] }; },
+  // The day summaries (ADR-0188): the 16th is written, the 15th is being written.
+  'GET /api/days/2026-12-16/summary': function () {
+    return { body: { day: '2026-12-16', state: 'ready', summary: {
+      text: 'A quiet day at home.\n\nThe bank called about the papers.',
+      events: [{ time: '10:15', text: 'The bank called about the papers', source: { kind: 'chat', label: 'Telegram' } }, { text: 'Lunch logged', source: { kind: 'plugin', label: 'Nutrition' } }],
+      people: [{ name: 'Anna', note: 'from the bank' }],
+      sources: ['chat', 'plugin'], generated_at: 1797379200, generated_local: '2026-12-17 03:00', model: 'qb/night' } } };
+  },
+  'GET /api/days/2026-12-15/summary': function () { return { body: { day: '2026-12-15', state: 'pending' } }; },
   'GET /api/days': function (query) { asked.push(query); return { body: days(query.from, query.to) }; },
 };
 function fetch(url, opts) {
@@ -240,6 +250,22 @@ function tones(row) {
   check(food && food.classList.contains('cal-met'), 'the day\'s food record is green by the plugin');
   const link = food && food.querySelector('a.cal-rec-p');
   check(link && link.getAttribute('href') === '#/tab/nutrition?day=2026-12-16', 'the record links into the plugin on that day, got ' + (link && link.getAttribute('href')));
+  const summary = main.querySelector('div.day-summary');
+  check(summary !== null, 'the day page draws the day summary');
+  if (summary) {
+    const paras = summary.querySelectorAll('p.day-summary-text').map(function (p) { return p.textContent; });
+    check(paras.length === 2 && paras[1] === 'The bank called about the papers.', 'the summary text in paragraphs, got ' + paras.join(' | '));
+    const events = summary.querySelectorAll('li.day-event').map(function (li) { return li.textContent; });
+    check(events.length === 2 && events[0].indexOf('10:15') === 0 && events[0].indexOf('chat: Telegram') > 0 && events[1].indexOf('function: Nutrition') > 0,
+      'the events with their time and source, got ' + events.join(' | '));
+    const people = summary.querySelectorAll('li.day-person').map(function (li) { return li.textContent; });
+    check(people.length === 1 && people[0] === 'Anna — from the bank', 'the people of the day, got ' + people.join(' | '));
+    const at = summary.querySelector('p.day-summary-at');
+    check(at && at.textContent.indexOf('qb/night') >= 0 && at.textContent.indexOf('03:00') >= 0, 'when and by which route it was written, got ' + (at && at.textContent));
+  }
+  await go('#/day/2026-12-15');
+  const pending = main.querySelector('p.day-summary-pending');
+  check(pending && pending.textContent.indexOf('being written') >= 0, 'a summary being written says so, got ' + (pending && pending.textContent));
   await go('#/day/' + TODAY);
   check(main.querySelectorAll('li.cal-rec').length === 0, 'today has no day page');
 }

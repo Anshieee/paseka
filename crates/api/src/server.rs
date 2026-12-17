@@ -1,6 +1,6 @@
 //! The routes of `paseka-api` (ADR-0130 sections 3 and 4): the embedded client, the login and
 //! the session, the core settings, the plugins passed through the plugin host unchanged, and the
-//! core's prompts through the engine's C6 socket (ADR-0138).
+//! core's prompts (ADR-0138) and the day summaries (ADR-0188) through the engine's C6 socket.
 
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use paseka_contracts::BUILD_VERSION;
 use paseka_contracts::generated::c6::{
     CorePromptDecideRequest, CorePromptHistory, CorePromptRequest, CorePromptRestoreRequest,
-    CorePromptSetRequest, CorePrompts, Empty, PromptStatus,
+    CorePromptSetRequest, CorePrompts, DaySummaryAnswer, DaySummaryRequest, Empty, PromptStatus,
 };
 use paseka_contracts::plugin_client::{ConnectorGrant, ConnectorGrantReason};
 use serde_json::{Value, json};
@@ -359,6 +359,7 @@ impl Server {
                 self.settings_set(name, body())
             }
             (_, ["core-prompts", ..]) => self.core_prompts(request, parts),
+            ("GET", ["days", day, "summary"]) => self.day_summary(day),
             _ => refusal(404, "not_found", "no such endpoint"),
         }
     }
@@ -409,6 +410,51 @@ impl Server {
                 self.with_at_local(&mut answer);
                 Response::json(200, &answer)
             }
+            Err(refused) => Response::json(refused.status(), &refused.body()),
+        }
+    }
+
+    /// The summary of the past day `day` through the engine (ADR-0188 section 7): C6
+    /// `day_summary` with `generate`, so that the first opening of a day without one has it
+    /// written; the answer checked against C6 and passed on with `generated_local`, the install's
+    /// `YYYY-MM-DD HH:MM` of the summary's `generated_at`.
+    fn day_summary(&self, day: &str) -> Response {
+        let Some(engine) = self.engine.as_deref() else {
+            return refusal(
+                404,
+                "not_configured",
+                "the engine is not configured: set engine.c6_socket",
+            );
+        };
+        if !day_name(day) {
+            return refusal(400, "invalid", "the day must be YYYY-MM-DD");
+        }
+        let input = serde_json::to_value(DaySummaryRequest {
+            day: day.to_owned(),
+            generate: true,
+        })
+        .unwrap_or(Value::Null);
+        let checked = engine.call("day_summary", &input).and_then(|answer| {
+            serde_json::from_value::<DaySummaryAnswer>(answer)
+                .and_then(serde_json::to_value)
+                .map_err(|_| Refusal::new("internal", "the engine's answer is not C6"))
+        });
+        match checked {
+            Ok(mut answer) => {
+                let at = answer
+                    .pointer("/summary/generated_at")
+                    .and_then(Value::as_i64);
+                if let (Some(at), Some(summary)) = (at, answer.get_mut("summary")) {
+                    summary["generated_local"] = json!(self.local_time(at));
+                }
+                Response::json(200, &answer)
+            }
+            // The engine's `not_found`: an engine of an earlier build, without the method.
+            Err(refused) if refused.code == "unknown_prompt" => refusal(
+                503,
+                "unavailable",
+                "the engine does not write day summaries",
+            ),
             Err(refused) => Response::json(refused.status(), &refused.body()),
         }
     }
@@ -694,6 +740,7 @@ impl Server {
             "version": BUILD_VERSION,
             "board": self.board.is_some(),
             "core_prompts": self.engine.is_some(),
+            "day_summaries": self.engine.is_some(),
             "models": self.settings.qb.is_some(),
             "themes": assets::THEMES,
             "components": assets::COMPONENTS,
@@ -1128,6 +1175,18 @@ fn core_prompt_call(request: &Request, parts: &[&str]) -> Result<(&'static str, 
     })
 }
 
+/// A day, C6 `Day`: `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`.
+pub fn day_name(day: &str) -> bool {
+    day.len() == 10
+        && day.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+
 /// A core prompt's id, C6 `CorePromptId`: `^[a-z][a-z0-9_]{0,63}$`.
 pub fn core_prompt_id(id: &str) -> bool {
     id.len() <= 64
@@ -1147,6 +1206,8 @@ mod tests {
         assert!(!plugin_name("Nutrition") && !plugin_name("") && !plugin_name("1a"));
         assert!(!plugin_name(&"a".repeat(33)) && !plugin_name("a-b"));
         assert!(tool_name("nutrition_day") && !tool_name("nutrition-day"));
+        assert!(day_name("2026-12-16"));
+        assert!(!day_name("2026-12-1") && !day_name("16.12.2026") && !day_name("2026-12-16x"));
     }
 
     #[test]

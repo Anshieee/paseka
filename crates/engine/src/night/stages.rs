@@ -71,6 +71,9 @@ pub enum Stage {
     Judge,
     /// `e`: the judge of the pairs of entities that may be one (ADR-0178).
     Merge,
+    /// `f`: the request to `serve` for the previous day's summary (ADR-0188 section 6), sent by
+    /// `paseka-engine night` before the other stages; [`run`] skips it.
+    DaySummary,
 }
 
 impl Stage {
@@ -83,6 +86,7 @@ impl Stage {
             "c" => Some(Self::History),
             "d" => Some(Self::Judge),
             "e" => Some(Self::Merge),
+            "f" => Some(Self::DaySummary),
             _ => None,
         }
     }
@@ -96,6 +100,7 @@ impl Stage {
             Self::History => "c",
             Self::Judge => "d",
             Self::Merge => "e",
+            Self::DaySummary => "f",
         }
     }
 }
@@ -105,7 +110,7 @@ impl Stage {
 pub struct Options {
     /// Call no model and write nothing; print the estimates.
     pub dry_run: bool,
-    /// The stages to run; they run in the order b, a, c, d, e whatever the order given.
+    /// The stages to run; they run in the order f, b, a, c, d, e whatever the order given.
     pub stages: Vec<Stage>,
     /// Most sessions or parts stage c sends.
     pub limit_sessions: Option<u64>,
@@ -717,6 +722,7 @@ impl Night<'_> {
                 (Stage::Judge, true) => self.dry_judge(),
                 (Stage::Merge, false) => self.merge(),
                 (Stage::Merge, true) => self.dry_merge(),
+                (Stage::DaySummary, _) => continue,
             };
             match self.over_limit_ends(stage, result) {
                 Ok(Stop::Done) => {}

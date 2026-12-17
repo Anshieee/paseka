@@ -19,6 +19,20 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `DaysDecl.food`, `Days.week`, `Days.empty`, `DayCell.bad_state`, `DayCell.four_lines` and
   `DayLayer.bad_id`.
 
+## C6 0.25.0
+- New method `day_summary` (additive, ADR-0188): `DaySummaryRequest` (`day`, a `Day`
+  `YYYY-MM-DD`, and `generate`) answered by `DaySummaryAnswer` (`day`, `state` a
+  `DaySummaryState` of `ready`, `pending`, `missing` or `failed`, the optional `summary` and
+  `reason`). A `DaySummary` is the prose `text` (at most 1,200 characters), up to 12 `events`
+  (`DayEvent`: an optional `time` `HH:MM`, `text` and a `DayEventSource` of a `DaySourceKind`,
+  `mail`, `chat`, `plugin` or `other`, with an optional `label`), up to 8 `people`
+  (`DayPerson`: `name` and an optional `note`), the `sources` it was written from, `generated_at`
+  and the optional `model`. No existing method or definition changes. Fixtures
+  `DaySummaryRequest.generate`, `DaySummaryAnswer.ready`, `DaySummaryAnswer.pending`,
+  `DaySummaryAnswer.failed`, `DaySummary.empty_day`, `DaySummaryRequest.missing_generate`,
+  `DaySummaryRequest.bad_day`, `DaySummaryAnswer.unknown_state`, `DayEvent.bad_time`,
+  `DayEventSource.unknown_kind` and `DaySummary.too_many_people`.
+
 ## C9 0.35.0
 - `[night]` gains the optional integer `person_min_facts` (additive, ADR-0186 section 8): the
   facts about a person stage c holds when `sources` is `*` before the person gets a card in the
