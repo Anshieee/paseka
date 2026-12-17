@@ -116,8 +116,9 @@ pub struct Options {
 pub enum Stop {
     /// Every selected stage ran to its end.
     Done,
-    /// Every selected stage ran to its end, but sessions or parts of the history failed and wait
-    /// for a later run (`waiting` in the totals).
+    /// Every selected stage ran, but sessions or parts of the history failed and wait for a later
+    /// run (`waiting` in the totals), or an answer of the garden or the archive over the
+    /// client's body limit ended a stage early (`over_limit` in the totals).
     DoneWithFailures,
     /// The spend reached the limit, or the next call would pass it.
     SpendLimit,
@@ -277,6 +278,8 @@ pub struct Totals {
     /// The facts still waiting for hints when that wait ran out; `None` when it ended in time
     /// or did not run.
     pub hint_timeout: Option<u64>,
+    /// Per stage an answer over the client's body limit ended, `<letter>: <failure>`.
+    pub over_limit: Vec<String>,
 }
 
 impl Totals {
@@ -362,6 +365,9 @@ impl Totals {
                 self.hint_wait
             );
         }
+        for stage in &self.over_limit {
+            let _ = write!(line, "; stage {stage}");
+        }
         for source in &self.sources {
             line.push_str(&source.segment());
         }
@@ -438,6 +444,7 @@ impl Totals {
         total["judge_screened"] = self.judge_screened.into();
         total["judge_backlog"] = self.judge_backlog.into();
         total["judge_reserved"] = self.judge_reserved.into();
+        total["over_limit"] = self.over_limit.clone().into();
         total
     }
 }
@@ -579,15 +586,14 @@ struct Night<'a> {
     people: crate::night::people::Ledger,
     /// The facts this run accepted, counted against the judge's reserve.
     reserved_facts: u64,
+    /// The method whose answer was over the client's body limit, with the failure of that call:
+    /// the stage this failure ends does not end the run.
+    over_limit: Option<(&'static str, Fail)>,
 }
 
 fn need(path: Option<&PathBuf>, setting: Setting) -> Result<PathBuf, Fail> {
     path.cloned()
         .ok_or_else(|| config::Error::Missing(setting).to_string())
-}
-
-fn daemon(e: &client::Error) -> Fail {
-    e.to_string()
 }
 
 /// Runs the night under `settings`: `model` answers the extraction calls (unused and may be
@@ -651,6 +657,7 @@ impl<'a> Night<'a> {
             hint_baseline: None,
             people: crate::night::people::Ledger::default(),
             reserved_facts: 0,
+            over_limit: None,
         }
     }
 }
@@ -674,13 +681,14 @@ impl Night<'_> {
         {
             return Stop::Failed(e);
         }
-        if self.settings.judge_backlog_first
-            && self.proposes_before_judge()
-            && let Err(e) = self.judge_backlog()
-        {
-            return Stop::Failed(e);
-        }
         let mut failures = false;
+        if self.settings.judge_backlog_first && self.proposes_before_judge() {
+            let backlog = self.judge_backlog().map(|()| Stop::Done);
+            match self.over_limit_ends(Stage::Judge, backlog) {
+                Ok(stop) => failures = stop == Stop::DoneWithFailures,
+                Err(e) => return Stop::Failed(e),
+            }
+        }
         // A limit of stage a or c ends the extraction, not the judges, which spend from budgets
         // of their own: a history import cannot starve them (ADR-0096 section 3). So does a
         // failure of stage a or c (a gateway out of quota, say): the facts it proposed before
@@ -710,7 +718,7 @@ impl Night<'_> {
                 (Stage::Merge, false) => self.merge(),
                 (Stage::Merge, true) => self.dry_merge(),
             };
-            match result {
+            match self.over_limit_ends(stage, result) {
                 Ok(Stop::Done) => {}
                 Ok(Stop::DoneWithFailures) => failures = true,
                 Ok(stop) => {
@@ -738,6 +746,31 @@ impl Night<'_> {
 
     fn line(&mut self, value: &Value) -> Result<(), Fail> {
         append(self.report.as_mut(), value)
+    }
+
+    /// `result` of `stage`, where the failure of an answer over the client's body limit ends
+    /// only the stage: an `over_limit` line naming the method, and `done_with_failures`.
+    fn over_limit_ends(&mut self, stage: Stage, result: Result<Stop, Fail>) -> Result<Stop, Fail> {
+        match (result, self.over_limit.take()) {
+            (Err(why), Some((method, kept))) if kept == why => {
+                let line = json!({"type": "over_limit", "stage": stage.letter(),
+                    "method": method, "error": why.as_str()});
+                self.line(&line)?;
+                self.totals
+                    .over_limit
+                    .push(format!("{}: {why}", stage.letter()));
+                Ok(Stop::DoneWithFailures)
+            }
+            (result, _) => result,
+        }
+    }
+
+    /// The failure of a call to the garden or the archive after `tries`, kept when the answer
+    /// was over the client's body limit.
+    fn failure(&mut self, e: &client::Error, tries: u32) -> Fail {
+        let why = tried(e.to_string(), tries);
+        self.over_limit = e.over_limit().map(|method| (method, why.clone()));
+        why
     }
 
     /// Whether this run may propose facts that stage d judges later in it.
@@ -771,7 +804,7 @@ impl Night<'_> {
                     self.back_off(tries);
                     tries += 1;
                 }
-                Err(e) => return Err(tried(daemon(&e), tries)),
+                Err(e) => return Err(self.failure(&e, tries)),
             }
         }
     }

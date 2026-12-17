@@ -70,7 +70,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `night.state`. A record or session is never marked done without an answer of the model or the
   edge; a malformed answer is asked once more, then left for the next night; a left history session
   does not stop the walk and is retried from the cursor's `retry` on later runs, and the run then
-  stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
+  stops `done_with_failures`. An answer of the garden or the archive over the client's body limit
+  (`night/client.rs`, 1 MiB) ends only the stage that asked for it, with an `over_limit` report
+  line naming the method; the run goes on to its next stage and stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
   instead, down to one record. A seed line carries the record's `source_ref` and, from a
   `#YYYY-MM-DD...` fragment of it, its `section_date`; an undated candidate starts on that date and
   the file's later date never reaches the model, and both extraction prompts keep the subject of a
