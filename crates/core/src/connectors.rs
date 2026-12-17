@@ -6,8 +6,12 @@
 pub(crate) mod broker;
 mod cursor;
 mod daemon;
+#[cfg(test)]
+mod fake_google;
+pub mod holder;
 mod manifest;
 mod mcp;
+pub mod policy;
 mod put;
 mod sandbox;
 mod schedule;
@@ -41,8 +45,9 @@ pub(crate) use sandbox::confine;
 pub use unit::{Launch, REFUSED_EXIT, exec, refusal_line};
 
 use crate::serve::now;
-use broker::{Broker, Policy};
+use broker::{Broker, Grant, Policy};
 use cursor::{STATE, State};
+use policy::Caller;
 use put::MAX_BODY;
 use stderr::{Launcher, Seen, Stderr};
 use stdio::{Event, MAX_LINE, Read};
@@ -324,6 +329,8 @@ struct Prepared {
     /// `<connectors.run_dir>/<unit>.sock`.
     broker: PathBuf,
     policy: Policy,
+    /// The grant the broker sends the run's calls with, when its key is one of the registry.
+    grant: Option<Grant>,
     launcher: PathBuf,
     launch: Launch,
     request: Request,
@@ -471,20 +478,7 @@ fn prepare(
     let request_data_dir = path_text(&data_dir)?;
     let unit = unit::unit_name(name, at);
     let broker = broker_socket(&paths.run_dir, &unit)?;
-    let (key_file, stash_key) = match &manifest.key {
-        None => (None, None),
-        Some(key) => match owner_key(config, name, key)? {
-            OwnerKey::File(path) => (Some(path), None),
-            OwnerKey::Secrets(secrets) => {
-                let path = broker.with_extension("key");
-                let text = path.to_str().map(str::to_owned).ok_or_else(|| Refusal {
-                    code: "run_dir",
-                    reason: format!("key file {} is not UTF-8", path.display()),
-                })?;
-                (Some(text), Some(StashKey { path, secrets }))
-            }
-        },
-    };
+    let key = run_key(config, name, manifest.key.as_deref(), &broker)?;
     let contract = manifest::c11_version().map_err(|reason| Refusal {
         code: "contract",
         reason,
@@ -509,12 +503,20 @@ fn prepare(
     })?;
     let paths = |list: &Option<Vec<String>>| list.iter().flatten().map(PathBuf::from).collect();
     let (policy, direct) = network(&manifest.source.addresses, grants);
+    let grant = key.grant.map(|stash| Grant {
+        entry: stash.entry,
+        caller: Caller::Background,
+        secrets: stash.secrets.into_iter().collect(),
+        holder: launcher.with_file_name(holder::PROGRAM),
+    });
+    let key_file = key.file;
     Ok(Prepared {
         transport: manifest.transport,
         unit,
         timeout: manifest.timeout.unwrap_or(unit::DEFAULT_TIMEOUT),
         broker,
         policy,
+        grant,
         launcher,
         launch: Launch {
             name: name.clone(),
@@ -537,8 +539,70 @@ fn prepare(
         },
         state_dir,
         state: State::default(),
-        stash_key,
+        stash_key: key.stash,
     })
+}
+
+/// How a run gets the key its manifest names.
+#[derive(Default)]
+struct RunKey {
+    /// `Request.key_file`: the owner's file, or the one the runner writes from the stash.
+    file: Option<String>,
+    /// The file to write from the stash.
+    stash: Option<StashKey>,
+    /// A grant of the registry, which reaches only the broker.
+    grant: Option<StashGrant>,
+}
+
+/// A grant of the registry and its stash secrets.
+struct StashGrant {
+    entry: &'static paseka_stash::connectors::Connector,
+    secrets: Vec<(String, String)>,
+}
+
+/// The key of the run of `name` whose manifest names `key`, with its broker socket `broker`: a
+/// key file for a key of the owner's, or the broker's grant for a key that names a grant of the
+/// registry, which only `connectors.<name>.secrets` makes up.
+fn run_key(
+    config: &Config,
+    name: &str,
+    key: Option<&str>,
+    broker: &Path,
+) -> Result<RunKey, Refusal> {
+    let Some(key) = key else {
+        return Ok(RunKey::default());
+    };
+    let grant = paseka_stash::connectors::find(key)
+        .filter(|entry| matches!(entry.check, paseka_stash::connectors::Check::OAuth(_)));
+    match (owner_key(config, name, key)?, grant) {
+        (OwnerKey::Secrets(secrets), Some(entry)) => Ok(RunKey {
+            grant: Some(StashGrant { entry, secrets }),
+            ..RunKey::default()
+        }),
+        (OwnerKey::File(_), Some(_)) => Err(Refusal {
+            code: "owner_record",
+            reason: format!(
+                "key {key} is a grant, which only the broker holds: set connectors.{name}.secrets, \
+                 not connectors.{name}.key_file"
+            ),
+        }),
+        (OwnerKey::File(path), None) => Ok(RunKey {
+            file: Some(path),
+            ..RunKey::default()
+        }),
+        (OwnerKey::Secrets(secrets), None) => {
+            let path = broker.with_extension("key");
+            let text = path.to_str().map(str::to_owned).ok_or_else(|| Refusal {
+                code: "run_dir",
+                reason: format!("key file {} is not UTF-8", path.display()),
+            })?;
+            Ok(RunKey {
+                file: Some(text),
+                stash: Some(StashKey { path, secrets }),
+                grant: None,
+            })
+        }
+    }
 }
 
 /// The broker socket of `unit` in `run_dir`, a path `OpenFile=` and `sun_path` take.
@@ -875,7 +939,11 @@ struct End {
 /// Starts the run's broker and unit, feeds the connector's lines to `sink` and waits for it;
 /// the broker ends with the run.
 fn drive(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
-    let broker = match Broker::listen(&prepared.broker, prepared.policy.clone()) {
+    let broker = match Broker::listen(
+        &prepared.broker,
+        prepared.policy.clone(),
+        prepared.grant.clone(),
+    ) {
         Ok(broker) => broker,
         Err(reason) => {
             return End {

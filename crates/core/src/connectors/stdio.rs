@@ -126,6 +126,21 @@ pub(super) fn event(bytes: &[u8]) -> Result<Event, String> {
             }
             Ok(Event::Done(line.cursor))
         }
+        LineType::TooLarge => {
+            let only_id = line.who.is_none()
+                && line.at.is_none()
+                && line.kind.is_none()
+                && line.text.is_none()
+                && line.bytes_b64.is_none();
+            if !only_id || line.cursor.is_some() || error_fields {
+                return Err("a too_large line carries fields other than external_id".to_owned());
+            }
+            let external_id = line
+                .external_id
+                .ok_or("a too_large line lacks external_id")?;
+            check_external_id(&external_id)?;
+            Ok(Event::TooLarge(external_id))
+        }
         LineType::Error => {
             if item_fields || line.cursor.is_some() {
                 return Err("an error line carries item fields or cursor".to_owned());
@@ -457,6 +472,27 @@ mod tests {
         assert_eq!(
             reads(&checkpoint),
             [("long: is not an item".to_owned(), MAX_LINE)]
+        );
+    }
+
+    #[test]
+    fn a_too_large_line_counts_its_item_by_id_and_carries_nothing_else() {
+        let too_large = |line: &str| match event(line.as_bytes()) {
+            Ok(Event::TooLarge(id)) => Ok(id),
+            Ok(_) => Err("another event".to_owned()),
+            Err(e) => Err(e),
+        };
+        assert_eq!(
+            too_large(r#"{"type":"too_large","external_id":"18c0000000000001"}"#),
+            Ok("18c0000000000001".to_owned())
+        );
+        assert_eq!(
+            too_large(r#"{"type":"too_large","external_id":"x","text":"t"}"#),
+            Err("a too_large line carries fields other than external_id".to_owned())
+        );
+        assert_eq!(
+            too_large(r#"{"type":"too_large"}"#),
+            Err("a too_large line lacks external_id".to_owned())
         );
     }
 }

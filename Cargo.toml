@@ -94,7 +94,7 @@ strip = true
 
 # rustls at "z" as well (ADR-0164): it is optimised at its own opt-level before fat LTO; the
 # packages that link it through ureq are at "z", and `paseka-plugin-garmin` and
-# `paseka-connector-gmail`, which link it through `paseka-https`, have size budgets only.
+# `paseka-connectors-https`, which link it through `paseka-https`, have size budgets only.
 [profile.release.package.rustls]
 opt-level = "z"
 strip = true

@@ -1015,7 +1015,7 @@ fn stash_secrets_reach_a_run_as_its_own_0600_key_file_gone_after_every_outcome()
         fs::create_dir(&seen).expect("seen dir");
         bed.keyed_script(
             name,
-            "google",
+            "notes",
             timeout,
             &format!("{}\n{ending}", copy_key(&seen)),
         );
@@ -1047,6 +1047,59 @@ fn stash_secrets_reach_a_run_as_its_own_0600_key_file_gone_after_every_outcome()
     assert_eq!(bed.last().code.as_deref(), Some("unit_start_failed"));
     assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
     bed.no_secret_value(&stderr(&out));
+}
+
+#[test]
+fn a_grant_of_the_registry_reaches_only_the_broker_and_a_key_file_for_it_is_refused() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put_stash_key(&stash);
+    let seen = bed.scratch.0.join("seen");
+    fs::create_dir(&seen).expect("seen dir");
+    let keep = format!(
+        "read -r request\nprintf '%s' \"$request\" > '{}'\nprintf '%s\\n' '{{\"type\":\"done\"}}'",
+        seen.join("request").display()
+    );
+    bed.keyed_script("mail", "google", None, &keep);
+    bed.config("mail", &stash_key_records(&stash, &["mail"]));
+
+    let out = bed.run("mail");
+    assert_eq!(bed.last().outcome, RunOutcome::Ok, "{}", stderr(&out));
+    let request: Value =
+        serde_json::from_str(&fs::read_to_string(seen.join("request")).expect("request"))
+            .expect("request JSON");
+    assert_eq!(request["key_file"], Value::Null);
+    let calls = bed.calls();
+    let call = calls
+        .iter()
+        .rfind(|c| c.starts_with("systemd-run "))
+        .expect("call");
+    assert!(!call.contains(" --key "), "{call}");
+    assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+    bed.no_secret_value(&stderr(&out));
+
+    let owner_file = bed.scratch.0.join("google.env");
+    fs::write(&owner_file, "GOOGLE_OAUTH_TOKEN=synthetic\n").expect("owner key file");
+    bed.config(
+        "mail",
+        &format!(
+            "[connectors.mail]\nkey_file = \"{}\"\n",
+            owner_file.display()
+        ),
+    );
+    let before = bed.calls().len();
+    let out = bed.run("mail");
+    let record = bed.last();
+    assert_eq!(
+        (record.outcome, record.code.as_deref()),
+        (RunOutcome::Refused, Some("owner_record"))
+    );
+    assert!(
+        stderr(&out).contains("key google is a grant, which only the broker holds"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(bed.calls().len(), before);
 }
 
 #[test]

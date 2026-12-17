@@ -9,8 +9,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - It is a library crate (class `"lib"`, ADR-0072): no workspace dependency, no binary; it reads
   no environment or `paseka.toml`, spawns nothing and opens no socket. A user's `Dial` gets the
-  socket (from its broker) and hands it to `tls`. Its users are `paseka-plugin-garmin` and
-  `paseka-connector-google`; a new user needs an ADR. `cargo xtask arch` enforces this.
+  socket (from its broker, or its own checked connect) and hands it to `tls`. Its users are
+  `paseka-plugin-garmin` and `paseka-core` (only its binary `paseka-connectors-https`); a new user
+  needs an ADR. `cargo xtask arch` enforces this.
 - One connection per host stays open between requests and is dialed again only when the server
   closed it or said `Connection: close`: a broker gives a run at most 32 connections.
 - A header with a line break is refused before anything is sent; a response is at most

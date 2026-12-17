@@ -1,0 +1,6 @@
+{
+  "error": "refused",
+  "message": "a background caller may not make gmail.messages.send (act_external)",
+  "operation": "gmail.messages.send",
+  "tag": "act_external"
+}

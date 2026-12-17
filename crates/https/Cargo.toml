@@ -23,4 +23,4 @@ class = "lib"
 role = "HTTPS over a connection the caller opens: HTTP/1.1 with keep-alive and the TLS client of ADR-0015 (ADR-0191)."
 contracts = []
 # Modules that may link this library; a new user needs an ADR (ADR-0072).
-users = ["paseka-connector-google", "paseka-plugin-garmin"]
+users = ["paseka-core", "paseka-plugin-garmin"]

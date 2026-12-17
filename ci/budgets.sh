@@ -150,9 +150,11 @@
 #                                    first measured 1,696,688 B with ring, ADR-0137)
 # The `paseka-intake` section follows ADR-0137 (the project's intake, not on owners' hosts):
 #   PASEKA_INTAKE_MAX_BINARY_BYTES   static release binary size              (default 2048 KiB)
-# The `paseka-connector-gmail` section follows ADR-0191 section 8 (size only; a run is bounded by
-# its unit's MemoryMax):
-#   PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES  static release binary size     (default 3145728 B,
+# The `paseka-connector-gmail` section follows ADR-0191 section 8 (sizes only; a run is bounded by
+# its unit's MemoryMax), with the holder of its grant `paseka-connectors-https`, a sibling of
+# `paseka-connectors` and the only TLS of the runner (`paseka-connectors` must contain no rustls):
+#   PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES  static release binary size     (default 3145728 B)
+#   PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES static release binary size     (default 3145728 B,
 #                                          aws-lc-rs)
 # The plugins' sections follow ADR-0133 and ADR-0133 (sizes only in phase 1; no plugin process
 # exists between calls):
@@ -826,7 +828,15 @@ if selected paseka-connector-gmail; then
   echo "binary: $gmail $size bytes (budget $gmail_max_bytes)"
   if [ "$size" -gt "$gmail_max_bytes" ]; then echo "::error::paseka-connector-gmail binary size $size > $gmail_max_bytes"; fail=1; fi
   static_or_fail "$gmail" "paseka-connector-gmail"
-  notice paseka-connector-gmail "binary $size B (budget $gmail_max_bytes B)"
+  holder="$(dirname "$gmail")/paseka-connectors-https"
+  holder_max_bytes="${PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES:-3145728}"
+  holder_size=$(stat -c %s "$holder")
+  echo "binary: $holder $holder_size bytes (budget $holder_max_bytes)"
+  if [ "$holder_size" -gt "$holder_max_bytes" ]; then echo "::error::paseka-connectors-https binary size $holder_size > $holder_max_bytes"; fail=1; fi
+  static_or_fail "$holder" "paseka-connectors-https"
+  connectors="$(dirname "$holder")/paseka-connectors"
+  if grep -aq rustls "$connectors"; then echo "::error::paseka-connectors contains rustls code"; fail=1; else echo "paseka-connectors contains no rustls code"; fi
+  notice paseka-connector-gmail "binary $size B (budget $gmail_max_bytes B); paseka-connectors-https binary $holder_size B (budget $holder_max_bytes B)"
 fi
 if [ -s "$work/missing" ]; then
   while read -r key; do echo "::error::a driver did not report $key"; done <"$work/missing"

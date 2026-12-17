@@ -130,7 +130,114 @@ pub struct Service {
     pub title_en: &'static str,
     /// The scope that grants it.
     pub scope: &'static str,
+    /// Every call its adapter may make with the grant; the broker sends no other (ADR-0191).
+    pub operations: &'static [Operation],
 }
+
+/// What an operation does, which decides the callers that may make it (ADR-0191).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tag {
+    /// Reads the owner's data.
+    Read,
+    /// Writes the owner's own data: a draft, a label, an event of the owner's calendar.
+    WriteSelf,
+    /// Acts outside the owner's data: mail to people, money, deletion.
+    ActExternal,
+}
+
+/// One call of a service: `method` to `host` (port 443) on a path that matches `path`, in which
+/// a `{id}` segment stands for one segment of ASCII letters, digits, `-` and `_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Operation {
+    /// Its name, unique in its connector, which a plugin's manifest names.
+    pub name: &'static str,
+    /// What it does.
+    pub tag: Tag,
+    /// The HTTP method.
+    pub method: &'static str,
+    /// The host, without the port.
+    pub host: &'static str,
+    /// The path pattern, without a query.
+    pub path: &'static str,
+}
+
+/// The Gmail API's host.
+const GMAIL: &str = "gmail.googleapis.com";
+
+/// Gmail's operations: the reads of `paseka-connector-gmail` and every write an adapter of it may
+/// need, none of which is implemented.
+const GMAIL_OPERATIONS: &[Operation] = &[
+    Operation {
+        name: "gmail.messages.list",
+        tag: Tag::Read,
+        method: "GET",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/messages",
+    },
+    Operation {
+        name: "gmail.messages.get",
+        tag: Tag::Read,
+        method: "GET",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/messages/{id}",
+    },
+    Operation {
+        name: "gmail.messages.modify",
+        tag: Tag::WriteSelf,
+        method: "POST",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/messages/{id}/modify",
+    },
+    Operation {
+        name: "gmail.drafts.create",
+        tag: Tag::WriteSelf,
+        method: "POST",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/drafts",
+    },
+    Operation {
+        name: "gmail.labels.create",
+        tag: Tag::WriteSelf,
+        method: "POST",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/labels",
+    },
+    Operation {
+        name: "gmail.messages.send",
+        tag: Tag::ActExternal,
+        method: "POST",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/messages/send",
+    },
+    Operation {
+        name: "gmail.drafts.send",
+        tag: Tag::ActExternal,
+        method: "POST",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/drafts/send",
+    },
+    Operation {
+        name: "gmail.messages.trash",
+        tag: Tag::ActExternal,
+        method: "POST",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/messages/{id}/trash",
+    },
+    Operation {
+        name: "gmail.messages.delete",
+        tag: Tag::ActExternal,
+        method: "DELETE",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/messages/{id}",
+    },
+    Operation {
+        name: "gmail.labels.delete",
+        tag: Tag::ActExternal,
+        method: "DELETE",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/labels/{id}",
+    },
+];
 
 impl OAuth {
     /// The title of `service` in `lang`: its Russian title for `ru`, else its English one.
@@ -364,36 +471,43 @@ pub const CONNECTORS: &[Connector] = &[
                     name: "gmail",
                     title_en: "Gmail",
                     scope: "https://www.googleapis.com/auth/gmail.modify",
+                    operations: GMAIL_OPERATIONS,
                 },
                 Service {
                     name: "calendar",
                     title_en: "Calendar",
                     scope: "https://www.googleapis.com/auth/calendar",
+                    operations: &[],
                 },
                 Service {
                     name: "drive",
                     title_en: "Drive",
                     scope: "https://www.googleapis.com/auth/drive",
+                    operations: &[],
                 },
                 Service {
                     name: "sheets",
                     title_en: "Sheets",
                     scope: "https://www.googleapis.com/auth/spreadsheets",
+                    operations: &[],
                 },
                 Service {
                     name: "docs",
                     title_en: "Docs",
                     scope: "https://www.googleapis.com/auth/documents",
+                    operations: &[],
                 },
                 Service {
                     name: "contacts",
                     title_en: "Contacts",
                     scope: "https://www.googleapis.com/auth/contacts",
+                    operations: &[],
                 },
                 Service {
                     name: "tasks",
                     title_en: "Tasks",
                     scope: "https://www.googleapis.com/auth/tasks",
+                    operations: &[],
                 },
             ],
             titles_ru: include_str!("guides/google-services.ru.txt"),

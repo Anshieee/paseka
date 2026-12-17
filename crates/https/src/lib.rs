@@ -15,6 +15,8 @@ use rustls::pki_types::ServerName;
 pub const TIMEOUT: Duration = Duration::from_secs(15);
 /// The most bytes of one response, head included.
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+/// How a request's error ends when its response is over [`MAX_RESPONSE`].
+pub const TOO_LARGE: &str = "the response is over 16 MiB";
 
 /// One HTTP response: its status and body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,7 +178,7 @@ fn exchange(
             Ok(n) => {
                 raw.extend_from_slice(&buf[..n]);
                 if raw.len() > MAX_RESPONSE {
-                    return Err(("the response is over 16 MiB".to_owned(), false));
+                    return Err((TOO_LARGE.to_owned(), false));
                 }
                 false
             }

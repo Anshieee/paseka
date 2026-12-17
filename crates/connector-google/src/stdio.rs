@@ -71,6 +71,22 @@ impl<W: Write> Out<W> {
             .map_err(|e| fail(ErrorCode::Internal, format!("stdout: {e}")))
     }
 
+    /// Writes a `too_large` line for `external_id`, an item the run cannot deliver whole, then
+    /// its checkpoint at `cursor`, and flushes both.
+    ///
+    /// # Errors
+    /// `internal` when stdout fails.
+    pub fn too_large(&mut self, external_id: String, cursor: String) -> Result<(), Error> {
+        let mut skipped = line(LineType::TooLarge);
+        skipped.external_id = Some(external_id);
+        let mut checkpoint = line(LineType::Checkpoint);
+        checkpoint.cursor = Some(cursor);
+        self.write(&skipped)
+            .and_then(|()| self.write(&checkpoint))
+            .and_then(|()| self.writer.flush())
+            .map_err(|e| fail(ErrorCode::Internal, format!("stdout: {e}")))
+    }
+
     /// Writes the run's last line, `done` with `cursor` when it moved.
     ///
     /// # Errors

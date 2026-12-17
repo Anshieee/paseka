@@ -24,10 +24,20 @@ path = "src/bin/paseka_connectors.rs"
 name = "paseka-plugins"
 path = "src/bin/paseka_plugins.rs"
 
+# The holder of a run's grant (ADR-0191), the crate's only binary with TLS.
+[[bin]]
+name = "paseka-connectors-https"
+path = "src/bin/paseka_connectors_https.rs"
+
 # The tests' scripted plugin program; not released.
 [[bin]]
 name = "paseka-plugin-fake"
 path = "src/bin/paseka_plugin_fake.rs"
+
+[features]
+# Test switch: `paseka-connectors-https` sends every call as plain HTTP to the loopback address in
+# PASEKA_CONNECTORS_HTTPS_LOOPBACK (ADR-0191).
+connectors-loopback-http = []
 
 [dependencies]
 paseka-civil = { path = "../civil" }
@@ -35,6 +45,8 @@ paseka-contracts.workspace = true
 paseka-toml-subset = { path = "../toml-subset" }
 # ADR-0151: `paseka-plugins` reads the owner's secrets a plugin declares in `rights.secrets`.
 paseka-stash = { path = "../stash" }
+# ADR-0191: HTTP/1.1 with keep-alive and TLS for `paseka-connectors-https` only.
+paseka-https = { path = "../https" }
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

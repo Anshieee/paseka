@@ -1,18 +1,16 @@
 //! `paseka-connector-gmail` (ADR-0191): the owner's Gmail messages newer than the cursor, each
-//! put as one C11 item, oldest first and at most the request's `limit` a run, read with Gmail's
-//! message list and raw message `GET`s only.
+//! put as one C11 item, oldest first and at most the request's `limit` a run, read with the
+//! registry's operations `gmail.messages.list` and `gmail.messages.get` through the broker. A
+//! message whose answer is over the broker's cap is a `too_large` line, dated by its metadata.
 
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
-use paseka_contracts::generated::c11::{Error, ErrorCode, Item};
-use paseka_https::{Https, Reply};
+use paseka_contracts::generated::c11::{BrokerCallError, Error, ErrorCode, Item};
 use paseka_stash::oauth::form;
 use serde_json::Value;
 
-use crate::broker::{self, BrokerDial};
-use crate::google::{self, Access, Key};
-use crate::guard::ReadOnly;
+use crate::broker::{self, Broker, Refused, Response};
 use crate::stdio::{self, Out, fail};
 use crate::{b64, mime};
 
@@ -20,8 +18,6 @@ use crate::{b64, mime};
 pub const HOST: &str = "gmail.googleapis.com";
 /// The path of the owner's messages: their list, and one message below it by its id.
 pub const MESSAGES: &str = "/gmail/v1/users/me/messages";
-/// The registry's service of the grant this connector reads.
-const SERVICE: &str = "gmail";
 /// The search of a first run: the messages of the last 30 days.
 const FIRST_RUN: &str = "newer_than:30d";
 /// Ids a list page asks for, Gmail's most.
@@ -68,28 +64,34 @@ fn run(
     out: &mut Out<impl Write>,
 ) -> Result<Option<String>, Error> {
     let request = stdio::request(input)?;
-    let loopback = broker::loopback(args)?;
+    if !args.is_empty() {
+        return Err(fail(
+            ErrorCode::BadRequest,
+            format!("unknown arguments {args:?}"),
+        ));
+    }
     let cursor = request.cursor.as_deref().map(Cursor::parse).transpose()?;
-    let key = Key::read(request.key_file.as_deref())?;
-    let service = google::service(SERVICE)?;
-    key.grants(service)?;
-    let mut https = ReadOnly::new(BrokerDial::take(loopback)?);
-    let access = google::refresh(&mut https, &key, service)?;
+    let mut broker = Broker::take()?;
     let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
-    let ids = newer(&mut https, &access, cursor.as_ref())?;
+    let ids = newer(&mut broker, cursor.as_ref())?;
     let mut last = None;
     for id in ids.iter().take(limit) {
-        let (item, at) = message(&mut https, &access, id)?;
-        let cursor = Cursor {
-            ms: at,
-            id: id.clone(),
-        }
-        .text();
-        out.item(item, cursor.clone())?;
+        let cursor = match message(&mut broker, id)? {
+            Fetched::Item(item, ms) => {
+                let cursor = Cursor { ms, id: id.clone() }.text();
+                out.item(item, cursor.clone())?;
+                cursor
+            }
+            Fetched::TooLarge(ms) => {
+                let cursor = Cursor { ms, id: id.clone() }.text();
+                out.too_large(id.clone(), cursor.clone())?;
+                cursor
+            }
+        };
         last = Some(cursor);
     }
     eprintln!(
-        "paseka-connector-gmail: {} messages newer than the cursor, {} put",
+        "paseka-connector-gmail: {} messages newer than the cursor, {} read",
         ids.len(),
         ids.len().min(limit)
     );
@@ -125,11 +127,7 @@ impl Cursor {
 /// The ids of the messages newer than `cursor`, oldest first: the list pages of the search
 /// `after:` one second before the cursor's message (the last 30 days on a first run), newest
 /// first, up to the cursor's message.
-fn newer(
-    https: &mut dyn Https,
-    access: &Access,
-    cursor: Option<&Cursor>,
-) -> Result<Vec<String>, Error> {
+fn newer(broker: &mut Broker, cursor: Option<&Cursor>) -> Result<Vec<String>, Error> {
     let search = cursor.map_or_else(
         || FIRST_RUN.to_owned(),
         |c| format!("after:{}", (c.ms / 1000).saturating_sub(1)),
@@ -142,7 +140,7 @@ fn newer(
             query.push(("pageToken", token.as_str()));
         }
         let path = format!("{MESSAGES}?{}", String::from_utf8_lossy(&form(&query)));
-        let answer = get(https, access, &path, "the message list")?;
+        let answer = json(broker.call("GET", HOST, &path), "the message list")?;
         let listed = match answer.get("messages") {
             None => &[][..],
             Some(Value::Array(listed)) => listed.as_slice(),
@@ -168,21 +166,34 @@ fn newer(
     Ok(ids)
 }
 
-/// The item of the message `id` and its internal date in milliseconds: its id, the date, the
-/// sender, the subject and the plain text, and the original message.
-fn message(https: &mut dyn Https, access: &Access, id: &str) -> Result<(Item, u64), Error> {
+/// A message as the run puts it.
+enum Fetched {
+    /// Its item and its internal date in milliseconds.
+    Item(Item, u64),
+    /// Its internal date in milliseconds: its answer is over the broker's cap.
+    TooLarge(u64),
+}
+
+/// The message `id`: its item with its id, date, sender, subject, plain text and the original;
+/// or, when its answer is over the broker's cap, only its date from its metadata.
+fn message(broker: &mut Broker, id: &str) -> Result<Fetched, Error> {
     let what = format!("message {id}");
-    let answer = get(https, access, &format!("{MESSAGES}/{id}?format=raw"), &what)?;
+    let raw = broker.call("GET", HOST, &format!("{MESSAGES}/{id}?format=raw"));
+    if let Err(Refused {
+        code: BrokerCallError::TooLarge,
+        ..
+    }) = raw
+    {
+        let path = format!("{MESSAGES}/{id}?format=minimal");
+        let minimal = json(broker.call("GET", HOST, &path), &what)?;
+        return date(&minimal, &what).map(|(ms, _)| Fetched::TooLarge(ms));
+    }
+    let answer = json(raw, &what)?;
     let raw = answer["raw"]
         .as_str()
         .and_then(|raw| b64::decode(raw.as_bytes()))
         .ok_or_else(|| unusable(&what, "no raw message"))?;
-    let date = answer["internalDate"]
-        .as_str()
-        .ok_or_else(|| unusable(&what, "no internal date"))?;
-    let (Ok(ms), Ok(at)) = (date.parse::<u64>(), date.parse::<f64>()) else {
-        return Err(unusable(&what, "the internal date is not a number"));
-    };
+    let (ms, at) = date(&answer, &what)?;
     let subject = mime::header(&raw, "Subject").unwrap_or_default();
     let body = mime::plain_text(&raw)
         .or_else(|| answer["snippet"].as_str().map(str::to_owned))
@@ -201,41 +212,49 @@ fn message(https: &mut dyn Https, access: &Access, id: &str) -> Result<(Item, u6
         text,
         bytes_b64: b64::encode(&raw),
     };
-    Ok((item, ms))
+    Ok(Fetched::Item(item, ms))
 }
 
-/// The JSON answer of a `GET` of `path`, `what` naming it in an error.
-fn get(https: &mut dyn Https, access: &Access, path: &str, what: &str) -> Result<Value, Error> {
-    let bearer = access.bearer();
-    let headers = [
-        ("Accept", "application/json"),
-        ("Authorization", bearer.as_str()),
-    ];
-    let reply = https
-        .request("GET", HOST, path, &headers, b"")
-        .map_err(|e| fail(ErrorCode::SourceUnavailable, format!("{what} failed: {e}")))?;
-    if !(200..300).contains(&reply.status) {
-        return Err(refused(what, &reply));
+/// The `internalDate` of a message's `answer` in milliseconds, as an integer and as a float.
+fn date(answer: &Value, what: &str) -> Result<(u64, f64), Error> {
+    let text = answer["internalDate"]
+        .as_str()
+        .ok_or_else(|| unusable(what, "no internal date"))?;
+    let (Ok(ms), Ok(at)) = (text.parse::<u64>(), text.parse::<f64>()) else {
+        return Err(unusable(what, "the internal date is not a number"));
+    };
+    Ok((ms, at))
+}
+
+/// The JSON answer of a call to `what`: the broker's refusal as its C11 error, a non-2xx
+/// status as [`refused`].
+fn json(response: Result<Response, Refused>, what: &str) -> Result<Value, Error> {
+    let response = response.map_err(|refused| broker::error(what, &refused))?;
+    if !(200..300).contains(&response.status) {
+        return Err(refused(what, &response));
     }
-    serde_json::from_slice(&reply.body).map_err(|_| unusable(what, "the answer is not JSON"))
+    serde_json::from_slice(&response.body).map_err(|_| unusable(what, "the answer is not JSON"))
 }
 
-/// The error of a non-2xx `reply` to `what`: `rate_limited` for HTTP 429 or Google's
+/// The error of a non-2xx `response` to `what`: `rate_limited` for HTTP 429 or Google's
 /// `RESOURCE_EXHAUSTED`, `auth_failed` for 401 and 403, `source_unavailable` otherwise; with
 /// Google's status word, never its message.
-fn refused(what: &str, reply: &Reply) -> Error {
-    let status: Option<Value> = serde_json::from_slice(&reply.body).ok();
+fn refused(what: &str, response: &Response) -> Error {
+    let status: Option<Value> = serde_json::from_slice(&response.body).ok();
     let word = status
         .as_ref()
         .and_then(|answer| answer["error"]["status"].as_str())
         .filter(|w| w.len() <= 64 && w.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
-    let code = match (reply.status, word) {
+    let code = match (response.status, word) {
         (429, _) | (_, Some("RESOURCE_EXHAUSTED")) => ErrorCode::RateLimited,
         (401 | 403, _) => ErrorCode::AuthFailed,
         _ => ErrorCode::SourceUnavailable,
     };
     let word = word.map_or_else(String::new, |w| format!(" {w}"));
-    fail(code, format!("{what} answered HTTP {}{word}", reply.status))
+    fail(
+        code,
+        format!("{what} answered HTTP {}{word}", response.status),
+    )
 }
 
 /// The `source_unavailable` of an answer to `what` the connector cannot use, for `why`.

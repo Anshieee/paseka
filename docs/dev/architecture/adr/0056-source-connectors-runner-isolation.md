@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-11-22
 Affects: crates/core, crates/contracts, crates/connector-test, crates/connector-mcp-example, contract:C11, contract:C9, dep:landlock, dep:ulei-contracts, dep:serde, dep:serde_json, dep:rustix, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, .github/workflows/ci.yml
 Takes over: ADR-0059, ADR-0061, ADR-0063, ADR-0064, ADR-0065, ADR-0067 (the last section).
-Amended by: the amendment of 2026-12-17 in section 5.4 (the owner's `secrets` make up a run's key from the stash, written into a key file of that run only; C9 0.36.0, C11 0.3.1); ADR-0191 (section 8: a connector binary that links TLS has a size row).
+Amended by: the amendment of 2026-12-17 in section 5.4 (the owner's `secrets` make up a run's key from the stash, written into a key file of that run only; C9 0.36.0, C11 0.3.1); ADR-0191 (section 8: a connector binary that links TLS has a size row; section 5.3: the broker answers `BrokerCall`s with the grant it holds, checked against the registry's operations and the caller's policy; section 5.4: a key that is a grant of the registry reaches only the broker, never a key file).
 
 ## Context
 
@@ -421,6 +421,11 @@ with `not_allowed`, `resolve_failed`, `connect_failed` or `limit`).
   stays in `run_dir`.
 - `rustix::net` (`sendmsg` with `SendAncillaryMessage::ScmRights`, already locked with `net`)
   passes the socket; the connector receives it with `recvmsg`.
+- A run whose key is a grant of the registry (section 5.4) also gets calls on the same socket: a
+  C11 `BrokerCall` line (`{"method", "host", "path"}`, no header or body) is matched against the
+  operations the registry declares for that grant, decided by the caller's policy, and sent with
+  the grant's token by the broker's holder `paseka-connectors-https`; the answer is a
+  `BrokerCallReply` line and the response body, or a `BrokerCallError` (ADR-0191 section 3).
 
 Reason: the 12:36 decision names systemd network limits for "only the source's address", and the
 mechanism systemd has for addresses does not apply under the user manager the deployment runs:
@@ -458,6 +463,11 @@ Rejected:
   read every key.
 
 ##### The key from the stash (amendment of 2026-12-17)
+
+A key that names a registry entry with an OAuth check, such as `google`, is not written into a key
+file: its secrets go only to the run's broker, `Request.key_file` is `null`, and a `key_file` for
+it refuses the run with `owner_record` (ADR-0191 section 3). The rest of this section holds for
+every other key.
 
 The owner's `connectors.<name>.secrets` (C9 0.36.0) makes up the key the manifest's `key` names
 from secrets of the stash (ADR-0159 section 4: credentials live only there), instead of

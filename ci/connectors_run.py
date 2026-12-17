@@ -2,8 +2,8 @@
 
 ``python3 ci/connectors_run.py GROUP BINDIR WORKDIR`` needs a running user manager reachable over
 the user bus, which ``systemd-run --wait`` uses, and ``paseka-connectors``, ``paseka-connector-test``,
-``paseka-connector-mcp-example``, ``paseka-connector-mcp-synthetic`` and ``paseka-connector-gmail``
-built with its ``loopback-http`` test switch in BINDIR. Each GROUP runs in
+``paseka-connector-mcp-example``, ``paseka-connector-mcp-synthetic``, ``paseka-connector-gmail``
+and ``paseka-connectors-https`` built with its ``connectors-loopback-http`` test switch in BINDIR. Each GROUP runs in
 its own CI step: ``sandbox`` (items land in a fake C10, a scripted MCP connector pages into it, the
 MCP example wrapping the synthetic server puts the test connector's records into it, a scripted
 MCP server lingering after its last page is stopped after 3 s with the run ``ok``, the socket
@@ -14,8 +14,9 @@ probes, the Landlock file probes and grants, the injected ``ENOSYS`` and ``EOPNO
 under an owner ``allow`` reached with its first line, an unlisted entry and a loopback name without
 ``allow`` refused ``not_allowed``, the 33rd connection ``limit``, ``network = "direct"``: its
 own ``AF_INET`` socket, ``AF_UNIX`` still refused, connect ports limited from Landlock ABI 4, and
-the Gmail connector's key written from a synthetic stash for its run and removed after it, its
-token refresh and reads through the broker reaching a fake Google under an owner ``allow``) and
+the Gmail connector's run with no key file and no secret in its request or environment, its reads
+sent by the broker, which refreshes the grant of a synthetic stash and adds its token, to a fake
+Google) and
 ``schedule`` (``paseka-connectors serve`` for about two periods of 60 s: each connector once per
 period and an overdue one once at start, ``rate_limited`` putting a run off across a restart,
 ``sync`` called, no voluntary context switch between due times, a manual ``run`` during a
@@ -210,6 +211,7 @@ class FakeGoogle:
         self.port = self.listener.getsockname()[1]
         self.forms: list[str] = []
         self.lines: list[str] = []
+        self.bearers: list[bool] = []
         self.lock = threading.Lock()
         threading.Thread(target=self.serve, daemon=True).start()
 
@@ -230,11 +232,16 @@ class FakeGoogle:
                     if not line:
                         return
                     length = 0
+                    bearer = False
                     while (header := reader.readline()) not in (b"\r\n", b"\n", b""):
                         name, _, value = header.decode("latin-1").partition(":")
                         if name.strip().lower() == "content-length":
                             length = int(value)
+                        if name.strip().lower() == "authorization":
+                            bearer = value.strip() == f"Bearer {GOOGLE_ACCESS}"
                     body = reader.read(length).decode("utf-8")
+                    with self.lock:
+                        self.bearers.append(bearer)
                     status, answer = self.answer(line.decode("latin-1").strip(), body)
                     reply = json.dumps(answer).encode()
                     conn.sendall(
@@ -753,7 +760,7 @@ def probe_texts(bed: Bed, archive: FakeArchive, name: str) -> tuple[dict, list[s
 
 class Sources:
     """The fake TCP sources of the broker group: ``listed`` is named by the manifests, ``other``
-    by none, and ``google`` is the Gmail connector's under an owner ``allow``."""
+    by none, and ``google`` is the one the broker's holder sends the Gmail connector's calls to."""
 
     def __init__(self) -> None:
         self.listed = FakeSource()
@@ -855,11 +862,13 @@ def direct(bed: Bed, archive: FakeArchive, sources: Sources) -> tuple[str, str]:
 
 
 def keyed(bed: Bed, archive: FakeArchive, sources: Sources) -> str:
-    """The Gmail connector's run: its key written from the stash, read, and gone after the run."""
-    done, record = bed.run("gmail")
+    """The Gmail connector's run: no key file, its reads sent by the broker with the token of
+    the grant it refreshed from the stash."""
+    google = sources.google
+    env = {**os.environ, "PASEKA_CONNECTORS_HTTPS_LOOPBACK": f"127.0.0.1:{google.port}"}
+    done, record = bed.run("gmail", env=env)
     if done.returncode != 0 or record["outcome"] != "ok":
         raise Failure(f"exit {done.returncode}, outcome {record['outcome']}: {done.stderr.strip()}")
-    google = sources.google
     puts = archive.of("gmail")
     got = [(p["external_id"], p["text"]) for p in puts]
     want = [(mid, f"{subject}\n\nBody of {subject}") for mid, _, subject in GMAIL_MESSAGES]
@@ -875,23 +884,34 @@ def keyed(bed: Bed, archive: FakeArchive, sources: Sources) -> str:
     lines = ["POST /token", f"GET {messages}", *(f"GET {messages}/{m[0]}" for m in GMAIL_MESSAGES)]
     if google.lines != lines:
         wrong.append(f"requests {google.lines}")
+    if google.bearers[1:] != [True] * (len(lines) - 1):
+        wrong.append(f"the access token on the reads {google.bearers[1:]}")
     last = GMAIL_MESSAGES[-1]
     if bed.cursor("gmail") != f"{last[1]}:{last[0]}":
         wrong.append(f"cursor {bed.cursor('gmail')}")
+    seen = bed.state / "gmail" / "data"
+    request = json.loads((seen / "request.json").read_text(encoding="utf-8"))
+    if request.get("key_file") is not None:
+        wrong.append(f"the request's key_file {request.get('key_file')}")
     keys = sorted(p.name for p in bed.run_dir.glob("*.key"))
     if keys:
-        wrong.append(f"key files left in run_dir: {keys}")
-    logged = done.stderr + bed.log.read_text(encoding="utf-8")
-    for secret in ("runs-secret-0000", GOOGLE_REFRESH, GOOGLE_ACCESS):
-        if secret in logged:
-            wrong.append("a secret in the run's line or record")
+        wrong.append(f"key files in run_dir: {keys}")
+    texts = {
+        "the run's line or record": done.stderr + bed.log.read_text(encoding="utf-8"),
+        "the connector's request": (seen / "request.json").read_text(encoding="utf-8"),
+        "the connector's environment": (seen / "env.txt").read_text(encoding="utf-8"),
+    }
+    for where, text in texts.items():
+        if any(s in text for s in ("runs-secret-0000", GOOGLE_REFRESH, GOOGLE_ACCESS)):
+            wrong.append(f"a secret in {where}")
     if wrong:
         raise Failure("; ".join(wrong))
     return (
-        f"secrets {GOOGLE_SECRETS} from a synthetic stash, allow 127.0.0.1:{google.port}, unit "
-        f"{record.get('unit')}: the token form carried the stash's client id and refresh token; "
-        f"{', '.join(lines)} over the broker; {len(puts)} puts with source gmail, cursor "
-        f"{bed.cursor('gmail')}; no .key file left in run_dir, no secret in the line or record"
+        f"secrets {GOOGLE_SECRETS} from a synthetic stash, source.addresses [], unit "
+        f"{record.get('unit')}: key_file null, no .key file in run_dir, no secret in the "
+        f"request, environment, line or record; the token form carried the stash's client id and "
+        f"refresh token; {', '.join(lines)} sent by the broker, each read with the access token; "
+        f"{len(puts)} puts with source gmail, cursor {bed.cursor('gmail')}"
     )
 
 
@@ -978,12 +998,19 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
     )
     (linger / "bin" / "run.sh").chmod(0o755)
     bed.connector("missing", ["bin/missing"])
-    gmail = bed.connector(
-        "gmail",
-        ["bin/paseka-connector-gmail", "--loopback", f"127.0.0.1:{sources.google.port}"],
-        key="google", addresses=["oauth2.googleapis.com:443", "gmail.googleapis.com:443"],
-    )
+    gmail = bed.connector("gmail", ["bin/run.sh"], key="google")
     shutil.copy2(bed.gmail, gmail / "bin" / "paseka-connector-gmail")
+    # Keeps the request and the environment the connector got in its data directory, then
+    # becomes the connector with the same pid, as LISTEN_PID wants.
+    seen = bed.state / "gmail" / "data"
+    (gmail / "bin" / "run.sh").write_text(
+        "#!/bin/sh\nIFS= read -r request\n"
+        f"printf '%s\\n' \"$request\" > '{seen}/request.json'\n"
+        f"env > '{seen}/env.txt'\n"
+        f"exec '{gmail}/bin/paseka-connector-gmail' < '{seen}/request.json'\n",
+        encoding="utf-8",
+    )
+    (gmail / "bin" / "run.sh").chmod(0o755)
     stash = work / "stash"
     write_stash(stash, {"GOOGLE_OAUTH_CLIENT": GOOGLE_CLIENT, "GOOGLE_OAUTH_TOKEN": GOOGLE_GRANT})
     elsewhere = work / "elsewhere"
@@ -1017,7 +1044,7 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
             "broker": {"allow": listed},
             "limit": {"allow": listed},
             "direct": {"network": "direct", "allow": direct_entry},
-            "gmail": {"secrets": GOOGLE_SECRETS, "allow": f"127.0.0.1:{sources.google.port}"},
+            "gmail": {"secrets": GOOGLE_SECRETS},
         },
         stash=stash,
     )
@@ -1079,7 +1106,8 @@ def broker(notices: Notices, bed: Bed, archive: FakeArchive, sources: Sources) -
         lambda: direct(bed, archive, sources),
     )
     passed &= notices.check(
-        direct_network, "connector Gmail with a stash key", lambda: keyed(bed, archive, sources),
+        direct_network, "connector Gmail through the broker's grant",
+        lambda: keyed(bed, archive, sources),
     )
     return passed
 

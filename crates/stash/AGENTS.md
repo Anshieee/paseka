@@ -15,7 +15,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   arguments. Its users are `paseka-channels` (the one writer), `paseka-engine` and `paseka-core` (readers;
   `paseka-plugins` passes a plugin the secrets its `rights.secrets` names, ADR-0151) and
   `paseka-backup` (reads `CLOUDFLARE_R2_BACKUP`, ADR-0163) and `paseka-connector-google` (the
-  registry's `google` entry and the OAuth client and grant of a run's key, ADR-0191); a new user
+  form encoding of its queries, ADR-0191); a new user
   needs an ADR. `cargo xtask arch` enforces this.
 - Crypto is `ring` 0.17 only (ECDH P-256, HKDF-SHA256, AES-256-GCM, SHA-256 of the R2 keys, the
   random bits of a consent's `state`); no other crypto crate.

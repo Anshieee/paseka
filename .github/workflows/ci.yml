@@ -464,7 +464,8 @@ jobs:
       - run: cargo build --release --locked -p paseka-plugin-garmin --target x86_64-unknown-linux-musl
       # The project's intake, not on owners' hosts (ADR-0137).
       - run: cargo build --release --locked -p paseka-intake --target x86_64-unknown-linux-musl
-      # The Gmail source connector (ADR-0191): rustls over the runner's broker.
+      # The Gmail source connector (ADR-0191): calls through the runner's broker, whose holder
+      # paseka-connectors-https came with paseka-core.
       - run: cargo build --release --locked -p paseka-connector-google --bin paseka-connector-gmail --target x86_64-unknown-linux-musl
       # The builds above are at the default paths of ci/budgets.sh.
       - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-tg, paseka-connectors, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin, paseka-intake and paseka-connector-gmail
@@ -1099,14 +1100,15 @@ jobs:
       - name: Release build with the faster profile
         if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'
         run: ci/release.sh "$RUNNER_TEMP/release"
-      # The Gmail connector with its loopback test switch, for its keyed run against a fake Google.
-      - name: Build the connector runner, the test connector, the MCP example, the Gmail connector and the fake hive CLI
+      # The holder of the runner's grant with its loopback test switch, for the Gmail connector's
+      # keyed run against a fake Google.
+      - name: Build the connector runner and its holder, the test connector, the MCP example, the Gmail connector and the fake hive CLI
         if: env.FULL_RUN == 'true'
         run: |
           cargo build --locked -p paseka-core -p paseka-connector-test -p paseka-connector-mcp-example \
             -p paseka-hive-mcp --bin paseka-hive-mcp-fake-hive \
-            -p paseka-connector-google --features paseka-connector-google/loopback-http \
-            --bin paseka-connectors --bin paseka-connector-test \
+            -p paseka-connector-google --features paseka-core/connectors-loopback-http \
+            --bin paseka-connectors --bin paseka-connectors-https --bin paseka-connector-test \
             --bin paseka-connector-mcp-example --bin paseka-connector-mcp-synthetic \
             --bin paseka-connector-gmail
       - name: Install the release where the units run it

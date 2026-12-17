@@ -1,45 +1,27 @@
-//! Every builder of the connector's tests: the synthetic messages, keys and requests, a fake
-//! Google REST server (the token endpoint and Gmail) on loopback, a fake broker on fd 3, a run of
-//! `paseka-connector-gmail` over its stdio seam, and a dial that records what reaches it.
+//! Every builder of the connector's tests: the synthetic messages and requests, a fake Gmail
+//! behind a fake broker on fd 3 that answers each C11 `BrokerCall`, and a run of
+//! `paseka-connector-gmail` over its stdio seam.
 
 // Each test crate compiles this module and uses only a subset of it.
 #![allow(dead_code)]
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::io::{self, BufRead, BufReader, IoSlice, Read, Write};
-use std::mem::MaybeUninit;
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::fd::{AsFd, OwnedFd};
+use std::io::{BufRead, BufReader, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use paseka_contracts::generated::c11::{ErrorCode, Line, LineType};
-use paseka_https::Dial;
-use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+use paseka_contracts::generated::c11::{
+    BrokerCall, BrokerCallError, BrokerCallReply, ErrorCode, Line, LineType,
+};
 use serde_json::{Value, json};
 
-/// The synthetic OAuth client's id.
-pub(crate) const CLIENT_ID: &str = "gmail-id-0000.apps.googleusercontent.com";
-/// The synthetic OAuth client's secret.
-pub(crate) const CLIENT_SECRET: &str = "gmail-secret-0000";
-/// The synthetic grant's refresh token.
-pub(crate) const REFRESH_TOKEN: &str = "gmail-refresh-0000";
-/// The synthetic access token the fake token endpoint answers.
-pub(crate) const ACCESS_TOKEN: &str = "gmail-access-0000";
-/// The scope of Gmail.
-pub(crate) const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
-/// The scope of Calendar.
-pub(crate) const CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
-/// Every synthetic secret no line or stderr may hold.
-pub(crate) const SECRETS: [&str; 3] = [CLIENT_SECRET, REFRESH_TOKEN, ACCESS_TOKEN];
-/// The start of every message list request, as [`calls`] shows it.
+/// The start of every message list call, as the calls show it.
 pub(crate) const LIST: &str = "GET /gmail/v1/users/me/messages?maxResults=500";
+/// The path of the owner's messages.
+const MESSAGES: &str = "/gmail/v1/users/me/messages";
 /// The internal date of message 0, in milliseconds and in seconds.
 const BASE_MS: u64 = 1_765_000_000_000;
 const BASE_AT: f64 = 1_765_000_000.0;
@@ -141,56 +123,13 @@ pub(crate) fn base64(bytes: &[u8], url: bool) -> String {
     out
 }
 
-/// The synthetic Web application client as the stash holds it.
-pub(crate) fn client_json() -> String {
-    json!({"web": {"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET, "redirect_uris": []}})
-        .to_string()
-}
-
-/// The synthetic grant of `scope` as the stash holds it.
-pub(crate) fn grant_json(scope: &str) -> String {
-    json!({"refresh_token": REFRESH_TOKEN, "scope": scope}).to_string()
-}
-
-/// The text of a key file the runner writes: one `NAME=<JSON string>` line per given secret.
-pub(crate) fn key_text(client: Option<&str>, grant: Option<&str>) -> String {
-    let mut text = String::new();
-    for (name, value) in [
-        ("GOOGLE_OAUTH_CLIENT", client),
-        ("GOOGLE_OAUTH_TOKEN", grant),
-    ] {
-        if let Some(value) = value {
-            text.push_str(name);
-            text.push('=');
-            text.push_str(&Value::from(value).to_string());
-            text.push('\n');
-        }
-    }
-    text
-}
-
-/// The key file of the synthetic client and its grant of Gmail.
-pub(crate) fn gmail_key() -> String {
-    key_file(&key_text(
-        Some(&client_json()),
-        Some(&grant_json(&format!("{CALENDAR_SCOPE} {GMAIL_SCOPE}"))),
-    ))
-}
-
-/// A fresh key file holding `text`; its path.
-pub(crate) fn key_file(text: &str) -> String {
-    let path = scratch().join("google.key");
-    std::fs::write(&path, text).expect("key file");
-    path.to_str().expect("UTF-8 path").to_owned()
-}
-
-/// The C11 `Request` of a run.
-pub(crate) fn request(cursor: Option<&str>, limit: u64, key_file: Option<&str>) -> Value {
+/// The C11 `Request` of a run, which names no key file.
+pub(crate) fn request(cursor: Option<&str>, limit: u64) -> Value {
     json!({
-        "contract": "0.3.1",
+        "contract": "0.4.0",
         "cursor": cursor,
         "limit": limit,
-        "key_file": key_file,
+        "key_file": null,
         "data_dir": "/nonexistent/data",
     })
 }
@@ -207,171 +146,89 @@ pub(crate) fn scratch() -> PathBuf {
     dir
 }
 
-/// One request the fake Google server read.
+/// The fake Gmail the fake broker answers from.
 #[derive(Debug, Clone)]
-pub(crate) struct Seen {
-    /// Its method.
-    pub(crate) method: String,
-    /// Its path with the query.
-    pub(crate) path: String,
-    /// Its `Authorization` header.
-    pub(crate) authorization: Option<String>,
-    /// Its body.
-    pub(crate) body: String,
-}
-
-/// Each request of `seen` as `METHOD path`.
-pub(crate) fn calls(seen: &[Seen]) -> Vec<String> {
-    seen.iter()
-        .map(|s| format!("{} {}", s.method, s.path))
-        .collect()
-}
-
-/// What the fake answers.
-struct State {
+pub(crate) struct Gmail {
     mails: Vec<Mail>,
     page: usize,
-    token: (u16, String),
     list: Option<(u16, String)>,
     failing: Option<String>,
-    seen: Vec<Seen>,
+    oversize: Option<String>,
+    refusal: Option<(BrokerCallError, String)>,
 }
 
-/// A fake Google REST server on loopback: the token endpoint at `POST /token`, Gmail's message
-/// list newest first in pages of two, and each message by its id in the `raw` format.
-pub(crate) struct Google {
-    /// Its loopback address, the connector's `--loopback`.
-    pub(crate) addr: SocketAddr,
-    state: Arc<Mutex<State>>,
-}
-
-impl Google {
-    /// The fake serving `mails`, oldest first, whose token endpoint grants Gmail.
-    pub(crate) fn start(mails: Vec<Mail>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
-        let addr = listener.local_addr().expect("address");
-        let token = json!({
-            "access_token": ACCESS_TOKEN,
-            "expires_in": 3599,
-            "scope": format!("{GMAIL_SCOPE} {CALENDAR_SCOPE}"),
-            "token_type": "Bearer",
-        });
-        let state = Arc::new(Mutex::new(State {
+impl Gmail {
+    /// The fake holding `mails`, oldest first, listed newest first in pages of two.
+    pub(crate) fn new(mails: Vec<Mail>) -> Self {
+        Self {
             mails,
             page: 2,
-            token: (200, token.to_string()),
             list: None,
             failing: None,
-            seen: Vec::new(),
-        }));
-        let shared = Arc::clone(&state);
-        thread::spawn(move || {
-            for conn in listener.incoming().flatten() {
-                let state = Arc::clone(&shared);
-                thread::spawn(move || serve(conn, &state));
-            }
-        });
-        Self { addr, state }
-    }
-
-    /// The token endpoint answers `status` with `body`.
-    pub(crate) fn token_answer(&self, status: u16, body: &Value) {
-        self.state.lock().expect("state").token = (status, body.to_string());
+            oversize: None,
+            refusal: None,
+        }
     }
 
     /// The message list answers `status` with `body`.
-    pub(crate) fn list_answer(&self, status: u16, body: &Value) {
-        self.state.lock().expect("state").list = Some((status, body.to_string()));
+    pub(crate) fn list_answer(mut self, status: u16, body: &Value) -> Self {
+        self.list = Some((status, body.to_string()));
+        self
     }
 
     /// The message `id` answers HTTP 500.
-    pub(crate) fn fail_message(&self, id: &str) {
-        self.state.lock().expect("state").failing = Some(id.to_owned());
+    pub(crate) fn fail_message(mut self, id: &str) -> Self {
+        self.failing = Some(id.to_owned());
+        self
     }
 
-    /// The requests read so far, and forgets them.
-    pub(crate) fn take_seen(&self) -> Vec<Seen> {
-        std::mem::take(&mut self.state.lock().expect("state").seen)
+    /// The raw message `id` is over the broker's cap: the broker answers `too_large`.
+    pub(crate) fn oversize(mut self, id: &str) -> Self {
+        self.oversize = Some(id.to_owned());
+        self
     }
-}
 
-/// Answers the requests of one kept-alive connection until it closes.
-fn serve(conn: TcpStream, state: &Mutex<State>) {
-    let Ok(mut writer) = conn.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(conn);
-    while let Some(seen) = read_request(&mut reader) {
-        let (status, body) = answer(state, seen);
-        let head = format!(
-            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        );
-        let sent = writer
-            .write_all(head.as_bytes())
-            .and_then(|()| writer.write_all(body.as_bytes()));
-        if sent.is_err() {
-            return;
+    /// The broker refuses every call with `code` and `message`.
+    pub(crate) fn refuse(mut self, code: BrokerCallError, message: &str) -> Self {
+        self.refusal = Some((code, message.to_owned()));
+        self
+    }
+
+    /// The broker's answer to `call` and the body that follows it.
+    fn answer(&self, call: &BrokerCall) -> (BrokerCallReply, Vec<u8>) {
+        if let Some((code, message)) = &self.refusal {
+            return (refusal(*code, message), Vec::new());
         }
-    }
-}
-
-/// The next request on `reader`; none once the connection closed.
-fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Seen> {
-    let mut first = String::new();
-    if reader.read_line(&mut first).ok()? == 0 {
-        return None;
-    }
-    let mut words = first.split_whitespace();
-    let (method, path) = (words.next()?.to_owned(), words.next()?.to_owned());
-    let (mut length, mut authorization) = (0, None);
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).ok()? == 0 {
-            return None;
-        }
-        let Some((key, value)) = line.trim_end().split_once(':') else {
-            break;
+        let (route, query) = call
+            .path
+            .split_once('?')
+            .unwrap_or((call.path.as_str(), ""));
+        let id = route
+            .strip_prefix(MESSAGES)
+            .and_then(|rest| rest.strip_prefix('/'));
+        let (status, body) = match (call.method.as_str(), id) {
+            ("GET", _) if route == MESSAGES => {
+                self.list.clone().unwrap_or_else(|| self.page_of(query))
+            }
+            ("GET", Some(id)) if self.oversize.as_deref() == Some(id) && query == "format=raw" => {
+                let over = format!("GET {}{route}: the response is over 16 MiB", call.host);
+                return (refusal(BrokerCallError::TooLarge, &over), Vec::new());
+            }
+            ("GET", Some(id)) => self.message(id, query),
+            _ => (404, "{}".to_owned()),
         };
-        if key.eq_ignore_ascii_case("content-length") {
-            length = value.trim().parse().ok()?;
-        } else if key.eq_ignore_ascii_case("authorization") {
-            authorization = Some(value.trim().to_owned());
-        }
+        let length = u64::try_from(body.len()).expect("length");
+        let answer = BrokerCallReply {
+            status: Some(u64::from(status)),
+            length: Some(length),
+            error: None,
+            message: None,
+            operation: None,
+            tag: None,
+        };
+        (answer, body.into_bytes())
     }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).ok()?;
-    Some(Seen {
-        method,
-        path,
-        authorization,
-        body: String::from_utf8(body).expect("UTF-8 body"),
-    })
-}
 
-/// The status and body the fake answers `seen` with.
-fn answer(state: &Mutex<State>, seen: Seen) -> (u16, String) {
-    let mut state = state.lock().expect("state");
-    let (route, query) = seen
-        .path
-        .split_once('?')
-        .unwrap_or((seen.path.as_str(), ""));
-    let answered = match (seen.method.as_str(), route) {
-        ("POST", "/token") => state.token.clone(),
-        ("GET", "/gmail/v1/users/me/messages") => {
-            state.list.clone().unwrap_or_else(|| state.page_of(query))
-        }
-        ("GET", route) => match route.strip_prefix("/gmail/v1/users/me/messages/") {
-            Some(id) => state.message(id),
-            None => (404, "{}".to_owned()),
-        },
-        _ => (404, "{}".to_owned()),
-    };
-    state.seen.push(seen);
-    answered
-}
-
-impl State {
     /// The list page of `query`'s `pageToken`, newest first.
     fn page_of(&self, query: &str) -> (u16, String) {
         let offset = query
@@ -395,62 +252,62 @@ impl State {
         (200, answer.to_string())
     }
 
-    /// The message `id` in the `raw` format.
-    fn message(&self, id: &str) -> (u16, String) {
+    /// The message `id` in the format of `query`: `format=raw`, or `format=minimal` without the
+    /// message.
+    fn message(&self, id: &str, query: &str) -> (u16, String) {
         if self.failing.as_deref() == Some(id) {
             let error =
                 json!({"error": {"code": 500, "message": "synthetic", "status": "INTERNAL"}});
             return (500, error.to_string());
         }
-        match self.mails.iter().find(|m| m.id == id) {
-            Some(m) => {
-                let answer = json!({
-                    "id": m.id,
-                    "threadId": m.id,
-                    "internalDate": m.ms.to_string(),
-                    "raw": base64(&m.raw, true),
-                });
-                (200, answer.to_string())
-            }
-            None => (404, "{}".to_owned()),
+        let Some(m) = self.mails.iter().find(|m| m.id == id) else {
+            return (404, "{}".to_owned());
+        };
+        let mut answer = json!({
+            "id": m.id,
+            "threadId": m.id,
+            "internalDate": m.ms.to_string(),
+            "sizeEstimate": m.raw.len(),
+        });
+        if query == "format=raw" {
+            answer["raw"] = json!(base64(&m.raw, true));
         }
+        (200, answer.to_string())
     }
 }
 
-/// A fake broker on `runner` that connects every request for `google`'s address to it and
-/// passes the socket, and refuses any other entry `not_allowed`; it answers the entries asked
-/// once the connector closed its end.
-fn fake_broker(runner: UnixStream, google: SocketAddr) -> JoinHandle<Vec<String>> {
+/// The broker's refusal with `code` and `message`.
+fn refusal(code: BrokerCallError, message: &str) -> BrokerCallReply {
+    BrokerCallReply {
+        status: None,
+        length: None,
+        error: Some(code),
+        message: Some(message.to_owned()),
+        operation: None,
+        tag: None,
+    }
+}
+
+/// A fake broker on `runner` answering each call from `gmail`; once the connector closed its
+/// end it answers the calls as `METHOD path`.
+fn fake_broker(runner: UnixStream, gmail: Gmail) -> JoinHandle<Vec<String>> {
     thread::spawn(move || {
-        let entry = google.to_string();
-        let mut seen = Vec::new();
-        for line in BufReader::new(&runner).lines() {
-            let line = line.expect("request line");
-            let request: Value = serde_json::from_str(&line).expect("broker request");
-            let asked = request["connect"].as_str().expect("connect").to_owned();
-            let socket = (asked == entry).then(|| TcpStream::connect(google).expect("fake"));
-            let reply = if socket.is_some() {
-                format!("{{\"ok\":\"{entry}\"}}\n")
-            } else {
-                "{\"error\":\"not_allowed\"}\n".to_owned()
-            };
-            seen.push(asked);
-            let fds: Vec<_> = socket.iter().map(AsFd::as_fd).collect();
-            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-            let mut control = SendAncillaryBuffer::new(&mut space);
-            if !fds.is_empty() {
-                assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
+        let mut writer = runner.try_clone().expect("broker writer");
+        let mut calls = Vec::new();
+        for line in BufReader::new(runner).lines() {
+            let line = line.expect("call line");
+            let call: BrokerCall = serde_json::from_str(&line).expect("a C11 BrokerCall");
+            calls.push(format!("{} {}", call.method, call.path));
+            assert_eq!(call.host, "gmail.googleapis.com", "{line}");
+            let (answer, body) = gmail.answer(&call);
+            let mut out = serde_json::to_vec(&answer).expect("answer");
+            out.push(b'\n');
+            out.extend_from_slice(&body);
+            if writer.write_all(&out).is_err() {
+                break;
             }
-            let sent = rustix::net::sendmsg(
-                &runner,
-                &[IoSlice::new(reply.as_bytes())],
-                &mut control,
-                SendFlags::NOSIGNAL,
-            )
-            .expect("sendmsg");
-            assert_eq!(sent, reply.len());
         }
-        seen
+        calls
     })
 }
 
@@ -462,13 +319,14 @@ pub(crate) struct Run {
     pub(crate) lines: Vec<Line>,
     /// Its stderr.
     pub(crate) stderr: String,
-    /// The entries it asked the broker for.
-    pub(crate) broker: Vec<String>,
+    /// The calls it sent the broker, as `METHOD path`.
+    pub(crate) calls: Vec<String>,
 }
 
 impl Run {
-    /// The external ids of its items, in order, after checking that each item is followed by
-    /// its checkpoint at the item's cursor and that `done` ends the run at the last one.
+    /// The external ids of its items in order, `too_large <id>` for a `too_large` line, after
+    /// checking that each is followed by its checkpoint at the message's cursor and that `done`
+    /// ends the run at the last one.
     pub(crate) fn ids(&self, mails: &[Mail]) -> Vec<String> {
         assert!(self.success, "stderr: {}", self.stderr);
         let (done, pages) = self.lines.split_last().expect("a done line");
@@ -476,14 +334,17 @@ impl Run {
         let mut ids = Vec::new();
         for pair in pages.chunks(2) {
             let [item, checkpoint] = pair else {
-                panic!("an item without its checkpoint")
+                panic!("a line without its checkpoint")
             };
-            assert_eq!(item.r#type, LineType::Item);
             assert_eq!(checkpoint.r#type, LineType::Checkpoint);
             let id = item.external_id.clone().expect("external_id");
             let known = mails.iter().find(|m| m.id == id).expect("a known message");
             assert_eq!(checkpoint.cursor.as_deref(), Some(known.cursor().as_str()));
-            ids.push(id);
+            ids.push(match item.r#type {
+                LineType::Item => id,
+                LineType::TooLarge => format!("too_large {id}"),
+                other => panic!("a {other:?} line before a checkpoint"),
+            });
         }
         let last = pages
             .last()
@@ -501,28 +362,23 @@ impl Run {
     }
 
     /// The code and message of the run's `error` line, after checking that it is the run's only
-    /// line and that no secret reached any output.
+    /// line.
     pub(crate) fn only_error(&self) -> (ErrorCode, String) {
         let error = self.error();
         assert_eq!(self.lines.len(), 1, "{:?}", self.lines);
-        self.assert_holds_no_secret(&[]);
         (
             error.code.expect("code"),
             error.message.clone().expect("message"),
         )
     }
 
-    /// Asserts that no line and no stderr holds a synthetic secret or a word of `mails`'
-    /// subjects but in an item.
-    pub(crate) fn assert_holds_no_secret(&self, mails: &[Mail]) {
+    /// Asserts that no line but an item and no stderr holds a subject of `mails`.
+    pub(crate) fn assert_holds_no_subject(&self, mails: &[Mail]) {
         let mut texts = vec![self.stderr.clone()];
         for line in self.lines.iter().filter(|l| l.r#type != LineType::Item) {
             texts.push(serde_json::to_string(line).expect("line"));
         }
         for text in texts {
-            for secret in SECRETS {
-                assert!(!text.contains(secret), "{secret} in {text}");
-            }
             for sent in mails {
                 assert!(!text.contains(&sent.subject), "a subject in {text}");
             }
@@ -530,21 +386,16 @@ impl Run {
     }
 }
 
-/// Runs `paseka-connector-gmail --loopback` against `google` with `request` on stdin and the
-/// fake broker on fd 3.
-pub(crate) fn run(google: &Google, request: &Value) -> Run {
+/// Runs `paseka-connector-gmail` with `request` on stdin, `args` after the program and the fake
+/// broker of `gmail` on fd 3.
+pub(crate) fn run_with(gmail: &Gmail, request: &Value, args: &[&str]) -> Run {
     let request_file = scratch().join("request.json");
     std::fs::write(&request_file, format!("{request}\n")).expect("request");
     let (runner, connector) = UnixStream::pair().expect("pair");
-    let broker = fake_broker(runner, google.addr);
+    let broker = fake_broker(runner, gmail.clone());
     let out = Command::new("/bin/sh")
-        .args([
-            "-c",
-            SHELL,
-            env!("CARGO_BIN_EXE_paseka-connector-gmail"),
-            "--loopback",
-            &google.addr.to_string(),
-        ])
+        .args(["-c", SHELL, env!("CARGO_BIN_EXE_paseka-connector-gmail")])
+        .args(args)
         .env("REQUEST", &request_file)
         .stdin(Stdio::from(OwnedFd::from(connector)))
         .output()
@@ -558,62 +409,11 @@ pub(crate) fn run(google: &Google, request: &Value) -> Run {
         success: out.status.success(),
         lines,
         stderr: String::from_utf8(out.stderr).expect("stderr is UTF-8"),
-        broker: broker.join().expect("broker"),
+        calls: broker.join().expect("broker"),
     }
 }
 
-/// What reached a [`Recorder`]: the hosts it dialed and the bytes written to its connections.
-#[derive(Debug, Default)]
-pub(crate) struct Recorded {
-    /// The hosts, in order.
-    pub(crate) hosts: Vec<String>,
-    /// Every byte written.
-    pub(crate) written: Vec<u8>,
-}
-
-/// A dial that records what reaches it; each connection answers one `HTTP/1.1 200` with `{}`
-/// and closes.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Recorder(pub(crate) Rc<RefCell<Recorded>>);
-
-/// A connection of a [`Recorder`].
-pub(crate) struct RecordedConn {
-    record: Rc<RefCell<Recorded>>,
-    out: VecDeque<u8>,
-}
-
-impl Dial for Recorder {
-    type Conn = RecordedConn;
-
-    fn dial(&mut self, host: &str) -> Result<RecordedConn, String> {
-        self.0.borrow_mut().hosts.push(host.to_owned());
-        Ok(RecordedConn {
-            record: Rc::clone(&self.0),
-            out: b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}"
-                .iter()
-                .copied()
-                .collect(),
-        })
-    }
-}
-
-impl Write for RecordedConn {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.record.borrow_mut().written.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Read for RecordedConn {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = buf.len().min(self.out.len());
-        for (slot, byte) in buf.iter_mut().zip(self.out.drain(..n)) {
-            *slot = byte;
-        }
-        Ok(n)
-    }
+/// Runs `paseka-connector-gmail` with `request` on stdin and the fake broker of `gmail` on fd 3.
+pub(crate) fn run(gmail: &Gmail, request: &Value) -> Run {
+    run_with(gmail, request, &[])
 }

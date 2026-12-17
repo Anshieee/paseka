@@ -1,172 +1,102 @@
-//! The run's network (ADR-0056 section 5.3): the connector has no TCP connect of its own, so it
-//! asks the runner's broker, fd 3 named `broker`, for `host:443` with a C11 `BrokerRequest` line
-//! and gets the connected socket by `SCM_RIGHTS`; TLS over it comes from `paseka-https`.
+//! The run's calls (ADR-0191): the connector holds no credential and opens no connection. It
+//! writes each request as a C11 `BrokerCall` line on the runner's broker, fd 3 named `broker`,
+//! and reads the `BrokerCallReply` line and the body it announces; the broker adds the owner's
+//! credential to the calls its caller's policy allows.
 
-use std::io::{self, IoSliceMut, Read, Write};
-use std::mem::MaybeUninit;
-use std::net::{SocketAddr, TcpStream};
-use std::os::fd::OwnedFd;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 
 use listenfd::ListenFd;
-use paseka_contracts::generated::c11::{BrokerReply, BrokerRequest, Error, ErrorCode};
-use paseka_https::{Dial, TIMEOUT, Tls, TlsConfig};
-use rustix::net::{
-    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SocketType,
+use paseka_contracts::generated::c11::{
+    BrokerCall, BrokerCallError, BrokerCallReply, Error, ErrorCode,
 };
+use rustix::net::{AddressFamily, SocketType};
 
 use crate::stdio::fail;
 
-/// The longest reply line the broker sends.
-const MAX_REPLY: usize = 4096;
+/// The longest answer line the broker sends, newline included.
+const MAX_ANSWER: u64 = 4096;
+/// The most bytes of a response body, C11 `BrokerCallReply.length`.
+const MAX_BODY: u64 = 16 * 1024 * 1024;
 
-/// The address of the test switch `--loopback HOST:PORT` in `args`, the arguments after the
-/// program; none without arguments.
-///
-/// # Errors
-/// `bad_request` for any other argument, and for `--loopback` without the `loopback-http` test
-/// switch or with an address that is not `ip:port` on a loopback address.
-pub fn loopback(args: &[String]) -> Result<Option<SocketAddr>, Error> {
-    match args {
-        [] => Ok(None),
-        #[cfg(feature = "loopback-http")]
-        [flag, addr] if flag == "--loopback" => match addr.parse::<SocketAddr>() {
-            Ok(addr) if addr.ip().is_loopback() => Ok(Some(addr)),
-            _ => Err(fail(
-                ErrorCode::BadRequest,
-                format!("--loopback {addr:?} is not a loopback ip:port"),
-            )),
-        },
-        _ => Err(fail(
-            ErrorCode::BadRequest,
-            format!("unknown arguments {args:?}"),
-        )),
-    }
+/// A response the broker relayed.
+#[derive(Debug)]
+pub struct Response {
+    /// Its HTTP status.
+    pub status: u16,
+    /// Its body.
+    pub body: Vec<u8>,
 }
 
-/// How a connection reaches its host: TLS to `host:443`, or under the test switch plain HTTP to
-/// a loopback address.
-enum Mode {
-    Tls(TlsConfig),
-    Loopback(SocketAddr),
+/// Why a call got no response: the broker's `BrokerCallError` with its message, or `internal`
+/// when the broker itself failed.
+#[derive(Debug)]
+pub struct Refused {
+    /// The broker's code.
+    pub code: BrokerCallError,
+    /// What failed, naming the call.
+    pub message: String,
 }
 
-/// The run's broker: the [`Dial`] of a connector's client.
-pub struct BrokerDial {
-    stream: UnixStream,
-    mode: Mode,
+/// The run's broker.
+pub struct Broker {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
 }
 
-impl BrokerDial {
-    /// The broker systemd passed to this process, dialing TLS to each host, or plain HTTP to
-    /// `loopback` when the test switch names one.
+impl Broker {
+    /// The broker systemd passed to this process as the fd named `broker`.
     ///
     /// # Errors
-    /// `internal` when no broker fd was passed or TLS cannot be configured.
-    pub fn take(loopback: Option<SocketAddr>) -> Result<Self, Error> {
+    /// `internal` when no broker fd was passed.
+    pub fn take() -> Result<Self, Error> {
         let stream = broker().map_err(|e| fail(ErrorCode::Internal, format!("no broker: {e}")))?;
-        let mode = match loopback {
-            Some(addr) => Mode::Loopback(addr),
-            None => {
-                Mode::Tls(paseka_https::tls_config().map_err(|e| fail(ErrorCode::Internal, e))?)
-            }
-        };
-        Ok(Self { stream, mode })
+        let writer = stream
+            .try_clone()
+            .map_err(|e| fail(ErrorCode::Internal, format!("broker: {e}")))?;
+        Ok(Self {
+            reader: BufReader::new(stream),
+            writer,
+        })
     }
 
-    /// The connected socket for `entry` (`host:port`), or the broker's reason.
-    fn socket(&self, entry: &str) -> Result<TcpStream, String> {
-        let request = BrokerRequest {
-            connect: entry.to_owned(),
+    /// The response to `method` of `path`, its query included, on `host`, which the broker sends
+    /// with the owner's credential.
+    ///
+    /// # Errors
+    /// The broker's refusal, or `internal` when the broker cannot be asked or its answer is not
+    /// C11.
+    pub fn call(&mut self, method: &str, host: &str, path: &str) -> Result<Response, Refused> {
+        let broken = |e: &dyn std::fmt::Display| Refused {
+            code: BrokerCallError::Internal,
+            message: format!("broker: {e}"),
         };
-        let mut line = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+        let call = BrokerCall {
+            method: method.to_owned(),
+            host: host.to_owned(),
+            path: path.to_owned(),
+        };
+        let mut line = serde_json::to_vec(&call).map_err(|e| broken(&e))?;
         line.push(b'\n');
-        (&self.stream)
-            .write_all(&line)
-            .map_err(|e| format!("broker write: {e}"))?;
-        let (mut reply, mut fd): (Vec<u8>, Option<OwnedFd>) = (Vec::new(), None);
-        while !reply.ends_with(b"\n") {
-            let mut buf = [0u8; 256];
-            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-            let mut control = RecvAncillaryBuffer::new(&mut space);
-            let got = rustix::net::recvmsg(
-                &self.stream,
-                &mut [IoSliceMut::new(&mut buf)],
-                &mut control,
-                RecvFlags::CMSG_CLOEXEC,
-            )
-            .map_err(|e| format!("broker recvmsg: {e}"))?;
-            if got.bytes == 0 {
-                return Err("the broker closed".to_owned());
+        self.writer.write_all(&line).map_err(|e| broken(&e))?;
+        let mut answer = Vec::new();
+        (self.reader.by_ref())
+            .take(MAX_ANSWER)
+            .read_until(b'\n', &mut answer)
+            .map_err(|e| broken(&e))?;
+        let answer = answer
+            .strip_suffix(b"\n")
+            .ok_or_else(|| broken(&"no answer line"))?;
+        let answer: BrokerCallReply = serde_json::from_slice(answer).map_err(|e| broken(&e))?;
+        match (answer.status, answer.length, answer.error, answer.message) {
+            (None, None, Some(code), Some(message)) => Err(Refused { code, message }),
+            (Some(status), Some(length), None, None) if length <= MAX_BODY => {
+                let status = u16::try_from(status).map_err(|e| broken(&e))?;
+                let mut body = vec![0; usize::try_from(length).map_err(|e| broken(&e))?];
+                self.reader.read_exact(&mut body).map_err(|e| broken(&e))?;
+                Ok(Response { status, body })
             }
-            reply.extend_from_slice(&buf[..got.bytes]);
-            for message in control.drain() {
-                if let RecvAncillaryMessage::ScmRights(mut rights) = message {
-                    fd = fd.or_else(|| rights.next());
-                }
-            }
-            if reply.len() > MAX_REPLY {
-                return Err("the broker's reply is too long".to_owned());
-            }
-        }
-        reply.pop();
-        let answer: BrokerReply = serde_json::from_slice(&reply)
-            .map_err(|e| format!("the broker's reply is not C11: {e}"))?;
-        let tcp = match (answer.ok, answer.error, fd) {
-            (Some(_), _, Some(fd)) => TcpStream::from(fd),
-            (_, Some(code), _) => return Err(format!("broker: {} {entry}", code.as_str())),
-            _ => return Err(format!("broker: no socket for {entry}")),
-        };
-        tcp.set_read_timeout(Some(TIMEOUT))
-            .and_then(|()| tcp.set_write_timeout(Some(TIMEOUT)))
-            .map_err(|e| format!("socket: {e}"))?;
-        Ok(tcp)
-    }
-}
-
-impl Dial for BrokerDial {
-    type Conn = Conn;
-
-    fn dial(&mut self, host: &str) -> Result<Conn, String> {
-        match &self.mode {
-            Mode::Tls(config) => {
-                let tcp = self.socket(&format!("{host}:443"))?;
-                paseka_https::tls(config, host, tcp).map(|tls| Conn::Tls(Box::new(tls)))
-            }
-            Mode::Loopback(addr) => self.socket(&addr.to_string()).map(Conn::Plain),
-        }
-    }
-}
-
-/// One connection of a run.
-pub enum Conn {
-    /// TLS to the host.
-    Tls(Box<Tls<TcpStream>>),
-    /// Plain HTTP to the test switch's loopback address.
-    Plain(TcpStream),
-}
-
-impl Read for Conn {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Tls(stream) => stream.read(buf),
-            Self::Plain(stream) => stream.read(buf),
-        }
-    }
-}
-
-impl Write for Conn {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Tls(stream) => stream.write(buf),
-            Self::Plain(stream) => stream.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Tls(stream) => stream.flush(),
-            Self::Plain(stream) => stream.flush(),
+            _ => Err(broken(&"an answer that is neither a response nor an error")),
         }
     }
 }
@@ -190,4 +120,22 @@ fn broker() -> Result<UnixStream, String> {
         .take_custom::<UnixStream>(index, family, stream, "unix stream socket")
         .map_err(|e| format!("fd {index} of LISTEN_FDS: {e}"))?
         .ok_or_else(|| format!("LISTEN_FDS passes no fd {index}"))
+}
+
+/// The C11 `Error` of `refused` for `what`: the broker's `auth_failed`, `key_unreadable` and
+/// `source_unavailable` keep their code, an answer over the cap is `source_unavailable`, and a
+/// call the broker does not send for this caller is `internal`.
+pub fn error(what: &str, refused: &Refused) -> Error {
+    let code = match refused.code {
+        BrokerCallError::AuthFailed => ErrorCode::AuthFailed,
+        BrokerCallError::KeyUnreadable => ErrorCode::KeyUnreadable,
+        BrokerCallError::SourceUnavailable | BrokerCallError::TooLarge => {
+            ErrorCode::SourceUnavailable
+        }
+        BrokerCallError::NotDeclared
+        | BrokerCallError::Refused
+        | BrokerCallError::Gated
+        | BrokerCallError::Internal => ErrorCode::Internal,
+    };
+    fail(code, format!("{what}: {}", refused.message))
 }

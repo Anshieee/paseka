@@ -6,6 +6,9 @@ Affects: crates/stash, crates/channels, crates/core, crates/api, crates/engine, 
 Amended by: ADR-0172 (a leftover `engine.web_env_file` or `telegram.stt_env_file` gets the unknown-key line, without its own text); ADR-0177 (section 1: a plugin gets credentials per run through its connector; section 6: a package declares its connector in `[connector]`)
 Amended by: ADR-0160 (section 2: the `source` capability; section 6: the registry; Q7: garmin is a
 package of class `connector`).
+Amended by: ADR-0191 (section 4: rights are per caller, and the broker that holds a grant
+enforces them; section 6: the registry declares each service's operations with their tags, and
+`paseka-connectors-https` is the one binary of `paseka-core` with TLS).
 Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
 
 ## Context
@@ -60,7 +63,7 @@ Google is **one** connector with one OAuth client; mail, calendar, drive and she
 
 ### 4. Credentials only in the stash
 
-Every connector credential is entered with /secret and read through the stash. The env-files of `engine.web_env_file` and `telegram.stt_env_file` are migrated into it. A process gets its own credential only (ADR-0056 section 5).
+Every connector credential is entered with /secret and read through the stash. The env-files of `engine.web_env_file` and `telegram.stt_env_file` are migrated into it. A process gets its own credential only (ADR-0056 section 5). A connector is universal: its rights belong to its caller (background, assistant or plugin), not to the connector, and the broker that holds an OAuth grant checks each call against the operations the registry declares and the caller's policy before it adds the token; the connector's code never holds the grant (ADR-0191 sections 1 to 3).
 
 ### 5. Health and expiry
 
@@ -219,7 +222,8 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   `UNGRANTED_EXIT` (6) for an OAuth grant the service refused, and 1 for any other status (401 or
   403 for a refused key), an unusable client or an unreadable stash. The secret goes only into the
   check's request, never into an output or error. `paseka-core` links no TLS
-  stack; it runs the subcommand from its own directory, as the doctor's bot check runs
+  stack outside `paseka-connectors-https`, the holder of a connector run's grant (ADR-0191
+  section 4); it runs the subcommand from its own directory, as the doctor's bot check runs
   `paseka-tg getme`, within 25 s, below the plugin host's 30 s client deadline.
 - **The verdict.** One function of `paseka-core` turns the exit status into the state
   `not_connected` (4), `connected` (0) or `failing` with its todo: send the bot /secret with the
