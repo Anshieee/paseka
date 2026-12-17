@@ -43,6 +43,8 @@ pub struct Item {
     pub owner: bool,
     /// The record's text: the archive's first 4,000 characters of it.
     pub text: String,
+    /// The archive `seq` of its entry, where a cursor may stop after it.
+    pub seq: u64,
 }
 
 /// Where a source's collection resumes.
@@ -259,6 +261,7 @@ impl Chat {
             who: entry.who,
             owner,
             text: entry.text,
+            seq: entry.seq,
         }))
     }
 }
@@ -341,6 +344,7 @@ impl Source for Connector {
                 who: e.who,
                 owner: false,
                 text: e.text,
+                seq: e.seq,
             }))
         })
     }

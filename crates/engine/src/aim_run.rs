@@ -7,14 +7,15 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use paseka_contracts::config::Language;
 use paseka_contracts::plugin_client::{
-    AimActor, AimCause, AimEdit, AimGoal, AimNew, AimNextStep, AimStepOwner, AimsList,
+    AimActor, AimAppended, AimCause, AimEdit, AimGoal, AimNew, AimNextStep, AimStepOwner, AimsList,
 };
 use serde_json::{Map, Value, json};
 
@@ -22,6 +23,8 @@ use crate::aim_sources::{Chat, Connector, FIRST_WINDOW, Item, Ledger, Source};
 use crate::config::{self, Config, Setting};
 use crate::night::client::Archive;
 use crate::night::extract::{Malformed, Model, object, only, retry_prompt};
+use crate::night::judge::cut;
+use crate::night::people;
 use crate::{journal, night, plugin_host, zone};
 
 /// The run's state file in the directory of `engine.journal`: its series and its last outcome.
@@ -56,6 +59,12 @@ const JOURNAL_SHOWN: usize = 5;
 const LIVE: [&str; 3] = ["open", "draft", "looks_done"];
 /// Variables of the environment the hive's CLI keeps; everything else is cleared.
 const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "LANG", "XDG_RUNTIME_DIR"];
+/// The longest one run of the hive's CLI may take before it is killed.
+const CLI_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most bytes of the hive's CLI's stdout and of its stderr read.
+const CLI_OUTPUT: u64 = 64 * 1024;
+/// How often a running CLI is checked for its end.
+const CLI_POLL: Duration = Duration::from_millis(20);
 
 /// The connectors whose archive sources are sources of the run.
 pub const CONNECTORS_ENABLED: Setting = Setting {
@@ -234,7 +243,8 @@ pub struct Dropped {
     /// They cite a source that is neither collected in this run nor a link or journal source of
     /// their goal.
     pub uncited: usize,
-    /// A new goal whose gist has the words of a live or rejected goal.
+    /// A new goal whose gist has the words of a live or rejected goal, or an entry whose text and
+    /// source its goal's journal already holds.
     pub repeated: usize,
     /// They name a goal that is not live.
     pub unknown: usize,
@@ -253,7 +263,7 @@ pub struct Outcome {
     pub removed: usize,
     /// Each source's collection, in the order collected.
     pub sources: Vec<Collection>,
-    /// The oldest items left out of the model's input to keep [`INPUT_BYTES`].
+    /// The newest items left out of the model's input to keep its size; they come in the next run.
     pub left_out: usize,
     /// The model's requests.
     pub calls: u32,
@@ -265,6 +275,9 @@ pub struct Outcome {
     pub edited: usize,
     /// What the checks dropped.
     pub dropped: Dropped,
+    /// The writes the host refused, each its op with the refusal's code and message; each is
+    /// dropped and the run goes on.
+    pub refusals: Vec<String>,
 }
 
 impl Outcome {
@@ -291,7 +304,8 @@ impl Outcome {
             "appended": self.appended,
             "edited": self.edited,
             "dropped": {"uncited": d.uncited, "repeated": d.repeated, "unknown": d.unknown,
-                        "unchanged": d.unchanged},
+                        "unchanged": d.unchanged, "refused": self.refusals.len()},
+            "refusals": self.refusals,
         })
     }
 
@@ -310,8 +324,9 @@ impl Outcome {
         let d = self.dropped;
         let _ = write!(
             line,
-            "; {} calls, {} created, {} appended, {} edited, dropped {} uncited, {} repeated, {} \
-             unknown, {} unchanged",
+            "; {} left out, {} calls, {} created, {} appended, {} edited, dropped {} uncited, {} \
+             repeated, {} unknown, {} unchanged",
+            self.left_out,
             self.calls,
             self.created.len(),
             self.appended,
@@ -321,6 +336,9 @@ impl Outcome {
             d.unknown,
             d.unchanged
         );
+        for refusal in &self.refusals {
+            let _ = write!(line, "; refused {refusal}");
+        }
         line
     }
 }
@@ -338,6 +356,8 @@ pub struct Run {
     pub chat: Chat,
     /// The enabled connectors.
     pub connectors: Vec<Connector>,
+    /// Most bytes of the items the model reads, [`INPUT_BYTES`] unless set.
+    pub input_bytes: usize,
 }
 
 impl Run {
@@ -368,6 +388,7 @@ impl Run {
             language: settings.language,
             chat,
             connectors,
+            input_bytes: INPUT_BYTES,
         }
     }
 
@@ -402,8 +423,7 @@ impl Run {
         let sources: Vec<&dyn Source> = std::iter::once(&self.chat as &dyn Source)
             .chain(self.connectors.iter().map(|c| c as &dyn Source))
             .collect();
-        let mut items = Vec::new();
-        let mut moved = Vec::new();
+        let mut reads = Vec::new();
         for source in sources {
             let name = source.name().to_owned();
             match ledger.collect(source, start) {
@@ -412,8 +432,11 @@ impl Run {
                         name: name.clone(),
                         items: Ok(collected.items.len()),
                     });
-                    moved.push((name, collected.seq));
-                    items.extend(collected.items);
+                    reads.push(Gathered {
+                        name,
+                        seq: collected.seq,
+                        items: collected.items,
+                    });
                 }
                 Err(e) => outcome.sources.push(Collection {
                     name,
@@ -421,17 +444,18 @@ impl Run {
                 }),
             }
         }
-        if !items.is_empty() {
-            self.decide(&items, first, model, outcome)?;
+        let shown = Shown::of(&reads, self.input_bytes);
+        outcome.left_out = shown.left_out;
+        if !shown.items.is_empty() {
+            self.decide(&shown.items, first, model, outcome)?;
         }
-        let moved: Vec<(&str, u64)> = moved.iter().map(|(n, seq)| (n.as_str(), *seq)).collect();
-        ledger.commit(start, &moved)
+        ledger.commit(start, &shown.moved)
     }
 
-    /// Asks the model about `items` and makes the writes of its answer that pass the checks.
+    /// Asks the model about `shown` and makes the writes of its answer that pass the checks.
     fn decide(
         &self,
-        items: &[Item],
+        shown: &[&Item],
         first: bool,
         model: &mut dyn Model,
         outcome: &mut Outcome,
@@ -441,14 +465,12 @@ impl Run {
             goals.extend(self.list(state)?.aims);
         }
         let rejected = self.list("rejected")?;
-        let (shown, left_out) = shown(items);
-        outcome.left_out = left_out;
-        let prompt = prompt(&shown, &goals, &rejected.aims, first);
+        let prompt = prompt(shown, &goals, &rejected.aims, first);
         let answer = ask(model, &system(self.language), &prompt, &mut outcome.calls)?;
         let taken = goals
             .iter()
             .chain(&rejected.aims)
-            .map(|g| words(&g.gist))
+            .map(|g| people::key(&g.gist))
             .collect();
         let mut writes = Writes {
             run: self,
@@ -460,11 +482,15 @@ impl Run {
         writes.apply(answer)
     }
 
-    /// The answer of the plugin host to `request`, the op `op`.
-    fn host(&self, request: &Value, op: &str) -> Result<Value, String> {
-        let line = serde_json::to_vec(request).map_err(|e| format!("{op}: {e}"))?;
+    /// The plugin host's answer to `request`.
+    fn call(&self, request: &Value) -> Result<Value, plugin_host::Error> {
+        let line = request.to_string().into_bytes();
         plugin_host::call(&self.plugins, line, HOST_DEADLINE, HOST_ANSWER)
-            .map_err(|e| format!("{op}: {e}"))
+    }
+
+    /// The plugin host's answer to `request`, the op `op`; any failure fails the run.
+    fn host(&self, request: &Value, op: &str) -> Result<Value, String> {
+        self.call(request).map_err(|e| format!("{op}: {e}"))
     }
 
     /// The goals in `state`, the host's `aims_list`.
@@ -474,21 +500,69 @@ impl Run {
     }
 }
 
-/// The items the model reads, oldest first, and how many of the oldest were left out to keep
-/// `INPUT_BYTES`.
-fn shown(items: &[Item]) -> (Vec<&Item>, usize) {
-    let mut ordered: Vec<&Item> = items.iter().collect();
-    crate::sort::sort_by(&mut ordered, |a, b| a.at.total_cmp(&b.at));
-    let mut bytes = 0;
-    let mut left_out = ordered.len();
-    for item in ordered.iter().rev() {
-        bytes += item_line(item).len();
-        if bytes > INPUT_BYTES {
-            break;
+/// What one source's collection read.
+struct Gathered {
+    /// The source's name.
+    name: String,
+    /// The archive `seq` of the last entry it read.
+    seq: u64,
+    /// Its new items.
+    items: Vec<Item>,
+}
+
+/// The items the model reads and the cursor each source may commit.
+struct Shown<'a> {
+    /// The oldest items that fit the model's input, oldest first.
+    items: Vec<&'a Item>,
+    /// The newer items left for the next run.
+    left_out: usize,
+    /// Each source whose cursor moves, with the archive `seq` it moves to.
+    moved: Vec<(&'a str, u64)>,
+}
+
+impl<'a> Shown<'a> {
+    /// The oldest items of `reads` within `bytes`. A source with an item left out commits only up
+    /// to its last item shown before that one, and not at all when none was shown.
+    fn of(reads: &'a [Gathered], bytes: usize) -> Self {
+        let mut ordered: Vec<(usize, &Item)> = reads
+            .iter()
+            .enumerate()
+            .flat_map(|(n, read)| read.items.iter().map(move |item| (n, item)))
+            .collect();
+        crate::sort::sort_by(&mut ordered, |a, b| a.1.at.total_cmp(&b.1.at));
+        let mut used = 0;
+        let mut kept = 0;
+        for (_, item) in &ordered {
+            used += item_line(item).len();
+            if used > bytes {
+                break;
+            }
+            kept += 1;
         }
-        left_out -= 1;
+        let left = ordered.split_off(kept);
+        let moved = reads
+            .iter()
+            .enumerate()
+            .filter_map(|(n, read)| {
+                let of = |pairs: &[(usize, &Item)]| -> Vec<u64> {
+                    pairs.iter().filter(|p| p.0 == n).map(|p| p.1.seq).collect()
+                };
+                match of(left.as_slice()).into_iter().min() {
+                    None => Some((read.name.as_str(), read.seq)),
+                    Some(stop) => of(ordered.as_slice())
+                        .into_iter()
+                        .filter(|seq| *seq < stop)
+                        .max()
+                        .map(|seq| (read.name.as_str(), seq)),
+                }
+            })
+            .collect();
+        Self {
+            items: ordered.into_iter().map(|(_, item)| item).collect(),
+            left_out: left.len(),
+            moved,
+        }
     }
-    (ordered.split_off(left_out), left_out)
 }
 
 /// The system text of the model's request in `language`.
@@ -826,7 +900,7 @@ struct Writes<'a> {
     cited: HashSet<&'a str>,
     /// The live goals, as the writes leave them.
     goals: Vec<AimGoal>,
-    /// The `words` of every live and rejected goal and of each goal created.
+    /// The gist key (`people::key`) of every live and rejected goal and of each goal created.
     taken: Vec<String>,
     outcome: &'a mut Outcome,
 }
@@ -860,7 +934,7 @@ impl Writes<'_> {
             self.outcome.dropped.uncited += 1;
             return Ok(());
         }
-        let key = words(&goal.gist);
+        let key = people::key(&goal.gist);
         if self.taken.contains(&key) {
             self.outcome.dropped.repeated += 1;
             return Ok(());
@@ -876,7 +950,9 @@ impl Writes<'_> {
             "cause": agent(&reason),
             "entry": {"text": entry.text, "source": entry.source},
         });
-        let created = self.run.host(&request, "aim_create")?;
+        let Some(created) = self.write(&request, "aim_create")? else {
+            return Ok(());
+        };
         let id = created
             .get("id")
             .and_then(Value::as_i64)
@@ -905,17 +981,32 @@ impl Writes<'_> {
         }
     }
 
-    /// Appends `entry` to its live goal when it cites a source the run may cite.
+    /// Appends `entry` to its live goal when it cites a source the run may cite and the goal's
+    /// journal holds no entry of the same text and source.
     fn append(&mut self, entry: &Entry) -> Result<(), String> {
-        if self.cites(entry.goal, &entry.cited.source).is_none() {
+        let Some(at) = self.cites(entry.goal, &entry.cited.source) else {
+            return Ok(());
+        };
+        let Cited { text, source } = &entry.cited;
+        let held = self.goals[at]
+            .journal
+            .iter()
+            .any(|e| e.text == *text && e.source == *source);
+        if held {
+            self.outcome.dropped.repeated += 1;
             return Ok(());
         }
         let request = json!({
             "op": "aim_append",
             "aim": entry.goal,
-            "entry": {"text": entry.cited.text, "source": entry.cited.source},
+            "entry": {"text": text, "source": source},
         });
-        self.run.host(&request, "aim_append")?;
+        let Some(answer) = self.write(&request, "aim_append")? else {
+            return Ok(());
+        };
+        let appended: AimAppended = serde_json::from_value(answer)
+            .map_err(|e| format!("aim_append: malformed answer: {e}"))?;
+        self.goals[at].journal.push(appended.entry);
         self.outcome.appended += 1;
         Ok(())
     }
@@ -943,11 +1034,26 @@ impl Writes<'_> {
             "edit": change.edit,
             "cause": agent(&reason),
         });
-        let edited = self.run.host(&request, "aim_edit")?;
+        let Some(edited) = self.write(&request, "aim_edit")? else {
+            return Ok(());
+        };
         self.goals[at] = serde_json::from_value(edited)
             .map_err(|e| format!("aim_edit: malformed answer: {e}"))?;
         self.outcome.edited += 1;
         Ok(())
+    }
+
+    /// The host's answer to the write `request`, the op `op`; none when the host refused it,
+    /// which is kept in the outcome. Any other failure fails the run.
+    fn write(&mut self, request: &Value, op: &str) -> Result<Option<Value>, String> {
+        match self.run.call(request) {
+            Ok(answer) => Ok(Some(answer)),
+            Err(plugin_host::Error::Refused(why)) => {
+                self.outcome.refusals.push(format!("{op}: {why}"));
+                Ok(None)
+            }
+            Err(e) => Err(format!("{op}: {e}")),
+        }
     }
 }
 
@@ -960,24 +1066,14 @@ fn agent(reason: &str) -> AimCause {
     }
 }
 
-/// The words of `gist`, lower case, one space between: two gists match when these are equal.
-fn words(gist: &str) -> String {
-    gist.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The first `max` characters of `text`.
-fn cut(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}
-
 /// The kept state of the run, `FILE`.
 #[derive(Debug, Default)]
 struct State {
+    /// The card id of the run's series.
     series: Option<String>,
+    /// How many series `unregister` stopped; it names the next series' idempotency key.
+    stopped: u64,
+    /// The last run's outcome.
     last: Option<Value>,
 }
 
@@ -1000,17 +1096,22 @@ impl State {
             Some(Value::String(card)) => Some(card.clone()),
             Some(_) => return Err(format!("{}: series is not a card id", path.display())),
         };
+        let stopped = value
+            .get("stopped")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("{}: stopped is not a count", path.display()))?;
         Ok(Self {
             series,
+            stopped,
             last: value.get("last").filter(|v| !v.is_null()).cloned(),
         })
     }
 
     /// Writes the state into `FILE` of `dir`, whole.
     fn store(&self, dir: &Path) -> Result<(), String> {
-        let mut bytes = json!({"version": VERSION, "series": self.series, "last": self.last})
-            .to_string()
-            .into_bytes();
+        let state = json!({"version": VERSION, "series": self.series, "stopped": self.stopped,
+                           "last": self.last});
+        let mut bytes = state.to_string().into_bytes();
         bytes.push(b'\n');
         journal::replace_file(dir, FILE, &bytes)
             .map_err(|e| format!("{}: {e}", dir.join(FILE).display()))
@@ -1033,7 +1134,8 @@ pub fn last(dir: &Path) -> Result<Option<Value>, String> {
 }
 
 /// The hive's series that runs `script` on `cron`, made through `cli` unless [`FILE`] of `dir`
-/// names one; its card id.
+/// names one; its card id. Its idempotency key names the series stopped before, so a repeated
+/// `create` after a lost store answers the same card.
 ///
 /// # Errors
 /// [`FILE`] cannot be read or written, or the CLI failed or answered no card id.
@@ -1055,7 +1157,7 @@ pub fn register(cli: &HiveCli, dir: &Path, script: &Path, cron: &str) -> Result<
         format!("--script={}", script.display()),
         format!("--script-timeout={SCRIPT_TIMEOUT}"),
         "--deliver=local".to_owned(),
-        format!("--idem={ACTOR}:run:{}", journal::unix_now()),
+        format!("--idem={ACTOR}:run:{}", state.stopped),
         "--json".to_owned(),
     ];
     let out = hive(cli, &args)?;
@@ -1087,12 +1189,13 @@ pub fn unregister(cli: &HiveCli, dir: &Path) -> Result<Option<String>, String> {
         Err(e) if e.contains("unknown card") => {}
         Err(e) => return Err(e),
     }
+    state.stopped += 1;
     state.store(dir)?;
     Ok(Some(card))
 }
 
-/// Runs the hive's CLI with `args` (argv, never a shell, a cleared environment) and answers its
-/// stdout.
+/// Runs the hive's CLI with `args` (argv, never a shell, a cleared environment, at most
+/// `CLI_TIMEOUT`) and answers its stdout; of each of stdout and stderr it reads `CLI_OUTPUT`.
 fn hive(cli: &HiveCli, args: &[String]) -> Result<String, String> {
     let verb = args.first().map_or("", String::as_str);
     let (program, rest) = cli
@@ -1105,24 +1208,53 @@ fn hive(cli: &HiveCli, args: &[String]) -> Result<String, String> {
         .args(args)
         .env_clear()
         .env("HIVE_CONFIG", &cli.config)
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for key in KEPT_ENV {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
-    let out = command
-        .output()
+    let mut child = command
+        .spawn()
         .map_err(|e| format!("the hive's CLI {verb}: {e}"))?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    let out = child.stdout.take().map(drain);
+    let err = child.stderr.take().map(drain);
+    let text = |pipe: Option<JoinHandle<String>>| {
+        pipe.and_then(|read| read.join().ok()).unwrap_or_default()
+    };
+    let deadline = Instant::now() + CLI_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(CLI_POLL),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let secs = CLI_TIMEOUT.as_secs();
+                return Err(format!("the hive's CLI {verb} ran over {secs} s"));
+            }
+            Err(e) => return Err(format!("the hive's CLI {verb}: {e}")),
+        }
+    };
+    if status.success() {
+        return Ok(text(out));
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = text(err);
     let why = stderr.lines().next_back().unwrap_or("no stderr").trim();
-    Err(format!(
-        "the hive's CLI {verb} failed ({}): {why}",
-        out.status
-    ))
+    Err(format!("the hive's CLI {verb} failed ({status}): {why}"))
+}
+
+/// Reads `pipe` to its end on a thread of its own, so a full pipe never holds the child, and
+/// answers its first `CLI_OUTPUT` bytes.
+fn drain(mut pipe: impl io::Read + Send + 'static) -> JoinHandle<String> {
+    thread::spawn(move || {
+        let mut kept = Vec::new();
+        let _ = pipe.by_ref().take(CLI_OUTPUT).read_to_end(&mut kept);
+        let _ = io::copy(&mut pipe, &mut io::sink());
+        String::from_utf8_lossy(&kept).into_owned()
+    })
 }
 
 #[cfg(test)]
@@ -1164,17 +1296,5 @@ mod tests {
         ] {
             assert_eq!(parse(broken), Err(rule), "{broken}");
         }
-    }
-
-    #[test]
-    fn gists_match_by_their_words() {
-        assert_eq!(
-            words("The  bank account, is open!"),
-            "the bank account is open"
-        );
-        assert_ne!(
-            words("the bank account is open"),
-            words("the bank account is closed")
-        );
     }
 }

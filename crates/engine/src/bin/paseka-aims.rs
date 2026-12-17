@@ -59,10 +59,6 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-fn env(name: &str) -> Option<OsString> {
-    std::env::var_os(name)
-}
-
 /// The command of `args` and its `--config`; none for a usage error.
 fn parse(args: &[OsString]) -> Option<(Command, Option<PathBuf>)> {
     if let [flag] = args
@@ -99,15 +95,19 @@ fn parse(args: &[OsString]) -> Option<(Command, Option<PathBuf>)> {
 
 /// The settings of the config at `path`, else the one the environment names.
 fn settings(path: Option<&Path>) -> Result<(Config, Settings), String> {
-    let config = Config::read(path, &env).map_err(|e| e.to_string())?;
-    let settings = Settings::read(&config, &env).map_err(|e| e.to_string())?;
+    let config = Config::read(path, &|name| std::env::var_os(name)).map_err(|e| e.to_string())?;
+    let settings =
+        Settings::read(&config, &|name| std::env::var_os(name)).map_err(|e| e.to_string())?;
     Ok((config, settings))
 }
 
 /// The settings of the config at `path` with its hive's CLI.
 fn with_hive(path: Option<&Path>) -> Result<(Settings, HiveCli), String> {
     let (config, settings) = settings(path)?;
-    Ok((settings, HiveCli::read(&config, &env)?))
+    Ok((
+        settings,
+        HiveCli::read(&config, &|name| std::env::var_os(name))?,
+    ))
 }
 
 /// One run; the exit status and the outcome's line.

@@ -149,14 +149,15 @@ second place goals are written.
 - A source has a name (its archive source), and a collection: from the source's cursor up to the
   run's start time it answers the new items or an error. An item carries its source (section 6), its
   time (the record's own time, else when the archive stored it), its author as the source names it
-  with whether it is the user's own word, and its text (the archive's first 4,000 characters).
+  with whether it is the user's own word, its text (the archive's first 4,000 characters) and the
+  archive `seq` of its entry.
 - The cursor is the start time of the last committed collection and the archive `seq` of the last
   entry it read. A collection reads the entries after that `seq` and stops at the first one the
   archive stored at or after the run's start time, so an entry stored during a run is read by the
   next run. A collection leaves the cursor: the run commits the cursor of each source it collected,
-  to its start time and the `seq` of the last entry read before that stop or the source's end, only
-  after its writes succeeded (section 11). A failed collection or a failed run leaves it, so the
-  next run reads the same items.
+  to its start time and the `seq` of the last entry read before that stop or the source's end, or
+  an earlier `seq` when the model did not read all its items, only after its writes succeeded
+  (section 11). A failed collection or a failed run leaves it, so the next run reads the same items.
 - A source with no cursor yet answers only the items of the 14 days before the run's start; its
   committed cursor still passes the older entries.
 - A source's status is `ok` or `error` with its reason. A failed collection is `error`, and the run
@@ -198,13 +199,18 @@ second place goals are written.
 - The Hive series: the owner runs `paseka-aims register [--cron EXPR]` once the hive is set up. It
   calls the hive's CLI (`hive_mcp.hive_command`, with `HIVE_CONFIG` set to `hive_mcp.hive_config`)
   `create --kind=series_run --cron=EXPR --script=<this binary> --script-timeout=900
-  --deliver=local --created-by=paseka-aims --source=paseka:aims --json` and keeps the card's id;
-  run again, it answers the kept id and makes no second series. The default schedule is
-  `0 7 * * *`, daily at 07:00 in the hive's `owner_tz`. The hive starts the script with no
-  argument, which is one run, in the dispatcher's environment. `paseka-aims unregister` stops the
-  series (`stop <card> --by=paseka-aims`; a card the hive does not know counts as stopped) and
-  forgets it. No install step registers it.
-- The steps, in order; a failed step fails the run, skips the later ones and moves no cursor:
+  --deliver=local --created-by=paseka-aims --source=paseka:aims --idem=paseka-aims:run:<n> --json`
+  and keeps the card's id; run again, it answers the kept id and makes no second series. `<n>` is
+  the count of series `unregister` stopped, kept in `aims_run.json`, so the key has no time in it
+  and a `create` repeated after a lost card id gets the same card from the hive. Each call of the
+  hive's CLI is killed after 60 s, and of its stdout and its stderr the first 64 KiB are read. The
+  default schedule is `0 7 * * *`, daily at 07:00 in the hive's `owner_tz`. The hive starts the
+  script with no argument, which is one run, in the dispatcher's environment. `paseka-aims
+  unregister` stops the series (`stop <card> --by=paseka-aims`; a card the hive does not know
+  counts as stopped), forgets it and counts it. No install step registers it.
+- The steps, in order; a failed step fails the run, skips the later ones and moves no cursor. A
+  host's refusal of one proposed write is not a failed step (below); a transport failure of the
+  host's socket is:
   1. `aims_cleanup`.
   2. The dialogue's pull (C10 `sync`), then the run takes its start time.
   3. Each source is collected (section 10): the dialogue, then each connector of
@@ -218,12 +224,16 @@ second place goals are written.
      (their fields, links and newest 5 journal entries), the rejected gists and the items, each
      block marked as data and each entry one JSON line with every `<` escaped, so no text closes a
      block. An item line has its source, time, author, whether it is the user's word and its first
-     1,500 characters; the items are at most 150,000 bytes, the oldest left out and counted. On the
-     first run, while no source has a cursor, the message asks for the goals the 14 days show, each
-     with the line saying what it was inferred from. An answer that breaks the schema gets one more
-     request naming the broken rule; a second break or a failed request fails the run.
+     1,500 characters; the items are at most 150,000 bytes, the oldest first and the newest that do
+     not fit left out and counted. On the first run, while no source has a cursor, the message asks
+     for the goals the 14 days show, each with the line saying what it was inferred from. An
+     answer that breaks the schema gets one more request naming the broken rule; a second break or
+     a failed request fails the run.
   6. The checks and the writes.
-  7. The cursors of the sources collected in step 3 move (section 10), in one write.
+  7. The cursors of the sources collected in step 3 move (section 10), in one write. A source with
+     an item left out moves only to the archive `seq` of its last item the model read before the
+     first one left out, and not at all when the model read none of it, so the left-out items come
+     in the next run.
 - The answer is one JSON object with the lists `new`, `entries` and `changes` and no other key:
   a new goal is `gist`, `done_when`, `next_step` (`text` and `owner`: `owner`, `agent` or
   `third_party`) or null, `due` (`YYYY-MM-DD`) or null, `links`, `inferred_from` (one line) and
@@ -237,19 +247,23 @@ second place goals are written.
   goal that is not live, and a change to the value the goal has, are dropped and counted too. A
   new goal whose gist has the same words as a live or rejected goal, or as a goal created earlier in
   the same run, is dropped and counted: the words of a gist are its runs of letters and digits,
-  lower case, in order. A new goal is created only as `draft`, its links the entry's source when
-  it names none, with its first journal entry in the same transaction (`aim_create`'s `entry`).
+  lower case, in order. An entry whose goal's journal already has an entry of the same text and
+  source is dropped and counted as repeated. A new goal is created only as `draft`, its links the
+  entry's source when it names none, with its first journal entry in the same transaction
+  (`aim_create`'s `entry`).
 - Every write's cause is the actor `agent` with a reason that names the source: `inferred from
   <source>: <inferred_from>` for a new goal, `the goals' run, from <source>` for an edit, cut to
   1,000 characters (the store takes an actor or a source as the cause, section 8). The run calls
   no tool and the model gets none; the run's only writes are these `aim_*` ops, its state files and
-  its outcome. A write that succeeded before a later step failed stays; the next run reads the same
-  items, and the gist rule drops a goal it proposes again.
+  its outcome. A write the host refuses is dropped and counted with its op and the refusal's code
+  and message, and the run goes on. A write that succeeded before a later step failed stays; the
+  next run reads the same items, and the gist rule and the entry rule drop what it proposes again.
 - The outcome is kept in `aims_run.json` in the directory of `engine.journal`, replaced whole,
   beside the series' card id: the start time, `ok` or `failed` with the reason, the entries the
   cleanup removed, each source's item count or error, the items left out, the model requests, the
-  ids of the goals created, the entries appended, the changes made and the drops by reason. The
-  printed line has the same and reaches the hive as the series run's output.
+  ids of the goals created, the entries appended, the changes made, the drops by reason and each
+  refusal of the host. The printed line has the same and reaches the hive as the series run's
+  output.
 
 ## Consequences
 

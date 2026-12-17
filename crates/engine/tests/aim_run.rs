@@ -14,7 +14,7 @@ mod fake_host;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -51,12 +51,25 @@ fn goal(id: i64, gist: &str, state: &str, links: &[&str]) -> Value {
            "revision": 1, "created_at": 1, "journal": journal})
 }
 
+/// The gist of a new goal the fake host refuses.
+const REFUSED: &str = "A goal the host refuses";
+/// A due day whose edit the fake host answers by closing the socket.
+const LOST: &str = "2099-12-31";
+
 /// The fake host's answer to `asked` over `goals`: the `aim_*` ops a run uses, as the store does.
-fn answer(goals: &Goals, asked: &Value) -> Value {
+/// It refuses to create [`REFUSED`] and closes the socket on an edit of the due day [`LOST`].
+fn answer(goals: &Goals, asked: &Value) -> Option<Value> {
+    if asked["edit"]["due"] == LOST {
+        return None;
+    }
+    if asked["goal"]["gist"] == REFUSED {
+        return Some(json!({"ok": false, "refusal": {"code": "invalid",
+            "message": "a synthetic refusal"}}));
+    }
     let mut goals = goals.lock().unwrap();
     let ok = |result: Value| json!({"ok": true, "result": result});
     let at = goals.iter().position(|g| g["id"] == asked["aim"]);
-    match (asked["op"].as_str().unwrap(), at) {
+    Some(match (asked["op"].as_str().unwrap(), at) {
         ("aims_cleanup", _) => ok(json!([])),
         ("aims_list", _) => {
             let aims: Vec<&Value> = goals
@@ -93,7 +106,7 @@ fn answer(goals: &Goals, asked: &Value) -> Value {
             ok(goals[at].clone())
         }
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "op"}}),
-    }
+    })
 }
 
 /// A run's surroundings: the archive, the plugin host keeping `goals` and the settings.
@@ -116,7 +129,7 @@ impl World {
         let host = FakeHost::start(
             &scratch.0,
             Duration::ZERO,
-            Box::new(move |asked, _| Some(answer(&kept, asked))),
+            Box::new(move |asked, _| answer(&kept, asked)),
         );
         let journal = scratch.path("journal.sqlite3");
         Journal::open(&journal).unwrap();
@@ -160,6 +173,11 @@ impl World {
 
     /// One run on `model`.
     fn run(&self, model: &FakeGateway) -> Outcome {
+        self.run_within(model, aim_run::INPUT_BYTES)
+    }
+
+    /// One run on `model` whose items take at most `input_bytes`.
+    fn run_within(&self, model: &FakeGateway, input_bytes: usize) -> Outcome {
         let mut gateway = Gateway::new(
             Client::new(
                 model.socket(),
@@ -171,7 +189,9 @@ impl World {
             Duration::from_secs(10),
             "test".to_owned(),
         );
-        Run::new(&self.settings).run(&mut gateway)
+        let mut run = Run::new(&self.settings);
+        run.input_bytes = input_bytes;
+        run.run(&mut gateway)
     }
 
     /// The ops the host got that write a goal.
@@ -421,16 +441,122 @@ fn a_source_in_error_is_named_and_keeps_its_cursor_while_the_others_proceed() {
     assert_eq!(recorded["error"], error);
 }
 
+#[test]
+fn items_left_out_of_the_input_come_in_the_next_run() {
+    let world = World::new(false);
+    world.said(1, 2.0, "The older plan: renew the library card.");
+    world.said(2, 1.0, RECENT);
+    let model = FakeGateway::start(vec![
+        text_step(r#"{"new": []}"#),
+        text_step(r#"{"new": []}"#),
+    ]);
+    let one_item = 200;
+
+    let first = world.run_within(&model, one_item);
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 1);
+    let second = world.run_within(&model, one_item);
+
+    assert_eq!((first.left_out, second.left_out), (1, 0));
+    let (shown, next) = (prompt(&model, 0), prompt(&model, 1));
+    assert!(
+        shown.contains("library card") && !shown.contains(RECENT),
+        "{shown}"
+    );
+    assert!(
+        next.contains(RECENT) && !next.contains("library card"),
+        "{next}"
+    );
+    assert_eq!(world.last()["left_out"], 0);
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 2);
+}
+
+#[test]
+fn a_write_the_host_refuses_is_dropped_and_the_others_are_written() {
+    let world = World::new(false);
+    world.goals.lock().unwrap().push(goal(
+        7,
+        "The passport is renewed",
+        "open",
+        &["mail:message:m-1"],
+    ));
+    world.said(1, 1.0, RECENT);
+    let answer = json!({
+        "new": [
+            {"gist": REFUSED, "done_when": "never", "inferred_from": "a message",
+             "entry": {"text": "x", "source": "chat:owner:3/1"}},
+            {"gist": "The bank account is open", "done_when": "it works",
+             "inferred_from": "a message",
+             "entry": {"text": "The user plans it.", "source": "chat:owner:3/1"}}
+        ],
+        "entries": [{"goal": 7, "text": "The user asked about it.", "source": "chat:owner:3/1"}]
+    });
+    let model = FakeGateway::start(vec![text_step(&answer.to_string())]);
+
+    let outcome = world.run(&model);
+
+    assert_eq!(outcome.failed, None);
+    assert_eq!(
+        outcome.refusals,
+        ["aim_create: invalid: a synthetic refusal"]
+    );
+    assert_eq!((outcome.created.len(), outcome.appended), (1, 1));
+    assert_eq!(world.last()["dropped"]["refused"], 1);
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 1);
+}
+
+#[test]
+fn a_rerun_after_a_lost_write_appends_no_entry_twice() {
+    let world = World::new(false);
+    world.goals.lock().unwrap().push(goal(
+        7,
+        "The passport is renewed",
+        "open",
+        &["mail:message:m-1"],
+    ));
+    world.said(1, 1.0, RECENT);
+    let entry = json!({"goal": 7, "text": "The user asked about the passport.",
+        "source": "chat:owner:3/1"});
+    let lost = json!({"entries": [entry],
+        "changes": [{"goal": 7, "due": LOST, "source": "chat:owner:3/1"}]});
+    let again = json!({"entries": [entry]});
+    let model = FakeGateway::start(vec![
+        text_step(&lost.to_string()),
+        text_step(&again.to_string()),
+    ]);
+
+    let failed = world.run(&model);
+    let rerun = world.run(&model);
+
+    let why = failed.failed.unwrap();
+    assert!(why.starts_with("aim_edit: "), "{why}");
+    assert!(prompt(&model, 1).contains(RECENT), "the cursor stayed");
+    assert_eq!(rerun.failed, None);
+    assert_eq!((rerun.appended, rerun.dropped.repeated), (0, 1));
+    let appends = world
+        .writes()
+        .iter()
+        .filter(|w| w["op"] == "aim_append")
+        .count();
+    assert_eq!(appends, 1);
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 1);
+}
+
 /// A hive CLI at `scratch/hive` that records each call's arguments on one line and
-/// `HIVE_CONFIG` on the next in `scratch/calls`, and answers `create` with the card `card-1`.
+/// `HIVE_CONFIG` on the next in `scratch/calls`, and answers `create` as the hive does: the card
+/// `card-<n>` of the `n`-th distinct idempotency key, the same card for a key it saw.
 fn scripted_hive(scratch: &Scratch) -> (HiveCli, PathBuf) {
     let calls = scratch.path("calls");
+    let keys = scratch.path("keys");
     let script = scratch.path("hive");
     let body = format!(
         "#!/bin/sh\nprintf '%s|' \"$@\" >> '{calls}'\necho >> '{calls}'\n\
-         echo \"$HIVE_CONFIG\" >> '{calls}'\n\
-         [ \"$1\" = create ] && echo '{{\"id\": \"card-1\"}}'\nexit 0\n",
-        calls = calls.display()
+         echo \"$HIVE_CONFIG\" >> '{calls}'\n[ \"$1\" = create ] || exit 0\n\
+         for arg in \"$@\"; do case \"$arg\" in --idem=*) idem=\"${{arg#--idem=}}\" ;; esac; done\n\
+         touch '{keys}'\nn=$(grep -nxF \"$idem\" '{keys}' | cut -d: -f1)\n\
+         if [ -z \"$n\" ]; then echo \"$idem\" >> '{keys}'; n=$(grep -c '' '{keys}'); fi\n\
+         echo \"{{\\\"id\\\": \\\"card-$n\\\"}}\"\n",
+        calls = calls.display(),
+        keys = keys.display()
     );
     fs::write(&script, body).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -441,43 +567,75 @@ fn scripted_hive(scratch: &Scratch) -> (HiveCli, PathBuf) {
     (cli, calls)
 }
 
+/// The arguments of each call the scripted hive CLI recorded in `calls`, and the `HIVE_CONFIG`
+/// of each.
+fn recorded(calls: &Path) -> (Vec<Vec<String>>, Vec<String>) {
+    let text = fs::read_to_string(calls).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let args = lines
+        .iter()
+        .step_by(2)
+        .map(|l| {
+            l.trim_end_matches('|')
+                .split('|')
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect();
+    let configs = lines
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .map(|l| (*l).to_owned())
+        .collect();
+    (args, configs)
+}
+
 #[test]
 fn register_makes_one_series_through_the_hive_cli_and_unregister_stops_it() {
     let scratch = Scratch::new();
     let (cli, calls) = scripted_hive(&scratch);
     let binary = scratch.path("paseka-aims");
+    let register = |cron| aim_run::register(&cli, &scratch.0, &binary, cron).unwrap();
 
-    let card = aim_run::register(&cli, &scratch.0, &binary, aim_run::DEFAULT_CRON).unwrap();
-    let again = aim_run::register(&cli, &scratch.0, &binary, "0 9 * * *").unwrap();
+    let card = register(aim_run::DEFAULT_CRON);
+    let kept = register("0 9 * * *");
+    fs::remove_file(scratch.path(aim_run::FILE)).unwrap();
+    let after_a_lost_store = register(aim_run::DEFAULT_CRON);
 
-    assert_eq!(card, "card-1");
-    assert_eq!(again, "card-1");
-    let recorded = fs::read_to_string(&calls).unwrap();
-    let lines: Vec<&str> = recorded.lines().collect();
-    assert_eq!(lines.len(), 2, "one create only: {recorded}");
-    let args: Vec<&str> = lines[0].trim_end_matches('|').split('|').collect();
-    assert_eq!(args[0], "create");
+    assert_eq!([card, kept, after_a_lost_store], ["card-1"; 3]);
+    let (args, configs) = recorded(&calls);
+    assert_eq!(args.len(), 2, "the kept card makes no call: {args:?}");
+    assert_eq!(args[0], args[1], "the same create, with the same key");
+    assert_eq!(args[0][0], "create");
     for wanted in [
         "--kind=series_run",
         "--cron=0 7 * * *",
         "--deliver=local",
         "--created-by=paseka-aims",
+        "--idem=paseka-aims:run:0",
         "--json",
     ] {
-        assert!(args.contains(&wanted), "{wanted}: {args:?}");
+        assert!(args[0].iter().any(|a| a == wanted), "{wanted}: {args:?}");
     }
     let script = format!("--script={}", binary.display());
-    assert!(args.contains(&script.as_str()), "{args:?}");
-    assert_eq!(lines[1], scratch.path("hive.toml").to_str().unwrap());
+    assert!(args[0].contains(&script), "{args:?}");
+    assert_eq!(configs[0], scratch.path("hive.toml").to_str().unwrap());
 
     assert_eq!(
         aim_run::unregister(&cli, &scratch.0).unwrap().as_deref(),
         Some("card-1")
     );
     assert_eq!(aim_run::unregister(&cli, &scratch.0).unwrap(), None);
-    let recorded = fs::read_to_string(&calls).unwrap();
     assert_eq!(
-        recorded.lines().nth(2),
-        Some("stop|card-1|--by=paseka-aims|")
+        register(aim_run::DEFAULT_CRON),
+        "card-2",
+        "a new series after a stop"
+    );
+    let (args, _) = recorded(&calls);
+    assert_eq!(args[2], ["stop", "card-1", "--by=paseka-aims"]);
+    assert!(
+        args[3].iter().any(|a| a == "--idem=paseka-aims:run:1"),
+        "{args:?}"
     );
 }

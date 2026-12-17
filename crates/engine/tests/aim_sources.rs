@@ -377,8 +377,8 @@ fn the_users_and_the_assistants_messages_map_to_chat_sources() {
 
     let items = collect(&mut ledger, &chat(&archive, &scratch), 200.0).unwrap();
 
-    let user = item("chat:owner:7/1", 100.0, "user", true, "book the hall");
-    let assistant = item("chat:assistant:7/2", 101.0, "assistant", false, "booked");
+    let user = item("chat:owner:7/1", 100.0, "user", true, "book the hall", 2);
+    let assistant = item("chat:assistant:7/2", 101.0, "assistant", false, "booked", 3);
     assert_eq!(items, [user, assistant]);
     assert_eq!(cursor(&ledger, "dialogue").seq, 5);
 }
@@ -403,6 +403,7 @@ fn a_connectors_items_carry_its_name_as_the_writer() {
         "someone",
         false,
         "a note",
+        1,
     );
     assert_eq!(source.name(), NOTES);
     assert_eq!(items, [note]);

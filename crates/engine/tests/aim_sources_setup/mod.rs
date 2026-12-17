@@ -207,14 +207,16 @@ pub(crate) fn runner_state(scratch: &Scratch) -> PathBuf {
     scratch.path("connectors")
 }
 
-/// An item of `source` made at `at` by `who`, the user's own word when `owner`.
-pub(crate) fn item(source: &str, at: f64, who: &str, owner: bool, text: &str) -> Item {
+/// An item of `source` made at `at` by `who`, the user's own word when `owner`, from the archive
+/// entry `seq`.
+pub(crate) fn item(source: &str, at: f64, who: &str, owner: bool, text: &str, seq: u64) -> Item {
     Item {
         source: source.to_owned(),
         at,
         who: Some(who.to_owned()),
         owner,
         text: text.to_owned(),
+        seq,
     }
 }
 
