@@ -21,6 +21,9 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 The night needs the gateway (`qb.socket`), the garden (`garden.socket`, `docs/dev/runbooks/garden-service.md`)
 and, for the history, the archive (`memory.socket`, `docs/dev/runbooks/memory-archive.md`) running.
 Its unit writes only `<STATE_HOME>/paseka/night/` and reaches the three by their sockets.
+Its stage f, on by default, also asks the engine (`engine.c6_socket`) to write the previous day's
+summary (ADR-0188); the engine writes it, and the night's summary line ends with
+`day summary <day>: <state>`, which never changes the run's exit status.
 
 ## 1. Install
 

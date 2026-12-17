@@ -53,10 +53,12 @@ use paseka_engine::tools::{Interrupt, Reactions, Registry, ServiceUnit};
 use paseka_engine::trace::{self, Trace};
 use paseka_engine::wire::c6::{ProviderSignals, TurnOutcome};
 use paseka_engine::wire::c8::Session;
-use paseka_engine::{events, executor, garden, goals, hive, night, provider_signals, window};
+use paseka_engine::{
+    day_summary, events, executor, garden, goals, hive, night, provider_signals, window,
+};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d|e[,...]] [--limit-sessions N] | paseka-engine merge-pass [--config PATH] --out PATH [--apply] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
+const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d|e|f[,...]] [--limit-sessions N] | paseka-engine merge-pass [--config PATH] --out PATH [--apply] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
 
 /// The zone file of the host's local time.
 const LOCALTIME: &str = "/etc/localtime";
@@ -362,7 +364,7 @@ fn parse_turn(args: &[OsString]) -> Option<Command> {
     })
 }
 
-/// `night [--config PATH] [--dry-run] [--stage a|b|c|d|e[,...]] [--limit-sessions N]`, each flag at
+/// `night [--config PATH] [--dry-run] [--stage a|b|c|d|e|f[,...]] [--limit-sessions N]`, each flag at
 /// most once; `None` is a usage error.
 fn parse_night(args: &[OsString]) -> Option<Command> {
     let (mut config, mut dry_run, mut stages, mut limit) = (None, false, None, None);
@@ -394,6 +396,7 @@ fn parse_night(args: &[OsString]) -> Option<Command> {
             night::Stage::History,
             night::Stage::Judge,
             night::Stage::Merge,
+            night::Stage::DaySummary,
         ]
     });
     Some(Command::Night(
@@ -473,19 +476,31 @@ fn report(config: Option<&Path>, out: Option<PathBuf>) -> Result<String, String>
 }
 
 /// Runs the night gardener once; the exit status and its summary line: 0 when it ran to its end
-/// or to a limit, [`EXIT_CONFIG`] when the config is refused, else [`EXIT_FAILURE`].
+/// or to a limit, [`EXIT_CONFIG`] when the config is refused, else [`EXIT_FAILURE`]. Stage f asks
+/// `serve` for the previous day's summary first and never changes the status (ADR-0188).
 fn night(options: &night::Options, path: Option<&Path>) -> (u8, String) {
     let refused = |e: &dyn std::fmt::Display| (EXIT_CONFIG, format!("paseka-engine night: {e}"));
-    let settings =
-        match Config::read(path, &env).and_then(|config| night::Settings::read(&config, &env)) {
-            Ok(settings) => settings,
-            Err(e) => return refused(&e),
-        };
+    let (config, settings) = match Config::read(path, &env).and_then(|config| {
+        let settings = night::Settings::read(&config, &env)?;
+        Ok((config, settings))
+    }) {
+        Ok(read) => read,
+        Err(e) => return refused(&e),
+    };
+    let summary = (!options.dry_run && options.stages.contains(&night::Stage::DaySummary))
+        .then(|| previous_day_summary(&config));
+    let gardening = options
+        .stages
+        .iter()
+        .any(|s| !matches!(s, night::Stage::DaySummary));
+    if !gardening {
+        return (0, summary.unwrap_or_default());
+    }
     let needs_model = !options.dry_run
         && options
             .stages
             .iter()
-            .any(|s| !matches!(s, night::Stage::Forget));
+            .any(|s| !matches!(s, night::Stage::Forget | night::Stage::DaySummary));
     let mut model = match (needs_model, &settings.gateway) {
         (false, _) => None,
         (true, Some(socket)) => Some(night_model(&settings, socket)),
@@ -505,11 +520,47 @@ fn night(options: &night::Options, path: Option<&Path>) -> (u8, String) {
         line.push_str("; report ");
         line.push_str(&report.display().to_string());
     }
+    if let Some(summary) = summary {
+        line.push_str("; ");
+        line.push_str(&summary);
+    }
     let code = match stop {
         night::Stop::Failed(_) => EXIT_FAILURE,
         _ => 0,
     };
     (code, line)
+}
+
+/// Stage f of the night (ADR-0188 section 6): asks `serve` at `engine.c6_socket` for the summary
+/// of the previous logical day with `generate` true; the part of the night's line saying what it
+/// answered.
+fn previous_day_summary(config: &Config) -> String {
+    let socket = match config.path(config::C6_SOCKET, env(config::C6_SOCKET.env)) {
+        Ok(socket) => socket,
+        Err(e) => return format!("day summary skipped: {e}"),
+    };
+    let day = match summary_clock(config) {
+        Ok((zone, day_start)) => day_summary::previous_day(&zone, day_start, journal::unix_now()),
+        Err(e) => return format!("day summary skipped: {e}"),
+    };
+    match day_summary::ask_engine(&socket, &day) {
+        Ok(answer) => match answer.reason {
+            Some(reason) => format!("day summary {day}: {} ({reason})", answer.state.as_str()),
+            None => format!("day summary {day}: {}", answer.state.as_str()),
+        },
+        Err(e) => format!("day summary {day}: {e}"),
+    }
+}
+
+/// The owner's zone (`engine.timezone`, else the host's) and day start in seconds
+/// (`engine.day_start`) of the day summaries.
+fn summary_clock(config: &Config) -> Result<(Zone, i64), Box<dyn std::error::Error>> {
+    let timezone = config.text(config::TIMEZONE, env(config::TIMEZONE.env))?;
+    let day_start = config
+        .text(day_summary::DAY_START, env(day_summary::DAY_START.env))?
+        .as_deref()
+        .map_or(0, day_summary::day_start_seconds);
+    Ok((zone(timezone.as_deref())?, day_start))
 }
 
 /// The night's judge and extraction model on the gateway at `socket`.
@@ -650,6 +701,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Err(e) => return fail(&format!("{}: {e}", socket.display())),
     };
     let pins = windows(&config, &[&route, &compression, &night]);
+    let summaries = day_summaries(&config);
     let turns: Arc<dyn Runner> = Arc::new(Turns {
         config,
         route: route.clone(),
@@ -657,6 +709,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         budget,
         jobs: jobs.clone(),
         pins,
+        summaries,
     });
     serve::tell_lost(Arc::clone(&turns), lost);
     let writer = journal.0.clone();
@@ -676,6 +729,25 @@ fn serve(path: Option<&Path>) -> (u8, String) {
     drop(out);
     let e = server.run(&listener);
     fail(&format!("accept: {e}"))
+}
+
+/// The day summaries of `serve` under `config` (ADR-0188), or why there are none; a zone that
+/// cannot be read is UTC, with one stderr line.
+fn day_summaries(config: &Config) -> Result<day_summary::Summaries, String> {
+    let timezone = config
+        .text(config::TIMEZONE, env(config::TIMEZONE.env))
+        .map_err(|e| e.to_string())?;
+    let zone = zone(timezone.as_deref()).unwrap_or_else(|e| {
+        eprintln!("paseka-engine: day summaries: time zone: {e}; using UTC");
+        Zone::utc()
+    });
+    day_summary::Settings::read(config, &env, zone)
+        .map(day_summary::Summaries::new)
+        .map_err(|e| {
+            let e = e.to_string();
+            eprintln!("paseka-engine: day summaries: {e}");
+            e
+        })
 }
 
 /// Makes the first SIGTERM or SIGINT drain `serve` through `stopper` (ADR-0170): the signal
@@ -732,7 +804,8 @@ fn windows(config: &Config, configured: &[&str]) -> Pins {
 
 /// The turns of `serve` on the route their session stores, else the default route, under the
 /// settings read at start; a top-level owner turn's calls run under `budget`, offloaded into
-/// `jobs` when there are jobs; a detached turn's card is registered on the MCP server `hive`.
+/// `jobs` when there are jobs; a detached turn's card is registered on the MCP server `hive`; the
+/// day summaries are written by `summaries`, or refused for the reason it holds.
 struct Turns {
     config: Config,
     route: String,
@@ -740,6 +813,7 @@ struct Turns {
     budget: Option<Duration>,
     jobs: Option<Jobs>,
     pins: Pins,
+    summaries: Result<day_summary::Summaries, String>,
 }
 
 impl Turns {
@@ -865,6 +939,22 @@ impl Runner for Turns {
                 exact: Vec::new(),
                 error: Some(e.to_string()),
             },
+        }
+    }
+
+    fn day_summary(
+        &self,
+        request: &paseka_engine::wire::c6::DaySummaryRequest,
+    ) -> Result<
+        paseka_engine::wire::c6::DaySummaryAnswer,
+        (paseka_engine::wire::c6::ErrorCode, String),
+    > {
+        match &self.summaries {
+            Ok(summaries) => summaries.answer(request, unix_now()),
+            Err(e) => Err((
+                paseka_engine::wire::c6::ErrorCode::Internal,
+                format!("day summaries: {e}"),
+            )),
         }
     }
 
@@ -2002,9 +2092,11 @@ mod tests {
                 night::Stage::History,
                 night::Stage::Judge,
                 night::Stage::Merge,
+                night::Stage::DaySummary,
             ]
         );
         assert_eq!(stages(&["--stage", "e"]), [night::Stage::Merge]);
+        assert_eq!(stages(&["--stage", "f"]), [night::Stage::DaySummary]);
         assert_eq!(
             stages(&["--dry-run", "--stage", "d,e"]),
             [night::Stage::Judge, night::Stage::Merge]

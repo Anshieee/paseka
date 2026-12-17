@@ -92,6 +92,9 @@ spec ([product plugins](plugins.md), for example nutrition with calories, protei
 The core prompts are edited in Settings → "Assistant settings", behind the warning: they are kept
 in a store with the history of versions, the web edits them, and the assistant can only propose a
 change (ADR-0138); a proposal waits on Today with the questions.
+A past day's page (from the calendar) shows its summary: what happened to you that day from your
+mail, chats and the plugins' data, its events with their sources and its people, written at night
+or on the day's first opening and then kept (ADR-0188).
 
 ## Settings
 
