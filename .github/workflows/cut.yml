@@ -14,13 +14,23 @@ name: Cut
 # push that runs release-gate.yml at the base tag's commit; its `candidate` tags nothing, since a
 # tag v* names that head. A failed token or ref call fails the run with the `gh api` command that
 # creates the branch by hand (ci/release_cycle.py ref-failure); after it, run this workflow again.
-# The pull request is opened with the workflow token and starts no workflow: the checks of its
-# head, main's commit, are those of main's push (ci.yml); this run starts assurance.yml at main by
-# workflow_dispatch, the heavy checks of a pull request into a release branch.
+# The cut's head is the branch cut/0.M.P, made at main's commit with the App's token, and the pull
+# request is opened with the App's token too: a pull request of the workflow token starts no
+# workflow, and one with head `main` moves on every push to main, which cancels its Assurance. So
+# the pull request starts its own checks on the cut commit, as any other does: ci.yml (which skips
+# the jobs main's push passed already, ci/checked_head.py) and assurance.yml in full (mutants, fuzz,
+# sanitizers, e2e, evals-long), whose complete pass release.yml requires before it publishes a tag
+# of the branch.
 on:
   schedule:
     # Thursday 05:23 UTC, 07:23 in Nicosia in winter: after the canary's night on the nightly.
+    # GitHub delivers this repository's schedule events 4 to 20 hours late and drops one at times
+    # (the cut of 2026-12-10 never came, while every daily and weekly schedule here fired); two
+    # more Thursday crons stand in for a dropped one, and a scheduled run after a cut was opened
+    # since that Thursday does nothing.
     - cron: "23 5 * * 4"
+    - cron: "41 9 * * 4"
+    - cron: "53 14 * * 4"
   workflow_dispatch:
     inputs:
       minor:
@@ -44,8 +54,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # check out main; the branch is created with the App's token
-      pull-requests: write # open the cut's pull request
-      actions: write # start assurance.yml at main
+      pull-requests: read # find a cut opened already; the App's token opens it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +66,9 @@ jobs:
         env:
           MINOR: ${{ github.event_name == 'workflow_dispatch' && inputs.minor }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
@@ -69,7 +81,17 @@ jobs:
           main=$(git rev-parse HEAD)
           action=open
           start=""
-          if git ls-remote --exit-code --heads origin "refs/heads/$branch" > /dev/null; then
+          # A late fire of this week's crons (Thursday or Friday): since this Thursday 00:00 UTC.
+          since=$(date -u -d "$(( ($(date -u +%u) + 3) % 7 )) days ago" +%Y-%m-%dT00:00:00Z)
+          recent=""
+          if [ "$EVENT" = schedule ]; then
+            recent=$(gh pr list --repo "$REPO" --base "$branch" --state all \
+              --search "\"release: cut\" in:title created:>=$since" --json url --jq '.[0].url // ""')
+          fi
+          if [ -n "$recent" ]; then
+            say "nothing to cut: a cut into $branch was opened since $since ($recent)"
+            action=none
+          elif git ls-remote --exit-code --heads origin "refs/heads/$branch" > /dev/null; then
             git fetch -q --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch"
             if git merge-base --is-ancestor "$main" "refs/remotes/origin/$branch"; then
               say "nothing to cut: main $main is already in $branch"
@@ -91,16 +113,18 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - id: app
         name: Token of the paseka-bot App
-        if: steps.plan.outputs.action == 'create'
+        if: steps.plan.outputs.action != 'none' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.PASEKA_BOT_CLIENT_ID }}
           private-key: ${{ secrets.PASEKA_BOT_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
-          permission-contents: write # create the release branch
+          permission-contents: write # create the release branch and the cut's branch
           permission-workflows: write # its .github/workflows may differ from main's
+          permission-pull-requests: write # open the cut's pull request, which starts its checks
       - name: No paseka-bot token
-        if: failure() && steps.app.outcome == 'failure'
+        if: failure() && steps.app.outcome == 'failure' && steps.plan.outputs.action == 'create'
+        shell: bash
         env:
           REPO: ${{ github.repository }}
           BRANCH: ${{ steps.plan.outputs.branch }}
@@ -130,6 +154,7 @@ jobs:
         if: steps.plan.outputs.action != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           VERSION: ${{ steps.plan.outputs.version }}
@@ -138,21 +163,29 @@ jobs:
         run: |
           set -euo pipefail
           say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
-          open=$(gh pr list --repo "$REPO" --base "$BRANCH" --head main --state open --json url --jq '.[0].url // ""')
+          open=$(gh pr list --repo "$REPO" --base "$BRANCH" --state open --json url,title \
+            --jq '[.[] | select(.title | startswith("release: cut"))][0].url // ""')
           if [ -n "$open" ]; then
             say "the cut of $VERSION is open already: $open"
             exit 0
           fi
+          head="cut/$VERSION"
           if [ "$DRY_RUN" = true ]; then
-            say "dry run: would open the pull request of main ($MAIN) into $BRANCH, release: cut $VERSION"
+            say "dry run: would open the pull request of $head (main's $MAIN) into $BRANCH, release: cut $VERSION"
             exit 0
           fi
+          # The cut's own branch at main's commit: the pull request's head stays the cut commit.
+          if ! GH_TOKEN=$APP_TOKEN gh api "repos/$REPO/git/refs" -f ref="refs/heads/$head" -f sha="$MAIN" \
+            > /dev/null 2> "$RUNNER_TEMP/cut.err"; then
+            GH_TOKEN=$APP_TOKEN gh api -X PATCH "repos/$REPO/git/refs/heads/$head" -f sha="$MAIN" -F force=true \
+              > /dev/null || { cat "$RUNNER_TEMP/cut.err"; exit 1; }
+          fi
           body=$(printf '%s\n' \
-            "The Thursday cut of $VERSION (ADR-0153, amendment of 2026-12-08; RELEASING.md of pasekahq/.github)." \
+            "The Thursday cut of $VERSION (ADR-0153, amendment of 2026-12-08; RELEASING.md of pasekahq/.github): main's $MAIN." \
             "" \
             "- Merge with a **merge commit** (never squash or rebase): the commits of the earlier tags stay on the branch." \
-            "- The checks of main's head come from main's push; this run started assurance.yml at main." \
+            "- This pull request runs ci.yml and assurance.yml in full on its head; merge once both passed: release.yml publishes no tag of the branch without a complete Assurance pass on its tree." \
             "- After the merge, release-gate.yml runs on the branch and, once it passes, tags the candidate v$VERSION-rc.N for the canary.")
-          url=$(gh pr create --repo "$REPO" --base "$BRANCH" --head main --title "release: cut $VERSION" --body "$body")
-          gh workflow run assurance.yml --repo "$REPO" --ref main
-          say "opened $url and started assurance.yml at main"
+          url=$(GH_TOKEN=$APP_TOKEN gh pr create --repo "$REPO" --base "$BRANCH" --head "$head" \
+            --title "release: cut $VERSION" --body "$body")
+          say "opened $url; its checks, Assurance among them, run on $MAIN"
