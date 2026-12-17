@@ -42,6 +42,7 @@ RestrictSUIDSGID=yes
 MemoryDenyWriteExecute=yes
 UMask=0077
 # A window of 1,000 history entries of at most 16,384 characters each and one prompt of 100,000
-# tokens, with their JSON copies; one thread.
+# tokens, with their JSON copies.
 MemoryMax=256M
-TasksMax=4
+# 17 = 1 main thread + 16 stage c callers (the most night.concurrency); it runs no other thread.
+TasksMax=17

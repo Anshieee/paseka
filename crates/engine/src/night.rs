@@ -233,6 +233,9 @@ pub struct Settings {
     /// Stage c's extraction calls in flight at once over the whole archive, each on a group of
     /// its own, all spending from the one budget.
     pub concurrency: usize,
+    /// The builder of the thread of stage c's `n`th parallel caller, from 1. Not a key:
+    /// [`caller_thread()`].
+    pub caller: fn(usize) -> std::thread::Builder,
     /// Most estimated tokens of a pack of a group's small units sent in one call; 0 sends each
     /// unit alone. Not a key: [`DEFAULT_PACK_TOKENS`].
     pub pack_tokens: u64,
@@ -375,6 +378,7 @@ impl Settings {
             retry_base: DEFAULT_RETRY_BASE,
             hint_wait: DEFAULT_HINT_WAIT,
             concurrency,
+            caller: caller_thread,
             pack_tokens: DEFAULT_PACK_TOKENS,
             judge_reserve_tokens: DEFAULT_JUDGE_RESERVE_TOKENS,
             judge_min_cosine: DEFAULT_JUDGE_MIN_COSINE,
@@ -383,6 +387,12 @@ impl Settings {
             min_matters: (DEFAULT_MIN_MATTERS, DEFAULT_MIN_MATTERS_RETOLD),
         })
     }
+}
+
+/// The thread of stage c's `n`th parallel caller: named `caller-n`, the default stack.
+#[must_use]
+pub fn caller_thread(n: usize) -> std::thread::Builder {
+    std::thread::Builder::new().name(format!("caller-{n}"))
 }
 
 impl Settings {

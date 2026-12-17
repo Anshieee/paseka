@@ -397,7 +397,9 @@ impl Night<'_> {
     /// the smallest share of its quota (ties by rank), so that the budget follows the quotas;
     /// a group whose next unit passes its quota waits until every other group's does too. Up
     /// to `night.concurrency` calls are in flight, each on a group of its own, when the model
-    /// can be called from several threads; the callers only call the model.
+    /// can be called from several threads; the callers only call the model. A caller thread the
+    /// OS refuses leaves the stage on the callers already running, or on its own thread when none
+    /// runs, with one `callers` report line.
     fn spend(
         &mut self,
         garden: &Garden,
@@ -421,20 +423,39 @@ impl Night<'_> {
             let mut pool = Pool::Inline(VecDeque::new());
             return self.walk_queue(garden, archive, stock, order, dir, &mut pool, 1);
         }
-        let width = forks.len();
+        let asked = forks.len();
         let (jobs, taken) = mpsc::channel::<(usize, String)>();
         let (answered, answers) = mpsc::channel::<Answered>();
         let taken = Mutex::new(taken);
         let retry_base = self.settings.retry_base;
+        let caller = self.settings.caller;
         std::thread::scope(|scope| {
-            for model in forks {
+            let mut running = 0;
+            let mut refused = None;
+            for (n, model) in (1..).zip(forks) {
                 let answered = answered.clone();
                 let taken = &taken;
-                scope.spawn(move || work(model, taken, &answered, retry_base));
+                let spawned = caller(n)
+                    .spawn_scoped(scope, move || work(model, taken, &answered, retry_base));
+                if let Err(e) = spawned {
+                    refused = Some(e);
+                    break;
+                }
+                running += 1;
             }
             drop(answered);
+            if let Some(e) = refused {
+                self.line(
+                    &json!({"type": "callers", "asked": asked, "running": running,
+                    "why": format!("failed to spawn thread: {e}")}),
+                )?;
+            }
+            if running == 0 {
+                let mut pool = Pool::Inline(VecDeque::new());
+                return self.walk_queue(garden, archive, stock, order, dir, &mut pool, 1);
+            }
             let mut pool = Pool::Threads { jobs, answers };
-            self.walk_queue(garden, archive, stock, order, dir, &mut pool, width)
+            self.walk_queue(garden, archive, stock, order, dir, &mut pool, running)
         })
     }
 
