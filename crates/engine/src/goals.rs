@@ -6,12 +6,14 @@
 //! text the owner gets, keeps the first marked line of the turn and drops the others, and the
 //! engine reports C12 `goals_nudged` with whether a line was kept.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use paseka_contracts::generated::c12::GoalPeriod;
 use paseka_contracts::plugin_client::{
-    ClientOp, ClientRequest, GoalOffer, GoalsContext, GoalsNudged, Lang,
+    AimOfferItem, AimStepOwner, AimWhy, ClientOp, ClientRequest, GoalOffer, GoalOfferEntry,
+    GoalOfferItem, GoalsContext, GoalsNudged, Lang,
 };
 
 use crate::plugin_host;
@@ -109,44 +111,15 @@ fn request(op: ClientOp) -> ClientRequest {
     }
 }
 
-/// The `<goals-today>` block of `offer`: the rules `rules`, then one line per item with the
-/// host's numbers as given.
+/// The `<goals-today>` block of `offer`: the rules `rules`, then one line per item: a plugin's
+/// gap with the host's numbers as given, a core goal with the store's words.
 pub fn block(offer: &GoalOffer, rules: &str) -> String {
     let lines: Vec<String> = offer
         .items
         .iter()
-        .map(|item| {
-            let week = item.period == GoalPeriod::Week;
-            let unit = if item.unit.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", item.unit)
-            };
-            let (remaining, value) = (number(item.remaining), number(item.value));
-            match (offer.lang, item.min) {
-                (Lang::Ru, Some(min)) => format!(
-                    "- {}: ещё {remaining}{unit} ({value} из {}{})",
-                    item.label,
-                    number(min),
-                    if week { " за неделю" } else { "" }
-                ),
-                (Lang::Ru, None) => format!(
-                    "- {}: ещё {remaining}{unit}{}",
-                    item.label,
-                    if week { " за неделю" } else { "" }
-                ),
-                (Lang::En, Some(min)) => format!(
-                    "- {}: {remaining}{unit} to go ({value} of {}{})",
-                    item.label,
-                    number(min),
-                    if week { " this week" } else { "" }
-                ),
-                (Lang::En, None) => format!(
-                    "- {}: {remaining}{unit} to go{}",
-                    item.label,
-                    if week { " this week" } else { "" }
-                ),
-            }
+        .map(|entry| match entry {
+            GoalOfferEntry::Plugin(item) => gap_line(item, offer.lang),
+            GoalOfferEntry::Aim(item) => aim_line(item),
         })
         .collect();
     format!(
@@ -154,6 +127,74 @@ pub fn block(offer: &GoalOffer, rules: &str) -> String {
         rules.trim(),
         lines.join("\n")
     )
+}
+
+/// The line of a core goal's reminder, in English whatever the language: the goal's own texts
+/// are the user's words, and the reply's language is the model's.
+fn aim_line(item: &AimOfferItem) -> String {
+    let mut line = format!("- goal {}: {}", item.id, one_line(&item.gist));
+    if let Some(step) = &item.next_step {
+        let owner = match step.owner {
+            AimStepOwner::Owner => "the owner",
+            AimStepOwner::Agent => "you, the assistant",
+            AimStepOwner::ThirdParty => "someone else",
+        };
+        let _ = write!(line, " | next step ({owner}): {}", one_line(&step.text));
+    }
+    if let Some(due) = &item.due {
+        let _ = write!(line, " | due {due}");
+    }
+    let why = match item.why {
+        AimWhy::Step => "a reminder of the owner's step".to_owned(),
+        AimWhy::Due => "the due day is near".to_owned(),
+        AimWhy::Movement => match &item.news {
+            Some(news) => format!("news: {}", one_line(news)),
+            None => "news in its journal".to_owned(),
+        },
+        AimWhy::Silence => "no news for a long time".to_owned(),
+    };
+    let _ = write!(line, " | why now: {why}");
+    line
+}
+
+/// `text` on one line: each run of white space one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The line of a plugin's gap with the host's numbers as given.
+fn gap_line(item: &GoalOfferItem, lang: Lang) -> String {
+    let week = item.period == GoalPeriod::Week;
+    let unit = if item.unit.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", item.unit)
+    };
+    let (remaining, value) = (number(item.remaining), number(item.value));
+    match (lang, item.min) {
+        (Lang::Ru, Some(min)) => format!(
+            "- {}: ещё {remaining}{unit} ({value} из {}{})",
+            item.label,
+            number(min),
+            if week { " за неделю" } else { "" }
+        ),
+        (Lang::Ru, None) => format!(
+            "- {}: ещё {remaining}{unit}{}",
+            item.label,
+            if week { " за неделю" } else { "" }
+        ),
+        (Lang::En, Some(min)) => format!(
+            "- {}: {remaining}{unit} to go ({value} of {}{})",
+            item.label,
+            number(min),
+            if week { " this week" } else { "" }
+        ),
+        (Lang::En, None) => format!(
+            "- {}: {remaining}{unit} to go{}",
+            item.label,
+            if week { " this week" } else { "" }
+        ),
+    }
 }
 
 /// `value` as the host rounded it: a whole number without a fraction.
@@ -229,7 +270,6 @@ fn remove_marker(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paseka_contracts::plugin_client::GoalOfferItem;
 
     #[test]
     fn the_goals_context_deadline_is_400_ms() {
@@ -241,7 +281,7 @@ mod tests {
             id: "o1".into(),
             lang,
             items: vec![
-                GoalOfferItem {
+                GoalOfferEntry::Plugin(GoalOfferItem {
                     plugin: "nutrition".into(),
                     label: "белок".into(),
                     value: 105.0,
@@ -249,8 +289,8 @@ mod tests {
                     remaining: 15.0,
                     unit: "г".into(),
                     period: GoalPeriod::Day,
-                },
-                GoalOfferItem {
+                }),
+                GoalOfferEntry::Plugin(GoalOfferItem {
                     plugin: "activity".into(),
                     label: "отжимания".into(),
                     value: 0.0,
@@ -258,8 +298,8 @@ mod tests {
                     remaining: 50.0,
                     unit: "раз".into(),
                     period: GoalPeriod::Week,
-                },
-                GoalOfferItem {
+                }),
+                GoalOfferEntry::Plugin(GoalOfferItem {
                     plugin: "nutrition".into(),
                     label: "клетчатка".into(),
                     value: 12.5,
@@ -267,7 +307,7 @@ mod tests {
                     remaining: 7.5,
                     unit: "г".into(),
                     period: GoalPeriod::Day,
-                },
+                }),
             ],
         }
     }

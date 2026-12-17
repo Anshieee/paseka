@@ -39,6 +39,7 @@ use paseka_contracts::plugin_client::{PluginEntry, SettingEntry, TypeHint};
 use serde_json::{Map, Value, json};
 
 use super::Settings;
+use super::aims::{self, Aims};
 use super::layer::{Layer, is_date};
 use super::manifest::{self, Package, text_in};
 use super::registry::{Emitted, Registry};
@@ -66,14 +67,15 @@ pub const TEXT_MAX: usize = 200;
 /// The most characters of a `text_long` setting.
 pub const TEXT_LONG_MAX: usize = 4_000;
 
-/// The host: its settings, the owner's zone, the registry, the data layer, one lock per plugin,
-/// the OAuth consents waiting for their state and the plugins' notify counters.
+/// The host: its settings, the owner's zone, the registry, the data layer, the core's goals, one
+/// lock per plugin, the OAuth consents waiting for their state and the plugins' notify counters.
 #[derive(Debug)]
 pub struct Host {
     settings: Settings,
     zone: Zone,
     registry: Mutex<Registry>,
     layer: Mutex<Layer>,
+    aims: Mutex<Aims>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     runs: AtomicU64,
     wake: (Mutex<bool>, Condvar),
@@ -184,11 +186,12 @@ pub fn in_range(version: &str, range: &str) -> bool {
 }
 
 impl Host {
-    /// Opens the host of `settings`: its state directory (0700), its registry, its data layer
-    /// and the owner's zone (UTC, said on stderr, when the zone cannot be read).
+    /// Opens the host of `settings`: its state directory (0700), its registry, its data layer,
+    /// the core's goals' store and the owner's zone (UTC, said on stderr, when the zone cannot
+    /// be read).
     ///
     /// # Errors
-    /// The state directory, the registry or the data layer cannot be made.
+    /// The state directory, the registry, the data layer or the goals' store cannot be made.
     pub fn open(settings: Settings) -> Result<Self, String> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -197,6 +200,8 @@ impl Host {
             .map_err(|e| format!("{}: {e}", settings.state.display()))?;
         let registry = Registry::open(&settings.state.join("host.sqlite"))?;
         let layer = Layer::open(&settings.state.join("data.sqlite"), settings.day_start)
+            .map_err(|e| e.to_string())?;
+        let aims = Aims::open(&settings.state.join("aims.sqlite"), aims::JOURNAL_LIMIT)
             .map_err(|e| e.to_string())?;
         let dirs: Vec<&Path> = paseka_civil::ZONEINFO_DIRS.iter().map(Path::new).collect();
         let zone = match settings.timezone.as_deref() {
@@ -212,6 +217,7 @@ impl Host {
             zone,
             registry: Mutex::new(registry),
             layer: Mutex::new(layer),
+            aims: Mutex::new(aims),
             locks: Mutex::new(HashMap::new()),
             runs: AtomicU64::new(0),
             wake: (Mutex::new(false), Condvar::new()),

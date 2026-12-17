@@ -1,6 +1,7 @@
 //! The core's own settings (ADR-0139, ADR-0143 section 4, ADR-0167 section 4.1), kept in the
 //! registry's `core_state` as `setting.<key>`: the evening summary's time, the quiet window, the
-//! goal nudges' and the data layer's primary source. A stored empty text, or none, is the default.
+//! goal nudges', the core goals' reminders and the data layer's primary source. A stored empty
+//! text, or none, is the default.
 
 use paseka_contracts::generated::c12::{Refusal, RefusalCode, SettingType};
 use paseka_contracts::plugin_client::SettingEntry;
@@ -14,11 +15,13 @@ struct Spec {
     ty: SettingType,
     default: &'static str,
     en: &'static str,
+    /// Empty where only the web's locale (`i18n.js`) holds the Russian; the host then answers
+    /// `en`.
     ru: &'static str,
     options: &'static [&'static str],
     options_en: &'static [&'static str],
     options_ru: &'static [&'static str],
-    /// The bounds of an `int`.
+    /// The bounds of an `int`, or of each day of a day list.
     bounds: Option<(i64, i64)>,
 }
 
@@ -38,6 +41,16 @@ pub const MIN_GAP_HOURS: &str = "goal_nudges_min_gap_hours";
 pub const EXCLUDE: &str = "goal_nudges_exclude";
 /// The lone evening message of ADR-0143 section 8.
 pub const LONE_MESSAGE: &str = "goal_nudges_lone_message";
+/// Reminders of the core's goals (ADR-0189) in the goal nudges' channel.
+pub const AIM_REMINDERS: &str = "aim_reminders";
+/// Days after a step the user owns was set or last moved of its first reminders, a day list.
+pub const AIM_STEP_DAYS: &str = "aim_reminders_step_days";
+/// Days between the step reminders after the last of [`AIM_STEP_DAYS`].
+pub const AIM_STEP_EVERY: &str = "aim_reminders_step_every_days";
+/// Days before a due day that remind, a day list; 0 is the due day itself.
+pub const AIM_DUE_DAYS: &str = "aim_reminders_due_days";
+/// Days without news after which a step of the agent or someone else reminds.
+pub const AIM_SILENCE_DAYS: &str = "aim_reminders_silence_days";
 /// The data layer's primary source of the stored types, a connector's name; unset by default and
 /// not in the core Settings list.
 pub const PRIMARY_SOURCE: &str = "primary_source";
@@ -142,10 +155,66 @@ const SPECS: &[Spec] = &[
         options_ru: &[],
         bounds: Some((1, 12)),
     },
+    Spec {
+        key: AIM_REMINDERS,
+        ty: SettingType::Bool,
+        default: "true",
+        en: "Remind me of my goals' next steps and due days",
+        ru: "",
+        options: &[],
+        options_en: &[],
+        options_ru: &[],
+        bounds: None,
+    },
+    Spec {
+        key: AIM_STEP_DAYS,
+        ty: SettingType::Text,
+        default: "1,2,4",
+        en: "Goal reminders: days after my step was set or moved",
+        ru: "",
+        options: &[],
+        options_en: &[],
+        options_ru: &[],
+        bounds: Some((1, 365)),
+    },
+    Spec {
+        key: AIM_STEP_EVERY,
+        ty: SettingType::Int,
+        default: "7",
+        en: "Goal reminders: then every so many days",
+        ru: "",
+        options: &[],
+        options_en: &[],
+        options_ru: &[],
+        bounds: Some((1, 365)),
+    },
+    Spec {
+        key: AIM_DUE_DAYS,
+        ty: SettingType::Text,
+        default: "0,1",
+        en: "Goal reminders: days before a due day (0: on the day)",
+        ru: "",
+        options: &[],
+        options_en: &[],
+        options_ru: &[],
+        bounds: Some((0, 30)),
+    },
+    Spec {
+        key: AIM_SILENCE_DAYS,
+        ty: SettingType::Int,
+        default: "14",
+        en: "Goal reminders: a step of someone else after so many silent days",
+        ru: "",
+        options: &[],
+        options_en: &[],
+        options_ru: &[],
+        bounds: Some((1, 365)),
+    },
 ];
 
-/// The keys the agent's `goal_nudges` tool may set: the quiet window and the goal nudges'.
-pub const GOAL_KEYS: [&str; 8] = [
+/// The keys the agent's `goal_nudges` tool may set: the quiet window, the goal nudges' and the
+/// core goals' reminders.
+pub const GOAL_KEYS: [&str; 13] = [
     QUIET_START,
     QUIET_END,
     GOAL_NUDGES,
@@ -154,6 +223,11 @@ pub const GOAL_KEYS: [&str; 8] = [
     MIN_GAP_HOURS,
     EXCLUDE,
     LONE_MESSAGE,
+    AIM_REMINDERS,
+    AIM_STEP_DAYS,
+    AIM_STEP_EVERY,
+    AIM_DUE_DAYS,
+    AIM_SILENCE_DAYS,
 ];
 
 fn spec(key: &str) -> Option<&'static Spec> {
@@ -173,6 +247,22 @@ pub fn set_values(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The days of a day list (whole numbers separated by commas, each within `lo..=hi`), without
+/// repeats, in ascending order; none when a part is not such a day.
+pub fn day_list(text: &str, (lo, hi): (i64, i64)) -> Option<Vec<i64>> {
+    let mut days = Vec::new();
+    for part in set_values(text) {
+        let day: i64 = part.parse().ok()?;
+        if !(lo..=hi).contains(&day) {
+            return None;
+        }
+        days.push(day);
+    }
+    days.sort_unstable();
+    days.dedup();
+    Some(days)
 }
 
 impl Host {
@@ -233,7 +323,7 @@ impl Host {
                 r#type: s.ty,
                 value: self.core_value(s.key),
                 default: s.default.to_owned(),
-                label: (if ru { s.ru } else { s.en }).to_owned(),
+                label: (if ru && !s.ru.is_empty() { s.ru } else { s.en }).to_owned(),
                 dated: false,
                 valid_from: None,
                 options,
@@ -302,10 +392,25 @@ impl Host {
                 }
                 Ok(values.join(","))
             }
-            SettingType::Decimal
-            | SettingType::Range
-            | SettingType::Text
-            | SettingType::TextLong => bad(format!("{key} has no such value")),
+            // The core's text settings are day lists.
+            SettingType::Text => {
+                let Some((lo, hi)) = s.bounds else {
+                    return bad(format!("{key} has no such value"));
+                };
+                match day_list(value, (lo, hi)) {
+                    Some(days) if !days.is_empty() => Ok(days
+                        .iter()
+                        .map(i64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")),
+                    _ => bad(format!(
+                        "{key} must be whole days from {lo} to {hi} separated by commas, or empty"
+                    )),
+                }
+            }
+            SettingType::Decimal | SettingType::Range | SettingType::TextLong => {
+                bad(format!("{key} has no such value"))
+            }
         }
     }
 
