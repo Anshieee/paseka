@@ -76,11 +76,14 @@ install sets `"*"` (section 9).
    model; reading the archive, proposing to the garden, `seedbed_done`, `forest_put` and the
    queue's files stay on the night's one thread, so the garden keeps one writer: an exact
    duplicate of two callers meets the edge's own check at `propose`, a near one the judge of
-   stage d after the extraction (ADR-0096). A unit under 2,500 estimated tokens is sent with the
-   next small units of its group of the same source, up to 8,000 estimated tokens and 16 units a
-   call, each opened by an unnumbered line `Unit: ...`, so the system prompt is paid once per
-   pack rather than per unit; every unit of a pack the transcript holds whole is done, a later
-   one the transcript cut stays in the queue. A failure of stage a or c (the gateway out of
+   stage d after the extraction (ADR-0096). A caller thread the OS refuses ends no night: the
+   stage goes on with the callers already running, or calls the model on its own thread when
+   none runs, and writes one report line `callers` with the callers asked for, those running and
+   the OS error. A unit under 2,500 estimated tokens is sent with the next small units of its
+   group of the same source, up to 8,000 estimated tokens and 16 units a call, each opened by
+   an unnumbered line `Unit: ...`, so the system prompt is paid once per pack rather than per
+   unit; every unit of a pack the transcript holds whole is done, a later one the transcript cut
+   stays in the queue. A failure of stage a or c (the gateway out of
    quota, say) no longer skips the judges: stages d and e still run on their own budgets over
    what the run proposed before it, and the run then reports the failure. Measured, a night that
    ran out of the subscription's quota mid-extraction had left every fact it accepted unjudged

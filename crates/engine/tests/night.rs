@@ -20,9 +20,9 @@
 //! the summary line and the `total` line, an empty source and one a session limit left unreached;
 //! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over the
 //! whole archive with parallel calls on groups of their own under one budget, packs of a
-//! group's small units, and two parallel callers stating one fact in different words leaving
-//! one fact once the judge merged them; and a garden answer over the client's body limit ending
-//! its stage alone.
+//! group's small units, two parallel callers stating one fact in different words leaving
+//! one fact once the judge merged them, and caller threads the OS refuses; and a garden answer
+//! over the client's body limit ending its stage alone.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -621,6 +621,7 @@ impl Rig {
             retry_base: Duration::from_millis(1),
             hint_wait: Duration::from_secs(10),
             concurrency: 1,
+            caller: night::caller_thread,
             pack_tokens: 0,
             judge_reserve_tokens: 0,
             judge_min_cosine: 0.0,
@@ -1846,6 +1847,52 @@ fn two_parallel_callers_stating_one_fact_in_different_words_leave_one_fact() {
     assert_eq!(state.live.len(), 1, "{:?}", state.live);
     let counts = state.judged[0].stats.as_ref().unwrap();
     assert_eq!(counts.calls, Some(1), "the judge's calls reach the garden");
+}
+
+/// A stack no address space holds: the OS refuses the thread as it refuses one past the unit's
+/// task limit.
+const NO_STACK: usize = 1 << 60;
+
+fn two_callers(n: usize) -> std::thread::Builder {
+    let builder = night::caller_thread(n);
+    if n > 2 {
+        builder.stack_size(NO_STACK)
+    } else {
+        builder
+    }
+}
+
+fn no_caller(n: usize) -> std::thread::Builder {
+    night::caller_thread(n).stack_size(NO_STACK)
+}
+
+/// Stage c over four groups with four callers built by `caller`, `running` of which start.
+fn refused_callers(caller: fn(usize) -> std::thread::Builder, running: u32) {
+    let rig = Rig::new(Vec::new(), conversations(4, 1));
+    let flight = parallel_model(&rig.gateway, 1_000, running.max(1), town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.concurrency = 4;
+    settings.caller = caller;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done, "{running} callers");
+    assert_eq!((rig.turns(), totals.sessions), (4, 4), "{running} callers");
+    assert_eq!(flight.0.lock().unwrap().most, running.max(1));
+    let lines = report(path.as_ref().unwrap());
+    let refused: Vec<&Value> = lines.iter().filter(|l| l["type"] == "callers").collect();
+    assert_eq!(refused.len(), 1, "{lines:?}");
+    assert_eq!(refused[0]["asked"], 4);
+    assert_eq!(refused[0]["running"], running);
+    let why = refused[0]["why"].as_str().unwrap();
+    assert!(why.starts_with("failed to spawn thread: "), "{why}");
+}
+
+/// A caller thread the OS refuses ends no night: stage c goes on with the callers already
+/// running, or on its own thread when none runs, sends every unit and writes one `callers` line.
+#[test]
+fn a_caller_thread_the_os_refuses_leaves_stage_c_on_the_callers_running() {
+    refused_callers(two_callers, 2);
+    refused_callers(no_caller, 0);
 }
 
 /// A failure of stage c (the gateway out of quota) still lets stage d judge what the run

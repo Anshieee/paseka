@@ -137,6 +137,11 @@ body over the limit` follows, before the source segments, and the run report hol
 `over_limit` line with the stage, the method and that error; the next stages still ran. What the
 stage left waits for the next night.
 
+When the OS refused a thread of stage c's parallel callers, the run report holds one `callers`
+line with the callers asked for (`asked`), those that ran (`running`, 0 when the stage called the
+model on its own thread) and the OS error (`why`); the stage still ran to its end. Lower
+`night.concurrency` or raise the unit's `TasksMax` in a drop-in.
+
 Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`, with only
 `taken <n>` when nothing was skipped and ` stopped` at its end when the run stopped inside the
 source; `; <source> empty` when the archive listed nothing new for it; `; <source> not_reached`
