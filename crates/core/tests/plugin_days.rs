@@ -416,7 +416,7 @@ fn a_garden_that_refuses_is_the_entrys_refusal_and_the_plugins_still_answer() {
     assert_eq!(refused.code, RefusalCode::Unavailable);
     assert_eq!(
         refused.message,
-        "the garden's dated facts: busy the store is busy"
+        "the garden's dated facts: status 503: busy the store is busy"
     );
     assert_eq!(answer.plugins[1].days, None);
 }

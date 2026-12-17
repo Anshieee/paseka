@@ -2,14 +2,15 @@
 //! answers the entry `garden` itself, from the garden's C7 `dated`, with one layer `important`:
 //! on each day of the range the birthdays and the dated events the garden holds, as the cell's
 //! lines, and `no_data` on a day without any. It is no plugin's, so it has no tab (`core`).
+//! The answer is read as plain JSON, taking only `day`, `kind` and `name` of each item, which
+//! keeps the host's binary within its budget (ADR-0001).
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use paseka_contracts::generated::c7::{DatedKind, DatedRequest, DatedResponse, Error as Refused};
 use paseka_contracts::generated::c12::{DayCell, DayLayer, DayState, Days, RefusalCode};
 use paseka_contracts::plugin_client::DaysEntry;
+use serde_json::Value;
 
 use super::{date_of_days, refusal};
 use crate::c6;
@@ -42,15 +43,7 @@ fn words(lang: &str) -> (&'static str, &'static str) {
 pub fn entry(socket: &Path, from: &str, to: &str, lang: &str) -> DaysEntry {
     let (label, title) = words(lang);
     let (days, refused) = match dated(socket, from, to) {
-        Ok(answer) => {
-            if answer.truncated == Some(true) {
-                eprintln!(
-                    "paseka-plugins: important days {from} to {to}: the garden cut its answer at {} items",
-                    answer.items.len()
-                );
-            }
-            (Some(layer(&answer, from, to, label)), None)
-        }
+        Ok(answer) => (Some(layer(&answer, from, to, label)), None),
         Err(e) => {
             eprintln!("paseka-plugins: important days {from} to {to}: {e}");
             (
@@ -82,27 +75,36 @@ pub fn failed(lang: &str, message: &str) -> DaysEntry {
     }
 }
 
-/// The garden's C7 `dated` of `from` to `to`.
-fn dated(socket: &Path, from: &str, to: &str) -> Result<DatedResponse, String> {
-    let request = DatedRequest {
-        from: from.to_owned(),
-        to: to.to_owned(),
-    };
-    let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
-    let (status, value) = c6::exchange(socket, "POST /v1/dated", Some(&body), TIMEOUTS, None)
-        .map_err(|e| match e {
-            c6::Error::Io { error, .. } => format!("{}: {error}", socket.display()),
-            c6::Error::Timeout => "the call timed out".to_owned(),
-            c6::Error::Malformed(what) => format!("malformed answer: {what}"),
-            other => other.to_string(),
-        })?;
+/// The text of `value`'s field `key`, empty without one.
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The garden's C7 `dated` of `from` to `to`, its answer as JSON.
+fn dated(socket: &Path, from: &str, to: &str) -> Result<Value, String> {
+    let body = format!(r#"{{"from":"{from}","to":"{to}"}}"#);
+    let (status, value) = c6::exchange(
+        socket,
+        "POST /v1/dated",
+        Some(body.as_bytes()),
+        TIMEOUTS,
+        None,
+    )
+    .map_err(|e| match e {
+        c6::Error::Io { error, .. } => format!("{}: {error}", socket.display()),
+        other => other.to_string(),
+    })?;
     if status != 200 {
-        return Err(serde_json::from_value::<Refused>(value).map_or_else(
-            |_| format!("status {status}"),
-            |e| format!("{} {}", e.code.as_str(), e.message),
+        return Err(format!(
+            "status {status}: {} {}",
+            text(&value, "code"),
+            text(&value, "message")
         ));
     }
-    serde_json::from_value(value).map_err(|e| format!("not a C7 DatedResponse: {e}"))
+    if value.get("truncated") == Some(&Value::Bool(true)) {
+        eprintln!("paseka-plugins: important days {from} to {to}: the garden cut its answer");
+    }
+    Ok(value)
 }
 
 /// `text` cut to at most `max` characters, its end an ellipsis when cut.
@@ -115,52 +117,64 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
-/// The layer `important` labelled `label` of `answer`, one cell per day of `from` to `to`.
-pub fn layer(answer: &DatedResponse, from: &str, to: &str, label: &str) -> Days {
-    let mut by_day: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for item in &answer.items {
-        let line = match item.kind {
-            DatedKind::Birthday => format!("{} 🎂", item.name),
-            DatedKind::Event => item.name.clone(),
+/// The layer `important` labelled `label` of the C7 `DatedResponse` `answer`, one cell per day
+/// of `from` to `to`; an item outside the range or without a day or name is left out.
+pub fn layer(answer: &Value, from: &str, to: &str, label: &str) -> Days {
+    let (first, last) = date_days(from).zip(date_days(to)).unwrap_or((0, -1));
+    let count = usize::try_from(last - first + 1).unwrap_or(0);
+    let mut by_day: Vec<Vec<String>> = vec![Vec::new(); count];
+    let items = answer.get("items").and_then(Value::as_array);
+    for item in items.into_iter().flatten() {
+        let Some(slot) = date_days(text(item, "day"))
+            .and_then(|d| usize::try_from(d - first).ok())
+            .and_then(|i| by_day.get_mut(i))
+        else {
+            continue;
         };
-        let line = clip(line.trim(), MAX_LINE);
-        let lines = by_day.entry(item.day.as_str()).or_default();
-        if !line.is_empty() && !lines.contains(&line) {
-            lines.push(line);
+        let name = text(item, "name").trim();
+        if name.is_empty() {
+            continue;
+        }
+        let line = if text(item, "kind") == "birthday" {
+            clip(&format!("{name} 🎂"), MAX_LINE)
+        } else {
+            clip(name, MAX_LINE)
+        };
+        if !slot.contains(&line) {
+            slot.push(line);
         }
     }
-    let range = date_days(from).zip(date_days(to));
-    let days = range
-        .map(|(first, last)| (first..=last).map(date_of_days).collect::<Vec<_>>())
-        .unwrap_or_default()
+    let days = by_day
         .into_iter()
-        .map(
-            |day| match by_day.get(day.as_str()).filter(|l| !l.is_empty()) {
-                None => DayCell {
+        .zip(first..)
+        .map(|(mut lines, d)| {
+            let day = date_of_days(d);
+            if lines.is_empty() {
+                return DayCell {
                     day,
                     state: DayState::NoData,
                     value: None,
                     text: None,
                     lines: None,
-                },
-                Some(lines) => {
-                    let more = lines.len() - 1;
-                    let text = if more == 0 {
-                        clip(&lines[0], MAX_TEXT)
-                    } else {
-                        let suffix = format!(" +{more}");
-                        clip(&lines[0], MAX_TEXT - suffix.chars().count()) + &suffix
-                    };
-                    DayCell {
-                        day,
-                        state: DayState::Open,
-                        value: Some(f64::from(u32::try_from(lines.len()).unwrap_or(u32::MAX))),
-                        text: Some(text),
-                        lines: Some(lines.iter().take(MAX_LINES).cloned().collect()),
-                    }
-                }
-            },
-        )
+                };
+            }
+            let more = lines.len() - 1;
+            let text = if more == 0 {
+                clip(&lines[0], MAX_TEXT)
+            } else {
+                let suffix = format!(" +{more}");
+                clip(&lines[0], MAX_TEXT - suffix.chars().count()) + &suffix
+            };
+            let value = f64::from(u32::try_from(lines.len()).unwrap_or(u32::MAX));
+            lines.truncate(MAX_LINES);
+            DayCell {
+                day,
+                state: DayState::Open,
+                value: Some(value),
+                text: Some(text),
+                lines: Some(lines),
+            }
+        })
         .collect();
     Days {
         from: from.to_owned(),
@@ -177,9 +191,14 @@ pub fn layer(answer: &DatedResponse, from: &str, to: &str, label: &str) -> Days 
 
 #[cfg(test)]
 mod tests {
-    use paseka_contracts::generated::c7::DatedItem;
+    use paseka_contracts::generated::c7::{DatedItem, DatedKind, DatedResponse};
 
     use super::*;
+
+    /// `answer` as the garden's JSON.
+    fn wire(answer: &DatedResponse) -> Value {
+        serde_json::to_value(answer).unwrap()
+    }
     use crate::plugins::host::days::check_days;
 
     fn item(day: &str, kind: DatedKind, name: &str) -> DatedItem {
@@ -209,7 +228,7 @@ mod tests {
             ],
             truncated: None,
         };
-        let days = layer(&answer, "2026-12-14", "2026-12-17", "Important days");
+        let days = layer(&wire(&answer), "2026-12-14", "2026-12-17", "Important days");
         check_days(&days, "2026-12-14", "2026-12-17").unwrap();
         let cells = &days.layers[0].days;
         assert_eq!(cells.len(), 4, "one cell a day");
@@ -245,7 +264,7 @@ mod tests {
             ],
             truncated: None,
         };
-        let days = layer(&answer, "2026-12-14", "2026-12-15", "Important days");
+        let days = layer(&wire(&answer), "2026-12-14", "2026-12-15", "Important days");
         check_days(&days, "2026-12-14", "2026-12-15").unwrap();
         let cells = &days.layers[0].days;
         assert_eq!(cells[0].text.as_deref().unwrap().chars().count(), MAX_TEXT);
@@ -264,5 +283,20 @@ mod tests {
         let (label, title) = words("ru");
         assert!(!label.is_empty() && !title.is_empty());
         assert_ne!(label, "Important days");
+    }
+
+    #[test]
+    fn an_item_outside_the_range_or_without_a_name_is_left_out() {
+        let answer = DatedResponse {
+            items: vec![
+                item("2026-12-13", DatedKind::Event, "Before"),
+                item("2026-12-14", DatedKind::Event, "  "),
+                item("2026-12-16", DatedKind::Event, "After"),
+            ],
+            truncated: Some(true),
+        };
+        let days = layer(&wire(&answer), "2026-12-14", "2026-12-15", "Important days");
+        let states: Vec<DayState> = days.layers[0].days.iter().map(|c| c.state).collect();
+        assert_eq!(states, [DayState::NoData, DayState::NoData]);
     }
 }
