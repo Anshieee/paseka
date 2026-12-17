@@ -17,7 +17,7 @@ mod unit;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufReader, Read as _, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -176,7 +176,7 @@ pub fn run(
                 grants.unwrap_or_else(|_| no_grants()),
             ));
         }
-        Ok(Some((_lock, prepared))) => {
+        Ok(Some((_lock, _key_file, prepared))) => {
             tally.state.clone_from(&prepared.state);
             let mut sink = Sink {
                 source: &connector.name,
@@ -330,17 +330,73 @@ struct Prepared {
     state_dir: PathBuf,
     /// The state as the run started it.
     state: State,
+    /// The key the run's `Request.key_file` names, to be written from the stash.
+    stash_key: Option<StashKey>,
 }
 
-/// The run lock of `connector` and its prepared run started at Unix time `since`, whose whole
-/// `second` names the unit; none while another run holds the lock.
+/// The owner's record of the manifest's `key`.
+enum OwnerKey {
+    /// `connectors.<name>.key_file`, the path of a file the runner never reads.
+    File(String),
+    /// `connectors.<name>.secrets`, each named stash secret with its value.
+    Secrets(Vec<(String, String)>),
+}
+
+/// A run's key env-file to write from stash secrets: its path and each secret's name and value.
+struct StashKey {
+    path: PathBuf,
+    secrets: Vec<(String, String)>,
+}
+
+/// A run's key env-file the runner wrote, removed on drop.
+struct KeyFile(PathBuf);
+
+impl KeyFile {
+    /// Creates the file of `key` with mode 0600, failing when it exists, with one line per
+    /// secret: its name, `=` and its value as a JSON string, so a newline or quote stays inside
+    /// the line.
+    fn write(key: &StashKey) -> Result<Self, Refusal> {
+        let mut text = String::new();
+        for (name, value) in &key.secrets {
+            let quoted = serde_json::to_string(value).map_err(|e| Refusal {
+                code: "key_unreadable",
+                reason: format!("secret {name}: {e}"),
+            })?;
+            let _ = writeln!(text, "{name}={quoted}");
+        }
+        let failed = |e: io::Error| Refusal {
+            code: "run_dir",
+            reason: format!("key file {}: {e}", key.path.display()),
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key.path)
+            .map_err(failed)?;
+        let written = Self(key.path.clone());
+        file.write_all(text.as_bytes()).map_err(failed)?;
+        Ok(written)
+    }
+}
+
+impl Drop for KeyFile {
+    fn drop(&mut self) {
+        // A drop cannot report; the file lies in the runner's own 0700 `run_dir`.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The run lock of `connector`, the key file written for the run from the stash, and its
+/// prepared run started at Unix time `since`, whose whole `second` names the unit; none while
+/// another run holds the lock, and then no key file is written.
 fn begin(
     config: &Config,
     paths: &Paths,
     connector: &Connector,
     grants: &Grants,
     (since, second): (f64, u64),
-) -> Result<Option<(File, Prepared)>, Refusal> {
+) -> Result<Option<(File, Option<KeyFile>, Prepared)>, Refusal> {
     let state_dir = paths.state.join(&connector.name);
     let data_dir = state_dir.join("data");
     if !data_dir.is_absolute() {
@@ -393,7 +449,10 @@ fn begin(
         code: "state_unwritable",
         reason: format!("{}: {e}", state_dir.join(STATE).display()),
     })?;
-    Ok(Some((lock, prepared)))
+    let key_file = (prepared.stash_key.take())
+        .map(|key| KeyFile::write(&key))
+        .transpose()?;
+    Ok(Some((lock, key_file, prepared)))
 }
 
 /// The request without its cursor, the unit and the launch of a run of `connector` under the
@@ -409,13 +468,23 @@ fn prepare(
     let manifest = &connector.manifest;
     let state_dir = paths.state.join(name);
     let data_dir = state_dir.join("data");
-    let key_file = match &manifest.key {
-        None => None,
-        Some(key) => Some(key_file(config, name, key)?),
-    };
     let request_data_dir = path_text(&data_dir)?;
     let unit = unit::unit_name(name, at);
     let broker = broker_socket(&paths.run_dir, &unit)?;
+    let (key_file, stash_key) = match &manifest.key {
+        None => (None, None),
+        Some(key) => match owner_key(config, name, key)? {
+            OwnerKey::File(path) => (Some(path), None),
+            OwnerKey::Secrets(secrets) => {
+                let path = broker.with_extension("key");
+                let text = path.to_str().map(str::to_owned).ok_or_else(|| Refusal {
+                    code: "run_dir",
+                    reason: format!("key file {} is not UTF-8", path.display()),
+                })?;
+                (Some(text), Some(StashKey { path, secrets }))
+            }
+        },
+    };
     let contract = manifest::c11_version().map_err(|reason| Refusal {
         code: "contract",
         reason,
@@ -468,6 +537,7 @@ fn prepare(
         },
         state_dir,
         state: State::default(),
+        stash_key,
     })
 }
 
@@ -517,34 +587,90 @@ fn network(listed: &[String], grants: &Grants) -> (Policy, Option<Vec<u16>>) {
     (policy, direct)
 }
 
-/// The owner's `connectors.<name>.key_file` for the manifest's `key`: an absolute path of an
-/// existing file, which the runner never reads.
-fn key_file(config: &Config, name: &str, key: &str) -> Result<String, Refusal> {
+/// The owner's record of the manifest's `key`: either `connectors.<name>.key_file` or
+/// `connectors.<name>.secrets`.
+fn owner_key(config: &Config, name: &str, key: &str) -> Result<OwnerKey, Refusal> {
     let refusal = |code, reason| Refusal { code, reason };
-    let setting = format!("connectors.{name}.key_file");
-    let path = match optional(config, &setting) {
-        Ok(Some(path)) => path,
-        Ok(None) => {
-            return Err(refusal(
-                "key_not_configured",
-                format!("the manifest needs key {key} and {setting} is not set"),
-            ));
-        }
-        Err(reason) => return Err(refusal("owner_record", reason)),
-    };
+    let file = format!("connectors.{name}.key_file");
+    let secrets = format!("connectors.{name}.secrets");
+    let read =
+        |setting: &str| optional(config, setting).map_err(|reason| refusal("owner_record", reason));
+    match (read(file.as_str())?, read(secrets.as_str())?) {
+        (Some(_), Some(_)) => Err(refusal(
+            "owner_record",
+            format!("set {file} or {secrets}, not both"),
+        )),
+        (Some(path), None) => key_file(&file, path).map(OwnerKey::File),
+        (None, Some(names)) => stash_secrets(config, &secrets, &names).map(OwnerKey::Secrets),
+        (None, None) => Err(refusal(
+            "key_not_configured",
+            format!("the manifest needs key {key} and neither {file} nor {secrets} is set"),
+        )),
+    }
+}
+
+/// The owner's key file `path` of `setting`: an absolute path of an existing file, which the
+/// runner never reads.
+fn key_file(setting: &str, path: String) -> Result<String, Refusal> {
     if !Path::new(&path).is_absolute() {
-        return Err(refusal(
-            "key_file_not_absolute",
-            format!("{setting} {path} is not absolute"),
-        ));
+        return Err(Refusal {
+            code: "key_file_not_absolute",
+            reason: format!("{setting} {path} is not absolute"),
+        });
     }
     if !Path::new(&path).is_file() {
-        return Err(refusal(
-            "key_not_configured",
-            format!("{setting} {path} is not a file"),
-        ));
+        return Err(Refusal {
+            code: "key_not_configured",
+            reason: format!("{setting} {path} is not a file"),
+        });
     }
     Ok(path)
+}
+
+/// Each secret of the comma-separated `list` of the owner's `setting` with its value from the
+/// owner's stash; a secret the stash does not hold or cannot open refuses by its name.
+fn stash_secrets(
+    config: &Config,
+    setting: &str,
+    list: &str,
+) -> Result<Vec<(String, String)>, Refusal> {
+    let refusal = |code, reason| Refusal { code, reason };
+    let names = enabled(list);
+    if names.is_empty() {
+        return Err(refusal(
+            "key_not_configured",
+            format!("{setting} names no secret"),
+        ));
+    }
+    if let Some(bad) = names.iter().find(|n| !paseka_stash::valid_name(n)) {
+        return Err(refusal(
+            "owner_record",
+            format!("{setting}: {bad:?} is not a stash secret name"),
+        ));
+    }
+    let dir = crate::config::stash_dir(config, &|var| std::env::var_os(var))
+        .map_err(|reason| refusal("owner_record", reason))?
+        .ok_or_else(|| {
+            refusal(
+                "key_unreadable",
+                format!("{setting}: stash.dir is unset and HOME gives no default"),
+            )
+        })?;
+    let store = paseka_stash::Store::new(dir);
+    names
+        .into_iter()
+        .map(|name| match store.get(&name) {
+            Ok(Some(value)) => Ok((name, value)),
+            Ok(None) => Err(refusal(
+                "key_unreadable",
+                format!("{setting}: the stash holds no secret {name}"),
+            )),
+            Err(e) => Err(refusal(
+                "key_unreadable",
+                format!("{setting}: secret {name}: {e}"),
+            )),
+        })
+        .collect()
 }
 
 /// The UTF-8 text of `path` for the request.

@@ -6,6 +6,19 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.36.0
+- `[connectors.<name>]` gains the optional string `secrets` (additive, ADR-0056 section 5.4):
+  comma-separated stash secret names that make up the key the manifest's `key` names, instead
+  of `key_file`. The runner writes them into a key env-file of each run, mode 0600, one line
+  `NAME=` plus the value as a JSON string, passes its path as C11 `Request.key_file` and removes
+  it when the run ends; a secret the stash lacks or cannot open refuses the run with code
+  `key_unreadable`. Setting both keys refuses the run. No existing key changes meaning.
+  Fixtures `root.connectors_secrets` and `root.connectors_secrets_list`.
+
+## C11 0.3.1
+- Description of `Manifest.key`: the owner's `connectors.<name>.secrets` can make up the key
+  instead of `key_file` (ADR-0056 section 5.4). Description only: no definition, field or
+  validation keyword changes.
 ## C7 0.23.0
 - New method `dated` (additive, ADR-0190): `DatedRequest` (`from` and `to`, days `YYYY-MM-DD`,
   at most 62) answered by `DatedResponse` (`items`, at most 500, and the optional `truncated`).

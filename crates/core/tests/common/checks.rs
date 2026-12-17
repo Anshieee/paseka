@@ -1,6 +1,8 @@
 //! A loopback fake of the connectors' checks for `paseka-tg connector NAME` under its
-//! `connector-loopback-http` test switch, and the synthetic keys of the registry's secrets.
+//! `connector-loopback-http` test switch, the synthetic keys of the registry's secrets, and a
+//! source connector's key drawn from the stash.
 
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -65,6 +67,57 @@ pub(crate) fn google_scope(stash: &Path) -> Option<String> {
     let grant: serde_json::Value = serde_json::from_str(&value).expect("grant JSON");
     assert_eq!(grant["refresh_token"], GOOGLE_REFRESH);
     Some(grant["scope"].as_str().expect("scope").to_owned())
+}
+
+/// The synthetic multi-line secret of a source connector's stash key.
+pub(crate) const MULTILINE: (&str, &str) = ("NOTES_TOKEN", "notes-line-0000\nnotes-line-0001");
+/// The secrets of a source connector's stash key, in the order its record lists them.
+pub(crate) const STASH_KEY: [&str; 3] = ["GOOGLE_OAUTH_CLIENT", "GOOGLE_OAUTH_TOKEN", MULTILINE.0];
+
+/// Puts the secrets of [`STASH_KEY`] into the stash under `stash`: the Google client and its
+/// grant of Gmail, both JSON, and [`MULTILINE`].
+pub(crate) fn put_stash_key(stash: &Path) {
+    put_google(stash, Some(GMAIL));
+    put(stash, MULTILINE.0, MULTILINE.1);
+}
+
+/// The `[stash]` section of `stash` and, for each connector of `names`, its record naming the
+/// secrets of [`STASH_KEY`].
+pub(crate) fn stash_key_records(stash: &Path, names: &[&str]) -> String {
+    let mut text = format!("[stash]\ndir = \"{}\"\n", stash.display());
+    for name in names {
+        let _ = write!(
+            text,
+            "\n[connectors.{name}]\nsecrets = \"{}\"\n",
+            STASH_KEY.join(", ")
+        );
+    }
+    text
+}
+
+/// Shell of a stdio connector that keeps, in the directory `seen`, a copy of the key file its
+/// request names (`key`), that file's mode (`mode`) and its path (`path`).
+pub(crate) fn copy_key(seen: &Path) -> String {
+    format!(
+        r#"read -r request
+key=$(printf '%s' "$request" | sed -n 's/.*"key_file":"\([^"]*\)".*/\1/p')
+cp "$key" '{seen}/key'
+stat -c %a "$key" > '{seen}/mode'
+printf '%s' "$key" > '{seen}/path'"#,
+        seen = seen.display()
+    )
+}
+
+/// The name and value of each line of a key file the runner wrote from the stash: the name, `=`
+/// and the value as a JSON string.
+pub(crate) fn key_entries(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(|line| {
+            let (name, value) = line.split_once('=').expect("NAME=value");
+            let value: String = serde_json::from_str(value).expect("a JSON string");
+            (name.to_owned(), value)
+        })
+        .collect()
 }
 
 /// Puts the synthetic key of each of `names` into the stash under `stash`.
