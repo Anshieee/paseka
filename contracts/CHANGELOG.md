@@ -19,6 +19,17 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 - Description of `Manifest.key`: the owner's `connectors.<name>.secrets` can make up the key
   instead of `key_file` (ADR-0056 section 5.4). Description only: no definition, field or
   validation keyword changes.
+## C7 0.23.0
+- New method `dated` (additive, ADR-0190): `DatedRequest` (`from` and `to`, days `YYYY-MM-DD`,
+  at most 62) answered by `DatedResponse` (`items`, at most 500, and the optional `truncated`).
+  A `DatedItem` is one current fact on one day: `day`, `kind` (`DatedKind`: `event`, a fact of an
+  `event` entity whose `valid_from` is a date its source gave ahead of the day, after it was
+  observed; `birthday`, each anniversary of a
+  person's `birthday` given as a date), `entity`, `name`, `fact`, `text` (cut to 240 characters) and, of a birthday, the
+  `year` of its date. Reads only; the owner's alone, like every method but `search` and
+  `pointers`. No existing method or definition changes. Fixtures `DatedRequest.week`,
+  `DatedResponse.two`, `DatedResponse.empty`, `DatedRequest.missing_to`,
+  `DatedRequest.extra_view`, `DatedRequest.bad_day` and `DatedItem.unknown_kind`.
 
 ## C12 1.2.0
 - A plugin's days for the dashboard's calendar (additive, ADR-0187). `Manifest` gains the

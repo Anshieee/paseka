@@ -702,6 +702,7 @@ enum Method {
     Digest,
     Resolve,
     Health,
+    Dated,
     SeedbedTake,
     SeedbedDone,
     Forget,
@@ -748,6 +749,7 @@ impl Method {
             "digest" => Self::Digest,
             "resolve" => Self::Resolve,
             "health" => Self::Health,
+            "dated" => Self::Dated,
             "seedbed_take" => Self::SeedbedTake,
             "seedbed_done" => Self::SeedbedDone,
             "forget" => Self::Forget,
@@ -935,6 +937,10 @@ impl<C: Clock> Server<C> {
             Method::Reconcile(m) => return self.reconcile(m, body, now),
             Method::Merge(m) => return self.merge(m, body, now),
             Method::Places(m) => places(g, m, body, now)?,
+            Method::Dated => {
+                let req: c7::DatedRequest = serde_json::from_slice(body).map_err(invalid)?;
+                serde_json::to_vec(&g.garden_dated(&req, now).map_err(|e| failure(&e))?)
+            }
             Method::Health => {
                 let c7::HealthRequest {} = serde_json::from_slice(body).map_err(invalid)?;
                 serde_json::to_vec(&self.health()?)

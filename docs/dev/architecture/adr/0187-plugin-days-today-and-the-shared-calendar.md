@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-17
 Affects: contract:C12, crates/core, crates/api, crates/plugin-nutrition, crates/plugin-activity, crates/plugin-finances
+Amended by: ADR-0190 (the core answers the layer `important` from the garden's dated facts)
 
 ## Context
 

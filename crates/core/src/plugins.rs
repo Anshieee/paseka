@@ -63,6 +63,9 @@ pub struct Settings {
     /// saved through /secret are read for a plugin's `rights.secrets` (ADR-0151); none when the
     /// environment gives no home, and then no plugin gets a secret.
     pub stash: Option<PathBuf>,
+    /// `garden.socket`: the garden whose dated facts answer the calendar's important days
+    /// (C7 `dated`, ADR-0190); none when the key is unset, and then the layer stays unanswered.
+    pub garden: Option<PathBuf>,
 }
 
 fn optional(config: &Config, key: &str) -> Result<Option<String>, String> {
@@ -174,6 +177,16 @@ impl Settings {
             _ => None,
         };
         let stash = crate::config::stash_dir(config, env)?;
+        let garden = match optional(config, "garden.socket")? {
+            Some(text) if Path::new(&text).is_absolute() => Some(PathBuf::from(text)),
+            Some(text) => {
+                eprintln!(
+                    "paseka-plugins: garden.socket {text:?} is not an absolute path; the calendar's important days stay unanswered"
+                );
+                None
+            }
+            None => None,
+        };
         let bin_dir = launcher
             .parent()
             .map(Path::to_path_buf)
@@ -194,6 +207,7 @@ impl Settings {
             hive,
             inbox,
             stash,
+            garden,
         })
     }
 }
