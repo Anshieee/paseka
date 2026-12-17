@@ -3411,8 +3411,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         role's two steps of the ChatGPT models and the gateway as client by bearer; gateway.toml
         with the chatgpt_oauth login, its credential and token_url, the routes main, compact and
         small only, the usage ledger in a directory of the account of mode 0700 and no front;
-        no hive-front.token; paseka.toml with the window 128000; both records naming provider
-        chatgpt besides lines of the baseline's grammar. The gateway runs, its ladder of the role
+        no hive-front.token; paseka.toml, merged into the test's seed and so without the
+        template's comments, with the window 128000; both records naming provider chatgpt besides
+        lines of the baseline's grammar. The gateway runs, its ladder of the role
         naming main on gpt-6-sol and compact and small on gpt-6-luna."""
         left = qb_absent()
         if left:
@@ -3466,7 +3467,6 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if {a: windows.get(a, {}).get("context_length") for a in ROUTES} != \
                 dict.fromkeys(ROUTES, CHATGPT_WINDOW):
             raise Failure(f"paseka.toml has the windows {windows}, not {CHATGPT_WINDOW} for each of {ROUTES}")
-        chatgpt_comment(root_read(toml))
         chatgpt_record(root_read(record).splitlines(), BASELINE_RECORD)
         chatgpt_record(root_read(str(chatgpt_rrecord)).splitlines(), BASELINE_ROOT_RECORD)
         found_steps: dict[str, list[str | None]] = {}
