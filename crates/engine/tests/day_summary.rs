@@ -8,6 +8,7 @@
 mod c6_wire;
 mod fake_gateway;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -145,10 +146,12 @@ fn archive(entries: Vec<Entry>) -> FakeGateway {
 fn serve(dir: &Scratch, model: &FakeGateway, archive: &FakeGateway) -> Engine {
     let config = c6_wire::config(&dir.0, model.socket(), &dir.path("c6.sock"));
     let mut text = fs::read_to_string(&config).unwrap();
-    text.push_str(&format!(
-        "timezone = \"UTC\"\n\n[memory]\nsocket = \"{}\"\n",
+    writeln!(
+        text,
+        "timezone = \"UTC\"\n\n[memory]\nsocket = \"{}\"",
         archive.socket().display()
-    ));
+    )
+    .unwrap();
     fs::write(&config, text).unwrap();
     start(&dir.0, &config)
 }
@@ -192,7 +195,7 @@ fn a_missing_day_is_written_once_from_the_owners_records_and_then_read_from_its_
     let missing = ask(&engine, DAY, false);
     assert_eq!(missing.state, DaySummaryState::Missing);
     assert_eq!(missing.summary, None);
-    assert!(turns(&model).is_empty());
+    assert_eq!(turns(&model).len(), 0, "no model turn");
 
     assert_eq!(ask(&engine, DAY, true).state, DaySummaryState::Pending);
     let ready = settled(&engine, DAY);
@@ -282,7 +285,7 @@ fn a_day_without_records_is_stored_empty_without_the_model_and_today_is_refused(
     assert_eq!(summary.text, "");
     assert!(summary.events.is_empty() && summary.sources.is_empty());
     assert_eq!(summary.model, None);
-    assert!(turns(&model).is_empty());
+    assert_eq!(turns(&model).len(), 0, "no model turn");
 
     let today = day_summary::logical_day(&Zone::utc(), 0, now() + 120);
     let refused = post(
