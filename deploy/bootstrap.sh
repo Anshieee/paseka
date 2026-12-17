@@ -146,9 +146,15 @@
 # prints the authorize URL on a line of its own after the command that finishes the sign-in:
 # --user NAME --qb-code-file FILE (- for its input) hands the code#state the page shows to that
 # login, waits for it and reloads NAME's gateway, through the copy bootstrap.NAME.sh the root
-# record keeps; a rerun starts a new login with a new URL. When that unit cannot start, or qb
-# login fails on a terminal, it prints the root command that runs the login as NAME and reloads
-# the gateway. Either way the run ends as one that signed in. --sandbox with --profile minimal or full runs
+# record keeps; a code it cannot hand over or qb refuses ends with a warning line naming the root
+# command to run next and exit 0, and a rerun starts a new login with a new URL. Its output
+# without a terminal also points to the sign-in on a host without a browser. When that unit
+# cannot start, or qb login fails on a terminal (an empty paste skips it), it prints the root
+# command that runs the login as NAME and reloads the gateway. Either way the run ends as one
+# that signed in. For language ru the lines of the sign-in and the summary line come from
+# bootstrap.ru.txt beside this script, which the root record keeps beside its copy as
+# bootstrap.NAME.ru.txt; --qb-code-file speaks engine.language of NAME's paseka.toml.
+# --sandbox with --profile minimal or full runs
 # the account install with --sandbox. --profile system first installs the engine's system unit
 # and its qb proxy through install.sh --system NAME, without a sandbox (ADR-0117), or with
 # --sandbox its sandbox drop-ins too, with a parameter file of --deny (PASEKA_HOST_DENY) and
@@ -203,6 +209,8 @@ qb_group=qb-clients
 qb_login=anthropic-1
 # How long, in seconds, a qb login started without a terminal waits for its code.
 qb_wait=1800
+# The sign-in on a host without a browser, which the output without a terminal points to.
+headless_doc=https://github.com/$repo/blob/main/docs/install.md#headless-sign-in
 # How long, in seconds, a restart of the engine waits for the owner's turn to end.
 turn_wait=120
 # The compatibility baseline (ADR-0173): its qb templates, kept in qb/ under its tag as
@@ -609,6 +617,60 @@ turn_end() {
 current() {
   [ -f "$toml" ] || return 0
   sed -n "s/^$1 = \"\\(.*\\)\"\$/\\1/p" "$toml" | head -n 1
+}
+
+# Sets $lang to engine.language of $toml when that is ru or en, else from LANG.
+lang_default() {
+  lang=$(current language)
+  case "$lang" in
+    "" | ru | en) ;;
+    *)
+      echo "engine.language $lang of $toml is neither ru nor en: the default comes from LANG"
+      lang="" ;;
+  esac
+  if [ -z "$lang" ]; then
+    case "${LANG:-}" in
+      ru*) lang=ru ;;
+      *) lang=en ;;
+    esac
+  fi
+}
+
+# Sets $text to a message the owner acts on in $lang: for ru the text of the line `$1=TEXT` of the
+# locale file $locale, else the English $2, with each {NAME} of the NAME=VALUE arguments after $2
+# replaced by its value in one pass, so a value is never filled again.
+message() {
+  key=$1 text=$2
+  shift 2
+  if [ "$lang" = ru ]; then
+    { [ -f "$locale" ] && [ -r "$locale" ]; } || fail locale "cannot read $locale"
+    # shellcheck disable=SC2016 # an awk program
+    text=$(KEY="$key=" awk 'index($0, ENVIRON["KEY"]) == 1 { print substr($0, length(ENVIRON["KEY"]) + 1); exit }' \
+      "$locale") || fail locale "cannot read $locale"
+    [ -n "$text" ] || fail locale "$locale has no line $key"
+  fi
+  names=""
+  for pair in "$@"; do names="$names ${pair%%=*}"; done
+  # shellcheck disable=SC2016 # an awk program
+  text=$(env NAMES="$names" TEXT="$text" "$@" awk 'BEGIN {
+    n = split(ENVIRON["NAMES"], list, " ")
+    for (i = 1; i <= n; i++) known[list[i]] = 1
+    rest = ENVIRON["TEXT"]
+    out = ""
+    while ((at = index(rest, "{")) > 0) {
+      out = out substr(rest, 1, at - 1)
+      rest = substr(rest, at + 1)
+      end = index(rest, "}")
+      name = substr(rest, 1, end - 1)
+      if (end > 0 && name in known) {
+        out = out ENVIRON[name]
+        rest = substr(rest, end + 1)
+      } else {
+        out = out "{"
+      }
+    }
+    print out rest
+  }') || fail locale "cannot fill the message $key"
 }
 
 # Asks $1 on the terminal with the default $2 shown; sets $answer, the default on an empty line.
@@ -1256,19 +1318,7 @@ answers_step() {
   tty=0
   if (true < /dev/tty) 2> /dev/null; then tty=1; fi
   if [ -z "$lang" ]; then
-    lang=$(current language)
-    case "$lang" in
-      "" | ru | en) ;;
-      *)
-        echo "engine.language $lang of $toml is neither ru nor en: the default comes from LANG"
-        lang="" ;;
-    esac
-    if [ -z "$lang" ]; then
-      case "${LANG:-}" in
-        ru*) lang=ru ;;
-        *) lang=en ;;
-      esac
-    fi
+    lang_default
     if [ "$tty" -eq 1 ]; then
       ask "Language / Язык (ru, en)" "$lang"
       lang=$answer
@@ -2477,27 +2527,68 @@ echo "$?" > "$1/status"' sh "$waitdir" "$user" "$home" "$uid" "$qb_bin" "$gw" "$
   fi
 }
 
+# Prints the message of message's arguments as a warning line.
+warn() {
+  message "$@"
+  echo "warning: $text"
+}
+
+# Fails the step login when $user's gateway does not reload after its sign-in.
+qb_reload() {
+  if ! reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1); then
+    message reload_failed "systemctl --user try-reload-or-restart qb-gateway.service as {user}: {reason}" \
+      user="$user" reason="$reason"
+    fail login "$text"
+  fi
+}
+
 # --qb-code-file: hands the code#state in the first line of $code_from (- for this script's
 # input) to the qb login that waits in $waitunit, waits up to 60 s for it to end and, once it
 # wrote the credential, reloads $user's gateway. It prints qb's own lines after the URL, which
-# hold no value, and never the code.
+# hold no value, and never the code. It speaks the account's engine.language, the Russian from
+# the locale file beside this script. Only a missing account or a failed reload exit 1: every
+# sign-in that does not happen ends with a warning naming the root command to run next.
 qb_code_main() {
-  [ -n "$home" ] || fail login "there is no account $user"
+  toml=""
+  if [ -n "$home" ]; then toml=$home/.config/paseka/paseka.toml; fi
+  lang_default
+  locale=${0%.sh}.ru.txt
+  if [ -z "$home" ]; then
+    message code_no_account "there is no account {user}" user="$user"
+    fail login "$text"
+  fi
+  retry="sh $kept_script --user $user --qb-code-file $code_from"
+  again="sh $kept_script --user $user"
   code=""
   if [ "$code_from" = - ]; then
     IFS= read -r code || true
-    from="the input"
-  else
-    { [ -f "$code_from" ] && [ -r "$code_from" ]; } || fail login "cannot read $code_from"
+  elif [ -f "$code_from" ] && [ -r "$code_from" ]; then
     IFS= read -r code < "$code_from" || true
-    from="the first line of $code_from"
+  else
+    warn code_unreadable "cannot read {file}; put the code#state the page showed in its first line and run as root: {command}" \
+      file="$code_from" command="$retry"
+    return 0
   fi
   code=$(printf '%s' "$code" | tr -d ' \t\r')
-  [ -n "$code" ] || fail login "no code#state in $from"
-  if ! systemctl is-active --quiet "$waitunit" < /dev/null || [ ! -p "$waitdir/in" ]; then
-    fail login "no qb login of $user waits for a code: one waits $((qb_wait / 60)) minutes after an install without a terminal printed its URL; run the install again for a new URL"
+  if [ -z "$code" ] && [ "$code_from" = - ]; then
+    warn code_empty_input "no code#state in the input; pipe the code#state the page showed into this command as root: {command}" \
+      command="$retry"
+    return 0
+  elif [ -z "$code" ]; then
+    warn code_empty_file "no code#state in the first line of {file}; put the code#state the page showed there and run as root: {command}" \
+      file="$code_from" command="$retry"
+    return 0
   fi
-  printf '%s\n' "$code" 1<> "$waitdir/in" || fail login "cannot hand the code to the qb login of $user"
+  if ! systemctl is-active --quiet "$waitunit" < /dev/null || [ ! -p "$waitdir/in" ]; then
+    warn code_no_wait "no qb login of {user} waits for a code: one waits {minutes} minutes after an install without a terminal printed its URL; run the install again for a new URL, as root: {command}" \
+      user="$user" minutes="$((qb_wait / 60))" command="$again"
+    return 0
+  fi
+  if ! printf '%s\n' "$code" 1<> "$waitdir/in"; then
+    warn code_unhanded "cannot hand the code to the qb login of {user}; run the install again for a new URL, as root: {command}" \
+      user="$user" command="$again"
+    return 0
+  fi
   code=""
   tries=0
   while [ ! -s "$waitdir/status" ] && [ "$tries" -lt 60 ]; do
@@ -2508,18 +2599,26 @@ qb_code_main() {
   status=""
   if [ -s "$waitdir/status" ]; then status=$(cat "$waitdir/status"); fi
   qb_login_unwait
-  [ -n "$status" ] || fail login "the qb login of $user did not end within 60 s of the code: $said; run the install again for a new URL"
-  [ "$status" = 0 ] || fail login "qb login exited $status: $said; run the install again for a new URL"
-  reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1) ||
-    fail login "systemctl --user try-reload-or-restart qb-gateway.service as $user: $reason"
+  if [ -z "$status" ]; then
+    warn code_timeout "the qb login of {user} did not end within 60 s of the code: {said}; run the install again for a new URL, as root: {command}" \
+      user="$user" said="$said" command="$again"
+    return 0
+  elif [ "$status" != 0 ]; then
+    warn code_exited "qb login exited {status}: {said}; run the install again for a new URL, as root: {command}" \
+      status="$status" said="$said" command="$again"
+    return 0
+  fi
+  qb_reload
   if [ -n "$said" ]; then echo "$said"; fi
-  echo "signed the qb gateway of $user in; reloaded qb-gateway.service of $user"
+  message code_signed "signed the qb gateway of {user} in; reloaded qb-gateway.service of {user}" user="$user"
+  echo "$text"
 }
 
 # Signs the gateway's login in with qb login as $user, the paste read from the terminal without
 # echo, unless the login's credential exists. Without a terminal it starts the login that waits
 # for --qb-code-file and prints its URL; when that cannot start, or qb login fails on the
-# terminal, it prints the root command that signs in later. The run goes on either way.
+# terminal, an empty paste among the causes, it prints the root command that signs in later. The
+# run goes on either way. The lines the owner acts on are in $lang.
 qb_login_step() {
   # The command sets the account's XDG_RUNTIME_DIR itself: su - leaves it unset.
   run="stty -echo; runuser -u $user -- env -i HOME=$home PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/$uid sh -c 'cd / && $qb_bin login --config $gw $qb_login && systemctl --user reload qb-gateway.service'; stty echo"
@@ -2528,15 +2627,24 @@ qb_login_step() {
     return 0
   fi
   if [ "$tty" -eq 0 ]; then
+    message login_headless "on a host without a browser, sign in with claude setup-token on any machine that has one and import its token as {doc} shows" \
+      doc="$headless_doc"
+    headless=$text
     if qb_login_wait; then
-      echo "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; qb login $qb_login waits $((qb_wait / 60)) minutes: open the URL on the next line in a browser on any device, sign in with the Claude account of the subscription and pipe the code#state the page shows into this command as root: sh $kept_script --user $user --qb-code-file -"
+      message login_no_terminal_wait "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; qb login {login} waits {minutes} minutes: open the URL on the next line in a browser on any device, sign in with the Claude account of the subscription and pipe the code#state the page shows into this command as root: {command}" \
+        headless="$headless" login="$qb_login" minutes="$((qb_wait / 60))" command="sh $kept_script --user $user --qb-code-file -"
+      echo "$text"
       echo "$url"
       return 0
     fi
-    echo "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: $run"
+    message login_no_terminal "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; to sign the gateway in with the owner's Claude subscription, run as root: {command}" \
+      headless="$headless" command="$run"
+    echo "$text"
     return 0
   fi
-  echo "qb login $qb_login: open the URL below in a browser on any device, sign in with the Claude account of the subscription and paste the code#state the page shows here (it is not echoed)"
+  message login_paste "qb login {login}: open the URL below in a browser on any device, sign in with the Claude account of the subscription and paste the code#state the page shows here (it is not echoed); the install waits for the paste, and an empty line (Enter alone) skips the sign-in, after which it prints the root command that signs in later" \
+    login="$qb_login"
+  echo "$text"
   echo_off=1
   stty -echo < /dev/tty
   status=0
@@ -2545,11 +2653,11 @@ qb_login_step() {
   echo_off=""
   echo > /dev/tty
   if [ "$status" -ne 0 ]; then
-    echo "warning: qb login exited $status: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: $run"
+    warn login_failed "qb login exited {status}: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: {command}" \
+      status="$status" command="$run"
     return 0
   fi
-  reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1) ||
-    fail login "systemctl --user try-reload-or-restart qb-gateway.service as $user: $reason"
+  qb_reload
   calls="$calls${calls:+; }reloaded qb-gateway.service of $user"
 }
 
@@ -2703,6 +2811,10 @@ root_uninstall() {
   fi
   rm -f "$kept_script" "$rrecord" || fail record "cannot remove $rrecord"
   echo "removed $rrecord and $kept_script"
+  if [ -e "$kept_locale" ]; then
+    rm -f "$kept_locale" || fail record "cannot remove $kept_locale"
+    echo "removed $kept_locale"
+  fi
   if [ -z "$(ls -A "$rootdir")" ]; then
     rmdir "$rootdir" || fail record "cannot remove $rootdir"
   fi
@@ -2733,6 +2845,7 @@ root_main() {
   rrecord=$rootdir/bootstrap.$user.record
   rsums=$rootdir/bootstrap.$user.sha256
   kept_script=$rootdir/bootstrap.$user.sh
+  kept_locale=$rootdir/bootstrap.$user.ru.txt
   waitunit=paseka-qb-login-$user
   waitdir=/run/paseka-qb-login.$user
   dropdir=$system_unit.d
@@ -2787,6 +2900,7 @@ root_main() {
   channel_default "${home:-/nonexistent}/.config/paseka"
   release_step
   deploy_step
+  locale=$deploy/bootstrap.ru.txt
   qb_check_step
   toml="" tokenfile=""
   if [ -n "$home" ]; then
@@ -2844,6 +2958,7 @@ root_main() {
   echo "user@$uid.service runs"
   qb_gateway_step
   put "$deploy/bootstrap.sh" "$kept_script" 0644
+  put "$locale" "$kept_locale" 0644
 
   if ! verified=$(as_account sh "$acct/deploy/install.sh" --verify "$acct/release" 2>&1); then
     printf '%s\n' "$verified" >&2
@@ -2910,8 +3025,17 @@ root_main() {
   engine_start
   qb_login_step
   where=""
-  if [ "$profile" = system ]; then where=" with the engine's system unit $system_unit"; fi
-  echo "installed for the account $user, profile $profile$where, with qb's gateway $gw and route main; systemctl as root: ${calls:-no call}"
+  if [ "$profile" = system ]; then
+    message summary_system_unit "with the engine's system unit {unit}" unit="$system_unit"
+    where=" $text"
+  fi
+  if [ -z "$calls" ]; then
+    message summary_no_call "no call"
+    calls=$text
+  fi
+  message summary "installed for the account {user}, profile {profile}{where}, with qb's gateway {gateway} and route main; systemctl as root: {calls}" \
+    user="$user" profile="$profile" where="$where" gateway="$gw" calls="$calls"
+  echo "$text"
 }
 
 # Sets $tag, $github and $api from the flags $@ over their defaults, $install to 0 for

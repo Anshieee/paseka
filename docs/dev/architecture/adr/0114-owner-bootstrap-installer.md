@@ -2,8 +2,8 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/hive.toml.in, deploy/claude-hive.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
-Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release).
+Affects: deploy/bootstrap.sh, deploy/bootstrap.ru.txt, deploy/paseka.toml.in, deploy/hive.toml.in, deploy/claude-hive.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
+Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release); the amendment of 2026-12-17 below (the sign-in's lines in Russian, `--qb-code-file` warns and exits 0).
 Amended by: ADR-0171 (sections 1 and 2: profile full installs the garden's model and turns the
 embedder on), ADR-0117 (`--profile system` installs no sandbox without `--sandbox`), ADR-0153 (the
 release channels), ADR-0173 (the compatibility baseline and no downgrades).
@@ -200,7 +200,17 @@ nothing installs into root's home.
     after the URL and exits 1 with them otherwise. Only when the unit does not start or prints no
     URL within 20 s does the run print the root command above. qb itself is not changed (hard
     rule 4): its `login` already reads the paste from any input. `--uninstall` stops a waiting
-    login.
+    login. Amended 2026-12-17, so that a failed sign-in by code ends as the terminal's does:
+    an unreadable file or an empty code, no waiting login, no end within 60 s or a
+    non-zero `qb login` print one `warning:` line with the root command to run next (the same
+    `--qb-code-file` command, or the install again for a new URL) and exit 0; a missing account
+    and a failed reload still exit 1. For language `ru` the lines the owner acts on in this step
+    (the paste instruction, which says the install waits and an empty line skips, the warnings,
+    every `--qb-code-file` line and the summary line) come from `deploy/bootstrap.ru.txt`, the
+    locale file beside the script; the root record keeps it beside its copy as
+    `bootstrap.NAME.ru.txt`, removed with the copy, and `--qb-code-file` takes NAME's
+    `engine.language`. The output without a terminal points to the headless sign-in of
+    `docs/install.md` (`claude setup-token`, then `qb login import --from claude-code`).
   - The root record keeps the qb binary, the group, the membership, `/etc/qb`, qbd's files and
     NAME's gateway files the script made new.
 

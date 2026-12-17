@@ -47,8 +47,9 @@ Telegram-бота и ваш id и запускает службы: бота, а�
   `--bot-name`). Установка печатает ссылку для входа модели: откройте её, войдите с подпиской
   Claude и отдайте агенту `code#state`, который покажет страница; в течение 30 минут он передаст
   его в `sudo sh /var/lib/paseka/bootstrap.<аккаунт>.sh --user <аккаунт> --qb-code-file -`.
-  Shell на сервере вам не нужен. Инструкция для агента, от аренды сервера до первого ответа бота:
-  [docs/install-agent.md](docs/install-agent.md).
+  Shell на сервере вам не нужен. Ссылку негде открыть в браузере? Войдите токеном Claude Code:
+  [вход без браузера](docs/install.md#headless-sign-in). Инструкция для агента, от аренды
+  сервера до первого ответа бота: [docs/install-agent.md](docs/install-agent.md).
 
 Без root, проверка загрузки и другие варианты: [docs/install.md](docs/install.md).
 
