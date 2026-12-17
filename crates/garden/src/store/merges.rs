@@ -462,6 +462,50 @@ fn redirect_refs(
     Ok(rewritten)
 }
 
+/// Makes the references of `attrs`, changed since the merge, name `from` again where the merge
+/// turned `from` into `into`: a reference to `into` returns to `from` only where `before`, the
+/// attrs as the merge left them, named `from`. A reference to `into` that `before` already had
+/// stays, and so does `from` when the merge only deduplicated it into one `into`. Returns
+/// whether one changed.
+fn restore_changed(attrs: &mut Attrs, before: &Attrs, from: &EntityId, into: &EntityId) -> bool {
+    let back = |e: &mut EntityId, was: &EntityId| {
+        let hit = e == into && was == from;
+        if hit {
+            e.clone_from(from);
+        }
+        hit
+    };
+    match (attrs, before) {
+        (Attrs::Preference(p), Attrs::Preference(b)) => {
+            back(&mut p.holder, &b.holder) | back(&mut p.object, &b.object)
+        }
+        (Attrs::Visit(v), Attrs::Visit(b)) => {
+            let mut hit = back(&mut v.place, &b.place);
+            if b.with.contains(from) {
+                let had_into = b.with.contains(into);
+                for w in &mut v.with {
+                    if w == into && !had_into {
+                        w.clone_from(from);
+                        hit = true;
+                    }
+                }
+                if had_into && !v.with.contains(from) {
+                    v.with.push(from.clone());
+                    hit = true;
+                }
+                let mut seen: Vec<EntityId> = Vec::new();
+                v.with.retain(|w| {
+                    let fresh = !seen.contains(w);
+                    seen.push(w.clone());
+                    fresh
+                });
+            }
+            hit
+        }
+        _ => false,
+    }
+}
+
 /// Makes every reference of `attrs` to `from` name `into`, a visit's `with` naming each entity
 /// once; returns whether one did.
 fn swap_refs(attrs: &mut Attrs, from: &EntityId, into: &EntityId) -> bool {
@@ -717,7 +761,9 @@ fn restore_refs(
             let Some(raw) = now else { continue };
             let mut attrs = decode_attrs(&raw)
                 .ok_or_else(|| StoreError::Corrupt(format!("entity {id}: attrs")))?;
-            if !swap_refs(&mut attrs, into, from) {
+            let previous = decode_attrs(before)
+                .ok_or_else(|| StoreError::Corrupt(format!("entity {id}: attrs")))?;
+            if !restore_changed(&mut attrs, &previous, from, into) {
                 continue;
             }
             encode_attrs(&attrs)
