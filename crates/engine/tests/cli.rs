@@ -753,7 +753,7 @@ fn an_unsupported_config_line_is_named() {
         ),
         (
             "\"quoted\" = \"x\"",
-            "unsupported key \"\\\"quoted\\\"\" (write bare keys: letters, digits, _ and -)",
+            "unsupported key \"quoted\" (write bare keys: letters, digits, _ and -)",
         ),
         ("path = \"a\\nb\"", "escapes in strings are not supported"),
         ("path = \"open", "unterminated string"),

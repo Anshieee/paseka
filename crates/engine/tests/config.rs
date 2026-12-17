@@ -560,6 +560,20 @@ fn a_dotted_tools_key_under_a_server_section_is_read_as_the_table_form() {
 }
 
 #[test]
+fn a_dotted_key_of_a_server_the_list_does_not_name_is_refused_with_its_line() {
+    let dir = Scratch::new();
+    let path = write(
+        &dir,
+        "[engine.mcp]\nrogue.url = \"http://127.0.0.1:9/mcp\"\n",
+    );
+    let env = |name: &str| (name == "PASEKA_ENGINE_MCP_SERVERS").then(|| OsString::from("peer"));
+    assert!(matches!(
+        read(&path, &env),
+        Err(Error::Unlisted { line: 2, name, .. }) if name == "rogue"
+    ));
+}
+
+#[test]
 fn a_server_section_header_without_keys_that_the_list_does_not_name_is_refused_with_its_line() {
     let dir = Scratch::new();
     let path = write(

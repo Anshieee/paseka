@@ -377,23 +377,48 @@ fn a_dotted_key_goes_through_the_catalogue_and_kind_checks() {
 }
 
 #[test]
-fn the_dotted_and_the_table_form_of_one_key_are_a_duplicate() {
+fn a_dotted_key_implies_each_table_below_its_section_once_at_its_line() {
+    let dir = Scratch::new();
+    let config = Config::load(&dir.file(
+        "[garden]\nowner.name = \"x\"\nowner.aliases = [\"y\"]\n\
+         [engine.mcp.peer]\ntools.include = \"a\"\n",
+    ))
+    .unwrap();
+    let got: Vec<(&str, usize)> = config
+        .sections
+        .iter()
+        .map(|s| (s.name.as_str(), s.line))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("garden", 1),
+            ("garden.owner", 2),
+            ("engine.mcp.peer", 4),
+            ("engine.mcp.peer.tools", 5)
+        ]
+    );
+}
+
+#[test]
+fn a_table_defined_by_a_header_and_by_a_dotted_key_is_refused_in_either_order() {
+    let twice = "table [engine.mcp.peer.tools] is defined both by a header and by a dotted key";
     line_error(
         "[engine.mcp.peer]\ntools.include = \"a\"\n[engine.mcp.peer.tools]\ninclude = \"b\"\n",
-        4,
-        "duplicate key",
+        3,
+        twice,
     );
     line_error(
         "[engine.mcp.peer.tools]\ninclude = \"a\"\n[engine.mcp.peer]\ntools.include = \"b\"\n",
         4,
-        "duplicate key",
+        twice,
     );
 }
 
 #[test]
 fn a_key_outside_the_subset_is_named_as_written() {
     for (text, key) in [
-        ("[qb]\n\"socket\" = \"x\"\n", r#""\"socket\"""#),
+        ("[qb]\n\"socket\" = \"x\"\n", r#""socket""#),
         ("[qb]\na..b = \"x\"\n", r#""a..b""#),
         ("[qb]\na b = \"x\"\n", r#""a b""#),
         ("[qb]\n.a = \"x\"\n", r#"".a""#),

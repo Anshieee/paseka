@@ -38,12 +38,12 @@ pub struct Entry {
     pub value: Value,
 }
 
-/// One section header of the file.
+/// One table of the file: a section header, or a table a dotted key implies as a header would.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
-    /// The dotted name between the brackets.
+    /// The dotted name.
     pub name: String,
-    /// The line of the header, from 1.
+    /// The line of the header or of the first key that implies it, from 1.
     pub line: usize,
 }
 
@@ -54,7 +54,8 @@ pub struct Config {
     pub path: PathBuf,
     /// Every assignment, each key once.
     pub entries: Vec<Entry>,
-    /// Every section header, each name once, with or without keys under it.
+    /// Every section header and every table a dotted key implies, each name once, with or
+    /// without keys under it.
     pub sections: Vec<Section>,
 }
 
@@ -65,6 +66,8 @@ pub enum Fault {
     Syntax(&'static str),
     /// The key, as written, is not bare or dotted bare.
     UnsupportedKey(String),
+    /// The table is defined both by a header and by a dotted key.
+    DefinedTwice(String),
     /// The section is not in the catalogue.
     UnknownSection(String),
     /// The dotted key is not in the catalogue.
@@ -117,9 +120,19 @@ impl fmt::Display for Error {
                 write!(f, "config {} line {line}: ", path.display())?;
                 match fault {
                     Fault::Syntax(reason) => f.write_str(reason),
-                    Fault::UnsupportedKey(key) => write!(
+                    Fault::UnsupportedKey(key) => {
+                        let key = key
+                            .strip_prefix('"')
+                            .and_then(|k| k.strip_suffix('"'))
+                            .unwrap_or(key);
+                        write!(
+                            f,
+                            "unsupported key \"{key}\" (write bare keys: letters, digits, _ and -)"
+                        )
+                    }
+                    Fault::DefinedTwice(name) => write!(
                         f,
-                        "unsupported key {key:?} (write bare keys: letters, digits, _ and -)"
+                        "table [{name}] is defined both by a header and by a dotted key"
                     ),
                     Fault::UnknownSection(name) => write!(f, "unknown section [{name}]"),
                     Fault::UnknownKey(key) => write!(
@@ -238,6 +251,7 @@ fn kind_text(kind: Kind) -> &'static str {
 fn parse(text: &str) -> Result<(Vec<Entry>, Vec<Section>), (usize, Fault)> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut sections: Vec<Section> = Vec::new();
+    let mut implied: Vec<String> = Vec::new();
     let mut section = String::new();
     for (n, line) in (1..).zip(text.lines()) {
         let syntax = |reason| (n, Fault::Syntax(reason));
@@ -254,6 +268,9 @@ fn parse(text: &str) -> Result<(Vec<Entry>, Vec<Section>), (usize, Fault)> {
                 return Err(syntax("unsupported section header"));
             }
             trailing(rest).ok_or(syntax("unexpected text after the section header"))?;
+            if implied.iter().any(|t| t == name) {
+                return Err((n, Fault::DefinedTwice(name.to_owned())));
+            }
             if sections.iter().any(|s| s.name == name) {
                 return Err(syntax("duplicate section"));
             }
@@ -278,6 +295,8 @@ fn parse(text: &str) -> Result<(Vec<Entry>, Vec<Section>), (usize, Fault)> {
         } else {
             format!("{section}.{key}")
         };
+        imply_tables(&key, section.len(), &mut sections, &mut implied, n)
+            .map_err(|fault| (n, fault))?;
         if entries.iter().any(|e| e.key == key) {
             return Err(syntax("duplicate key"));
         }
@@ -294,6 +313,32 @@ fn parse(text: &str) -> Result<(Vec<Entry>, Vec<Section>), (usize, Fault)> {
         });
     }
     Ok((entries, sections))
+}
+
+/// Records each table the joined dotted `key` implies below its section, whose name is
+/// `section_len` bytes long, at `line`; a table a header already defined is refused.
+fn imply_tables(
+    key: &str,
+    section_len: usize,
+    sections: &mut Vec<Section>,
+    implied: &mut Vec<String>,
+    line: usize,
+) -> Result<(), Fault> {
+    for (at, _) in key.match_indices('.').filter(|&(at, _)| at > section_len) {
+        let table = &key[..at];
+        if implied.iter().any(|t| t == table) {
+            continue;
+        }
+        if sections.iter().any(|s| s.name == table) {
+            return Err(Fault::DefinedTwice(table.to_owned()));
+        }
+        implied.push(table.to_owned());
+        sections.push(Section {
+            name: table.to_owned(),
+            line,
+        });
+    }
+    Ok(())
 }
 
 /// A basic string without escapes, a decimal integer, a boolean or a one-line array of basic

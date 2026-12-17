@@ -96,7 +96,10 @@ contract.
   `false`, comments and blank lines. A key is bare (letters, digits, `_` and `-`) or dotted, each
   part bare, at top level or under a section: `tools.include = "a"` under `[engine.mcp.peer]` is
   the key `engine.mcp.peer.tools.include`, the same key as `include` under
-  `[engine.mcp.peer.tools]`. A duplicate section or key is an error.
+  `[engine.mcp.peer.tools]`. A dotted key implies each table between its section and itself
+  like a header, at its line: `owner.name` under `[garden]` sets the table `garden.owner`.
+  A duplicate section or key is an error, and so is one table defined both by a header and by a
+  dotted key, in either order.
 - Kinds: string, integer, boolean, or integer-or-string for values the subset can only write as
   text (decimal seconds such as `"2.5"`, a step limit such as `"unlimited"`, owner ids as
   `"1,2"`), or any of the three for the engine's switches, which the engine reads from a
@@ -111,6 +114,7 @@ contract.
 | Unreadable file | `config <path>: <reason>` |
 | Line outside the subset | `config <path> line <n>: <reason>` (today's reasons) |
 | Key not bare or dotted bare | `config <path> line <n>: unsupported key "<key as written>" (write bare keys: letters, digits, _ and -)` |
+| Table set by a header and a dotted key | `config <path> line <n>: table [<name>] is defined both by a header and by a dotted key` |
 | Section not in the catalogue | `config <path> line <n>: unknown section [<name>]` |
 | Key not in the catalogue | `config <path> line <n>: unknown key <dotted key>` |
 | Wrong kind | `config <path> line <n>: <dotted key> must be a string`, `an integer`, `true or false` or `an integer or a string` |
