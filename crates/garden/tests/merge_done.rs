@@ -10,11 +10,13 @@ mod support;
 use std::collections::HashSet;
 
 use paseka_garden::api::{ApiError, Garden, MAX_MERGE_ITEM_BYTES};
-use paseka_garden::model::{EntityKind, Fact, FactId, Sensitivity, SourceKind};
+use paseka_garden::merge::{CandidateOptions, candidates};
+use paseka_garden::model::{EntityId, EntityKind, Fact, FactId, Sensitivity, SourceKind};
 use paseka_garden::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness};
 use paseka_garden::wire::c7;
 use support::{
     OWNER_ALIASES, OWNER_NAME, attributed, entity, entity_id, fact, lexical_garden, owner_garden,
+    unresolved_garden,
 };
 
 const T: i64 = 1_800_000_000;
@@ -440,7 +442,7 @@ fn crowd() -> Garden {
             facts.push(f);
         }
     }
-    lexical_garden(&people, &facts)
+    unresolved_garden(&people, &facts)
 }
 
 #[test]
@@ -479,7 +481,7 @@ fn a_full_page_of_long_facts_stays_under_the_night_body_limit_with_the_newest_fa
 #[test]
 fn a_pair_over_the_item_limit_without_facts_is_left_out_and_the_next_pair_is_offered() {
     let long = format!("Halvard Brennick {}", "Ab ".repeat(50_000));
-    let g = lexical_garden(
+    let g = unresolved_garden(
         &[
             ("p-halvard", "Halvard Brennick"),
             ("p-long", long.as_str()),
@@ -490,6 +492,18 @@ fn a_pair_over_the_item_limit_without_facts_is_left_out_and_the_next_pair_is_off
             fact("f-nets", "p-halvard", "Mends nets.", T, T),
             fact("f-sails", "p-long", "Mends sails.", T, T),
         ],
+    );
+    let pairs: Vec<(EntityId, EntityId)> = candidates(g.store(), &CandidateOptions::new(20, NOW))
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.a, c.b))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            (entity_id("p-halvard"), entity_id("p-long")),
+            (entity_id("p-ilse"), entity_id("p-varga")),
+        ]
     );
     assert_eq!(
         ids(&take(&g)),
