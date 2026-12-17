@@ -22,6 +22,13 @@ const MAX_BODY: usize = 1024 * 1024;
 pub enum Error {
     /// Connecting, writing or reading failed, or the answer breaks the wire format.
     Unreachable(&'static str, gateway::Error),
+    /// The answer to `method` is over the client's body limit of 1 MiB; none of it was read.
+    OverLimit {
+        /// Which daemon.
+        daemon: &'static str,
+        /// The method called.
+        method: &'static str,
+    },
     /// The daemon answered with an `Error` body.
     Rejected {
         /// Which daemon.
@@ -41,7 +48,7 @@ impl Error {
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Rejected { status, .. } => Some(*status),
-            Self::Unreachable(..) => None,
+            Self::Unreachable(..) | Self::OverLimit { .. } => None,
         }
     }
 
@@ -57,12 +64,24 @@ impl Error {
     pub fn lost(&self) -> bool {
         matches!(self, Self::Unreachable(_, e) if e.lost())
     }
+
+    /// The method whose answer was over the client's body limit, `None` for any other failure.
+    #[must_use]
+    pub fn over_limit(&self) -> Option<&'static str> {
+        match self {
+            Self::OverLimit { method, .. } => Some(*method),
+            Self::Unreachable(..) | Self::Rejected { .. } => None,
+        }
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unreachable(daemon, e) => write!(f, "{daemon}: {e}"),
+            Self::OverLimit { daemon, method } => {
+                write!(f, "{daemon}: {method}: {}", Malformed::BodyOverLimit)
+            }
             Self::Rejected {
                 daemon,
                 status,
@@ -92,13 +111,23 @@ impl Http {
 
     /// The body of the `200` answer to `POST /v1/<method>` with `body`, else the `Error` body's
     /// code and message.
-    fn call(&self, method: &str, body: serde_json::Result<Vec<u8>>) -> Result<Vec<u8>, Error> {
+    fn call(
+        &self,
+        method: &'static str,
+        body: serde_json::Result<Vec<u8>>,
+    ) -> Result<Vec<u8>, Error> {
         let body = body.map_err(|e| Error::Unreachable(self.name, gateway::Error::Io(e.into())))?;
         let line = format!("POST /v1/{method}");
         let (status, answer) = self
             .client
             .exchange(&line, Some(&body), None, MAX_BODY)
-            .map_err(|e| Error::Unreachable(self.name, e))?;
+            .map_err(|e| match e {
+                gateway::Error::Malformed(Malformed::BodyOverLimit) => Error::OverLimit {
+                    daemon: self.name,
+                    method,
+                },
+                e => Error::Unreachable(self.name, e),
+            })?;
         if status == 200 {
             return Ok(answer);
         }

@@ -381,7 +381,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `merge_take` and `merge_done` (ADR-0178) are the garden's side of the night's entity merges;
   the judge runs in the engine. `merge_take` only reads: `merge::candidates` outside
   `Store::judged_pairs`, dense with the ready helper's model only, each side with at most
-  `merge::MAX_SIDE_FACTS` current non-secret facts, newest first. `merge_done` checks every pair
+  `merge::MAX_SIDE_FACTS` current non-secret facts, newest first. Its answer stays under the night
+  client's body limit of 1 MiB: a pair over `api::MAX_MERGE_ITEM_BYTES` of JSON loses the oldest
+  facts of its larger side until it fits and is left out when it does not fit without facts, and
+  the page ends before the pair that would take it over `api::MAX_MERGE_TAKE_BYTES`. Each entity's
+  side is read once per call. `merge_done` checks every pair
   before it applies any (`merge::check`), then runs `merge::apply` per pair, one unit of work
   each: a pair with an entity merged away is `stale` and records nothing; every other verdict is
   a `merge_verdicts` row; `same` merges into the entity with more current facts, on a tie the

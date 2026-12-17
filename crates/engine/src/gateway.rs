@@ -82,9 +82,11 @@ pub enum Malformed {
     Head(&'static str),
     /// The head exceeds [`MAX_HEAD`] bytes.
     HeadTooLarge,
-    /// A `Content-Length` body is over its limit, short, followed by bytes, not JSON, or not
-    /// valid for its definition.
+    /// A `Content-Length` body is short, followed by bytes, not JSON, or not valid for its
+    /// definition.
     Body(&'static str),
+    /// A body is over the reader's limit.
+    BodyOverLimit,
     /// A chunk-size line is not a hexadecimal size.
     ChunkSize,
     /// Chunk data is not followed by CRLF.
@@ -104,6 +106,7 @@ impl fmt::Display for Malformed {
         match self {
             Self::Head(what) | Self::Body(what) => f.write_str(what),
             Self::HeadTooLarge => write!(f, "head over {MAX_HEAD} bytes"),
+            Self::BodyOverLimit => f.write_str("body over the limit"),
             Self::ChunkSize => f.write_str("bad chunk size"),
             Self::ChunkEnd => f.write_str("chunk data not followed by CRLF"),
             Self::LineTooLarge => write!(f, "event line over {MAX_LINE} bytes"),
@@ -783,7 +786,7 @@ impl<S: Stream> Conn<S> {
             "Content-Length is required",
         )))?;
         if length > max {
-            return Err(Error::Malformed(Malformed::Body("body over the limit")));
+            return Err(Error::Malformed(Malformed::BodyOverLimit));
         }
         while self.buffered().len() < length {
             match self.fill() {

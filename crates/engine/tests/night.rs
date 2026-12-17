@@ -21,7 +21,8 @@
 //! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over the
 //! whole archive with parallel calls on groups of their own under one budget, packs of a
 //! group's small units, and two parallel callers stating one fact in different words leaving
-//! one fact once the judge merged them.
+//! one fact once the judge merged them; and a garden answer over the client's body limit ending
+//! its stage alone.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -102,6 +103,14 @@ struct GardenState {
     live: Vec<(String, String, String)>,
     /// Under `Hinting::Entity`, the facts the edge accepted.
     facts: u64,
+    /// The methods among `reconcile_take` and `merge_take` that answer a body over the night
+    /// client's limit.
+    over_limit: Vec<&'static str>,
+}
+
+/// A `200` answer of one byte over the night client's body limit of 1 MiB.
+fn over_limit() -> Vec<u8> {
+    json_bytes(200, &vec![b' '; 1024 * 1024 + 1])
 }
 
 fn candidate(fact: &str, source_ref: &str) -> c7::ProposeRequest {
@@ -240,6 +249,9 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
         Box::new(move |request| {
             let take: c7::ReconcileTakeRequest = serde_json::from_slice(&request.body).unwrap();
             let state = s.lock().unwrap();
+            if state.over_limit.contains(&"reconcile_take") {
+                return over_limit();
+            }
             let items: Vec<&c7::ReconcileItem> = state
                 .hinted
                 .iter()
@@ -338,6 +350,9 @@ fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
         Box::new(move |request| {
             let take: c7::MergeTakeRequest = serde_json::from_slice(&request.body).unwrap();
             let state = s.lock().unwrap();
+            if state.over_limit.contains(&"merge_take") {
+                return over_limit();
+            }
             let limit = usize::try_from(take.limit.unwrap_or(20)).unwrap();
             let items: Vec<&c7::MergeItem> = state.pairs.iter().take(limit).collect();
             json_bytes(200, &serde_json::to_vec(&json!({"items": items})).unwrap())
@@ -3241,6 +3256,51 @@ fn stage_e_has_a_budget_apart_from_stage_d() {
     );
     assert!(totals.merge_usd >= LIMIT);
     assert_eq!(rig.state.lock().unwrap().pairs.len(), 2);
+}
+
+#[test]
+fn a_merge_take_answer_over_the_body_limit_ends_stage_e_with_a_line_and_not_the_night() {
+    let rig = Rig::new(vec![turn(&judge_answer(), 1_200, 90)], Vec::new());
+    three_hinted(&rig);
+    pairs(&rig.state, 2);
+    rig.state.lock().unwrap().over_limit.push("merge_take");
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Judge, Stage::Merge], None);
+    assert_eq!(stop, Stop::DoneWithFailures);
+    assert_eq!((totals.judged, totals.merge_judged), (3, 0));
+    let why = "garden: merge_take: body over the limit";
+    assert_eq!(totals.over_limit, [format!("e: {why}")]);
+    let lines = report(path.as_ref().unwrap());
+    let ended: Vec<&Value> = lines.iter().filter(|l| l["type"] == "over_limit").collect();
+    assert_eq!(
+        ended,
+        [&json!({"type": "over_limit", "stage": "e", "method": "merge_take", "error": why})]
+    );
+    let total = lines.iter().find(|l| l["type"] == "total").unwrap();
+    assert_eq!(
+        (&total["stop"], &total["error"]),
+        (&json!("done_with_failures"), &Value::Null)
+    );
+    let summary = totals.line(&stop, 1.0);
+    assert!(
+        summary.starts_with("paseka-engine night: done_with_failures ")
+            && summary.contains(&format!("; stage e: {why}")),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_reconcile_take_answer_over_the_body_limit_ends_stage_d_and_stage_e_runs() {
+    let rig = Rig::new(vec![turn(&merge_answer(0..2, "same"), 500, 50)], Vec::new());
+    three_hinted(&rig);
+    pairs(&rig.state, 2);
+    rig.state.lock().unwrap().over_limit.push("reconcile_take");
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Judge, Stage::Merge], None);
+    assert_eq!(stop, Stop::DoneWithFailures);
+    assert_eq!((totals.judged, totals.merge_judged), (0, 2));
+    assert_eq!(
+        totals.over_limit,
+        ["d: garden: reconcile_take: body over the limit"]
+    );
 }
 
 #[test]
