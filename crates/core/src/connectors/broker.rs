@@ -303,10 +303,13 @@ impl Holder {
     }
 }
 
+/// What starts the holder of a grant.
+type Start<'a> = Box<dyn FnMut(&Grant) -> io::Result<Holder> + 'a>;
+
 /// The calls of one run with a grant; its holder starts at the first call the policy allows.
 pub(super) struct Calls<'a> {
     grant: Grant,
-    start: Box<dyn FnMut(&Grant) -> io::Result<Holder> + 'a>,
+    start: Start<'a>,
     holder: Option<Holder>,
 }
 
@@ -1175,6 +1178,9 @@ mod tests {
     /// One call of the connector: method, host and path.
     type Call<'a> = (&'a str, &'a str, &'a str);
 
+    /// Each answer line the connector read, with the body it announces.
+    type Answers = Vec<(Value, Vec<u8>)>;
+
     /// What the connector read for `calls` from a broker of `grant` against `google`: each
     /// answer line with the body it announces, everything it received, and how often the holder
     /// started.
@@ -1182,7 +1188,7 @@ mod tests {
         google: &FakeGoogle,
         grant: Option<Grant>,
         calls: &[Call<'_>],
-    ) -> (Vec<(Value, Vec<u8>)>, Vec<u8>, usize) {
+    ) -> (Answers, Vec<u8>, usize) {
         let starts = AtomicUsize::new(0);
         let counted = &starts;
         let addr = google.addr;
