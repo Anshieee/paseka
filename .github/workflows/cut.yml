@@ -101,6 +101,7 @@ jobs:
           permission-workflows: write # its .github/workflows may differ from main's
       - name: No paseka-bot token
         if: failure() && steps.app.outcome == 'failure'
+        shell: bash
         env:
           REPO: ${{ github.repository }}
           BRANCH: ${{ steps.plan.outputs.branch }}

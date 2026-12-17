@@ -314,6 +314,8 @@ def test_failed_child_leaves_items_owed_and_next_tick_retries_once(world, failur
     if failure is lease_expiry:
         assert summary['settled']['outcome'] == 'starved'
         assert 'not started / starved' in api.card_row(world.conn, first['id'])['result']
+    if failure in (crash, time_out):
+        assert 'child attempt failed' in api.card_row(world.conn, first['id'])['result']
     [second] = world.live_children(job)
     assert second['id'] != first['id']
     assert world.handed(second) == [('upstream:issue', 'changed', 'news')]
@@ -387,7 +389,33 @@ def test_a_child_whose_head_is_quiet_at_lease_expiry_is_abandoned_and_its_head_s
     assert world.conn.execute('SELECT status FROM runs WHERE id=?', (rid,)).fetchone()['status'] == 'running'
     summary = world.tick(job)
     assert (summary['settled']['outcome'], summary['action']) == ('abandoned', 'wake')
-    assert api.card_row(world.conn, first['id'])['state'] == 'cancelled' and stopped == [rid]
+    first = api.card_row(world.conn, first['id'])
+    assert first['state'] == 'cancelled' and stopped == [rid]
+    assert 'lease expired with no live head' in first['result'] and 'attempt failed' not in first['result']
+
+
+def test_a_child_waiting_for_its_gate_past_the_lease_stays_active_and_is_delivered(world, monkeypatch):
+    """The worker finished and the child waits in `check` for its gate when the lease runs out: nothing failed and
+    no head is left to watch, so the tick leaves it to its gate instead of cancelling it."""
+    job = world.job()
+    world.start(job, ('upstream:issue', 'open'))
+    world.emit(('upstream:issue', 'closed'))
+    world.tick(job)
+    [first] = world.children(job)
+    gate = type(world.d).tick
+    monkeypatch.setattr(world.d, 'tick', lambda: None)
+    world.finish_worker(first, message='[SILENT]', news=False)
+    with store.tx(world.conn):
+        assert store.cas_card(world.conn, api.card_row(world.conn, first['id']), 'check')
+    world.now += 4000
+    summary = world.tick(job)
+    assert (summary['settled']['outcome'], summary['action']) == ('active', 'wait-active')
+    assert api.card_row(world.conn, first['id'])['state'] == 'check'
+    gate(world.d)
+    world.d.publish()
+    assert api.card_row(world.conn, first['id'])['state'] == 'done'
+    assert world.tick(job)['settled']['outcome'] == 'delivered'
+    assert [c['id'] for c in world.children(job)] == [first['id']]
 
 
 def test_child_done_between_expiry_and_cancel_settles_instead_of_failing_tick(world, monkeypatch):

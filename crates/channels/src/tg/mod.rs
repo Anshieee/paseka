@@ -20,7 +20,7 @@ mod signals;
 mod stash;
 
 pub use channel::{Channel, Dispatch, RunError};
-pub use follow::{EMPTY_ANSWER, TRANSIENT_FAILURE};
+pub use follow::EMPTY_ANSWER;
 pub use guest_gate::{
     Failure, GATE_TIMEOUT, GateWorker, GuestGate, GuestGateConfig, Route, Verdict, route,
 };

@@ -7,9 +7,11 @@ mod agent_setup;
 mod fake_exa;
 mod fake_gateway;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write as _;
 use std::net::TcpListener;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,7 +28,7 @@ use paseka_engine::policy::Chain;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::web::{Op, Request as HelperRequest, WEB_EXTRACT, WEB_SEARCH, Web};
 use paseka_engine::tools::{Context, Interrupt, Output, Registry};
-use paseka_engine::wire::c4g::{Message, Role};
+use paseka_engine::wire::c4g::{Message, Role, ToolCall};
 use paseka_stash::{Secret, Store};
 use serde_json::{Map, Value, json};
 
@@ -768,7 +770,7 @@ fn the_helper_writes_nothing_but_its_reply_even_when_exa_is_down() {
         .stdin
         .take()
         .unwrap()
-        .write_all(request.to_json().to_string().as_bytes())
+        .write_all(request.to_json().unwrap().to_string().as_bytes())
         .unwrap();
     let done = child.wait_with_output().unwrap();
     assert_eq!(done.status.code(), Some(1));
@@ -802,5 +804,75 @@ fn a_malformed_request_fails_the_helper() {
             .as_str()
             .unwrap()
             .starts_with("invalid web helper request: ")
+    );
+}
+
+#[test]
+fn five_pages_at_the_largest_budget_reach_the_model_as_a_saved_result_and_its_preview() {
+    let dir = Scratch::new();
+    let texts: Vec<String> = (0..5)
+        .map(|i| char::from(b'a' + i).to_string().repeat(500_000))
+        .collect();
+    let urls: Vec<String> = (1..=5).map(|i| format!("https://p{i}.example/")).collect();
+    let results: Vec<(&str, &str)> = urls
+        .iter()
+        .zip(&texts)
+        .map(|(url, text)| (url.as_str(), text.as_str()))
+        .collect();
+    let fake = FakeExa::start(vec![Answer::Json(200, pages(&results))]);
+    let web = web(&dir, &fake.base_url());
+    let asked: Vec<String> = (1..=5)
+        .map(|i| format!("https://93.184.215.14/{i}"))
+        .collect();
+    let args = json!({"urls": asked, "char_limit": 500_000});
+    let registry = Registry::builtin(
+        &dir.path("spill"),
+        Redactor { enabled: true },
+        None,
+        &fake_gateway::skills(&dir.0),
+        Some(&web),
+    );
+    let ctx = Context {
+        cwd: &dir.0,
+        interrupt: &Interrupt::new(),
+    };
+    let mut outputs = [registry.execute(WEB_EXTRACT, &input(args.clone()), ctx)];
+    assert!(!outputs[0].is_error);
+    let whole = outputs[0].content.chars().count();
+    assert!(whole > 2_500_000, "{whole}");
+    let call = ToolCall {
+        id: "call-extract".into(),
+        name: WEB_EXTRACT.into(),
+        input: input(args),
+    };
+    let replaced = registry.persist_step(std::slice::from_ref(&call), &mut outputs, None);
+    assert_eq!(replaced, [true]);
+    let model_sees = &outputs[0].content;
+    assert!(model_sees.chars().count() <= 100_000, "{model_sees}");
+    let saved = model_sees
+        .lines()
+        .find_map(|line| line.strip_prefix("Full output saved to: "))
+        .unwrap_or_else(|| panic!("no saved path in {model_sees}"));
+    let saved = fs::read_to_string(saved).unwrap();
+    for text in &texts {
+        assert!(saved.contains(text.as_str()));
+    }
+}
+
+#[test]
+fn a_helper_request_with_a_directory_that_is_not_utf8_is_refused_not_changed() {
+    let request = HelperRequest {
+        base_url: "https://exa.example".to_owned(),
+        stash_dir: None,
+        store_dir: PathBuf::from(OsStr::from_bytes(b"/tmp/\xff")),
+        timeout: Duration::from_secs(5),
+        op: Op::Search {
+            query: "q".into(),
+            limit: 5,
+        },
+    };
+    assert_eq!(
+        request.to_json().unwrap_err(),
+        "/tmp/\u{fffd} is not a UTF-8 path"
     );
 }

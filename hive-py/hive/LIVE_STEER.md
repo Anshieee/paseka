@@ -30,7 +30,8 @@ takes its steers and nudges through the engine client (Turn cards, below).
 the steer's text appears in the report once both are compared with each line's leading whitespace and
 `>` blockquote markers dropped and every whitespace run as one space, so a blockquoted, re-wrapped or
 indented quote counts; nothing else is normalised. A round whose report misses steers fails and the next
-round gets them as feedback. When it misses the same set as the previous worker round and no steer arrived
+round gets them as feedback; that failure takes no `[retry_backoff]`, so the next round starts on the next
+tick. When it misses the same set as the previous worker round and no steer arrived
 since that round started, the card loop-stops instead (`loop_stopped`, `blocked`, the reason naming the
 steer ids), whatever `max_rounds` is. The report's `acknowledged`/`unacknowledged` status is separate from
 `method`, which retains `delivered-live`/`restarted`, and `reason`, which explains a fallback. Crash recovery

@@ -296,6 +296,8 @@ fn guard_denies_opening_the_database_through_sqlite() {
         format!("cp -al {DB} /tmp/x.db"),
         format!("cp -pv {DB} /tmp/x.db"),
         format!("cp -t /tmp {DB}"),
+        "cp /backup/session.db /srv/agent/state/".to_owned(),
+        "cp -p /backup/session.db-wal /backup/notes.txt /srv/agent/state/".to_owned(),
     ];
     for command in &commands {
         assert_denied(&terminal(command), command);
@@ -313,6 +315,7 @@ fn guard_allows_copy_inspect_and_unrelated_sqlite() {
         "sqlite3 /tmp/other.db .tables".to_owned(),
         "sqlite3 session.db.bak .tables".to_owned(),
         format!("cp -p -v --preserve=timestamps {DB} /tmp/copy.db"),
+        format!("cp {DB} /tmp/"),
         format!("ls -l {DB} 2>/dev/null"),
         "timeout 5 sqlite3 /tmp/other.db .tables".to_owned(),
         "python3 -c 'import sqlite3; sqlite3.connect(\"/tmp/other.db\")'".to_owned(),
@@ -391,5 +394,62 @@ fn guard_denies_writing_the_database_through_a_symlinked_directory() {
         json!({"path": "alias/session.db", "content": ""}),
     );
     assert!(matches!(guard.pre_tool(&call, &dir), Verdict::Deny(_)));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn guard_denies_copying_a_database_named_file_into_its_directory() {
+    let dir = scratch("copy-into");
+    fs::create_dir_all(dir.join("real")).unwrap();
+    fs::create_dir_all(dir.join("backup")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real"), dir.join("alias")).unwrap();
+    let real = dir.join("real");
+    let mut guard = StateDbGuard::new(real.join("session.db")).unwrap();
+    let mut run = |command: &str, cwd: &Path| {
+        guard.pre_tool(&tool_call("terminal", json!({"command": command})), cwd)
+    };
+    for (command, cwd) in [
+        ("cp backup/session.db real", dir.as_path()),
+        ("cp backup/session.db alias", dir.as_path()),
+        ("cp -p backup/session.db-journal real/", dir.as_path()),
+        ("cp ../backup/session.db .", real.as_path()),
+    ] {
+        assert!(
+            matches!(run(command, cwd), Verdict::Deny(_)),
+            "{command} in {}",
+            cwd.display()
+        );
+    }
+    for (command, cwd) in [
+        ("cp real/session.db backup", dir.as_path()),
+        ("cp real/session.db backup/copy.db", dir.as_path()),
+    ] {
+        assert_eq!(run(command, cwd), Verdict::Allow, "{command}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn guard_denies_writing_the_database_through_a_file_symlink() {
+    let dir = scratch("file-link");
+    fs::create_dir_all(dir.join("real")).unwrap();
+    fs::write(dir.join("real/session.db"), "").unwrap();
+    fs::write(dir.join("real/session.db-wal"), "").unwrap();
+    std::os::unix::fs::symlink(dir.join("real/session.db"), dir.join("notes.txt")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real/session.db-wal"), dir.join("log.txt")).unwrap();
+    fs::write(dir.join("plain.txt"), "").unwrap();
+    let mut guard = StateDbGuard::new(dir.join("real/session.db")).unwrap();
+    for (tool, input) in [
+        ("write_file", json!({"path": "notes.txt", "content": ""})),
+        (
+            "patch",
+            json!({"path": "log.txt", "old_string": "a", "new_string": "b"}),
+        ),
+    ] {
+        let verdict = guard.pre_tool(&tool_call(tool, input.clone()), &dir);
+        assert!(matches!(verdict, Verdict::Deny(_)), "{tool} {input}");
+    }
+    let plain = tool_call("write_file", json!({"path": "plain.txt", "content": ""}));
+    assert_eq!(guard.pre_tool(&plain, &dir), Verdict::Allow);
     fs::remove_dir_all(&dir).unwrap();
 }

@@ -222,6 +222,16 @@ pub fn read_request(input: &mut impl Read) -> Result<Request, Refused> {
     if request.header("transfer-encoding").is_some() {
         return Err(Refused::Status(501));
     }
+    // Two `Content-Length` fields are a smuggling shape (RFC 9112 section 6.3): refused.
+    if request
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "content-length")
+        .count()
+        > 1
+    {
+        return Err(Refused::Status(400));
+    }
     let length = match request.header("content-length") {
         None if request.method == "POST" => return Err(Refused::Status(411)),
         None => 0,
@@ -249,6 +259,12 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn two_content_lengths_are_refused() {
+        let raw = b"POST /v1/report HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}";
+        assert_eq!(read_request(&mut &raw[..]), Err(Refused::Status(400)));
+    }
 
     #[test]
     fn reads_a_request_and_refuses_what_is_outside_the_limits() {

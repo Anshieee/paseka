@@ -79,13 +79,32 @@
     return send(method, url, body);
   }
 
+  // Every deadline of the server is 30 s at most: an answer still missing after this is lost, and the page says so
+  // instead of staying on "Loading…".
+  const ANSWER_MS = 45000;
+
   function send(method, url, body) {
     const opts = { method: method, headers: { Accept: 'application/json' }, credentials: 'same-origin' };
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
-    return fetch(url, opts).then(function (response) {
+    const abort = typeof AbortController === 'function' ? new AbortController() : null;
+    if (abort) opts.signal = abort.signal;
+    let timer = null;
+    const late = new Promise(function (resolve, reject) {
+      timer = window.setTimeout(function () {
+        if (abort) abort.abort();
+        const err = new Error('no answer in ' + ANSWER_MS / 1000 + ' s');
+        err.code = 'network';
+        reject(err);
+      }, ANSWER_MS);
+    });
+    return Promise.race([answer(fetch(url, opts)), late]).finally(function () { window.clearTimeout(timer); });
+  }
+
+  function answer(fetched) {
+    return fetched.then(function (response) {
       if (response.status === 204) return null;
       return response.text().then(function (text) {
         let data = null;

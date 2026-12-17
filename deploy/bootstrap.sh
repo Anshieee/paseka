@@ -169,7 +169,9 @@
 # plugin files install.sh's manifest ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest
 # names while they have its bytes, the directories that leaves empty and the manifest (an install
 # of v0.1.0-alpha.9 has none), the hive's releases under that paseka/hive and its link paseka-hive,
-# and keeps hive.toml, paseka.toml, the token file and the state directory, naming them; it removes
+# and keeps hive.toml, paseka.toml, the token file, the state directory and paseka-backup's
+# ~/.local/share/paseka-backup and ${XDG_CACHE_HOME:-$HOME/.cache}/paseka-backup, whose repository
+# holds copies of paseka.toml and the token, naming them; it removes
 # bootstrap.sha256 and bootstrap.channel with the record. As root it first disables and removes the system units of the
 # root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
 # qbd files, each FILE.new its sha256 file names, the group or membership and the qb binary, turns
@@ -917,11 +919,18 @@ cleanup() {
   rm -rf "$work" ${acct:+"$acct"}
 }
 
-# Prints the paths of the kept configuration, token and state that exist.
+# Prints the paths of the kept configuration, token, state and paseka-backup's directories that
+# exist; the backup's hold copies of the configuration and the token.
 kept() {
   for path in "$toml" "$tokenfile" "$confdir/hive.toml" "$statedir"; do
     if [ -e "$path" ]; then echo "kept $path"; fi
   done
+  if [ -e "$backup_data" ]; then
+    echo "kept $backup_data: the local backup repository with its password, holding copies of paseka.toml and the bot token"
+  fi
+  if [ -e "$backup_cache" ]; then
+    echo "kept $backup_cache: the backup's cache and spool, with copies of the state"
+  fi
 }
 
 uninstall() {
@@ -1042,7 +1051,7 @@ uninstall() {
     reason=$(systemctl --user daemon-reload 2>&1 < /dev/null) || fail units "systemctl --user daemon-reload: $reason"
   fi
   kept
-  echo "uninstalled: the kept files above hold the configuration, the bot token and the state"
+  echo "uninstalled: the kept files above hold the configuration, the bot token, the state and their backups"
 }
 
 # Prints the channel the file $1 records, stable or nightly, else nothing.
@@ -1248,6 +1257,12 @@ answers_step() {
   if (true < /dev/tty) 2> /dev/null; then tty=1; fi
   if [ -z "$lang" ]; then
     lang=$(current language)
+    case "$lang" in
+      "" | ru | en) ;;
+      *)
+        echo "engine.language $lang of $toml is neither ru nor en: the default comes from LANG"
+        lang="" ;;
+    esac
     if [ -z "$lang" ]; then
       case "${LANG:-}" in
         ru*) lang=ru ;;
@@ -1530,6 +1545,11 @@ account_main() {
     /*) data_home=$XDG_DATA_HOME ;;
     *) data_home=$HOME/.local/share ;;
   esac
+  case "${XDG_CACHE_HOME:-}" in
+    /*) backup_cache=$XDG_CACHE_HOME/paseka-backup ;;
+    *) backup_cache=$HOME/.cache/paseka-backup ;;
+  esac
+  backup_data=$HOME/.local/share/paseka-backup
   hivedir=$data_home/paseka/hive
   manifest=$data_home/paseka/install.manifest
   modeldir=$data_home/paseka/garden/e5-small

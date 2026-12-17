@@ -418,6 +418,13 @@ user_file = "<SMOKE_DIR>/brain/memories/USER.md"
 skills_dir = "<SMOKE_DIR>/brain/skills"
 ```
 
+Run those lines from a plain login or ssh shell. A shell whose environment comes from a systemd
+service (one a service's process opened with `su` or `systemd-run --scope`, for instance) carries
+the service's `INVOCATION_ID` into a cgroup that names no service, and `paseka-engine run` then
+exits 1 with `running under systemd (INVOCATION_ID is set) but /proc/self/cgroup names no service
+unit; set engine.service_unit`: there run it as `env -u INVOCATION_ID paseka-engine run ...`
+(section "paseka-engine run" below).
+
 Roll back: `rm -r <CONFIG_HOME>/paseka <STATE_HOME>/paseka <SMOKE_DIR>`.
 
 ## 7. Start the units and `paseka status`
@@ -738,6 +745,7 @@ The config is `<SMOKE_DIR>/paseka.toml` of step 6.
 
 ```sh
 export PASEKA_CONFIG=<SMOKE_DIR>/paseka.toml PATH=$HOME/.local/bin:$PATH
+unset INVOCATION_ID   # inherited from a systemd service, it makes run refuse; see step 6
 mkdir -p <SMOKE_DIR>/work && cd <SMOKE_DIR>/work
 ```
 
@@ -1084,9 +1092,17 @@ The windows line names every alias (section "Reference: `paseka-engine serve`").
   table gives that model, as a 200000-token login of a Claude model the table lists at 1000000;
   then add the key with the smaller window.
 - `<ALIAS> none`: a ladder route (no `model` in qb's answer), or a model the table lacks; add the
-  key with the smallest window of the models the route can reach.
+  key with the smallest window of the models the route can reach. For a ladder route qb names
+  them: every `model` of the step's `candidates` in
+  `curl -sS --unix-socket <QB_GATEWAY_SOCKET> 'http://localhost/v1/model/ladder?route=<ALIAS>'; echo`
+  (C4G `GET /v1/model/ladder`).
 - `gateway unreachable (...)`: fix qb first (step 4) and restart the engine again; the line then
   lists qb's aliases.
+
+A session whose last prompt is already above `engine.compression.threshold_tokens` (the host's
+value, else the default 300000) on an alias that gets its first window compacts once it is idle
+after the restart that applies the key, shortly before its prompt cache ends (ADR-0025 section 4):
+adding the key compacts the owner's conversation, so tell the owner first.
 
 Edit. Back up the file, then add one section per alias that needs a key (`<TOKENS>` from the
 vendor's model documentation), and `trace_file` under `[engine]` when it is unset:
@@ -1112,7 +1128,10 @@ journalctl --user -u paseka-engine -n 20 | grep 'paseka-engine windows:'
 Expected: `paseka status` exits 0 (2 is a config it refused, with the line of ADR-0040 section 2),
 and the windows line ends with `every route has a window`.
 
-Live check, once per `<ALIAS>`. Read the session's last prompt size with the shell helpers before step 1
+Live check, once per `<ALIAS>`. When the session was above the threshold on that alias, the
+journal line `paseka-engine: idle compaction of session $S stored: <N> live messages` after the
+restart of the edit is the live proof for it: check it as below and skip the temporary
+threshold. Otherwise read the session's last prompt size with the shell helpers before step 1
 (`$J`, `$S`):
 
 ```sh
@@ -1121,7 +1140,10 @@ sqlite3 -readonly "$J" "SELECT json_extract(usage, '$.input') + json_extract(usa
   WHERE session = (SELECT max(id) FROM sessions WHERE key = '$S') ORDER BY turn DESC, step DESC LIMIT 1"
 ```
 
-Set `threshold_tokens = <that size minus 1000>` under `[engine.compression]` of `paseka.toml`
+Note the current `threshold_tokens` of `[engine.compression]` and `prompt_cache` of `[engine]`
+in `paseka.toml`, if the host has them
+(`grep -nE '^(threshold_tokens|prompt_cache)' <CONFIG_HOME>/paseka/paseka.toml`). Set
+`threshold_tokens = <that size minus 1000>` under `[engine.compression]` of `paseka.toml`
 (the cap applies only to a route with a window, so a compaction proves the window) and
 `prompt_cache = "off"` under `[engine]`, so the session compacts as soon as it is idle (ADR-0025
 section 4), restart the engine, and in Telegram send:
@@ -1141,8 +1163,8 @@ journalctl --user -u paseka-engine -n 50 | grep 'idle compaction of session'
 
 Expected: the last `turn` line holds `"route":"<ALIAS>"`, and the journal holds
 `paseka-engine: idle compaction of session $S stored: <N> live messages` after it. Afterwards
-remove the `threshold_tokens` and `prompt_cache` lines, restart the engine and send `/model` with
-the alias the owner uses.
+put back the `threshold_tokens` and `prompt_cache` values you noted, removing a line only where
+the host had none, restart the engine and send `/model` with the alias the owner uses.
 
 Pass: every alias in the windows line with a window and a stored idle compaction after a turn of
 each. Fail: an alias `none` after the edit (its key is missing or misspelt: the section name is
@@ -1179,6 +1201,13 @@ channel `engine.main_channel` names (ADR-0022).
 | 2 | Usage error. | the usage line |
 | 3 | Every login of the route is out of quota. | `quota exhausted on route <route>; nearest reset <UTC time>` |
 | 130 | SIGINT, SIGTERM or SIGHUP interrupted the turn: its tool process groups were killed and its gateway turn cancelled (ADR-0029). | `paseka-engine: the turn was interrupted` |
+
+Under systemd (`INVOCATION_ID` set) the `terminal` tool's guard needs the engine's service unit:
+`engine.service_unit`, or else the last `.service` component of `/proc/self/cgroup`. A process
+that inherited `INVOCATION_ID` from a service but runs in a cgroup that names no service (a
+one-shot run from a shell such a service opened in a session or scope) finds none and exits 1
+with `running under systemd (INVOCATION_ID is set) but /proc/self/cgroup names no service unit;
+set engine.service_unit`; run it with `env -u INVOCATION_ID` or set `engine.service_unit`.
 
 Every turn that reached the gateway is appended, whatever its exit code: the prompt, the
 messages the turn produced and the request ids of its steps. The first SIGINT, SIGTERM or
@@ -1280,9 +1309,9 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 | `engine.core.<id>.file` | `PASEKA_ENGINE_CORE_<ID>_FILE` | Absolute path of the UTF-8 file whose stripped text replaces the shipped text of the safeguard or meta-skill `<id>` (`no_unasked_messages`, `no_unfiled_promises`, `no_irreversible_deletion`, `search`, `terminal_and_files`, `task_delegation`; ADR-0054 section 3). A missing, unreadable or blank file fails the turn, and refuses the start of `serve`, naming the key. An id that is not shipped does the same naming its key. |
 | `engine.core.<id>.enabled` | `PASEKA_ENGINE_CORE_<ID>_ENABLED` | Keeps the safeguard or meta-skill `<id>` in the system prompt; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
 | `engine.timezone` | `PASEKA_ENGINE_TIMEZONE` | IANA zone of the `Conversation started` line, read from the system zone database. Unset: the host's local time from `/etc/localtime`, UTC without that file. |
-| `engine.web_helper` | `PASEKA_ENGINE_WEB_HELPER` | Path of the `paseka-web` helper (`cargo build --release --locked -p paseka-engine --features web --bin paseka-web`). Set: `web_search` and `web_extract` are offered and each call runs the helper once with an empty environment; the helper reads only `EXA_API_KEY` from the stash of the config (`stash.dir`, the owner sends it with `/secret EXA_API_KEY`) at each call, so the key never enters argv, an environment, the journal or a tool result, and without it the call answers an error naming `/secret EXA_API_KEY`. Unset: no web tools. |
+| `engine.web_helper` | `PASEKA_ENGINE_WEB_HELPER` | Path of the `paseka-web` helper (`cargo build --release --locked -p paseka-engine --features web --bin paseka-web`). Set: `web_search` and `web_extract` are offered and each call runs the helper once with an empty environment; the helper reads only `EXA_API_KEY` from the stash of the config (`stash.dir`, the owner sends it with `/secret EXA_API_KEY`) at each call, so the key never enters argv, an environment, the journal or a tool result, and without it the call answers an error naming `/secret EXA_API_KEY`. Unset: no web tools. A path that is not UTF-8, here or in `stash.dir`, refuses the start naming its key. |
 | `engine.web_base_url` | `PASEKA_ENGINE_WEB_BASE_URL` | Base URL of the Exa API, an `https://` URL; `/search` and `/contents` are appended to it. A build with the `web-loopback-http` test switch also takes an `http://` URL whose host is a loopback address literal. |
-| `engine.web_store` | `PASEKA_ENGINE_WEB_STORE` | Absolute path of the directory for the full text of each page `web_extract` cut; the result's footer names the file. |
+| `engine.web_store` | `PASEKA_ENGINE_WEB_STORE` | Absolute path of the directory for the full text of each page `web_extract` cut; the result's footer names the file. A path that is not UTF-8 refuses the start naming the key. |
 | `engine.web_extract_char_limit` | `PASEKA_ENGINE_WEB_EXTRACT_CHAR_LIMIT` | Characters per page a `web_extract` call without `char_limit` returns whole, clamped to 2000-500000. Default 15000. |
 | `engine.mcp_servers` | `PASEKA_ENGINE_MCP_SERVERS` | Names of the MCP servers, comma separated. At the start of each turn every server is connected at once, until the turn is interrupted; one that fails is reported on stderr as `paseka-engine: Failed to connect to MCP server '<server>': <reason>` and the run goes on without its tools. Its tools are offered as `mcp__<server>__<tool>`, every character outside `[A-Za-z0-9_]` of both parts as `_`. |
 | `engine.mcp.<server>.url` | `PASEKA_ENGINE_MCP_<SERVER>_URL` | `http://` URL of the server's Streamable HTTP endpoint on `127.0.0.1`, `[::1]` or `localhost` (resolving only to loopback); any other URL fails the run with an error naming the key. |

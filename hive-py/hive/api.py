@@ -878,6 +878,21 @@ def release(conn, card_id, actor='secretary', at=None):
         return cur.rowcount == 1
 
 
+def retry_now(conn, card_id, actor='secretary'):
+    """Lift the retry backoff of a queued card: clear its `retry_at`, so the dispatcher's next pass launches its next
+    round. The failure budget and `retry_streak` stay as they are. Refuses a missing card, a card in another state
+    and a queued card that waits for no retry."""
+    with store.tx(conn):
+        c = conn.execute('SELECT * FROM cards WHERE id=?', (card_id,)).fetchone()
+        if c is None:
+            raise CardError(f'no card {card_id}')
+        if c['state'] != 'queued' or c['retry_at'] is None:
+            raise CardError(f"card {card_id} is {c['state']} and waits for no retry backoff")
+        if not store.cas_card(conn, c, 'queued', retry_at=None):
+            raise CardError(f'card {card_id} changed meanwhile; try again')
+        store.event(conn, card_id, 'retry_now', {'retry_at': c['retry_at']}, actor=actor)
+
+
 def assign(conn, card_id, assignee, on_unavailable='wait', executors=(), actor='secretary'):
     """Set (or with None remove) the worker executor and its unavailability policy of a created, queued or
     waiting card. Returns False when both already hold those values; rejects an epic and any other state."""

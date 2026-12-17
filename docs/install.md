@@ -45,9 +45,9 @@ after the fact; both are older than v0.1.0-alpha.9, which an upgrade starts from
 Also after publishing, job `metrics` (`ci/release_metrics.py`) appends the eval metrics table
 under "Eval metrics" to the release notes and attaches the release metrics file
 `paseka-evals-release-metrics.json` (ADR-0125). The pinned `./paseka-evals table` builds both
-from this release's profile reports, the artifact `evals-fast` of the `ci.yml` push run of the
-tagged commit and the artifact `evals-long` of the newest successful `assurance.yml` run of that
-commit or an ancestor, against the metrics file of the previous release: the newest earlier stable
+from this release's profile reports, the artifact `evals-fast` of the newest successful `ci.yml` run
+and the artifact `evals-long` of the newest successful `assurance.yml` run of the tagged commit or
+an ancestor, against the metrics file of the previous release: the newest earlier stable
 release for a stable tag, the newest earlier release of any kind for a pre-release. A profile
 without a report this release keeps its previous figures and shows the date and release of its last
 run; a previous release without the file means no comparison. A failure of the job leaves the
@@ -90,13 +90,17 @@ bot, or `minimal`, the five units of the bot, the inbox, the plugin host and the
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
 directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
-current `paseka.toml`, offers its `engine.language` as the language's default, rewrites only the
+current `paseka.toml`, offers its `engine.language` as the language's default (a value other than `ru` or `en` is
+named and `LANG` gives the default), rewrites only the
 keys of the answers, adds the template's keys it lacks,
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
 units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin
 files its list `install.manifest` names with the bytes it names, that list and the garden's model,
 and keeps
-`paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
+`paseka.toml`, the token file, the state directory and the directories of `paseka-backup`,
+`~/.local/share/paseka-backup` and `~/.cache/paseka-backup`, naming each: the local backup
+repository there holds copies of `paseka.toml` and the bot token, so remove it by hand when no
+copy may stay. The engine still needs the qb gateway,
 which root mode below sets up; without its socket the account install says so in one line.
 
 As root, with `--user <account>`, it creates the account with its home (or takes an existing
@@ -244,7 +248,9 @@ never reads it; without that gateway config the line says the credential was not
 ADR-0121), the hive is of
 the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
 installed, no hive.toml` without either; a hive of another release, or a `hive.toml` without a
-hive, is a `FAIL` naming the install to run; ADR-0158) and its services run that release (an
+hive, is a `FAIL` naming the install to run; ADR-0158; while `engine.detach_after` is on, as by
+default, a line without `hive.toml` adds that no long owner turn moves to the background, and a
+`hive.toml` without `[executors.engine]` is a `FAIL` naming the table to add, ADR-0140) and its services run that release (an
 `ok rollout` warning per one that does not, [Hive](#hive)), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token), whether a release newer than these binaries is out on the install's channel (`update`,
 ADR-0153: the channel `bootstrap.channel` beside `paseka.toml` records, `stable` without one;
@@ -417,7 +423,9 @@ models through the qb gateway's front on `127.0.0.1:18790`, which root mode conf
 client token in `~/.config/qb/credentials/hive-front.token`: loopback only, never in
 `paseka.toml`. The hive's own `migrate` checks the config before it goes in place. A rerun finds
 `hive.toml` and writes none of these files again, so edit them in place. Profile `minimal` writes no
-hive config.
+hive config. A `hive.toml` written before `deploy/hive.toml.in` had the table `[executors.engine]`
+lacks it, and the hive then refuses every long owner turn the engine detaches (ADR-0140): add the
+table as `paseka doctor`'s `hive` line prints it and restart `paseka-hive.service`.
 
 To turn the hive on by hand, write `~/.config/paseka/hive.toml` from
 `~/.local/share/paseka/hive/current/config.example.toml`: every deployment key there has a synthetic

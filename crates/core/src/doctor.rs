@@ -131,7 +131,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
             Ok(config) => qb(config),
             Err(reason) => Line::fail("qb", reason, "fix paseka.toml or pass --config"),
         },
-        hive_check(),
+        hive_check(config.as_ref().ok()),
     ];
     lines.extend(rollout_check());
     lines.push(bot(tg_config));
@@ -181,16 +181,46 @@ const HIVE_DIR: &str = "paseka/hive";
 /// The hive's config, under the config directory, that its units and the installer read.
 const HIVE_CONFIG: &str = "paseka/hive.toml";
 
+/// The key of `paseka.toml` after which the engine detaches a long owner turn (ADR-0140).
+const DETACH_AFTER: &str = "engine.detach_after";
+/// The tail of a hive line when long owner turns stay attached for want of a hive.
+const NO_DETACH: &str = "so a long owner turn never moves to the background though \
+    engine.detach_after is on; set the hive up with profile full of deploy/bootstrap.sh, or set \
+    engine.detach_after = 0 in paseka.toml";
+
+/// The engine's detaching of long owner turns onto hive cards (ADR-0140), for [`hive`]: present
+/// while `engine.detach_after` of `paseka.toml` is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detaching<'a> {
+    /// The hive's config holds the table `[executors.engine]` by which the dispatcher takes a
+    /// detached turn's card; read only when the config exists.
+    pub executor: bool,
+    /// The installed `paseka-engine`, the table's command.
+    pub engine: &'a Path,
+    /// `paseka.toml`, which the table's command passes the engine.
+    pub paseka_toml: &'a Path,
+}
+
 /// The hive check (ADR-0158): `installed` is the build identity in `VERSION` of the hive release
 /// `deploy/install.sh` made current, `None` without one, or why it cannot be read; `own` is the
-/// build identity of these binaries; `config` is the hive's config when it exists. No hive and no
-/// config passes, as does a hive of the binaries' own release; a hive of another release, or a
-/// config without a hive, fails.
+/// build identity of these binaries; `config` is the hive's config when it exists; `detaching` is
+/// present while the engine detaches long owner turns (ADR-0140). No hive and no config passes,
+/// as does a hive of the binaries' own release; a hive of another release, or a config without a
+/// hive, fails. While the engine detaches, a passing line without a config warns that no turn
+/// detaches, and a config without `[executors.engine]` fails with the table to add.
 #[must_use]
-pub fn hive(installed: Result<Option<&str>, &str>, own: &str, config: Option<&Path>) -> Line {
+pub fn hive(
+    installed: Result<Option<&str>, &str>,
+    own: &str,
+    config: Option<&Path>,
+    detaching: Option<Detaching<'_>>,
+) -> Line {
     match (installed, config) {
         (Err(reason), _) => {
             Line::fail("hive", reason, "run deploy/install.sh of the release again")
+        }
+        (Ok(None), None) if detaching.is_some() => {
+            Line::ok("hive", &format!("not installed, no hive.toml, {NO_DETACH}"))
         }
         (Ok(None), None) => Line::ok("hive", "not installed, no hive.toml"),
         (Ok(None), Some(config)) => Line::fail(
@@ -199,15 +229,64 @@ pub fn hive(installed: Result<Option<&str>, &str>, own: &str, config: Option<&Pa
             "install the release with deploy/bootstrap.sh or deploy/install.sh, which need \
              python3 3.12 or newer for the hive",
         ),
-        (Ok(Some(version)), _) if version == own => {
-            Line::ok("hive", &format!("{version}, the release of these binaries"))
-        }
-        (Ok(Some(version)), _) => Line::fail(
+        (Ok(Some(version)), _) if version != own => Line::fail(
             "hive",
             &format!("{version}, but these binaries are {own}"),
             "install one release with deploy/bootstrap.sh or deploy/install.sh",
         ),
+        (Ok(Some(version)), config) => match (config, detaching) {
+            (None, Some(_)) => Line::ok(
+                "hive",
+                &format!("{version}, the release of these binaries, no hive.toml, {NO_DETACH}"),
+            ),
+            (Some(config), Some(detaching)) if !detaching.executor => Line::fail(
+                "hive",
+                &format!(
+                    "{} has no [executors.engine], so the hive takes no detached owner turn and \
+                     a long one never moves to the background (ADR-0140)",
+                    config.display()
+                ),
+                &format!(
+                    "add the table of deploy/hive.toml.in to it, one key a line: \
+                     [executors.engine], command = [\"{}\", \"turn\", \"--config\", \"{}\"], \
+                     poll_s = 15, call_timeout_s = 30, timeout_s = 86400, cooldown_s = 300; then \
+                     systemctl --user restart paseka-hive.service",
+                    detaching.engine.display(),
+                    detaching.paseka_toml.display()
+                ),
+            ),
+            _ => Line::ok("hive", &format!("{version}, the release of these binaries")),
+        },
     }
+}
+
+/// Whether `config` keeps `engine.detach_after` on, as its default does: unset, a number of
+/// seconds above 0, or a text that is no number, which the engine refuses at its start.
+/// The engine's environment variable is not seen here.
+#[must_use]
+pub fn detaches(config: &Config) -> bool {
+    use paseka_contracts::config::Value as Setting;
+    match config.get(DETACH_AFTER).map(|entry| &entry.value) {
+        Some(Setting::Integer(seconds)) => *seconds > 0,
+        Some(Setting::String(seconds)) => seconds
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .is_none_or(|seconds| seconds > 0.0),
+        _ => true,
+    }
+}
+
+/// Whether the hive's config `text` has the table `[executors.engine]` on a header line.
+#[must_use]
+pub fn engine_executor(text: &str) -> bool {
+    text.lines().any(|line| {
+        let header = line.split('#').next().unwrap_or_default();
+        header
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .eq("[executors.engine]".chars())
+    })
 }
 
 /// The base directory of the XDG variable `var`, else `$HOME/<fallback>`; `None` without either.
@@ -221,8 +300,9 @@ fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
     }
 }
 
-/// The hive check of this account: `current/VERSION` of the hive's releases and `hive.toml`.
-fn hive_check() -> Line {
+/// The hive check of this account: `current/VERSION` of the hive's releases and `hive.toml`, with
+/// the engine's detaching of `paseka`, the config read when it could be.
+fn hive_check(paseka: Option<&Config>) -> Line {
     let (Some(data), Some(config)) = (
         xdg_dir("XDG_DATA_HOME", ".local/share"),
         xdg_dir("XDG_CONFIG_HOME", ".config"),
@@ -232,19 +312,35 @@ fn hive_check() -> Line {
     let version_file = data.join(HIVE_DIR).join("current/VERSION");
     let config = config.join(HIVE_CONFIG);
     let config = config.exists().then_some(config.as_path());
+    // An unreadable hive.toml is the hive's own failure, not a missing table.
+    let executor = match config.map(fs::read_to_string) {
+        Some(Ok(text)) => engine_executor(&text),
+        _ => true,
+    };
+    let engine = std::env::current_exe().map_or_else(
+        |_| PathBuf::from("paseka-engine"),
+        |exe| exe.with_file_name("paseka-engine"),
+    );
+    let detaching = paseka.filter(|c| detaches(c)).map(|c| Detaching {
+        executor,
+        engine: &engine,
+        paseka_toml: &c.path,
+    });
     match fs::read_to_string(&version_file) {
         Ok(text) => hive(
             Ok(Some(text.lines().next().unwrap_or_default().trim())),
             paseka_contracts::BUILD_VERSION,
             config,
+            detaching,
         ),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            hive(Ok(None), paseka_contracts::BUILD_VERSION, config)
+            hive(Ok(None), paseka_contracts::BUILD_VERSION, config, detaching)
         }
         Err(e) => hive(
             Err(&format!("{}: {}", version_file.display(), io_text(&e))),
             paseka_contracts::BUILD_VERSION,
             config,
+            detaching,
         ),
     }
 }
@@ -260,7 +356,9 @@ const DELETED: &str = " (deleted)";
 /// from the process tree `proc` laid out as `/proc`: `paseka-hive.service` with a process whose
 /// executable or command line names a directory under `<hive>/releases` other than the one
 /// `<hive>/current` points at, and `paseka-hive-mcp.service` with a process whose executable is
-/// no longer installed; `own` is the installed release. A warning: the line is always `ok`.
+/// no longer installed; `own` is the installed release. A gate of the hive (`-m hive.gate`) does
+/// not count: the unit's `KillMode=process` keeps one started before a restart on its release
+/// until it ends. A warning: the line is always `ok`.
 #[must_use]
 pub fn rollout(proc: &Path, uid: u32, hive: &Path, own: &str) -> Vec<Line> {
     rollout_of(proc, uid, hive, own)
@@ -307,6 +405,9 @@ fn rollout_of(proc: &Path, uid: u32, hive: &Path, own: &str) -> Result<Vec<Line>
             let Some(current) = &current else {
                 continue;
             };
+            if is_gate(&seen.paths) {
+                continue;
+            }
             dispatcher = seen
                 .paths
                 .iter()
@@ -338,6 +439,14 @@ fn rollout_of(proc: &Path, uid: u32, hive: &Path, own: &str) -> Result<Vec<Line>
         .flatten()
         .map(|text| Line::ok("rollout", &text))
         .collect())
+}
+
+/// Whether the executable link and arguments `paths` are those of a gate of the hive, which the
+/// dispatcher starts as `python -m hive.gate ...` in its own unit.
+fn is_gate(paths: &[String]) -> bool {
+    paths
+        .windows(2)
+        .any(|pair| pair[0] == "-m" && pair[1] == "hive.gate")
 }
 
 /// A process of one of the hive's units: the unit, then its executable link and its arguments.

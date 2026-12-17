@@ -3109,7 +3109,8 @@ fn watch(shared: &Arc<Shared>, (id, input): (&TurnId, &Input), detach: &Arc<Deta
 
 /// Waits without polling until `deadline` or the end of turn `id`; a turn still running in its
 /// lane then is detached once its runner seats it, unless its run is over first (ADR-0140
-/// sections 1, 2 and 4): its card is registered first, outside the lanes lock; a refused
+/// sections 1, 2 and 4): a turn that ended or that an `interrupt` claimed by its seat stays
+/// attached with no card; else its card is registered first, outside the lanes lock; a refused
 /// registration leaves the turn attached, said in one stderr line. Then [`commit`] detaches it
 /// under the lock, and a turn that ended, was interrupted or lost its seat meanwhile stays
 /// attached and its card is withdrawn. After a detach the cheap tier's title and description
@@ -3146,6 +3147,17 @@ fn detach_at(
         }
     }
     if !detach.wait_seated() {
+        return;
+    }
+    // [`commit`] would refuse such a turn and withdraw its card: no hive round trip for it.
+    let claimed = |lanes: &Lanes| {
+        lanes
+            .sessions
+            .get(session)
+            .and_then(|lane| lane.running.as_ref())
+            .is_none_or(|running| running.turn != *id || running.interrupt.is_interrupted())
+    };
+    if claimed(&lock(&shared.lanes)) {
         return;
     }
     let card = TurnCard::first_words(id, input);

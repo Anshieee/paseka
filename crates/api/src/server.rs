@@ -135,13 +135,22 @@ impl Server {
 
     /// Serves the requests of one connection: kept open after an answer while the client asks
     /// for it, fewer than [`KEEP_ALIVE_BELOW`] connections are served and it has served fewer
-    /// than [`KEEP_ALIVE_MAX`]; an idle one closes after [`KEEP_ALIVE_IDLE`].
+    /// than [`KEEP_ALIVE_MAX`]; an idle one closes after [`KEEP_ALIVE_IDLE`]. Each request is
+    /// read whole within [`IO_TIMEOUT`] of its first byte, so a client sending slowly cannot
+    /// hold one of the [`MAX_CONNECTIONS`] places longer.
     fn connection(&self, mut stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         let mut carry = Vec::new();
         for served in 1..=KEEP_ALIVE_MAX {
-            let (response, head_only, keep) = match http::read_next(&mut stream, &mut carry) {
+            if served > 1 && carry.is_empty() {
+                // Kept open: wait at most KEEP_ALIVE_IDLE for the next request to start.
+                let _ = stream.set_read_timeout(Some(KEEP_ALIVE_IDLE));
+                if !matches!(stream.peek(&mut [0u8; 1]), Ok(n) if n > 0) {
+                    return;
+                }
+            }
+            let mut input = http::Deadline::new(&stream, Instant::now() + IO_TIMEOUT);
+            let (response, head_only, keep) = match http::read_next(&mut input, &mut carry) {
                 Ok((request, keep)) => {
                     let started = Instant::now();
                     let response = self.handle(&request);
@@ -165,7 +174,6 @@ impl Server {
             if response.write_on(&mut stream, head_only, keep).is_err() || !keep {
                 return;
             }
-            let _ = stream.set_read_timeout(Some(KEEP_ALIVE_IDLE));
         }
     }
 

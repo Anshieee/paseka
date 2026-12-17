@@ -590,22 +590,22 @@ fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
     let own = "v1.2.3-0-gabcdef0";
     let config = Path::new("/srv/example/config/paseka/hive.toml");
     assert_eq!(
-        doctor::hive(Ok(None), own, None),
+        doctor::hive(Ok(None), own, None, None),
         ok("ok hive: not installed, no hive.toml")
     );
     assert_eq!(
-        doctor::hive(Ok(Some(own)), own, Some(config)),
+        doctor::hive(Ok(Some(own)), own, Some(config), None),
         ok("ok hive: v1.2.3-0-gabcdef0, the release of these binaries")
     );
     assert_eq!(
-        doctor::hive(Ok(Some("v1.2.2-0-g1234567")), own, Some(config)),
+        doctor::hive(Ok(Some("v1.2.2-0-g1234567")), own, Some(config), None),
         fail(
             "FAIL hive: v1.2.2-0-g1234567, but these binaries are v1.2.3-0-gabcdef0, \
              install one release with deploy/bootstrap.sh or deploy/install.sh"
         )
     );
     assert_eq!(
-        doctor::hive(Ok(None), own, Some(config)),
+        doctor::hive(Ok(None), own, Some(config), None),
         fail(
             "FAIL hive: not installed, but /srv/example/config/paseka/hive.toml exists, \
              install the release with deploy/bootstrap.sh or deploy/install.sh, which need \
@@ -613,9 +613,164 @@ fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
         )
     );
     assert_eq!(
-        doctor::hive(Err("/x/VERSION: Permission denied"), own, None),
+        doctor::hive(Err("/x/VERSION: Permission denied"), own, None, None),
         fail(
             "FAIL hive: /x/VERSION: Permission denied, run deploy/install.sh of the release again"
+        )
+    );
+}
+
+/// The tail of the hive line when no hive takes the engine's detached owner turns.
+const NO_DETACH: &str = "so a long owner turn never moves to the background though \
+                         engine.detach_after is on; set the hive up with profile full of \
+                         deploy/bootstrap.sh, or set engine.detach_after = 0 in paseka.toml";
+
+#[test]
+fn while_the_engine_detaches_the_hive_line_warns_without_a_hive_and_fails_without_its_table() {
+    let own = "v1.2.3-0-gabcdef0";
+    let config = Path::new("/srv/example/config/paseka/hive.toml");
+    let engine = Path::new("/srv/example/bin/paseka-engine");
+    let paseka_toml = Path::new("/srv/example/config/paseka/paseka.toml");
+    let detaching = |executor| {
+        Some(doctor::Detaching {
+            executor,
+            engine,
+            paseka_toml,
+        })
+    };
+    assert_eq!(
+        doctor::hive(Ok(None), own, None, detaching(false)),
+        ok(&format!(
+            "ok hive: not installed, no hive.toml, {NO_DETACH}"
+        ))
+    );
+    assert_eq!(
+        doctor::hive(Ok(Some(own)), own, None, detaching(false)),
+        ok(&format!(
+            "ok hive: v1.2.3-0-gabcdef0, the release of these binaries, no hive.toml, {NO_DETACH}"
+        ))
+    );
+    assert_eq!(
+        doctor::hive(Ok(Some(own)), own, Some(config), detaching(false)),
+        fail(
+            "FAIL hive: /srv/example/config/paseka/hive.toml has no [executors.engine], so the \
+             hive takes no detached owner turn and a long one never moves to the background \
+             (ADR-0140), add the table of deploy/hive.toml.in to it, one key a line: \
+             [executors.engine], command = [\"/srv/example/bin/paseka-engine\", \"turn\", \
+             \"--config\", \"/srv/example/config/paseka/paseka.toml\"], poll_s = 15, \
+             call_timeout_s = 30, timeout_s = 86400, cooldown_s = 300; then systemctl --user \
+             restart paseka-hive.service"
+        )
+    );
+    assert_eq!(
+        doctor::hive(Ok(Some(own)), own, Some(config), detaching(true)),
+        ok("ok hive: v1.2.3-0-gabcdef0, the release of these binaries")
+    );
+    // The release check comes first.
+    assert!(
+        !doctor::hive(
+            Ok(Some("v1.2.2-0-g1234567")),
+            own,
+            Some(config),
+            detaching(true)
+        )
+        .ok
+    );
+}
+
+#[test]
+fn detach_after_is_on_unless_it_is_0_or_less() {
+    let dir = Scratch::new();
+    for (text, on) in [
+        ("[engine]\ndefault_route = \"main\"\n", true),
+        ("[engine]\ndetach_after = 40\n", true),
+        ("[engine]\ndetach_after = \"1.5\"\n", true),
+        ("[engine]\ndetach_after = 0\n", false),
+        ("[engine]\ndetach_after = -1\n", false),
+        ("[engine]\ndetach_after = \"0\"\n", false),
+    ] {
+        assert_eq!(doctor::detaches(&config(&dir.0, text)), on, "{text}");
+    }
+}
+
+#[test]
+fn the_engine_executor_is_a_header_line_of_the_hive_config() {
+    assert!(doctor::engine_executor(
+        "db = \"/x/hive.db\"\n\n[executors.engine]\ncommand = [\"x\"]\n"
+    ));
+    assert!(doctor::engine_executor(
+        "  [ executors.engine ]  # the engine's turns\n"
+    ));
+    assert!(!doctor::engine_executor(
+        "[executors.dots]\ncommand = [\"x\"]\n# [executors.engine]\n"
+    ));
+    assert!(!doctor::engine_executor("[executors.engine.extra]\n"));
+}
+
+/// The hive line of `paseka doctor` on the `paseka.toml` `text` under the scratch `HOME` `dir`.
+fn hive_line_on(dir: &Path, text: &str) -> String {
+    let path = dir.join("paseka.toml");
+    fs::write(&path, text).expect("config");
+    let (_, stdout) = doctor_on(dir, &path, None);
+    let hive: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.starts_with("ok hive:") || l.starts_with("FAIL hive:"))
+        .collect();
+    assert_eq!(hive.len(), 1, "{stdout}");
+    hive[0].to_owned()
+}
+
+#[test]
+fn the_binary_names_a_long_owner_turn_that_cannot_detach_for_want_of_the_hive() {
+    let dir = Scratch::new();
+    let on = "[engine]\ndefault_route = \"main\"\n";
+    let off = "[engine]\ndefault_route = \"main\"\ndetach_after = 0\n";
+    // No hive, no hive.toml.
+    assert_eq!(
+        hive_line_on(&dir.0, on),
+        format!("ok hive: not installed, no hive.toml, {NO_DETACH}")
+    );
+    assert_eq!(
+        hive_line_on(&dir.0, off),
+        "ok hive: not installed, no hive.toml"
+    );
+    // The hive of these binaries with a hive.toml of an install before [executors.engine].
+    let release = dir.0.join(".local/share/paseka/hive/current");
+    fs::create_dir_all(&release).expect("hive release");
+    fs::write(
+        release.join("VERSION"),
+        format!("{}\n", paseka_contracts::BUILD_VERSION),
+    )
+    .expect("VERSION");
+    let hive_toml = dir.0.join(".config/paseka/hive.toml");
+    fs::create_dir_all(hive_toml.parent().expect("config dir")).expect("config dir");
+    fs::write(&hive_toml, "[executors.dots]\ncommand = [\"x\"]\n").expect("hive.toml");
+    let line = hive_line_on(&dir.0, on);
+    assert!(
+        line.starts_with(&format!(
+            "FAIL hive: {} has no [executors.engine], ",
+            hive_toml.display()
+        )),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!(
+            "\"turn\", \"--config\", \"{}\"]",
+            dir.0.join("paseka.toml").display()
+        )),
+        "{line}"
+    );
+    assert!(hive_line_on(&dir.0, off).starts_with("ok hive: "));
+    fs::write(
+        &hive_toml,
+        "[executors.engine]\ncommand = [\"x\", \"turn\"]\n",
+    )
+    .expect("hive.toml");
+    assert_eq!(
+        hive_line_on(&dir.0, on),
+        format!(
+            "ok hive: {}, the release of these binaries",
+            paseka_contracts::BUILD_VERSION
         )
     );
 }
@@ -672,6 +827,12 @@ fn process(proc: &Path, pid: u32, unit: &str, exe: &str, args: &[&str]) {
 /// executable of `paseka-hive-mcp`, `hive/current` at release `v2`; an engine process naming
 /// release `v1` beside them. Returns the rollout lines.
 fn rollout_on(dir: &Path, dispatcher: &str, tools: &str) -> Vec<Line> {
+    rollout_with_gate(dir, dispatcher, tools, None)
+}
+
+/// [`rollout_on`] with, when `gate` names a release, a gate of the hive started from that
+/// release still running in `paseka-hive.service` as pid 40.
+fn rollout_with_gate(dir: &Path, dispatcher: &str, tools: &str, gate: Option<&str>) -> Vec<Line> {
     let hive = dir.join("hive");
     for release in ["v1", "v2"] {
         fs::create_dir_all(hive.join("releases").join(release)).expect("release dir");
@@ -701,6 +862,30 @@ fn rollout_on(dir: &Path, dispatcher: &str, tools: &str) -> Vec<Line> {
         .display()
         .to_string();
     process(&proc, 43, "paseka-engine.service", &old, &[&old]);
+    if let Some(gate) = gate {
+        let python = hive
+            .join("releases")
+            .join(gate)
+            .join("venv/bin/python")
+            .display()
+            .to_string();
+        process(
+            &proc,
+            40,
+            "paseka-hive.service",
+            "/usr/bin/python3.12",
+            &[
+                &python,
+                "-m",
+                "hive.gate",
+                "hive.toml",
+                "hive.db",
+                "c-1",
+                "3",
+                "run",
+            ],
+        );
+    }
     let uid = fs::metadata(dir).expect("scratch").uid();
     doctor::rollout(&proc, uid, &hive, "v2")
 }
@@ -735,6 +920,28 @@ fn hive_units_running_the_current_release_get_no_warning() {
     let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
 
     assert_eq!(rollout_on(&dir.0, "v2", &tools), []);
+}
+
+#[test]
+fn a_gate_left_on_an_old_release_by_a_correct_restart_gets_no_warning() {
+    let dir = Scratch::new();
+    let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
+
+    assert_eq!(rollout_with_gate(&dir.0, "v2", &tools, Some("v1")), []);
+}
+
+#[test]
+fn a_dispatcher_on_an_old_release_beside_a_gate_gets_the_warning_naming_the_dispatcher() {
+    let dir = Scratch::new();
+    let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
+
+    assert_eq!(
+        rollout_with_gate(&dir.0, "v1", &tools, Some("v1")),
+        [ok(
+            "ok rollout: paseka-hive.service runs the hive release v1 (pid 41), but current is \
+             v2; restart it: systemctl --user restart paseka-hive.service"
+        )]
+    );
 }
 
 #[test]

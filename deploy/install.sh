@@ -37,7 +37,8 @@
 # the sandbox still in place.
 # The first keeps the record $HOME/.local/bin/paseka-install.record: the release's identity (the
 # installed paseka-engine --version), the install time in UTC and the sha256 of every binary, written by a
-# rename after the last binary is in place, when a binary was written or no record exists. Before
+# rename after the last binary is in place, when a binary was written, no record exists or the
+# record's sums are not the release's (its binaries copied by hand under an older record). Before
 # copying a binary, the first and third name every installed binary whose sha256 is neither the
 # record's nor the release's (docs/dev/runbooks/mvp-pilot-cutover.md part 1.3); without a record
 # they say in one line that they cannot, unless no paseka binary is there either: then the first
@@ -906,7 +907,14 @@ changed=0
 for bin in "$@"; do
   place "$release/$bin" "$bindir/$bin" 0755 || fail binaries "$reason"
 done
-if [ "$changed" -eq 1 ] || [ ! -e "$record" ]; then
+# The release's binary lines as outside() reads the record's into $recorded: a record that names
+# other sums, of an older release whose binaries were since copied by hand, is written anew.
+release_recorded=""
+for bin in "$@"; do
+  release_recorded="$release_recorded$(sum_of "$bin" "$release_sums")  $bin
+"
+done
+if [ "$changed" -eq 1 ] || [ ! -e "$record" ] || [ "$recorded" != "$release_recorded" ]; then
   identity=$("$bindir/paseka-engine" --version 2>&1) || fail record "$bindir/paseka-engine --version: $identity"
   case "$identity" in
     "paseka-engine "*) identity=${identity#paseka-engine } ;;

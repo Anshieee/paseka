@@ -95,13 +95,13 @@ placeholders filled for the runner's account (ADR-0069 section 4) and starts the
 with the fake qb at the gateway's path, twice: first the units of the base revision ``BASE_SHA``
 (the engine's and, where the base has them, the gateway proxy's; the commit fetched when the
 checkout lacks it), whose turn after the re-created gateway directory is recorded whatever its
-outcome, as is a base without the engine's unit of this name; then this checkout's engine unit
-and gateway proxy, installed by ``deploy/install.sh --system``, twice: without ``--sandbox``,
+outcome; then this checkout's engine unit and gateway proxy, installed by
+``deploy/install.sh --system``, twice: without ``--sandbox``,
 whose engine must run with NoNewPrivs 0, no seccomp filter and CAP_SETUID in its bounding set
 (ADR-0117), and with ``--sandbox`` keeping only its drop-in 05, whose engine must run with
 NoNewPrivs 1 and an empty bounding set; both must pass the same turns as the user
-unit. A base with the engine's unit that cannot be set up fails the mode; the units are removed
-after each run. Before that it installs this checkout's units with every drop-in through
+unit. A base without the engine's unit, or with one that cannot be set up, fails the mode; the
+units are removed after each run. Before that it installs this checkout's units with every drop-in through
 ``deploy/install.sh --system --sandbox`` with synthetic parameters and ``--owner-full-access``:
 ``systemd-analyze verify`` must accept the engine's unit and the proxy's with them, and the
 manager must load the five in order, 40 resetting the home's tmpfs and the deny lists of the
@@ -1374,14 +1374,13 @@ def base_and_candidate(qb: FakeQb, values: dict[str, str | int | bool], home: Pa
     its drop-in 05, whose second turns must complete. Drop-in 20 hides the home, where the
     synthetic config keeps the soul file."""
     base, units = base_units()
-    if "paseka-engine.service" in units:
-        install_system(home, units)
-        try:
-            lost = system_engine(lambda: gateway_lost(qb, values), values)
-        finally:
-            remove_system()
-    else:
-        lost = "no paseka-engine.service to run"
+    if "paseka-engine.service" not in units:
+        raise Failure(f"base {base[:12]} has no deploy/systemd/system/paseka-engine.service")
+    install_system(home, units)
+    try:
+        lost = system_engine(lambda: gateway_lost(qb, values), values)
+    finally:
+        remove_system()
     install_script()
     if DROPIN_DIR.exists():
         raise Failure(f"deploy/install.sh --system without --sandbox wrote {DROPIN_DIR}")

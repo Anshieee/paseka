@@ -408,6 +408,23 @@ pub fn breaking(path: &str, old: &Value, new: &Value, out: &mut Vec<String>) {
             out.push(format!("{path}: `{k}` changed"));
         }
     }
+    // A combinator or conditional added to or changed in an existing schema can only be judged
+    // by what it accepts, so any such change counts as breaking; only its removal is additive.
+    for k in [
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "not",
+        "if",
+        "then",
+        "else",
+        "dependentRequired",
+        "dependentSchemas",
+    ] {
+        if new.get(k).is_some() && old.get(k) != new.get(k) {
+            out.push(format!("{path}: `{k}` added or changed"));
+        }
+    }
     if let (Some(o), Some(n)) = (old["enum"].as_array(), new["enum"].as_array()) {
         for v in o {
             if !n.contains(v) {
@@ -605,6 +622,49 @@ mod tests {
         let mut out = Vec::new();
         breaking("T", &old, &new, &mut out);
         assert_eq!(out.len(), 3, "{out:?}");
+    }
+
+    #[test]
+    fn detects_added_combinators_and_conditionals() {
+        let old = json!({"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "integer"}}});
+        let mut out = Vec::new();
+        let all_of = json!({"type": "object", "allOf": [{"required": ["a"]}], "properties": {"a": {"type": "string"}, "b": {"type": "integer"}}});
+        breaking("T", &old, &all_of, &mut out);
+        assert_eq!(out, ["T: `allOf` added or changed"]);
+
+        out.clear();
+        let if_then = json!({"type": "object", "if": {"required": ["a"]}, "then": {"required": ["b"]}, "properties": {"a": {"type": "string"}, "b": {"type": "integer"}}});
+        breaking("T", &old, &if_then, &mut out);
+        assert_eq!(
+            out,
+            ["T: `if` added or changed", "T: `then` added or changed"]
+        );
+
+        out.clear();
+        let nested = json!({"type": "object", "properties": {"a": {"type": "string", "allOf": [{"minLength": 1}]}, "b": {"type": "integer"}}});
+        breaking("T", &old, &nested, &mut out);
+        assert_eq!(out, ["T.a: `allOf` added or changed"]);
+
+        out.clear();
+        let tighter = json!({"type": "object", "allOf": [{"required": ["a", "b"]}], "properties": {"a": {"type": "string"}, "b": {"type": "integer"}}});
+        breaking("T", &all_of, &tighter, &mut out);
+        assert_eq!(out, ["T: `allOf` added or changed"]);
+
+        out.clear();
+        breaking("T", &all_of, &old, &mut out);
+        assert!(out.is_empty(), "removing a constraint is additive: {out:?}");
+    }
+
+    #[test]
+    fn new_definition_with_all_of_is_additive() {
+        let old = gateway("draft", "qb@aaaa", &["auto"]);
+        let mut new = gateway("draft", "qb@aaaa", &["auto"]);
+        new.version = "1.1.0".into();
+        new.doc["components"]["schemas"]["Gated"] = json!({
+            "type": "object",
+            "allOf": [{"if": {"required": ["a"]}, "then": {"required": ["b"]}}]
+        });
+        assert_eq!(compare_errors(&old, &new), Errors::new());
     }
 
     #[test]

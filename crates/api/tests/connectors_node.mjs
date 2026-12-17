@@ -197,6 +197,15 @@ const error = main.querySelector('p.conn-error');
 check(error && error.textContent === 'Error: the host is busy', 'a host failure shows as the page\'s error, got «' + (error ? error.textContent : '') + '»');
 check(rows().length === 0 && main.querySelector('p.empty') === null && status().hidden, 'a host failure shows no list and no loading line');
 
+// An answer that never comes ends as the page's error once the page's deadline passed, not as "Checking…" for ever.
+routes['GET /api/connectors'] = function () { return new Promise(function () {}); };
+again.click();
+await settle();
+check(!status().hidden, 'the loading line shows while the answer is missing');
+await runTimers();
+const lost = main.querySelector('p.conn-error');
+check(lost && lost.textContent.indexOf('Error: ') === 0 && status().hidden, 'a missing answer becomes the page\'s error, got «' + (lost ? lost.textContent : '') + '»');
+
 // The settings search lists the connector plugin under Connectors.
 routes['GET /api/connectors'] = function () { return { body: CONNECTORS }; };
 {

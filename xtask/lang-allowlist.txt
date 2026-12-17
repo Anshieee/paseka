@@ -22,6 +22,7 @@ locale crates/channels/src/tg/gateway_busy.ru.txt
 locale crates/channels/src/tg/r2.ru.txt
 locale crates/channels/src/tg/restarting.ru.txt
 locale crates/channels/src/tg/signals.ru.txt
+locale crates/channels/src/tg/transient.ru.txt
 locale crates/engine/src/background.ru.txt
 locale crates/engine/src/night/remember.ru.txt
 locale crates/engine/src/lost.ru.txt
@@ -117,11 +118,10 @@ debt   crates/channels/src/ingress/pipeline.rs 2
 debt   crates/channels/src/ingress/prepare.rs 1
 debt   crates/channels/src/ingress/reaction.rs 12
 debt   crates/channels/src/tg/feedback.rs 3
-debt   crates/channels/src/tg/follow.rs 3
 debt   crates/channels/src/tg/guest_gate.rs 1
 debt   crates/channels/src/tg/provider.rs 12
 debt   crates/channels/src/tg/stash.rs 38
-debt   crates/channels/tests/c6.rs 55
+debt   crates/channels/tests/c6.rs 53
 debt   crates/channels/tests/e2e.rs 51
 debt   crates/channels/tests/ingress.rs 66
 debt   crates/contracts/src/generated/c12.rs 2
@@ -164,7 +164,7 @@ debt   crates/stash/src/lib.rs 2
 debt   deploy/bootstrap.sh 7
 debt   docs/dev/architecture/adr/0018-channels-ingress-serde-and-deviations.md 1
 debt   docs/dev/architecture/adr/0033-*-tg-c6-client.md 2
-debt   docs/dev/architecture/adr/0034-*-tg-turn-readers.md 2
+debt   docs/dev/architecture/adr/0034-*-tg-turn-readers.md 1
 debt   docs/dev/architecture/adr/0040-one-*-toml-and-*-status.md 1
 debt   docs/dev/architecture/adr/0044-garden-store-on-sqlite.md 1
 debt   docs/dev/architecture/adr/0045-garden-embedder-and-hybrid-search.md 3

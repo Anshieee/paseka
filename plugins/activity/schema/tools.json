@@ -692,7 +692,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{from, to, last: Stat {value (hours, one decimal) | null, target: null, state: unknown, unit, note}, last_night: the latest live night by its end with day on or before to | null, naps: [the naps of to], records: [the period's nights and naps oldest first], count}; each sleep {id, revision, kind, day (the date it ended), start_local, end_local, duration_s, asleep_s?, deep_s?, light_s?, rem_s?, awake_s?, score?, text, detail, corrected, sources: [{source, label, start_local, end_local, words?}]}"
+   "description": "{from, to, last: Stat {value (hours, one decimal) | null, target: null, state: unknown, unit, note}, last_night: the latest live night by its end whose day is to | null (with none, last's note names the day of the period's latest night), naps: [the naps of to], records: [the period's nights and naps oldest first], count}; each sleep {id, revision, kind, day (the date it ended), start_local, end_local, duration_s, asleep_s?, deep_s?, light_s?, rem_s?, awake_s?, score?, text, detail, corrected, sources: [{source, label, start_local, end_local, words?}]}"
   }
  }
 }

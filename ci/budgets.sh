@@ -212,7 +212,25 @@ if [ "${#skipped[@]}" -gt 0 ]; then echo "sections skipped: ${skipped[*]}"; fi
 bin="${1:-target/x86_64-unknown-linux-musl/release/paseka}"
 fail=0
 notice() { echo "::notice title=$1 budgets::$2"; }
-measured() { awk -v k="$1" '$1 == k {print $2}' <<<"$run"; }
+# The value of key $1 in the driver's output $run. A missing key fails the run (noted in
+# $work/missing, as this runs in a subshell) instead of an empty value a `[ -gt ]` lets pass.
+measured() {
+  local value
+  value=$(awk -v k="$1" '$1 == k {print $2}' <<<"$run")
+  if [ -z "$value" ]; then echo "$1" >>"$work/missing"; fi
+  printf '%s\n' "$value"
+}
+# Fails the run unless file(1) names $1 a static executable; a failing file(1), a missing binary
+# or any other description fails too instead of passing silently. $2 names it in the error.
+static_or_fail() {
+  local desc
+  if ! desc=$(file -b "$1" 2>&1); then echo "::error::$2: file(1) failed on $1: $desc"; fail=1; return; fi
+  case "$desc" in
+    *interpreter* | *"dynamically linked"*) echo "::error::$2 is dynamically linked, expected static: $desc"; fail=1 ;;
+    *"static-pie linked"* | *"statically linked"*) ;;
+    *) echo "::error::$2 is not a static executable: $desc"; fail=1 ;;
+  esac
+}
 
 work=$(mktemp -d -p /var/tmp paseka-budgets.XXXXXX)
 trap 'rm -rf "$work"' EXIT
@@ -231,7 +249,7 @@ if selected paseka; then
   size=$(stat -c %s "$bin")
   echo "binary: $bin $size bytes (budget $max_bytes)"
   if [ "$size" -gt "$max_bytes" ]; then echo "::error::binary size $size > $max_bytes"; fail=1; fi
-  if file "$bin" | grep -q 'dynamically linked'; then echo "::error::binary is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$bin" "paseka"
 
   rss=$( { /usr/bin/time -f '%M' "$bin" --version >/dev/null; } 2>&1 | tail -1)
   echo "peak RSS of --version: ${rss} kB (budget ${max_rss_kb} kB)"
@@ -278,7 +296,7 @@ if selected paseka-inbox; then
   size=$(stat -c %s "$inbox")
   echo "binary: $inbox $size bytes (budget $inbox_max_bytes)"
   if [ "$size" -gt "$inbox_max_bytes" ]; then echo "::error::paseka-inbox binary size $size > $inbox_max_bytes"; fail=1; fi
-  if file "$inbox" | grep -q 'dynamically linked'; then echo "::error::paseka-inbox is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$inbox" "paseka-inbox"
 
   if ! run=$(python3 "$(dirname "$0")/inbox_load.py" "$inbox" "$work" "$inbox_max_p99_us"); then
     echo "::error::paseka-inbox load run failed"
@@ -342,7 +360,7 @@ if selected paseka-engine; then
   size=$(stat -c %s "$engine")
   echo "binary: $engine $size bytes (budget $engine_max_bytes)"
   if [ "$size" -gt "$engine_max_bytes" ]; then echo "::error::paseka-engine binary size $size > $engine_max_bytes"; fail=1; fi
-  if file "$engine" | grep -q 'dynamically linked'; then echo "::error::paseka-engine is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$engine" "paseka-engine"
 
   if ! run=$(python3 "$(dirname "$0")/engine_idle.py" "$engine" "$work"); then
     echo "::error::paseka-engine idle run failed"
@@ -391,7 +409,7 @@ if selected paseka-web; then
   size=$(stat -c %s "$web")
   echo "binary: $web $size bytes (budget $web_max_bytes)"
   if [ "$size" -gt "$web_max_bytes" ]; then echo "::error::paseka-web binary size $size > $web_max_bytes"; fail=1; fi
-  if file "$web" | grep -q 'dynamically linked'; then echo "::error::paseka-web is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$web" "paseka-web"
 
   if ! run=$(python3 "$(dirname "$0")/web_rss.py" "$web_loopback" "$work"); then
     echo "::error::paseka-web RSS run failed"
@@ -412,7 +430,7 @@ if selected paseka-tg; then
   size=$(stat -c %s "$tg")
   echo "binary: $tg $size bytes (budget $tg_max_bytes)"
   if [ "$size" -gt "$tg_max_bytes" ]; then echo "::error::paseka-tg binary size $size > $tg_max_bytes"; fail=1; fi
-  if file "$tg" | grep -q 'dynamically linked'; then echo "::error::paseka-tg is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$tg" "paseka-tg"
 
   if ! run=$(python3 "$(dirname "$0")/tg_idle.py" "$tg" "$work"); then
     echo "::error::paseka-tg idle run failed"
@@ -444,7 +462,7 @@ if selected paseka-garden; then
   size=$(stat -c %s "$garden")
   echo "binary: $garden $size bytes (budget $garden_max_bytes)"
   if [ "$size" -gt "$garden_max_bytes" ]; then echo "::error::paseka-garden binary size $size > $garden_max_bytes"; fail=1; fi
-  if file "$garden" | grep -q 'dynamically linked'; then echo "::error::paseka-garden is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$garden" "paseka-garden"
 
   if ! run=$(python3 "$(dirname "$0")/garden_run.py" "$garden" "$work"); then
     echo "::error::paseka-garden run failed"
@@ -536,7 +554,7 @@ if selected paseka-memory; then
   size=$(stat -c %s "$memory")
   echo "binary: $memory $size bytes (budget $memory_max_bytes)"
   if [ "$size" -gt "$memory_max_bytes" ]; then echo "::error::paseka-memory binary size $size > $memory_max_bytes"; fail=1; fi
-  if file "$memory" | grep -q 'dynamically linked'; then echo "::error::paseka-memory is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$memory" "paseka-memory"
 
   if ! run=$(python3 "$(dirname "$0")/memory_run.py" "$memory" "$work"); then
     echo "::error::paseka-memory run failed"
@@ -587,7 +605,7 @@ if selected paseka-connectors; then
   size=$(stat -c %s "$connectors")
   echo "binary: $connectors $size bytes (budget $connectors_max_bytes)"
   if [ "$size" -gt "$connectors_max_bytes" ]; then echo "::error::paseka-connectors binary size $size > $connectors_max_bytes"; fail=1; fi
-  if file "$connectors" | grep -q 'dynamically linked'; then echo "::error::paseka-connectors is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$connectors" "paseka-connectors"
 
   if ! run=$(python3 "$(dirname "$0")/connectors_budget.py" idle "$connectors" "$work"); then
     echo "::error::paseka-connectors run failed"
@@ -615,7 +633,7 @@ if selected paseka-hive-mcp; then
   size=$(stat -c %s "$hive_mcp")
   echo "binary: $hive_mcp $size bytes (budget $hive_mcp_max_bytes)"
   if [ "$size" -gt "$hive_mcp_max_bytes" ]; then echo "::error::paseka-hive-mcp binary size $size > $hive_mcp_max_bytes"; fail=1; fi
-  if file "$hive_mcp" | grep -q 'dynamically linked'; then echo "::error::paseka-hive-mcp is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$hive_mcp" "paseka-hive-mcp"
 
   if ! run=$(python3 "$(dirname "$0")/hive_mcp_budget.py" "$hive_mcp" "$work/hive-mcp"); then
     echo "::error::paseka-hive-mcp run failed"
@@ -647,7 +665,7 @@ if selected paseka-priv; then
   size=$(stat -c %s "$priv")
   echo "binary: $priv $size bytes (budget $priv_max_bytes)"
   if [ "$size" -gt "$priv_max_bytes" ]; then echo "::error::paseka-priv binary size $size > $priv_max_bytes"; fail=1; fi
-  if file "$priv" | grep -q 'dynamically linked'; then echo "::error::paseka-priv is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$priv" "paseka-priv"
 
   if ! run=$(python3 "$(dirname "$0")/priv_run.py" "$priv" "$work"); then
     echo "::error::paseka-priv run failed"
@@ -673,7 +691,7 @@ if selected paseka-garden-embed-native; then
   size=$(stat -c %s "$embed_native")
   echo "binary: $embed_native $size bytes (budget $embed_max_bytes)"
   if [ "$size" -gt "$embed_max_bytes" ]; then echo "::error::paseka-garden-embed (native, musl) binary size $size > $embed_max_bytes"; fail=1; fi
-  if file "$embed_native" | grep -q 'dynamically linked'; then echo "::error::paseka-garden-embed (native, musl) is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$embed_native" "paseka-garden-embed (native, musl)"
   notice paseka-garden-embed-native "static musl binary with the encoder engine $size B (budget $embed_max_bytes B)"
 fi
 
@@ -684,7 +702,7 @@ if selected paseka-backup; then
   size=$(stat -c %s "$backup")
   echo "binary: $backup $size bytes (budget $backup_max_bytes)"
   if [ "$size" -gt "$backup_max_bytes" ]; then echo "::error::paseka-backup binary size $size > $backup_max_bytes"; fail=1; fi
-  if file "$backup" | grep -q 'dynamically linked'; then echo "::error::paseka-backup is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$backup" "paseka-backup"
   notice paseka-backup "binary $size B (budget $backup_max_bytes B)"
 fi
 
@@ -695,14 +713,14 @@ if selected paseka-feedback; then
   size=$(stat -c %s "$feedback")
   echo "binary: $feedback $size bytes (budget $feedback_max_bytes)"
   if [ "$size" -gt "$feedback_max_bytes" ]; then echo "::error::paseka-feedback binary size $size > $feedback_max_bytes"; fail=1; fi
-  if file "$feedback" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$feedback" "paseka-feedback"
   feedback_size=$size
   uploader="$(dirname "$feedback")/paseka-feedback-upload"
   uploader_max_bytes="${PASEKA_FEEDBACK_UPLOAD_MAX_BINARY_BYTES:-2490368}"
   size=$(stat -c %s "$uploader")
   echo "binary: $uploader $size bytes (budget $uploader_max_bytes)"
   if [ "$size" -gt "$uploader_max_bytes" ]; then echo "::error::paseka-feedback-upload binary size $size > $uploader_max_bytes"; fail=1; fi
-  if file "$uploader" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback-upload is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$uploader" "paseka-feedback-upload"
   if grep -qa 'rustls' "$feedback"; then echo "::error::paseka-feedback links TLS; only paseka-feedback-upload may (ADR-0137)"; fail=1; fi
   notice paseka-feedback "binary $feedback_size B (budget $feedback_max_bytes B); paseka-feedback-upload $size B (budget $uploader_max_bytes B)"
 fi
@@ -713,7 +731,7 @@ if selected paseka-plugins; then
   size=$(stat -c %s "$plugins")
   echo "binary: $plugins $size bytes (budget $plugins_max_bytes)"
   if [ "$size" -gt "$plugins_max_bytes" ]; then echo "::error::paseka-plugins binary size $size > $plugins_max_bytes"; fail=1; fi
-  if file "$plugins" | grep -q 'dynamically linked'; then echo "::error::paseka-plugins is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$plugins" "paseka-plugins"
   plugins_size=$size
 
   nutrition="${17:-$(dirname "$bin")/paseka-plugin-nutrition}"
@@ -721,7 +739,7 @@ if selected paseka-plugins; then
   size=$(stat -c %s "$nutrition")
   echo "binary: $nutrition $size bytes (budget $nutrition_max_bytes)"
   if [ "$size" -gt "$nutrition_max_bytes" ]; then echo "::error::paseka-plugin-nutrition binary size $size > $nutrition_max_bytes"; fail=1; fi
-  if file "$nutrition" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-nutrition is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$nutrition" "paseka-plugin-nutrition"
   nutrition_size=$size
 
   # The finances plugin's program (ADR-0144) beside the nutrition one, with the same size budget.
@@ -730,7 +748,7 @@ if selected paseka-plugins; then
   size=$(stat -c %s "$finances")
   echo "binary: $finances $size bytes (budget $finances_max_bytes)"
   if [ "$size" -gt "$finances_max_bytes" ]; then echo "::error::paseka-plugin-finances binary size $size > $finances_max_bytes"; fail=1; fi
-  if file "$finances" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-finances is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$finances" "paseka-plugin-finances"
   finances_size=$size
 
   # The activity plugin's program (ADR-0147) beside the nutrition one, with the same size budget.
@@ -739,7 +757,7 @@ if selected paseka-plugins; then
   size=$(stat -c %s "$activity")
   echo "binary: $activity $size bytes (budget $activity_max_bytes)"
   if [ "$size" -gt "$activity_max_bytes" ]; then echo "::error::paseka-plugin-activity binary size $size > $activity_max_bytes"; fail=1; fi
-  if file "$activity" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-activity is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$activity" "paseka-plugin-activity"
   activity_size=$size
 
   # The garmin source plugin's program (ADR-0151) beside it: rustls with aws-lc-rs (ADR-0185) and the bundled roots
@@ -749,7 +767,7 @@ if selected paseka-plugins; then
   size=$(stat -c %s "$garmin")
   echo "binary: $garmin $size bytes (budget $garmin_max_bytes)"
   if [ "$size" -gt "$garmin_max_bytes" ]; then echo "::error::paseka-plugin-garmin binary size $size > $garmin_max_bytes"; fail=1; fi
-  if file "$garmin" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-garmin is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$garmin" "paseka-plugin-garmin"
   notice paseka-plugins "paseka-plugins binary $plugins_size B (budget $plugins_max_bytes B); paseka-plugin-nutrition binary $nutrition_size B (budget $nutrition_max_bytes B); paseka-plugin-finances binary $finances_size B (budget $finances_max_bytes B); paseka-plugin-activity binary $activity_size B (budget $activity_max_bytes B); paseka-plugin-garmin binary $size B (budget $garmin_max_bytes B)"
 fi
 
@@ -763,7 +781,7 @@ if selected paseka-api; then
   size=$(stat -c %s "$api")
   echo "binary: $api $size bytes (budget $api_max_bytes)"
   if [ "$size" -gt "$api_max_bytes" ]; then echo "::error::paseka-api binary size $size > $api_max_bytes"; fail=1; fi
-  if file "$api" | grep -q 'dynamically linked'; then echo "::error::paseka-api is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$api" "paseka-api"
 
   if ! run=$(python3 "$(dirname "$0")/api_budget.py" "$api" "$work/api"); then
     echo "::error::paseka-api run failed"
@@ -792,7 +810,11 @@ if selected paseka-intake; then
   size=$(stat -c %s "$intake")
   echo "binary: $intake $size bytes (budget $intake_max_bytes)"
   if [ "$size" -gt "$intake_max_bytes" ]; then echo "::error::paseka-intake binary size $size > $intake_max_bytes"; fail=1; fi
-  if file "$intake" | grep -q 'dynamically linked'; then echo "::error::paseka-intake is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$intake" "paseka-intake"
   notice paseka-intake "binary $size B (budget $intake_max_bytes B)"
+fi
+if [ -s "$work/missing" ]; then
+  while read -r key; do echo "::error::a driver did not report $key"; done <"$work/missing"
+  fail=1
 fi
 exit "$fail"

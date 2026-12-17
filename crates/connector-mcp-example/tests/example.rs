@@ -101,6 +101,11 @@ impl Session {
                 "clientInfo": {"name": "mcp", "version": "0.1.0"}}),
         );
         assert_eq!(init["result"]["protocolVersion"], "2025-11-25", "{init}");
+        assert_eq!(
+            init["result"]["serverInfo"]["version"],
+            paseka_contracts::BUILD_VERSION,
+            "{init}"
+        );
         session.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         session
     }

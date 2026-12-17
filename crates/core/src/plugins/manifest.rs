@@ -506,8 +506,9 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
 }
 
 impl Package {
-    /// The package in `dir`, its manifest checked: its name is the directory's, its contract
-    /// compatible, its tool names unique and none the host's.
+    /// The package in `dir`, its manifest checked: its name is the directory's and not the
+    /// reserved name of the host's data layer, its contract compatible, its tool names unique
+    /// and none the host's.
     ///
     /// # Errors
     /// One line naming what is wrong.
@@ -532,6 +533,13 @@ impl Package {
         if !is_name(&manifest.name) || (named_as_dir && manifest.name != dir_name) {
             return Err(format!(
                 "{}: name {:?} is not the directory's name or not a plugin name",
+                path.display(),
+                manifest.name
+            ));
+        }
+        if manifest.name == super::host::data::LAYER {
+            return Err(format!(
+                "{}: name {:?} is reserved: the host's data layer listens and emits under it",
                 path.display(),
                 manifest.name
             ));

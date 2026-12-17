@@ -23,10 +23,14 @@ class SendFailed(Exception):
 
 
 def config(table):
-    """The [reminders] table with DEFAULTS filled in; refused without the paths tg_binary and tg_config or with a timing
-    that is not a positive number (max_attempts: a positive integer)."""
+    """The [reminders] table with DEFAULTS filled in; refused with a key it does not know (a misspelt timing would
+    silently keep its default), without the paths tg_binary and tg_config or with a timing that is not a positive
+    number (max_attempts: a positive integer)."""
     if not isinstance(table, dict):
         raise ValueError(f'config: reminders must be a table, got {table!r}')
+    unknown = set(table) - set(DEFAULTS) - {'tg_binary', 'tg_config'}
+    if unknown:
+        raise ValueError(f"config: reminders: unknown keys {', '.join(sorted(unknown))}")
     out = {**DEFAULTS, **table}
     for key in ('tg_binary', 'tg_config'):
         if key not in out:

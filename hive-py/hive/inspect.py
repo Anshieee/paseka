@@ -50,6 +50,7 @@ LOG_TAIL = 512 * 1024     # the bytes of a head's log read for its recent action
 MAX_REPOS = 4             # git repositories of a workspace described in a snapshot
 GIT_TIMEOUT_S = 5
 REPO_FLAG = re.compile(r'(?:--repo[= ]|-R\s+)([\w.-]+/[\w.-]+)')
+COMMAND_END = re.compile(r';|&&|\|\||\||\n')  # where one command of a shell line ends
 # A unit name as a word of its own: not part of a path (`/srv/name/x`) or of an `owner/name` repository.
 UNIT_TOKEN = re.compile(r'(?<![\w@.:/-])[A-Za-z0-9@_.:-]+(?![\w@.:/-])')
 
@@ -289,17 +290,28 @@ def named_units(probe, procs, own):
     return found[:MAX_LINKED_UNITS]
 
 
+def repo_of(line, start):
+    """owner/name from the --repo of the one command starting at `start` of the shell line (up to its `;`, `&&`, `||`,
+    `|` or newline); without one, the line's repository when it names only one, else None. Two `gh pr checks N -R
+    repo` of a line each keep their own repository (issue #866)."""
+    end = COMMAND_END.search(line, start)
+    own = REPO_FLAG.search(line, start, end.start() if end else len(line))
+    if own:
+        return own.group(1)
+    named = {m.group(1) for m in REPO_FLAG.finditer(line)}
+    return named.pop() if len(named) == 1 else None
+
+
 def pulls(procs):
     """[(number, repo or None, cwd, cmdline, age_s, unit or None)] of the pull requests the command lines wait on or
     name."""
     seen, out = set(), []
     for p in procs:
         line = p['scan']
-        repo = REPO_FLAG.search(line)
-        repo = repo.group(1) if repo else None
         for pattern in PULL:
             for m in pattern.finditer(line):
-                number, r = (int(m.group(1)), repo) if m.lastindex == 1 else (int(m.group(2)), m.group(1))
+                number, r = (int(m.group(1)), repo_of(line, m.start())) if m.lastindex == 1 \
+                    else (int(m.group(2)), m.group(1))
                 if (number, r) not in seen:
                     seen.add((number, r))
                     out.append((number, r, p['cwd'], p['cmdline'], p['age_s'], p.get('unit')))
@@ -388,9 +400,8 @@ def head_waits(probe, r, executor, looked=0, workdir=None):
     entry['pull_requests'] = waits
     runs_seen, wf = set(), []
     for p in procs:
-        flag = REPO_FLAG.search(p['scan'])
         for m in RUN_WATCH.finditer(p['scan']):
-            key = (int(m.group(1)), flag.group(1) if flag else None)
+            key = (int(m.group(1)), repo_of(p['scan'], m.start()))
             if key in runs_seen or looked >= MAX_PULLS:
                 continue
             runs_seen.add(key)
@@ -668,8 +679,9 @@ def rounds(conn, card_id):
 
 
 def verdict(entry):
-    """PASS, FAIL or DISPUTED (no failure: the card's author decides) of a round and by whom, None while it has neither
-    a gate, a judge, a dispute nor a reviewer verdict."""
+    """PASS, FAIL or DISPUTED (no failure: the card's author decides) of a round and by whom. A round without a gate, a
+    judge, a dispute or a reviewer verdict FAILs by how its last worker run ended (ended_without_result) once the
+    dispatcher closed it; else it has none (None) yet."""
     judge, gate = entry['judge'], entry['gate']
     reviews = [r for r in entry['runs'] if r['role'] == 'reviewer' and r['verdict']]
     disputed = [e for e in entry['events'] if e['kind'] == 'disputed']
@@ -683,7 +695,33 @@ def verdict(entry):
         return {'result': 'PASS' if last.upper() == 'PASS' else 'FAIL', 'by': 'reviewer', 'detail': last}
     if gate:
         return {'result': 'PASS' if gate['passed'] else 'FAIL', 'by': 'gate', 'detail': f"exit {gate['exit_code']}"}
-    return None
+    return ended_without_result(entry)
+
+
+def ended_without_result(entry):
+    """FAIL of a round the dispatcher closed (retry or blocked) after its last worker run ended without a result (a
+    timeout, a crash, a failed launch, a non-zero exit) and with no run of it live, by that run's end ('timeout',
+    'exit', ...) with its length; None otherwise: a run of it is live, or its worker ended well and the round waits
+    for its gate."""
+    workers = [r for r in entry['runs'] if r['role'] == 'worker']
+    closed = any(e['kind'] in ('retry', 'blocked') for e in entry['events'])
+    if not workers or not closed or any(r['status'] in ('starting', 'running') for r in entry['runs']):
+        return None
+    last = workers[-1]
+    if last['status'] not in store.FINISHED_RUN or last['status'] == 'exited' and last['exit_code'] == 0:
+        return None
+    took = length(last['duration_s']) if last['duration_s'] is not None else None
+    if last['status'] == 'exited':
+        return {'result': 'FAIL', 'by': 'exit', 'detail': ', '.join(filter(None, (f"exit {last['exit_code']}", took)))}
+    return {'result': 'FAIL', 'by': last['status'], 'detail': took or last['error'] or last['status']}
+
+
+def length(seconds):
+    """A run's length for a reader: 45 s, 30 min, 2 h, 1 h 30 min."""
+    if seconds < 60:
+        return f'{round(seconds)} s'
+    hours, minutes = divmod(round(seconds / 60), 60)
+    return ' '.join(filter(None, (f'{hours} h' if hours else '', f'{minutes} min' if minutes else '')))
 
 
 def deliveries(conn, card_id, adapter):

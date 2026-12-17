@@ -11,8 +11,9 @@ and that a corrupted binary is refused before any copy. A first run, without a r
 binary, says so in one line, and one without a record over a binary says in one line that it
 cannot name replaced binaries; with a record, ``--verify`` (writing nothing) and the install
 name exactly a binary overwritten by other bytes before any copy, the install writes a new
-record, and a failed install leaves the record as it was. The class slices carry their CPUWeight
-and CPUQuota, and the IOPS caps of a synthetic ``[host.io]`` of ``paseka.toml`` (none without it, which the output says), and a malformed
+record, and a failed install leaves the record as it was; binaries of the release's bytes under an
+older release's record get a new record with no binary copied, and a second run changes nothing.
+The class slices carry their CPUWeight and CPUQuota, and the IOPS caps of a synthetic ``[host.io]`` of ``paseka.toml`` (none without it, which the output says), and a malformed
 ``[host.io]`` is refused before any copy; ``hive.slice`` carries its CPUWeight, and an
 installed slice with a key the new one lacks is named in one line before it is replaced, a second
 run naming none; with ``--connector test --dir DIR``, that exactly the test connector's files land in
@@ -916,6 +917,32 @@ def run(release: Path, work: Path) -> bool:
         return (f"the listing {lines[head]!r} {under!r} precedes the first copy line "
                 f"{lines[copies[0]]!r}; {BINS[4]} is replaced and the new record holds {found}")
 
+    def record_by_hand() -> str:
+        """Binaries that already have the release's bytes, copied by hand under an older
+        release's record: the install copies none, writes the record anew with the release's
+        identity and sums, and a second run changes nothing."""
+        other = work / "home-record-by-hand"
+        other.mkdir()
+        done = installer.run(release, other)
+        if done.returncode != 0:
+            raise Failure(f"the first install: exit {done.returncode}: {done.stderr.strip()}")
+        record = other / ".local/bin" / RECORD
+        older = ["identity 0.0.1-older", "installed 2026-01-01T00:00:00Z"] + [
+            f"sha256 {hashlib.sha256(f'older {bin}'.encode()).hexdigest()} {bin}" for bin in BINS]
+        record.write_text("\n".join(older) + "\n", encoding="utf-8")
+        since = datetime.now(timezone.utc)
+        done = installer.run(release, other)
+        if done.returncode != 0:
+            raise Failure(f"over the older record: exit {done.returncode}: {done.stderr.strip()}")
+        bins = {f"{verb} {other / '.local/bin' / bin}" for verb in ("installed", "replaced")
+                for bin in BINS}
+        copied = [line for line in done.stdout.splitlines() if line in bins]
+        if copied:
+            raise Failure(f"binaries of the release's bytes were copied again: {copied}")
+        found = expect_record(release, other, since)
+        result = unchanged(other, lambda: installer.run(release, other))
+        return f"no binary copied, the older record written anew: {found}; then {result}"
+
     def outside_failed() -> str:
         record = outside_home / ".local/bin" / RECORD
         kept = record.read_bytes(), record.stat().st_ino
@@ -1597,6 +1624,7 @@ def run(release: Path, work: Path) -> bool:
         check("install --verify names a binary replaced outside the installer", outside_verify),
         check("install names a binary replaced outside it before any copy", outside_install),
         check("install failed leaves the previous record", outside_failed),
+        check("install rewrites an older record over the release's binaries", record_by_hand),
         check("install corrupted binary", corrupt),
         check("install connector", connector),
         check("install connector idempotent", connector_again),

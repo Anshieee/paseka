@@ -6,8 +6,10 @@
 mod fake_gateway;
 mod fake_mcp;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -3269,4 +3271,36 @@ fn report_export_refuses_an_out_that_is_the_journal_and_leaves_it_unchanged() {
         assert_eq!(fs::read_to_string(&events).unwrap(), line);
         assert_eq!(fs::read_to_string(&rotated).unwrap(), line);
     }
+}
+
+#[test]
+fn a_web_or_stash_path_that_is_not_utf8_fails_the_turn_naming_the_key() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(Vec::new());
+    let text = format!(
+        "{}web_helper = \"/srv/fixture/bin/paseka-web\"\nweb_base_url = \"https://exa.example\"\n\
+         web_store = \"{}\"\n",
+        config_text(fake.socket(), &dir.0.join("journal.sqlite3"), &dir.0),
+        dir.0.join("web-store").display()
+    );
+    let config = write_config(&dir.0, &text);
+    let not_utf8 = OsStr::from_bytes(b"/tmp/\xff");
+    for (variable, key) in [
+        ("PASEKA_ENGINE_WEB_STORE", "engine.web_store"),
+        ("PASEKA_ENGINE_WEB_HELPER", "engine.web_helper"),
+        ("PASEKA_STASH_DIR", "stash.dir"),
+    ] {
+        let out = engine(&dir.0)
+            .args(run_args("chat", "hi"))
+            .env("PASEKA_CONFIG", &config)
+            .env(variable, not_utf8)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{variable}");
+        assert_eq!(
+            stderr(&out),
+            format!("paseka-engine: {key} ({variable}) must be a UTF-8 path\n")
+        );
+    }
+    assert_eq!(turns(&fake).len(), 0);
 }

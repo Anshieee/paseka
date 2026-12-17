@@ -1541,6 +1541,21 @@ fn goals_with_a_write_tool_are_refused() {
     );
 }
 
+#[test]
+fn a_package_named_core_is_refused_as_the_data_layers_name() {
+    let scratch = Scratch::new("core-name");
+    let dir = scratch.0.join("core");
+    fs::create_dir_all(&dir).unwrap();
+    let toml = FAKE_TOML.replace("name = \"fake\"", "name = \"core\"");
+    fs::write(dir.join("plugin.toml"), toml).unwrap();
+    for error in [
+        Package::load(&dir).unwrap_err(),
+        Package::check(&dir).unwrap_err(),
+    ] {
+        assert!(error.contains("name \"core\" is reserved"), "{error}");
+    }
+}
+
 /// The package `net` in `scratch` asking for the `rights.network` items `network`, loaded.
 fn load_with_network(scratch: &Scratch, network: &str) -> Result<Package, String> {
     let dir = scratch.0.join("net");

@@ -30,13 +30,6 @@ pub(super) const EMPTY_SENTINEL: &str = "(empty)";
 pub const EMPTY_ANSWER: &str = "⚠️ The model returned no response after processing tool results. \
      This can happen with some models — try again or rephrase your question.";
 
-/// What the owner sees instead of the line of a turn that failed with a transient gateway
-/// error (`unavailable`, `overloaded` other than qb's busy answer) after the engine's resends of
-/// the step.
-pub const TRANSIENT_FAILURE: &str = "⚠️ Не получилось ответить: связь с моделью несколько раз \
-     подряд оборвалась. Это временный сбой на стороне провайдера — пришлите сообщение ещё раз \
-     через минуту.";
-
 /// The engine's failure line names the C4G class after this prefix (`Ended::Gateway`).
 const GATEWAY_ERROR: &str = "gateway error ";
 /// The classes of a transient gateway error, which the engine resends before it gives up.
@@ -425,7 +418,7 @@ fn gateway_busy(line: &str) -> bool {
 
 /// The failed-run branch of the reference's empty-answer normalisation over the turn's line,
 /// with no raw line in the chat: qb's busy answer gives the busy-gateway reply, another
-/// transient gateway error [`TRANSIENT_FAILURE`], the gateway's `auth` class the auth reply,
+/// transient gateway error the transient reply, the gateway's `auth` class the auth reply,
 /// and a line no other branch takes its provider category reply; those replies are in
 /// `language`.
 fn failure_text(error: &str, language: Language) -> &'static str {
@@ -445,7 +438,7 @@ fn failure_text(error: &str, language: Language) -> &'static str {
         return FailureReply::GatewayBusy.text(language);
     }
     if gateway_class(&lower, TRANSIENT_CLASSES) {
-        return TRANSIENT_FAILURE;
+        return FailureReply::Transient.text(language);
     }
     // The class is the gateway's own verdict; a login error naming a token must not read as
     // a context overflow below.

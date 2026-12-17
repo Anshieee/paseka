@@ -177,6 +177,23 @@ def git(path, *args, check=True):
     return p.stdout
 
 
+def alternates(objects):
+    """The object dirs `objects/info/alternates` names (a relative line is relative to `objects`), resolved."""
+    try:
+        lines = (objects / 'info' / 'alternates').read_text().splitlines()
+    except OSError:
+        return []
+    lines = (line.strip() for line in lines)
+    return [os.path.realpath(objects / line) for line in lines if line and not line.startswith('#')]
+
+
+def refuse_dangling(objects):
+    """Skip a checkout whose alternates name a missing object dir: git cannot read it, so it cannot be verified."""
+    for lender in alternates(objects):
+        if not os.path.isdir(lender):
+            raise Skip(f'dangling alternates: {lender}')
+
+
 class Lent:
     """Object dirs clones under the workspaces root borrow via objects/info/alternates, found on first use.
 
@@ -202,20 +219,13 @@ class Lent:
             if time.monotonic() > self.deadline:
                 return False
             for checkout in walk(Path(card.path), self.max_depth)[0]:
-                objects = checkout / '.git' / 'objects'
-                try:
-                    lines = (objects / 'info' / 'alternates').read_text().splitlines()
-                except OSError:
-                    continue
-                for line in lines:
-                    line = line.strip()
-                    if line and not line.startswith('#'):
-                        lent.add(os.path.realpath(objects / line))
+                lent.update(alternates(checkout / '.git' / 'objects'))
         return lent
 
 
 def inspect(path, lent=frozenset()):
     """Return ('worktree'|'clone', common_dir) or raise Skip with the reason."""
+    refuse_dangling(path / '.git' / 'objects')
     if git(path, 'rev-parse', '--show-toplevel').strip() != str(path.resolve()):
         raise Skip('not the top of a git checkout')
     dirty = git(path, 'status', '--porcelain', '--untracked-files=normal')
@@ -225,6 +235,8 @@ def inspect(path, lent=frozenset()):
         raise Skip('no remote')
     common = Path(git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip())
     linked = (path / '.git').is_file()
+    if linked:
+        refuse_dangling(common / 'objects')
     if git(path, 'rev-parse', '--verify', '-q', 'HEAD', check=False).strip():
         if git(path, 'rev-list', '-n1', 'HEAD', '--not', '--remotes').strip():
             raise Skip('HEAD has commits not on any remote')

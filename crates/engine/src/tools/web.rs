@@ -5,7 +5,7 @@
 
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -108,12 +108,16 @@ pub enum Op {
 
 impl Request {
     /// The JSON object the helper reads.
-    pub fn to_json(&self) -> Value {
+    ///
+    /// # Errors
+    /// A directory whose path is not UTF-8, which JSON cannot carry unchanged. The settings
+    /// refuse such a `stash.dir` or `engine.web_store` at load.
+    pub fn to_json(&self) -> Result<Value, String> {
         let timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
         let mut out = json!({
             "base_url": self.base_url,
-            "stash_dir": self.stash_dir.as_ref().map(|dir| dir.to_string_lossy()),
-            "store_dir": self.store_dir.to_string_lossy(),
+            "stash_dir": self.stash_dir.as_deref().map(utf8).transpose()?,
+            "store_dir": utf8(&self.store_dir)?,
             "timeout_ms": timeout_ms,
         });
         let fields = match &self.op {
@@ -125,7 +129,7 @@ impl Request {
         if let (Value::Object(out), Value::Object(fields)) = (&mut out, fields) {
             out.extend(fields);
         }
-        out
+        Ok(out)
     }
 
     /// The request in `input`.
@@ -288,6 +292,12 @@ fn definition(name: &str, description: &str, properties: Value, required: &str) 
     }
 }
 
+/// `dir` as UTF-8 text, or the error naming it.
+fn utf8(dir: &Path) -> Result<&str, String> {
+    dir.to_str()
+        .ok_or_else(|| format!("{} is not a UTF-8 path", dir.display()))
+}
+
 /// Why a helper run gave no reply.
 enum Failure {
     Interrupted,
@@ -305,7 +315,11 @@ fn call(web: &Web, op: Op, interrupt: &Interrupt, prefix: &str) -> Output {
         op,
     };
     let deadline = web.timeout.saturating_add(HELPER_GRACE);
-    match run_helper(web, &request.to_json().to_string(), deadline, interrupt) {
+    let request = match request.to_json() {
+        Ok(json) => json.to_string(),
+        Err(e) => return Output::error(format!("{prefix}: {e}")),
+    };
+    match run_helper(web, &request, deadline, interrupt) {
         Ok((reply, _)) if reply.len() > MAX_HELPER_REPLY => Output::error(format!(
             "{prefix}: the web helper reply exceeds {MAX_HELPER_REPLY} bytes"
         )),

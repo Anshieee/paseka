@@ -252,13 +252,34 @@ class ProfileReports(Case):
         reports = self.reports_of(runs, artifacts, ancestors={(PARENT, SHA)})
         self.assertEqual(reports, ["long of run 1"])
 
-    def test_fast_is_the_artifact_of_the_ci_push_run_of_the_commit(self):
+    def test_fast_is_the_artifact_of_the_newest_ci_run_of_the_commit(self):
         runs = {"ci.yml": [run_of(1, SHA, "2026-01-01T00:00:00Z", "pull_request"),
+                           run_of(2, OTHER, "2026-01-02T00:00:00Z"),
+                           run_of(3, SHA, "2026-01-03T00:00:00Z"),
+                           run_of(4, SHA, "2026-01-04T00:00:00Z", conclusion="failure")]}
+        artifacts = [artifact(10 + n, "evals-fast", n, {"report.json": f"fast of run {n}"})
+                     for n in (1, 2, 3, 4)]
+        self.assertEqual(self.reports_of(runs, artifacts), ["fast of run 3"])
+
+    def test_fast_of_a_release_branch_tag_comes_from_the_main_run_of_an_ancestor(self):
+        # ci.yml runs on a push only to main: a tag on a release/* commit has no push run of its
+        # own, so its fast report is the newest run of the commit it was cut from.
+        runs = {"ci.yml": [run_of(1, OTHER, "2026-01-01T00:00:00Z"),
                            run_of(2, PARENT, "2026-01-02T00:00:00Z"),
-                           run_of(3, SHA, "2026-01-03T00:00:00Z")]}
+                           run_of(3, OTHER, "2026-01-03T00:00:00Z", "pull_request")]}
         artifacts = [artifact(10 + n, "evals-fast", n, {"report.json": f"fast of run {n}"})
                      for n in (1, 2, 3)]
-        self.assertEqual(self.reports_of(runs, artifacts), ["fast of run 3"])
+        reports = self.reports_of(runs, artifacts, ancestors={(PARENT, SHA)})
+        self.assertEqual(reports, ["fast of run 2"])
+
+    def test_fast_of_a_release_branch_tag_without_an_ancestor_run_is_carried(self):
+        runs = {"ci.yml": [run_of(1, OTHER, "2026-01-01T00:00:00Z")]}
+        artifacts = [artifact(11, "evals-fast", 1, {"report.json": "fast of another line"})]
+        gh = FakeGitHub(self.RELEASES, runs=runs, artifacts=artifacts)
+        code, out = drive(gh, "v0.1.0", fake_evals(self.root), self.work)
+        self.assertEqual(code, 0, out)
+        self.assertIn("fast report: no evals-fast artifact; the runner carries the profile", out)
+        self.assertEqual(runner_inputs(self.root)["reports"], [])
 
     def test_both_reports_go_to_the_runner(self):
         runs = {"ci.yml": [run_of(1, SHA, "2026-01-01T00:00:00Z")],

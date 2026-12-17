@@ -33,7 +33,8 @@ use serde_json::{Map, Value, json};
 const PROTOCOL: &str = "2025-11-25";
 const TOOL: &str = "paseka_pull";
 const NAME: &str = env!("CARGO_PKG_NAME");
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The build identity, as every paseka binary reports it (ADR-0109).
+const VERSION: &str = paseka_contracts::BUILD_VERSION;
 /// The variables of this process the wrapped server gets: the ones the run's launcher sets.
 const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "TMPDIR", "LANG"];
 /// Most bytes of one message of the wrapped server.

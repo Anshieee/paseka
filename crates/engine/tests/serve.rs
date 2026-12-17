@@ -2789,6 +2789,103 @@ fn a_turn_its_runner_seats_only_past_the_detach_time_detaches_once_seated() {
     assert_eq!((ended.state, ended.events.len()), (TurnState::Ended, 0));
 }
 
+/// Seats its turn on the journal at `path` only once `seat` lets it, holds the seat until
+/// `release` and counts the cards it is asked to register.
+struct Claimed {
+    path: std::path::PathBuf,
+    seat: Mutex<Receiver<()>>,
+    release: Mutex<Receiver<()>>,
+    registered: Mutex<usize>,
+}
+
+impl Runner for Claimed {
+    fn run(
+        &self,
+        input: &Input,
+        _: &Interrupt,
+        detach: &Detach,
+        _: &mut dyn FnMut(&str),
+    ) -> Ending {
+        let start = Writer::open(&self.path)
+            .unwrap()
+            .write(format_args!("start"), |journal| {
+                let session = journal.session(&input.request.session)?.id;
+                journal.next_turn(session)
+            })
+            .unwrap();
+        self.seat
+            .lock()
+            .unwrap()
+            .recv_timeout(LIVENESS)
+            .expect("the test lets the turn seat");
+        let seated = detach.seat(
+            Home::new(start),
+            vec![text_message(Role::User, &input.request.prompt)],
+        );
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(LIVENESS)
+            .expect("the test releases the turn");
+        drop(seated);
+        Ending {
+            answer: Some("There are 42.".to_owned()),
+            tools_ran: Some(false),
+            ..ending(TurnOutcome::Completed)
+        }
+    }
+
+    fn register_card(&self, _: &TurnCard) -> Result<String, String> {
+        *self.registered.lock().unwrap() += 1;
+        Ok("card-11".to_owned())
+    }
+}
+
+#[test]
+fn a_turn_interrupted_past_the_detach_time_before_its_seat_registers_no_card() {
+    let dir = Scratch::new();
+    let (seat, on_seat) = mpsc::sync_channel(1);
+    let (release, on_release) = mpsc::sync_channel(1);
+    let runner = Arc::new(Claimed {
+        path: dir.path("journal.sqlite3"),
+        seat: Mutex::new(on_seat),
+        release: Mutex::new(on_release),
+        registered: Mutex::new(0),
+    });
+    let after = Duration::from_millis(100);
+    let server =
+        server_with(&dir, runner.clone(), own_uid(), READ_TIMEOUT).with_detach(Some(Detaching {
+            after,
+            hand_off: "It goes on.".to_owned(),
+        }));
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
+    let answer: SubmitTurnResponse = serde_json::from_slice(&call(
+        "submit_turn",
+        json!({"session": "chat", "prompt": "Count the stars."}),
+    ))
+    .unwrap();
+    let id = answer.turn.unwrap();
+    std::thread::sleep(after * 2);
+    let interrupted: InterruptResponse =
+        serde_json::from_slice(&call("interrupt", json!({"session": "chat"}))).unwrap();
+    assert!(interrupted.interrupted, "{interrupted:?}");
+
+    seat.send(()).unwrap();
+    // A registration would follow the seat at once; give it the time.
+    std::thread::sleep(after * 3);
+    release.send(()).unwrap();
+    let ended = until_ended(&id, || {
+        let status: SessionStatus =
+            serde_json::from_slice(&call("status", json!({"session": "chat", "turn": id})))
+                .unwrap();
+        status.turn.unwrap()
+    });
+
+    assert_eq!(ended.outcome, Some(TurnOutcome::Interrupted));
+    assert_eq!(*runner.registered.lock().unwrap(), 0);
+    assert_eq!(server.detached(), []);
+}
+
 /// Seats its turn on the journal at `path` and withdraws the seat at once, as a runner whose
 /// work is over does, then waits for a release and fails.
 struct Spent {

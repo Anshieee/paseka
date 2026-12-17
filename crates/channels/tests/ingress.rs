@@ -1398,7 +1398,7 @@ fn command_replies_follow_the_reference() {
         reply(&mut engine, Command::Status),
         "📊 **Состояние канала**\n\n**ID сеанса:** `s-1`\n**Создано:** 2026-09-21 14:13\n\
          **Последняя активность:** 2026-09-21 15:13\n**Model:** `main`\n**Context:** 12,345 / 200,000 (6%)\n\
-         **Lifetime tokens billed:** 1,234,567 _(not your current context size; use `/context`)_\n\
+         **Lifetime tokens billed:** 1,234,567 _(not your current context size)_\n\
          **Агент активен:** Да ⚡\n**Очередь продолжений:** 2\n\n**Подключённые платформы:** telegram"
     );
     assert_eq!(

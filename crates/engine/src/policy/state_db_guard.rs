@@ -3,9 +3,11 @@
 //! A sqlite reader of the live file holds locks that break running turns and a writer can
 //! corrupt it. A shell command that names the file passes only when every simple command in it
 //! is `cp` from it, `ls`, `stat`, `du` or `sha256sum` with plain operands; a sqlite call whose
-//! operands the text does not show, or a command the lexer cannot read, is denied.
+//! operands the text does not show, or a command the lexer cannot read, is denied. A `cp` of a
+//! file named like the database into the database's directory, and a write through a symlink
+//! that resolves to the database, are denied too.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -65,7 +67,7 @@ impl StateDbGuard {
     /// The single decision for a shell command, in order: the lexer must read it, no sqlite call
     /// may take operands the text does not show, and a command naming the database must consist
     /// only of copy or inspect commands.
-    fn check_shell(&self, command: &str) -> Verdict {
+    fn check_shell(&self, command: &str, cwd: &Path) -> Verdict {
         let Some(segments) = lex(command) else {
             return if self.mentions(command) || command.to_lowercase().contains("sqlite") {
                 self.deny_shell("the command has an unterminated quote")
@@ -94,7 +96,7 @@ impl StateDbGuard {
         }
         if segments.iter().flatten().any(|w| self.mentions(&w.text)) {
             for segment in &segments {
-                if let Err(why) = self.copy_or_inspect(segment) {
+                if let Err(why) = self.copy_or_inspect(segment, cwd) {
                     return self.deny_shell(&format!(
                         "the command names the database and `{}` {why}",
                         render(segment)
@@ -105,8 +107,9 @@ impl StateDbGuard {
         Verdict::Allow
     }
 
-    /// `words` is a copy/inspect command with plain operands that never writes the database.
-    fn copy_or_inspect(&self, words: &[Word]) -> Result<(), &'static str> {
+    /// `words`, run in `cwd`, is a copy/inspect command with plain operands that never writes
+    /// the database.
+    fn copy_or_inspect(&self, words: &[Word], cwd: &Path) -> Result<(), &'static str> {
         let (redirects, args): (Vec<&Word>, Vec<&Word>) = words.iter().partition(|w| w.redirect);
         let Some((program, operands)) = args.split_first() else {
             return Err("is a bare redirection");
@@ -136,12 +139,41 @@ impl StateDbGuard {
             if !plain {
                 return Err("copies with an option other than -p, -v or --preserve");
             }
-            let destination = operands.iter().rev().find(|w| !w.text.starts_with('-'));
-            if destination.is_none_or(|w| self.mentions(&w.text)) {
+            let mut files = operands.iter().filter(|w| !w.text.starts_with('-')).rev();
+            let Some(destination) = files.next().filter(|w| !self.mentions(&w.text)) else {
+                return Err("may copy onto the database");
+            };
+            if self.copies_into_db_dir(&destination.text, files.map(|w| w.text.as_str()), cwd) {
                 return Err("may copy onto the database");
             }
         }
         Ok(())
+    }
+
+    /// `cp SOURCES... destination` in `cwd` puts a source named like the database or a sidecar
+    /// into the database's directory: `destination` is a directory (or ends with `/`) and the
+    /// source's file name joined to it is protected.
+    fn copies_into_db_dir<'a>(
+        &self,
+        destination: &str,
+        sources: impl Iterator<Item = &'a str>,
+        cwd: &Path,
+    ) -> bool {
+        let dir = resolve(cwd, destination);
+        if !destination.ends_with('/') && !dir.is_dir() {
+            return false;
+        }
+        sources
+            .filter_map(|source| Path::new(source).file_name())
+            .any(|name| self.is_db_name(name) && self.protects(&dir.join(name)))
+    }
+
+    /// `name` is the database's file name or one of its sidecars'.
+    fn is_db_name(&self, name: &OsStr) -> bool {
+        name.to_str().is_some_and(|name| {
+            name.strip_prefix(self.name.as_str())
+                .is_some_and(|rest| rest.is_empty() || SIDECARS.contains(&rest))
+        })
     }
 
     /// `text` contains the database file name or a sidecar name as a whole path component.
@@ -168,17 +200,23 @@ impl StateDbGuard {
         ))
     }
 
-    /// `target`, lexically or through symlinked directories, is the database or a sidecar.
+    /// `target`, lexically, through symlinked directories or as an existing symlink of any
+    /// name, is the database or a sidecar.
     fn protects(&self, target: &Path) -> bool {
         let target = normalize(target);
+        self.is_db_file(&target)
+            || target
+                .canonicalize()
+                .is_ok_and(|real| self.is_db_file(&real))
+    }
+
+    /// `target` has the database's or a sidecar's file name in the database's directory, compared
+    /// lexically or through symlinked directories.
+    fn is_db_file(&self, target: &Path) -> bool {
         let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
             return false;
         };
-        let names: Vec<OsString> = std::iter::once(self.name.clone())
-            .chain(SIDECARS.iter().map(|s| format!("{}{s}", self.name)))
-            .map(OsString::from)
-            .collect();
-        if !names.iter().any(|n| n == name) {
+        if !self.is_db_name(name) {
             return false;
         }
         let db_dir = self.db.parent().unwrap_or(&self.db);
@@ -198,7 +236,7 @@ impl Policy for StateDbGuard {
     fn pre_tool(&mut self, call: &ToolCall, cwd: &Path) -> Verdict {
         let field = |name: &str| call.input.get(name).and_then(Value::as_str);
         match call.name.as_str() {
-            TERMINAL => field("command").map_or(Verdict::Allow, |c| self.check_shell(c)),
+            TERMINAL => field("command").map_or(Verdict::Allow, |c| self.check_shell(c, cwd)),
             WRITE_FILE | PATCH => match field("path") {
                 Some(path) if self.protects(&resolve(cwd, path)) => Verdict::Deny(format!(
                     "{path} is the live session database or its sidecar and must not be written"

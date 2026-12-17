@@ -7,9 +7,11 @@ after ``publish``:
 - the previous release is the newest release before ``TAG`` in semver order, only stable ones for
   a stable ``TAG``; its asset ``paseka-evals-release-metrics.json`` is ``--previous`` when it has
   one;
-- profile ``fast`` is the artifact ``evals-fast`` of a ``ci.yml`` push run of ``SHA``; profile
-  ``long`` is the artifact ``evals-long`` of the newest successful ``assurance.yml`` run whose
-  head is ``SHA`` or an ancestor of it; a profile without its artifact is carried by the runner;
+- profile ``fast`` is the artifact ``evals-fast`` of the newest successful ``ci.yml`` run, and
+  profile ``long`` the artifact ``evals-long`` of the newest successful ``assurance.yml`` run,
+  whose head is ``SHA`` or an ancestor of it: ``ci.yml`` runs on a push only to ``main``, so a tag
+  on a ``release/*`` commit takes ``fast`` from the run of its release pull request or of the
+  ``main`` commit it was cut from; a profile without its artifact is carried by the runner;
 - ``DIR/paseka-evals table`` writes the release metrics file and the Markdown table; the file is
   uploaded as the asset and the table appended to the notes, replacing the table of an earlier
   attempt.
@@ -168,21 +170,17 @@ def _newest_first(runs: list[dict]) -> list[dict]:
     return sorted(runs, key=lambda r: (r["created_at"], r["id"]), reverse=True)
 
 
-def profile_artifact(gh, source: tuple[str, str], commit: str, ancestors: bool) -> dict | None:
-    """The live artifact of the newest matching run: of ``commit``, or with ``ancestors`` of any
-    successful run whose head is ``commit`` or an ancestor of it."""
+def profile_artifact(gh, source: tuple[str, str], commit: str) -> dict | None:
+    """The live artifact of the newest successful run, of any event, whose head is ``commit`` or
+    an ancestor of it."""
     workflow, name = source
     live = {a["workflow_run"]["id"]: a for a in gh.artifacts(name) if not a["expired"]}
     if not live:
         return None
-    if ancestors:
-        runs = gh.runs(workflow, {"status": "success"})
-    else:
-        runs = gh.runs(workflow, {"event": "push", "head_sha": commit})
-    for run in _newest_first(runs):
+    for run in _newest_first(gh.runs(workflow, {"status": "success"})):
         if run["id"] not in live:
             continue
-        if run["head_sha"] == commit or (ancestors and gh.is_ancestor(run["head_sha"], commit)):
+        if run["head_sha"] == commit or gh.is_ancestor(run["head_sha"], commit):
             return live[run["id"]]
     return None
 
@@ -221,9 +219,9 @@ def run(gh, tag: str, commit: str, evals: Path, work: Path, dry_run: bool) -> No
         print(f"previous release: {prev['tag_name'] if prev else 'none'}, "
               f"metrics file: {'yes' if previous else 'no'}")
     reports = []
-    for step, source, ancestors in (("fast report", FAST, False), ("long report", LONG, True)):
+    for step, source in (("fast report", FAST), ("long report", LONG)):
         with _step(step):
-            artifact = profile_artifact(gh, source, commit, ancestors)
+            artifact = profile_artifact(gh, source, commit)
             if artifact is None:
                 print(f"{step}: no {source[1]} artifact; the runner carries the profile")
                 continue

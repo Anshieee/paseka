@@ -430,7 +430,8 @@ impl CancelHandle {
 }
 
 /// The event stream of one turn. Yields each event as its line arrives and ends after the
-/// terminal `stop` or `error` event, or after the first error.
+/// terminal `stop` or `error` event, or after the first error. Dropped before its end, it shuts
+/// its socket down, so the gateway sees the end of the stream while a [`CancelHandle`] lives.
 pub struct Turn {
     conn: Conn<UnixStream>,
     /// The failure of a request write the gateway cut short, until the answer is read.
@@ -513,6 +514,16 @@ impl Turn {
             return Err(Error::Malformed(Malformed::WrongPayload));
         }
         Ok(event)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if !self.done {
+            // A clone of the handle holds the socket open; a socket the peer closed already
+            // needs no shutdown.
+            let _ = self.handle.stream.shutdown(Shutdown::Both);
+        }
     }
 }
 

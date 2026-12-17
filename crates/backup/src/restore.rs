@@ -9,7 +9,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -144,7 +144,8 @@ pub fn snapshots(
 /// `restore REPO TARGET [SNAPSHOT]`: `restic restore --verify` of `snapshot`, by default the
 /// latest of the host and tag, into the absent or empty `target`, then each database copy of the
 /// restored `manifest.json` moved to its source path under `target` and checked with
-/// `integrity_check`; command outputs stay at their spool path. Returns the exit code.
+/// `integrity_check`, stopped at the copies' budget [`sqlite::LIMITS`]; command outputs stay at
+/// their spool path. Returns the exit code.
 pub fn restore(
     config: &Config,
     dirs: &Dirs,
@@ -208,7 +209,7 @@ pub fn restore(
         return 1;
     };
     match listed(&spool.join(MANIFEST)) {
-        Ok(files) => place(target, &spool, &files, &mut report),
+        Ok(files) => place(target, &spool, &files, sqlite::LIMITS.budget, &mut report),
         Err(line) => report.fail(line),
     }
     report.line(format_args!(
@@ -269,8 +270,14 @@ fn listed(manifest: &Path) -> Result<Vec<Listed>, String> {
 }
 
 /// Moves each database copy of `files` from `spool` to its source path under `target` and checks
-/// it; names each command output left in `spool`.
-fn place(target: &Path, spool: &Path, files: &[Listed], report: &mut Report<impl Write>) {
+/// it within `budget`; names each command output left in `spool`.
+fn place(
+    target: &Path,
+    spool: &Path,
+    files: &[Listed],
+    budget: Duration,
+    report: &mut Report<impl Write>,
+) {
     let mut moved = 0;
     for file in files {
         let (Some(copy), Some(dest)) = (inside(spool, &file.spool), under(target, &file.source))
@@ -292,8 +299,8 @@ fn place(target: &Path, spool: &Path, files: &[Listed], report: &mut Report<impl
             continue;
         }
         let (done, verb) = match file.copy.as_deref() {
-            None | Some("pages") => (move_checked(&copy, &dest), "moved"),
-            Some("rows") => (rebuild(&copy, &dest), "rebuilt"),
+            None | Some("pages") => (move_checked(&copy, &dest, budget), "moved"),
+            Some("rows") => (rebuild(&copy, &dest, budget), "rebuilt"),
             Some(other) => (
                 Err(format!("its copy {} is unknown", escape_controls(other))),
                 "",
@@ -321,11 +328,12 @@ fn place(target: &Path, spool: &Path, files: &[Listed], report: &mut Report<impl
     ));
 }
 
-/// Renames the copy `from` to `to`, making its directories, then runs `integrity_check` on it.
+/// Renames the copy `from` to `to`, making its directories, then runs `integrity_check` on it,
+/// stopped at `budget`.
 ///
 /// # Errors
 /// What failed, for the line.
-fn move_checked(from: &Path, to: &Path) -> Result<(), String> {
+fn move_checked(from: &Path, to: &Path, budget: Duration) -> Result<(), String> {
     if let Some(dir) = to.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("its directory cannot be made: {e}"))?;
     }
@@ -335,16 +343,17 @@ fn move_checked(from: &Path, to: &Path) -> Result<(), String> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("cannot be opened: {e}"))?;
-    sqlite::checked(&conn, "integrity_check").map_err(|reason| format!("integrity_check {reason}"))
+    sqlite::checked_within(&conn, "integrity_check", budget)
+        .map_err(|reason| format!("integrity_check {reason}"))
 }
 
 /// Builds the database `to` from the rows copy `from` (ADR-0118 section 10) through a temporary
-/// file beside it, making its directories, runs `integrity_check` on it, puts it in place and
-/// removes the copy.
+/// file beside it, making its directories, runs `integrity_check` on it, stopped at `budget`,
+/// puts it in place and removes the copy.
 ///
 /// # Errors
 /// What failed, for the line.
-fn rebuild(from: &Path, to: &Path) -> Result<(), String> {
+fn rebuild(from: &Path, to: &Path, budget: Duration) -> Result<(), String> {
     let (Some(dir), Some(tmp)) = (to.parent(), temporary(to)) else {
         return Err("has no file name".into());
     };
@@ -356,7 +365,7 @@ fn rebuild(from: &Path, to: &Path) -> Result<(), String> {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|e| format!("cannot be opened: {e}"))?;
-        sqlite::checked(&conn, "integrity_check")
+        sqlite::checked_within(&conn, "integrity_check", budget)
             .map_err(|reason| format!("integrity_check {reason}"))
     });
     if let Err(reason) =
@@ -663,4 +672,38 @@ fn sha256(path: &Path) -> Result<String, String> {
         hasher.update(&buf[..n]);
     }
     Ok(hex(&hasher.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restored_database_is_checked_within_its_budget() {
+        let dir =
+            std::env::temp_dir().join(format!("paseka-backup-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let copy = |name: &str| {
+            let path = dir.join(name);
+            Connection::open(&path)
+                .and_then(|db| db.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);"))
+                .expect("copy");
+            path
+        };
+
+        assert_eq!(
+            move_checked(&copy("spent.db"), &dir.join("srv/spent.db"), Duration::ZERO),
+            Err("integrity_check stopped at its budget of 0 s".to_owned())
+        );
+        assert_eq!(
+            move_checked(
+                &copy("app.db"),
+                &dir.join("srv/app.db"),
+                sqlite::LIMITS.budget
+            ),
+            Ok(())
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

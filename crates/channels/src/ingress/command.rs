@@ -405,7 +405,7 @@ fn status_text(s: &EngineStatus, zone: &Zone) -> String {
     }
     if let Some(billed) = s.tokens_billed {
         lines.push(format!(
-            "**Lifetime tokens billed:** {} _(not your current context size; use `/context`)_",
+            "**Lifetime tokens billed:** {} _(not your current context size)_",
             thousands(billed)
         ));
     }

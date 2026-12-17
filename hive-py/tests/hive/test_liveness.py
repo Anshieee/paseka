@@ -386,15 +386,37 @@ def test_a_failed_stop_keeps_the_card_waiting_until_a_later_stop_is_queued(world
     api.steer(conn, cid, 'The pull request is merged; go on.', 'owner')
     d.tick()
     card = api.get(conn, cid)
-    failed = kinds_of(card, 'process_stop_failed')
     assert (card['state'], card['wait_reason']) == ('blocked', 'process')
-    assert failed and failed == [{'run': run['id'], 'round': 1, 'error': error[0]}] * len(d.stopped)
-    assert set(d.stopped) == {run['unit']} and kinds_of(card, 'steer_round') == []
+    # Both advance passes of a tick see the card; the stop is tried, and its failure journalled, once per tick.
+    assert kinds_of(card, 'process_stop_failed') == [{'run': run['id'], 'round': 1, 'error': error[0]}]
+    assert d.stopped == [run['unit']] and kinds_of(card, 'steer_round') == []
+    d.tick()
+    assert len(kinds_of(api.get(conn, cid), 'process_stop_failed')) == 2 and len(d.stopped) == 2
     error[0] = None
     d.tick()
     card = api.get(conn, cid)
     assert (card['state'], card['round'], card['wait_reason']) == ('running', 2, None)
     assert len(kinds_of(card, 'steer_round')) == 1 and len(kinds_of(card, 'process_stopped')) == 1
+
+
+def test_a_stop_queued_before_a_concurrent_change_of_the_card_is_journalled(world):
+    _, conn, d, _ = world
+    cid = mk(conn, '[ok] head leaves a loop polling a pull request')
+    d.tick()
+    run = leave(conn, d, claim(conn, d, cid), LOOP)
+    d.tick()
+    api.steer(conn, cid, 'The pull request is merged; go on.', 'owner')
+
+    def stop_then_cancel(r):
+        d.stopped.append(r['unit'])
+        conn.execute("UPDATE cards SET state='cancelled', wait_reason=NULL, version=version+1 WHERE id=?", (cid,))
+    d.stop_unit = stop_then_cancel
+    assert d.wake_after_processes() == 0
+    card = api.get(conn, cid)
+    assert d.stopped == [run['unit']] and card['state'] == 'cancelled' and kinds_of(card, 'steer_round') == []
+    assert kinds_of(card, 'process_stopped') == [
+        {'run': run['id'], 'round': 1, 'gate_passed': None,
+         'processes': [{'pid': 4201, 'cmdline': 'sh poll.sh'}, {'pid': 4202, 'cmdline': 'sleep 600'}]}]
 
 
 def test_waited_round_leaves_the_stuck_count_unchanged(world):

@@ -174,3 +174,17 @@ def test_exit_1_after_a_deferral_blocks(env, tmp_path, monkeypatch):
     c = api.get(conn, cid)
     assert (c['state'], len(deferred(conn, cid))) == ('blocked', 1)
     assert 'exit=1' in c['block_reason']
+
+
+def test_a_failed_script_launch_keeps_its_reason(env, tmp_path, monkeypatch):
+    _, conn, d = env
+    cid = create(conn, tmp_path)
+
+    def refuse(*args):
+        raise OSError(24, 'Too many open files')
+
+    monkeypatch.setattr(d, 'spawn', refuse)
+    d.tick()
+    run = api.get(conn, cid)['runs'][0]
+    assert run['status'] == 'failed_launch'
+    assert run['error'] == 'script launch failed: OSError: [Errno 24] Too many open files'

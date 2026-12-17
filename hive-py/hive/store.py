@@ -181,7 +181,9 @@ ADDED_COLUMNS = (('cards', 'privileged', 'INTEGER NOT NULL DEFAULT 0'), ('runs',
 
 
 def load_config(path=None):
-    """The config at `path`, else at HIVE_CONFIG; texts named under [texts] are read relative to its directory."""
+    """The config at `path`, else at HIVE_CONFIG; texts named under [texts] are read relative to its directory.
+
+    `_path` is the config's absolute path: the gate and script runs get it and start in a card's workdir."""
     path = path or os.environ.get('HIVE_CONFIG')
     if not path:
         raise ValueError('config: no path given and HIVE_CONFIG is not set')
@@ -206,7 +208,7 @@ def load_config(path=None):
     cfg['head_isolation'] = check_head_isolation(cfg)
     check_deployment(cfg)
     cfg['texts'] = {name: (path.parent / cfg['texts'][name]).read_text(encoding='utf-8') for name in TEXTS}
-    cfg['_path'] = str(path)
+    cfg['_path'] = str(path.absolute())
     return cfg
 
 
@@ -214,6 +216,14 @@ def step_timeout(cfg, step):
     """The expected seconds of one head run of `step`: `[timeouts]` of the loaded config, 3600 for a step it does not
     name. It stops no head (hive/head_liveness.py)."""
     return cfg['timeouts'].get(step, 3600)
+
+
+def gate_timeout(cfg, card=None):
+    """The seconds an acceptance check of `card` may run: the card's own `gate_timeout`, else the config's
+    `gate_timeout_s`, else 300."""
+    if card is not None and card['gate_timeout']:
+        return card['gate_timeout']
+    return cfg.get('gate_timeout_s', 300)
 
 
 def refuse_removed(cfg, path):

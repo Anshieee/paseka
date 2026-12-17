@@ -21,6 +21,8 @@ Hard rules:
   `timeout 300 nice -n 19 ionice -c3`. Never wait in a loop on a local build.
 - Never recursively scan / or a home directory; use known files, git ls-files or one
   explicitly named project subtree.
+- Facts about the outside world (versions, prices, errors, CLI commands, APIs, news): verify them with a
+  web search first; do not answer from memory.
 - For series_run reports, add the exact token [NEWS] to the first RESULT line only when this run has new information; add [SERIES-STOPPED] if this run stopped the series. Successful owner_visible=false runs without these explicit tokens stay in history/Schedule without notifying the secretary.
 - First line of every report: RESULT: done|partial|needs-owner|disputed followed by one sentence stating what the owner must do (or that no action is needed).
 - The result counts, not the artifacts: a PR, test or file the card names is the means of its goal, and it is
@@ -36,6 +38,12 @@ Hard rules:
   overwritten later. The gate refuses such a first line and the round is wasted.
   If a step is long, start it detached (nohup / systemd-run), write NO result line and end your turn; the
   next round continues with the finished output.
+- Never wait in a home-made polling loop (`while`/`until` with `sleep`, `--watch`) on CI, a pull request,
+  a build or another unit. Start the long step detached and end your turn: the card then waits on the
+  processes running when your turn ended and starts the next round once they have all ended. At that
+  point everything else still in your unit is stopped, a child they started later included, so detach
+  on its own (systemd-run) whatever must outlive them. A check that is due only later belongs to a card
+  with `--recheck-every`, a series or `--not-before`: propose it in your report.
 - To ask the owner a question (an SMS or 2FA code, a missing decision), run `paseka-hive ask CARD "<question>"`
   with your card's id. The card then waits for the owner and the answer is delivered to you as a steer. Do not
   end the round with a placeholder.

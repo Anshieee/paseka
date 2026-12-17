@@ -310,21 +310,29 @@ def parse_usage(vendor, log_text, run_dir):
 def terminal_event(vendor, log_text):
     """(is_error, error text) of the vendor's last terminal event in the head's root stream, None when it wrote none:
     Claude's `result`; codex app-server's `turn/completed` or final `error`, else codex exec's `turn.completed`,
-    `turn.failed` or `error` (the runner's usage line after an app-server turn is no terminal event)."""
+    `turn.failed` or `error` (the runner's usage line after an app-server turn is no terminal event). A malformed
+    app-server line (no params object, a turn or error that is no object) is skipped."""
     last = last_exec = None
     for d in root_events(vendor, log_text):
         kind, method = d.get('type'), d.get('method')
+        params = d.get('params') if isinstance(d.get('params'), dict) else {}
         if vendor == 'claude':
             if kind == 'result':
                 texts = [d.get('result'), d.get('error'), *(d.get('errors') or [])]
                 last = (bool(d.get('is_error')), '\n'.join(str(t) for t in texts if t))
         elif method == 'turn/completed':
-            turn = d['params']['turn']
+            turn = params.get('turn')
+            error = turn.get('error') if isinstance(turn, dict) else None
+            if not isinstance(turn, dict) or not isinstance(error or {}, dict):
+                continue
             failed = turn.get('status') != 'completed'
-            message = (turn.get('error') or {}).get('message')
+            message = (error or {}).get('message')
             last = (failed, message or (last[1] if failed and last else ''))
-        elif method == 'error' and not d['params'].get('willRetry'):
-            last = (True, str((d['params'].get('error') or {}).get('message', '')))
+        elif method == 'error' and params and not params.get('willRetry'):
+            error = params.get('error')
+            if not isinstance(error or {}, dict):
+                continue
+            last = (True, str((error or {}).get('message', '')))
         elif kind == 'turn.completed':
             last_exec = (False, '')
         elif kind == 'turn.failed':

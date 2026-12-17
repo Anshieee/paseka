@@ -369,12 +369,14 @@ impl Journal {
                 tx.execute_batch(SETTINGS)?;
                 tx.execute_batch(jobs::SCHEMA)?;
                 tx.execute_batch(detached::SCHEMA)?;
+                // Only a new file gets its version: writing it on a current one would dirty
+                // page 1 and cost a WAL commit on every open.
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {}
             found => return Err(Error::SchemaVersion(path.to_owned(), found)),
         }
         detached::add_unanswered_rerun(&tx)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(Self { conn, busy })
     }

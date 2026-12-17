@@ -55,5 +55,6 @@ id). The layer joins a hand night and a connector's night into one record that s
 interval and the connector's measures (asleep time, stages, score); a nap is always its own
 record. The owner corrects or deletes one with `activity_sleep_correct` (the host's
 `data_correct`). `activity_sleep` reads 14 days by default: last night (the latest night by its
-end), the day's naps and the period's records with their sources; the tab shows last night's
-duration and interval, the form and the period's records.
+end that ended on the day asked; none when the watch has not synced it, and the note then names
+the day of the last known night), the day's naps and the period's records with their sources;
+the tab shows last night's duration and interval, the form and the period's records.

@@ -145,7 +145,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   kind `replay`). A reader's `Call` of the host's tool `data_query` is answered from the layer, and a
   writer's `Call` of `data_correct` in a run of face `agent` or `client` corrects or deletes a
   record of `weight`, `sleep` (its interval and `kind`) or a user type; a package tool of either
-  name is refused. Nothing is moved into the layer from a package's store (ADR-0175). Every run
+  name is refused, and so is a package named `core`, the layer's listener and emitter. Nothing is moved into the layer from a package's store (ADR-0175). Every run
   of a writer carries `Request.subscribed`,
   its written types that an enabled package reads. A user type's records are checked against
   the schema of the installed package that introduces it (`Host::kept_type`,

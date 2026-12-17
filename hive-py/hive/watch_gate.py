@@ -283,7 +283,9 @@ class Decision:
 
 
 def baseline(signals, now):
-    """A checkpoint that treats the given signals as already delivered."""
+    """A checkpoint that treats the given signals as already delivered: the `baseline` that `locked` writes for a
+    missing checkpoint file. No hive code seeds a checkpoint (a tick refuses a missing one), so only the tests and
+    whoever sets up a watch call it."""
     current = _index(signals)
     return Checkpoint({k: _record(s, now) for k, s in current.items()})
 

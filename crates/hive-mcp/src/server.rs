@@ -93,10 +93,11 @@ impl Server {
         }
     }
 
+    /// Serves one request, read whole within [`IO_TIMEOUT`].
     fn connection(&self, mut stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-        let (response, head_only) = match http::read_request(&mut stream) {
+        let mut input = http::Deadline::new(&stream, Instant::now() + IO_TIMEOUT);
+        let (response, head_only) = match http::read_request(&mut input) {
             Ok(request) => (self.handle(&request), request.method == "HEAD"),
             Err(Some(status)) => (Response::empty(status), false),
             Err(None) => return,

@@ -446,6 +446,31 @@ fn a_file_of_another_schema_version_is_refused_naming_it_and_left_alone() {
     }
 }
 
+/// Opening a journal already at [`SCHEMA_VERSION`] commits nothing: its version is written only
+/// when the file is created, so an engine start costs no WAL commit.
+#[test]
+fn reopening_a_current_journal_writes_nothing() {
+    let dir = Scratch::new();
+    let path = db(&dir);
+    drop(Journal::open(&path).unwrap());
+    // Another connection sees `data_version` change when any other one commits.
+    let observer = rusqlite::Connection::open(&path).unwrap();
+    let data_version = |conn: &rusqlite::Connection| -> i64 {
+        conn.query_row("PRAGMA data_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = data_version(&observer);
+
+    drop(Journal::open(&path).unwrap());
+    drop(Journal::open_read_only(&path).unwrap());
+
+    assert_eq!(data_version(&observer), before);
+    let version: i64 = observer
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
 #[test]
 fn the_default_route_survives_a_reopen_and_a_new_session_and_none_clears_it() {
     let dir = Scratch::new();

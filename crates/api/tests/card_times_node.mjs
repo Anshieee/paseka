@@ -69,7 +69,7 @@ const sandbox = {
   location: { hash: '#/board/h_00000001' },
   history: { replaceState: function (s, title, url) { sandbox.location.hash = url; } },
   addEventListener: function (type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-  setTimeout: function (fn) { fn(); return 0; },
+  setTimeout: function (fn, ms) { if (!(ms >= 45000)) fn(); return 0; }, // the page's answer deadline never passes
   clearTimeout: function () {},
   setInterval: function () { return 0; },
   clearInterval: function () {},

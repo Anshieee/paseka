@@ -606,6 +606,11 @@ ends before its `COMMIT` or holds a statement SQLite refuses is a failure naming
 stays and no database is put in place. Another `copy` value is the failure
 `its copy <value> is unknown`.
 
+Amended 2026-12-17: the `integrity_check` of a moved or rebuilt database stops at the copies'
+budget of 1800 s through `sqlite3_interrupt`, as in section 7.1, with the failure
+`integrity_check stopped at its budget of 1800 s`; a moved database stays at its path, a rebuilt
+one is not put in place.
+
 Amended 2026-12-04 (hotfix): with restic 0.17.0 or newer, `restore` and `restore-test` pass
 `--exclude-xattr system.posix_acl_access --exclude-xattr system.posix_acl_default`. A POSIX ACL
 names users of the host that took the snapshot; on the owner's host the ACL of the home directory

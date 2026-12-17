@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from inbox_load import Failure, call, proc_field, thread_switches
@@ -26,34 +27,12 @@ IDLE_SECONDS = 10
 SETTLE_SECONDS = 1.0
 REQUEST_TIMEOUT = 10.0
 POLL_SECONDS = 0.05
-# Each wins over the config file or starts the unit discovery, so an inherited value would
-# point the run elsewhere.
-SETTING_ENVS = (
-    "PASEKA_QB_SOCKET",
-    "PASEKA_GARDEN_SOCKET",
-    "PASEKA_MEMORY_SOCKET",
-    "PASEKA_ENGINE_JOURNAL",
-    "PASEKA_ENGINE_TERMINAL_OUTPUT",
-    "PASEKA_ENGINE_SERVICE_UNIT",
-    "PASEKA_ENGINE_SOUL_FILE",
-    "PASEKA_ENGINE_MEMORY_FILE",
-    "PASEKA_ENGINE_USER_FILE",
-    "PASEKA_ENGINE_MEMORY_CHAR_LIMIT",
-    "PASEKA_ENGINE_USER_CHAR_LIMIT",
-    "PASEKA_ENGINE_TIMEZONE",
-    "PASEKA_ENGINE_SKILLS_DIR",
-    "PASEKA_ENGINE_DISABLED_SKILLS",
-    "PASEKA_ENGINE_SKILLS_INDEX",
-    "PASEKA_ENGINE_TASK_BOARD_FILE",
-    "PASEKA_ENGINE_WEB_HELPER",
-    "PASEKA_ENGINE_WEB_BASE_URL",
-    "PASEKA_ENGINE_WEB_STORE",
-    "PASEKA_ENGINE_WEB_EXTRACT_CHAR_LIMIT",
-    "PASEKA_ENGINE_C6_SOCKET",
-    "PASEKA_ENGINE_OWNER_SESSION",
-    "PASEKA_ENGINE_DEFAULT_ROUTE",
-    "INVOCATION_ID",
-)
+# A setting of the engine (PASEKA_ENGINE_*, and the sockets, night, garden and secret settings it
+# reads under other PASEKA_ names) wins over the config file, and INVOCATION_ID starts the unit
+# discovery, so an inherited value would point the run elsewhere. The drivers start the workspace's
+# programs without any PASEKA_ variable rather than with a list that falls behind the engine's.
+SETTING_PREFIX = "PASEKA_"
+SETTING_ENVS = ("INVOCATION_ID",)
 # Synthetic prompt files of the byte sizes the deployment's SOUL.md, MEMORY.md and USER.md have,
 # so the measured turn carries a system prompt of the deployed size.
 BRAIN_SIZES = {"SOUL.md": 4000, "MEMORY.md": 3800, "USER.md": 500}
@@ -323,10 +302,18 @@ def measure_serve(
     return {"serve_vmhwm_kb": hwm, "serve_idle_wakeups": switches}
 
 
+def scrubbed_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """``environ`` (this process's environment by default) without the variables that name a
+    setting of the workspace's programs: every ``PASEKA_*`` one and ``SETTING_ENVS``."""
+    source = os.environ if environ is None else environ
+    return {k: v for k, v in source.items()
+            if not k.startswith(SETTING_PREFIX) and k not in SETTING_ENVS}
+
+
 def measure(engine_bin: str, work: Path) -> dict[str, int | str]:
     path = work / "gateway.sock"
     config = write_config(work, path, skills(work))
-    env = {k: v for k, v in os.environ.items() if k not in SETTING_ENVS}
+    env = scrubbed_env()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(path))
         listener.listen(1)

@@ -2,7 +2,6 @@
 head; the secretary claims it, then sends or withdraws it; unclaimed or silent, the hive sends the original text through
 `paseka-tg notify` and tells the secretary. Delivered only with a Telegram receipt."""
 import json
-from pathlib import Path
 
 import pytest
 from fake_delivery import FakeAdapter
@@ -12,7 +11,6 @@ from hive import api, delivery, dispatcher, store
 
 TEXT = '  Synthetic reminder: water the plants «ёлки» ✓\n'
 START = 1000.0
-EXAMPLE = Path(__file__).resolve().parents[2] / 'config.example.toml'
 
 
 @pytest.fixture
@@ -324,28 +322,36 @@ def test_reminder_events_are_valid_c1_packets_for_the_owner_inbox(hive, tmp_path
         ('reminder_due', f'hive:{cid}:reminder_due', TEXT), ('reminder_fallback', f'hive:{cid}:reminder_fallback', TEXT)]
 
 
-@pytest.mark.parametrize('old,new,error', [
-    ('tg_binary = "/srv/hive/bin/paseka-tg"\n', '', 'config: missing key reminders.tg_binary$'),
-    ('tg_config = "/srv/hive/paseka.toml"\n', 'tg_config = ""\n', "config: reminders.tg_config must be a path, got ''$"),
-    ('unclaimed_s = 180\n', 'unclaimed_s = 0\n', 'config: reminders.unclaimed_s must be a positive number, got 0$'),
-    ('max_attempts = 20\n', 'max_attempts = 1.5\n', 'config: reminders.max_attempts must be a positive integer, got 1.5$'),
+def reminders_config(tmp_path, **keys):
+    """The test hive's config file, whose last table is [reminders], with `keys` set there (None drops one)."""
+    path = tmp_path / 'config.toml'
+    head, sep, table = path.read_text().partition('\n[reminders]\n')
+    assert sep and '[' not in table
+    values = dict(line.split(' = ', 1) for line in table.splitlines() if line)
+    for key, value in keys.items():
+        if value is None:
+            del values[key]
+        else:
+            values[key] = value
+    path.write_text(head + sep + ''.join(f'{k} = {v}\n' for k, v in values.items()))
+    return path
+
+
+@pytest.mark.parametrize('keys,error', [
+    ({'tg_binary': None}, 'config: missing key reminders.tg_binary$'),
+    ({'tg_config': '""'}, "config: reminders.tg_config must be a path, got ''$"),
+    ({'unclaimed_s': '0'}, 'config: reminders.unclaimed_s must be a positive number, got 0$'),
+    ({'max_attempts': '1.5'}, 'config: reminders.max_attempts must be a positive integer, got 1.5$'),
+    ({'unclaimed': '60'}, 'config: reminders: unknown keys unclaimed$'),
 ])
-def test_reminders_table_is_checked_at_load(tmp_path, old, new, error):
-    config = tmp_path / 'config.toml'
-    text = EXAMPLE.read_text()
-    assert text.count(old) == 1
-    config.write_text(text.replace(old, new).replace('"texts/', f'"{EXAMPLE.parent}/texts/'))
+def test_reminders_table_is_checked_at_load(env, tmp_path, keys, error):  # noqa: F811
     with pytest.raises(ValueError, match=error):
-        store.load_config(config)
+        store.load_config(reminders_config(tmp_path, **keys))
 
 
-def test_reminder_timings_default_when_absent(tmp_path):
-    config = tmp_path / 'config.toml'
-    text = EXAMPLE.read_text()
-    for line in ('unclaimed_s = 180\n', 'claim_silence_s = 300\n', 'retry_s = 60\n', 'max_attempts = 20\n',
-                 'notify_timeout_s = 120\n'):
-        assert text.count(line) == 1
-        text = text.replace(line, '')
-    config.write_text(text.replace('"texts/', f'"{EXAMPLE.parent}/texts/'))
-    timings = {k: v for k, v in store.load_config(config)['reminders'].items() if not k.startswith('tg_')}
+def test_reminder_timings_default_when_absent(env, tmp_path):  # noqa: F811
+    timings = {k: v for k, v in store.load_config(reminders_config(tmp_path))['reminders'].items()
+               if not k.startswith('tg_')}
     assert timings == {'unclaimed_s': 180, 'claim_silence_s': 300, 'retry_s': 60, 'max_attempts': 20, 'notify_timeout_s': 120}
+    timings = store.load_config(reminders_config(tmp_path, unclaimed_s='60', max_attempts='3'))['reminders']
+    assert (timings['unclaimed_s'], timings['max_attempts'], timings['retry_s']) == (60, 3, 60)

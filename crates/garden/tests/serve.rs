@@ -23,8 +23,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use helper_bin::embed;
 use paseka_contracts::BUILD_VERSION;
@@ -154,17 +154,68 @@ impl Drop for Daemon {
     }
 }
 
-/// Kills and reaps `child`, then reads what it wrote to stderr.
+/// How long [`reap`] reads the stderr of a killed daemon: a helper that inherited the pipe and
+/// outlives the daemon keeps it open, and the read would hang the test instead of failing it.
+const STDERR_WAIT: Duration = Duration::from_secs(5);
+
+/// What [`reap`] adds to the stderr it read when the pipe is still open after [`STDERR_WAIT`].
+const STDERR_OPEN: &str = "<stderr still open: a helper outlived the daemon>";
+
+/// Kills and reaps `child`, then reads what it wrote to stderr until the pipe closes or for at
+/// most [`STDERR_WAIT`], then with [`STDERR_OPEN`] after it.
 fn reap(mut child: Child) -> std::io::Result<String> {
     child.kill()?;
     child.wait()?;
-    let mut stderr = String::new();
-    child
+    let mut pipe = child
         .stderr
         .take()
-        .ok_or_else(|| std::io::Error::other("stderr taken by the test"))?
-        .read_to_string(&mut stderr)?;
-    Ok(stderr)
+        .ok_or_else(|| std::io::Error::other("stderr taken by the test"))?;
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&read);
+    let closed = scripted::call(move || {
+        let mut chunk = [0; 4096];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => return Ok(()),
+                Ok(n) => sink.lock().unwrap().extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    });
+    let closed = closed.within(STDERR_WAIT);
+    let mut stderr = String::from_utf8_lossy(&read.lock().unwrap()).into_owned();
+    match closed {
+        Some(Ok(())) => Ok(stderr),
+        Some(Err(e)) => Err(e),
+        None => {
+            stderr.push_str(STDERR_OPEN);
+            Ok(stderr)
+        }
+    }
+}
+
+#[test]
+fn reap_stops_reading_a_stderr_a_surviving_child_holds_open() {
+    let mut child = Command::new("sh")
+        .args(["-c", "echo early >&2; sleep 20 & echo ready; wait"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready, "ready\n");
+    let begun = Instant::now();
+    let stderr = reap(child).unwrap();
+    assert!(
+        begun.elapsed() < STDERR_WAIT + Duration::from_secs(5),
+        "{:?}",
+        begun.elapsed()
+    );
+    assert_eq!(stderr, format!("early\n{STDERR_OPEN}"));
 }
 
 /// Fails the test with `what` and the stderr of every daemon it runs, each reaped first.

@@ -61,6 +61,20 @@ impl Policy for Nudge {
     }
 }
 
+/// Interrupts the turn when it ends and lets it stop.
+struct InterruptOnStop;
+
+impl Policy for InterruptOnStop {
+    fn name(&self) -> &'static str {
+        "interrupt-on-stop"
+    }
+
+    fn on_stop(&mut self, _turn: &Message, interrupt: &Interrupt) -> StopDecision {
+        interrupt.interrupt();
+        StopDecision::Stop
+    }
+}
+
 fn template() -> Template {
     Template {
         route: "chat".into(),
@@ -2679,6 +2693,40 @@ fn an_interrupt_during_the_classifier_call_cancels_it_at_once_and_delivers_the_r
     let judged = requests_on(&fake, JUDGE);
     assert_eq!(judged.len(), 1);
     assert_eq!(cancels(&fake), [judged[0].request_id.clone()]);
+    assert_eq!(requests_on(&fake, "chat").len(), 1);
+    let log = records(&dir.0);
+    let ms = &log[0]["ms"];
+    assert_eq!(
+        log,
+        [json!({
+            "session_id": "session-1",
+            "reply_tail": question,
+            "ms": ms,
+            "verdict": "error",
+            "reason": "the turn was interrupted",
+            "category": "",
+            "action": "pass",
+        })]
+    );
+}
+
+/// A turn whose interrupt fired before `no-ask-guard` reads its reply sends no classifier call:
+/// the verdict is the same `error` and the reply passes.
+#[test]
+fn an_interrupt_fired_before_the_check_sends_no_classifier_call() {
+    let dir = Scratch::new();
+    let question = "Shall I start?";
+    let fake = FakeGateway::start(vec![text_step(question), verdict("extra")]);
+    let mut run = Run::new(&dir.0);
+    run.origin = Origin::TopLevelOwner;
+    run.chain = Chain::new(vec![
+        Box::new(InterruptOnStop),
+        Box::new(no_ask_guard(&fake, &dir.0.join("logs/guard.jsonl"), SLOW)),
+    ]);
+    let out = run.go(&fake);
+
+    assert_eq!(out.messages, [text_message(Role::Assistant, question)]);
+    assert_eq!(requests_on(&fake, JUDGE), Vec::<TurnRequest>::new());
     assert_eq!(requests_on(&fake, "chat").len(), 1);
     let log = records(&dir.0);
     let ms = &log[0]["ms"];

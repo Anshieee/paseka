@@ -13,7 +13,7 @@ program = "paseka-plugin-nutrition"
 evals = "evals"
 
 [rights]
-network = ["world.openfoodfacts.org:443"]
+network = []
 archive = ["telegram"]
 garden = []
 hive = true

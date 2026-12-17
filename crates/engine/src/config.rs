@@ -919,6 +919,26 @@ impl Config {
         Ok(PathBuf::from(value))
     }
 
+    /// The path `setting` names as [`Config::path`] finds it, or `None` when it is unset; for a
+    /// path that a JSON request or another program must carry unchanged.
+    ///
+    /// # Errors
+    /// [`Error::Empty`], or [`Error::Item`] with [`Fault::Invalid`] when it is not UTF-8.
+    pub fn utf8_path(
+        &self,
+        setting: Setting,
+        env: Option<OsString>,
+    ) -> Result<Option<PathBuf>, Error> {
+        match self.path(setting, env) {
+            Err(Error::Missing(_)) => Ok(None),
+            Err(e) => Err(e),
+            Ok(path) if path.to_str().is_none() => {
+                Err(Fault::Invalid("must be a UTF-8 path").of(setting))
+            }
+            Ok(path) => Ok(Some(path)),
+        }
+    }
+
     /// The contents of the file `setting` names as [`Config::path`] finds it, or `None` when the
     /// setting is unset.
     ///

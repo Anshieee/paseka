@@ -195,6 +195,14 @@
     "en": "no night yet",
     "ru": "ночей ещё нет"
   },
+  "sleep.none_for": {
+    "en": "no night for",
+    "ru": "нет ночи за"
+  },
+  "sleep.last_known": {
+    "en": "last known",
+    "ru": "последняя известная"
+  },
   "month.1": {
     "en": "Jan",
     "ru": "янв."

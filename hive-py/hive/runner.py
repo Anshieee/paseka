@@ -35,7 +35,8 @@ HEARTBEAT_S = 15
 REPORT_LIMIT = 60000
 REPORT_TAIL_LIMIT = 2500
 # Heads run pytest/sqlite with many small fsyncs; on a single virtual disk those stall the gateway.
-# A per-run tmpfs TMPDIR keeps that scratch IO in RAM. HIVE_HEAD_TMPFS='' turns it off.
+# A per-run tmpfs TMPDIR keeps that scratch IO in RAM. HIVE_HEAD_TMPFS='' turns it off. Script runs never get
+# it: their scratch (a backup's stage) may outgrow the tmpfs, so they keep the TMPDIR of their environment.
 TMPFS_ROOT = os.environ.get('HIVE_HEAD_TMPFS', '/dev/shm')
 TMPFS_MIN_FREE_MB = 1024
 TMP_VARS = ('TMPDIR', 'TMP', 'TEMP', 'SQLITE_TMPDIR')
@@ -140,7 +141,7 @@ def main(argv=None):
         report_file.rename(inherited)
     started = time.time()
     status, code, err = 'exited', None, None
-    tmpdir = head_tmpdir(a.run_id)
+    tmpdir = None if is_script else head_tmpdir(a.run_id)
     keeps_leftovers = job['role'] == 'worker' and not is_script and row['member'] is None and row['unit'] is not None
     try:
         try:
