@@ -25,7 +25,7 @@ rustix.workspace = true
 listenfd.workspace = true
 # ADR-0191: the form encoding of Gmail's and Calendar's queries.
 paseka-stash = { path = "../stash" }
-# ADR-0191: the day counts of Calendar's RFC 3339 times.
+# ADR-0192: the day counts of Calendar's RFC 3339 times.
 paseka-civil = { path = "../civil" }
 
 [lints]

@@ -20,5 +20,5 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   message, which holds no secret.
 - Test builders live only in `tests/common/mod.rs`.
 - Dependencies are `paseka-contracts`, `serde_json`, `rustix`, `listenfd`, `paseka-stash` and
-  `paseka-civil` (ADR-0191); a new one needs an ADR.
+  `paseka-civil` (ADR-0191, ADR-0192); a new one needs an ADR.
 - Check: as the root `AGENTS.md`, "Commands", says.

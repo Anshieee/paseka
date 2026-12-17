@@ -3,9 +3,8 @@
 Status: accepted
 Date: 2026-12-17
 Affects: crates/connector-google, crates/core, crates/https, crates/plugin-garmin, crates/stash,
-  crates/channels, crates/civil, contract:C11, dep:paseka-contracts, dep:serde_json, dep:rustix,
-  dep:listenfd, dep:paseka-https, dep:paseka-stash, dep:paseka-civil, dep:rustls, dep:webpki-roots,
-  Cargo.toml, Cargo.lock,
+  crates/channels, contract:C11, dep:paseka-contracts, dep:serde_json, dep:rustix, dep:listenfd,
+  dep:paseka-https, dep:paseka-stash, dep:rustls, dep:webpki-roots, Cargo.toml, Cargo.lock,
   ci/budgets.sh, ci/connectors_run.py, .github/workflows/ci.yml
 Relates to: ADR-0056 (C11, the runner, the broker of section 5.3 and the key of section 5.4),
 ADR-0159 (the registry's `google` connector, sections 4 and 6), ADR-0160 (data connectors and
@@ -236,8 +235,8 @@ strings; no tagged union.
   `oauth::refresh_form`, which `paseka-channels`' connector check builds with too.
 - The `listenfd` take of fd 3 is copied from `connector-test`, since modules never link each
   other; the C11 wire fixes its shape. The standard base64 is the crate's own short module.
-- The Calendar reader's RFC 3339 times count days with the library crate `paseka-civil`, which
-  lists `paseka-connector-google` among its users (ADR-0072).
+- The Calendar reader's RFC 3339 times count days with the library crate `paseka-civil`
+  (ADR-0192).
 
 ### 9. The test switch
 
