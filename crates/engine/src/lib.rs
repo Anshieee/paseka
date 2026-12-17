@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod aim_run;
 pub mod aim_sources;
 pub mod archive;
 pub mod compress;

@@ -150,6 +150,9 @@
 #                                    first measured 1,696,688 B with ring, ADR-0137)
 # The `paseka-intake` section follows ADR-0137 (the project's intake, not on owners' hosts):
 #   PASEKA_INTAKE_MAX_BINARY_BYTES   static release binary size              (default 2048 KiB)
+# The `paseka-aims` section follows ADR-0189 section 11 (the goals' run, a binary of the engine's
+# package that a hive series starts; no process between runs):
+#   PASEKA_AIMS_MAX_BINARY_BYTES     static release binary size              (default 2048 KiB)
 # The plugins' sections follow ADR-0133 and ADR-0133 (sizes only in phase 1; no plugin process
 # exists between calls):
 #   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 10 MiB)
@@ -167,10 +170,11 @@
 # check-runs annotations API serves without the job log; GitHub keeps at most 10 notices per step.
 # Usage: ci/budgets.sh [paseka [paseka-inbox [paseka-engine [paseka-web [paseka-web-loopback [paseka-tg
 #   [paseka-garden [paseka-garden-embed [paseka-memory [paseka-connectors [paseka-hive-mcp [paseka-priv
-#   [paseka-garden-embed-native [paseka-backup [paseka-feedback [paseka-plugins [paseka-plugin-nutrition [paseka-api [paseka-intake]]]]]]]]]]]]]]]]]]]
+#   [paseka-garden-embed-native [paseka-backup [paseka-feedback [paseka-plugins [paseka-plugin-nutrition [paseka-api [paseka-intake
+#   [paseka-aims]]]]]]]]]]]]]]]]]]]]
 #   (paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-memory, paseka-connectors,
 #   paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins,
-#   paseka-plugin-nutrition, paseka-api and paseka-intake
+#   paseka-plugin-nutrition, paseka-api, paseka-intake and paseka-aims
 #   default to siblings of paseka; paseka-plugin-finances, paseka-plugin-activity and paseka-plugin-garmin are
 #   always siblings of paseka-plugin-nutrition;
 #   paseka-web-loopback to target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web;
@@ -182,14 +186,14 @@
 # paseka-web (both builds), paseka-tg, paseka-garden, paseka-garden-embed, paseka-memory,
 # paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-garden-embed-native, paseka-backup,
 # paseka-feedback (with its uploader), paseka-plugins (the host and the four plugin programs),
-# paseka-api, paseka-intake; names are separated by spaces. A skipped section reads none of its
+# paseka-api, paseka-intake, paseka-aims; names are separated by spaces. A skipped section reads none of its
 # arguments, so its binaries need not exist. CI splits the sections over the parallel jobs
 # `budgets-1` and `budgets-2` of .github/workflows/ci.yml, each within the 10 notices of a step.
 set -euo pipefail
 
 sections=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-garden paseka-garden-embed paseka-memory
   paseka-connectors paseka-hive-mcp paseka-priv paseka-garden-embed-native paseka-backup paseka-feedback
-  paseka-plugins paseka-api paseka-intake)
+  paseka-plugins paseka-api paseka-intake paseka-aims)
 read -ra only <<<"${PASEKA_BUDGETS_ONLY:-}"
 read -ra skip <<<"${PASEKA_BUDGETS_SKIP:-}"
 if [ "${#only[@]}" -gt 0 ] && [ "${#skip[@]}" -gt 0 ]; then
@@ -812,6 +816,16 @@ if selected paseka-intake; then
   if [ "$size" -gt "$intake_max_bytes" ]; then echo "::error::paseka-intake binary size $size > $intake_max_bytes"; fail=1; fi
   static_or_fail "$intake" "paseka-intake"
   notice paseka-intake "binary $size B (budget $intake_max_bytes B)"
+fi
+
+if selected paseka-aims; then
+  aims="${20:-$(dirname "$bin")/paseka-aims}"
+  aims_max_bytes="${PASEKA_AIMS_MAX_BINARY_BYTES:-2097152}"
+  size=$(stat -c %s "$aims")
+  echo "binary: $aims $size bytes (budget $aims_max_bytes)"
+  if [ "$size" -gt "$aims_max_bytes" ]; then echo "::error::paseka-aims binary size $size > $aims_max_bytes"; fail=1; fi
+  static_or_fail "$aims" "paseka-aims"
+  notice paseka-aims "binary $size B (budget $aims_max_bytes B)"
 fi
 if [ -s "$work/missing" ]; then
   while read -r key; do echo "::error::a driver did not report $key"; done <"$work/missing"

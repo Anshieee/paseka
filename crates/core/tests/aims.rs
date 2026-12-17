@@ -30,7 +30,11 @@ fn a_goal_keeps_a_revision_of_its_creation_each_edit_and_each_change_of_state_in
     };
     let created = s
         .store
-        .create(&new, &cause(By::Source(&word), "the user asked for it", 0))
+        .create(
+            &new,
+            &cause(By::Source(&word), "the user asked for it", 0),
+            None,
+        )
         .unwrap();
     assert_eq!(
         (created.revision, created.state, created.created_at),
@@ -122,7 +126,7 @@ fn a_refused_creation_edit_or_change_of_state_writes_nothing() {
     let by = cause(By::Actor(Actor::Owner), "the user set it", 0);
     let id = s
         .store
-        .create(&aim("a synthetic form is sent"), &by)
+        .create(&aim("a synthetic form is sent"), &by, None)
         .unwrap()
         .id;
     let before = s.bytes();
@@ -132,10 +136,11 @@ fn a_refused_creation_edit_or_change_of_state_writes_nothing() {
         ..aim("a synthetic parcel arrives")
     };
     let refused = [
-        s.store.create(&done, &by),
+        s.store.create(&done, &by, None),
         s.store.create(
             &aim("a synthetic parcel arrives"),
             &cause(By::Source(" "), "a letter", 1),
+            None,
         ),
         s.store.edit(id, Edit::Gist(" "), &by),
         s.store
@@ -180,7 +185,7 @@ fn a_journal_entry_names_its_source_and_the_users_word_in_the_chat_is_one() {
     let by = cause(By::Actor(Actor::Agent), "found in a letter", 0);
     let id = s
         .store
-        .create(&aim("a synthetic contract is signed"), &by)
+        .create(&aim("a synthetic contract is signed"), &by, None)
         .unwrap()
         .id;
     let word = chat(3);
@@ -216,7 +221,7 @@ fn a_journal_entry_without_a_source_of_the_form_is_refused_and_leaves_the_file_u
     let by = cause(By::Actor(Actor::Agent), "found in a letter", 0);
     let id = s
         .store
-        .create(&aim("a synthetic tax form is filed"), &by)
+        .create(&aim("a synthetic tax form is filed"), &by, None)
         .unwrap()
         .id;
     let first = mail(1);
@@ -264,7 +269,7 @@ fn an_append_to_a_full_journal_removes_its_oldest_entries() {
     let by = cause(By::Actor(Actor::Owner), "the user set it", 0);
     let id = s
         .store
-        .create(&aim("a synthetic flat is rented"), &by)
+        .create(&aim("a synthetic flat is rented"), &by, None)
         .unwrap()
         .id;
     let sources: Vec<String> = (1..=5).map(mail).collect();
@@ -294,12 +299,12 @@ fn cleanup_trims_every_journal_to_the_limit_and_answers_what_it_removed() {
     let by = cause(By::Actor(Actor::Owner), "the user set it", 0);
     let visa = s
         .store
-        .create(&aim("a synthetic visa is issued"), &by)
+        .create(&aim("a synthetic visa is issued"), &by, None)
         .unwrap()
         .id;
     let parcel = s
         .store
-        .create(&aim("a synthetic parcel arrives"), &by)
+        .create(&aim("a synthetic parcel arrives"), &by, None)
         .unwrap()
         .id;
     for n in 1..=4 {
@@ -365,10 +370,10 @@ fn reopening_the_file_keeps_goals_states_journals_and_history() {
         state: State::Draft,
         ..aim("a synthetic insurance is renewed")
     };
-    let first = s.store.create(&draft, &by).unwrap().id;
+    let first = s.store.create(&draft, &by, None).unwrap().id;
     let second = s
         .store
-        .create(&aim("a synthetic car is repaired"), &by)
+        .create(&aim("a synthetic car is repaired"), &by, None)
         .unwrap()
         .id;
     let letter = mail(21);

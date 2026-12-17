@@ -35,7 +35,7 @@ fn a_step_the_owner_owns_reminds_one_two_and_four_days_after_it_was_set_then_wee
     };
     let by = By::Actor(Actor::Owner);
     let id = store
-        .create(&new, &cause(by, "the user set it", 0))
+        .create(&new, &cause(by, "the user set it", 0), None)
         .unwrap()
         .id;
     for days in [1, 2, 4, 11, 18] {
@@ -78,6 +78,7 @@ fn a_due_day_reminds_the_day_before_and_on_the_day() {
         .create(
             &new,
             &cause(By::Source(&letter), "the letter names a day", 0),
+            None,
         )
         .unwrap()
         .id;
@@ -123,7 +124,7 @@ fn a_step_of_someone_else_reminds_only_when_its_goal_moved_or_was_silent_for_lon
     };
     let by = By::Actor(Actor::Agent);
     let id = store
-        .create(&new, &cause(by, "the agent found it", 0))
+        .create(&new, &cause(by, "the agent found it", 0), None)
         .unwrap()
         .id;
     assert_eq!(
@@ -173,6 +174,7 @@ fn a_goal_of_someone_else_created_with_an_entry_reminds_only_after_a_new_one() {
         .create(
             &new,
             &cause(By::Source(&letter), "the letter asks for it", 0),
+            None,
         )
         .unwrap()
         .id;
@@ -212,7 +214,7 @@ fn a_skipped_reminder_stays_due_and_only_a_used_one_moves_the_goal_on() {
     };
     let by = By::Actor(Actor::Owner);
     let id = store
-        .create(&new, &cause(by, "the user set it", 0))
+        .create(&new, &cause(by, "the user set it", 0), None)
         .unwrap()
         .id;
     let at = t + DAY;
@@ -263,7 +265,7 @@ fn goal_reminders_and_plugin_gaps_share_one_daily_budget() {
     };
     let by = By::Actor(Actor::Owner);
     let first = store
-        .create(&new, &cause(by, "the user set it", 0))
+        .create(&new, &cause(by, "the user set it", 0), None)
         .unwrap()
         .id;
     // The goal alone: the plugin has no gap yet.
@@ -294,7 +296,7 @@ fn goal_reminders_and_plugin_gaps_share_one_daily_budget() {
         ..aim("a synthetic permit is issued")
     };
     let second = store
-        .create(&moved, &cause(by, "the user set it", 0))
+        .create(&moved, &cause(by, "the user set it", 0), None)
         .unwrap()
         .id;
     assert_eq!(
@@ -341,7 +343,7 @@ fn goal_reminders_keep_the_quiet_window_and_the_last_call() {
     };
     let by = By::Actor(Actor::Owner);
     let id = store
-        .create(&new, &cause(by, "the user set it", 0))
+        .create(&new, &cause(by, "the user set it", 0), None)
         .unwrap()
         .id;
     // `t` is an hour into a waking window of 15 hours: the quiet window ended an hour before it,
@@ -391,7 +393,7 @@ fn only_open_draft_and_looks_done_goals_remind() {
             ..aim(gist)
         };
         let id = store
-            .create(&new, &cause(by, "the user set it", 0))
+            .create(&new, &cause(by, "the user set it", 0), None)
             .unwrap()
             .id;
         if let Some(state) = then {
@@ -435,7 +437,7 @@ fn the_switch_turns_goal_reminders_off_and_leaves_plugin_gaps_on() {
     };
     let by = By::Actor(Actor::Owner);
     let id = store
-        .create(&new, &cause(by, "the user set it", 0))
+        .create(&new, &cause(by, "the user set it", 0), None)
         .unwrap()
         .id;
     host.set_core_setting("aim_reminders", "false", "en")
@@ -513,7 +515,7 @@ fn the_cadence_is_core_settings_with_defaults_checked_and_in_force() {
     };
     let by = By::Actor(Actor::Owner);
     let id = store
-        .create(&new, &cause(by, "the user set it", 0))
+        .create(&new, &cause(by, "the user set it", 0), None)
         .unwrap()
         .id;
     for days in [3, 5, 7] {

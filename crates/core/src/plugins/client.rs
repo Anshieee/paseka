@@ -222,7 +222,8 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         ClientOp::AimCreate => {
             let goal = need(request.goal.as_ref(), "goal")?;
             let state = need(request.state.as_deref(), "state")?;
-            to_value(&host.aim_create(goal, state, cause()?, now())?)
+            let entry = request.entry.as_ref();
+            to_value(&host.aim_create(goal, state, cause()?, entry, now())?)
         }
         ClientOp::AimEdit => {
             let edit = need(request.edit.as_ref(), "edit")?;

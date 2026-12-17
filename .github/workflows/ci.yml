@@ -449,6 +449,7 @@ jobs:
       # changes the paseka-core binaries under measurement. paseka-core builds paseka, paseka-inbox,
       # the connector runner paseka-connectors (ADR-0056 section 8) and the plugins' host paseka-plugins.
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
+      # paseka-engine builds paseka-engine and the goals' run paseka-aims (ADR-0189 section 11).
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
       # The engine's normal dependency graph holds no TLS crate (ADR-0015 section 2); ring is there
       # for the AES-256-GCM of the owner's stash only (ADR-0128).
@@ -465,9 +466,9 @@ jobs:
       # The project's intake, not on owners' hosts (ADR-0137).
       - run: cargo build --release --locked -p paseka-intake --target x86_64-unknown-linux-musl
       # The builds above are at the default paths of ci/budgets.sh.
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-tg, paseka-connectors, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin and paseka-intake
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-aims, paseka-tg, paseka-connectors, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin and paseka-intake
         env:
-          PASEKA_BUDGETS_ONLY: paseka paseka-inbox paseka-engine paseka-tg paseka-connectors paseka-plugins paseka-intake
+          PASEKA_BUDGETS_ONLY: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake
         run: ci/budgets.sh
       # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
       # all ok, then route main unavailable (before qb login), then the system engine inactive,
@@ -521,7 +522,7 @@ jobs:
       # The builds above are at the default paths of ci/budgets.sh.
       - name: Budgets of paseka-web, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback and paseka-api
         env:
-          PASEKA_BUDGETS_SKIP: paseka paseka-inbox paseka-engine paseka-tg paseka-connectors paseka-plugins paseka-intake
+          PASEKA_BUDGETS_SKIP: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake
         run: ci/budgets.sh
 
   # The required check over both parts. Skipped with them on a docs-only pull request, which
