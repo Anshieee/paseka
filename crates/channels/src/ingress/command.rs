@@ -1,6 +1,6 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! Owner commands `/new`, `/stop`, `/status`, `/model`, the engine seam they act through, and
-//! the replies the owner sees.
+//! Owner commands `/new`, `/stop`, `/status` (alias `/usage`), `/model`, the engine seam they act
+//! through, and the replies the owner sees.
 
 use std::fmt;
 
@@ -16,7 +16,7 @@ pub enum Command {
     New,
     /// `/stop`: interrupt the running turn, keep the session.
     Stop,
-    /// `/status`: show the session state.
+    /// `/status` (or `/usage`): show the session state, its model, context and billed tokens.
     Status,
     /// `/model [alias] [--global]`: switch the model route, or show the current one.
     Model {
@@ -37,7 +37,7 @@ impl Command {
         match name.as_str() {
             "new" | "reset" => Some(Self::New),
             "stop" => Some(Self::Stop),
-            "status" => Some(Self::Status),
+            "status" | "usage" => Some(Self::Status),
             "model" => Some(model_args(args)),
             _ => None,
         }
