@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c7-garden.schema.json",
   "title": "Garden",
-  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
+  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
   "x-methods": [
     {
       "name": "search",
@@ -118,6 +118,11 @@
       "name": "merge_undo",
       "input": "#/$defs/MergeUndoRequest",
       "output": "#/$defs/MergeUndoResponse"
+    },
+    {
+      "name": "dated",
+      "input": "#/$defs/DatedRequest",
+      "output": "#/$defs/DatedResponse"
     }
   ],
   "x-transport": {
@@ -2989,6 +2994,103 @@
         "applied",
         "undone"
       ]
+    },
+    "DatedRequest": {
+      "type": "object",
+      "description": "The dated facts of the days `from` to `to`, both included, at most 62 days, for the owner's calendar (ADR-0190). Reads only. A range of more than 62 days, or `to` before `from`, is `invalid_request`.",
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "The first day, `YYYY-MM-DD`."
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "The last day, `YYYY-MM-DD`."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "additionalProperties": false
+    },
+    "DatedKind": {
+      "type": "string",
+      "description": "Why a fact falls on a day: `event`, a fact of an `event` entity whose `valid_from` is a date its source gave ahead of the day (00:00 UTC of the day, after the moment the source was observed); `birthday`, the anniversary of a person's `birthday` fact given as a date (its `valid_from` a UTC midnight before the moment it was observed).",
+      "enum": [
+        "event",
+        "birthday"
+      ]
+    },
+    "DatedItem": {
+      "type": "object",
+      "description": "One fact on one day: of an event, the day of its `valid_from`; of a birthday, each anniversary in the range. A secret, superseded, expired or merged-away fact is never listed, and an entity's event is listed once a day, by its earliest fact.",
+      "properties": {
+        "day": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "The day, `YYYY-MM-DD`."
+        },
+        "kind": {
+          "$ref": "#/$defs/DatedKind"
+        },
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's name.",
+          "minLength": 1
+        },
+        "fact": {
+          "type": "string",
+          "description": "The fact's id.",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "description": "The fact's text, cut to 240 characters with an ellipsis."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Of a `birthday`: the year of the given date, the year of birth when the source gave one."
+        }
+      },
+      "required": [
+        "day",
+        "kind",
+        "entity",
+        "name",
+        "fact",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "DatedResponse": {
+      "type": "object",
+      "description": "The dated facts of the range, by day, then birthdays before events, then by name; at most 500, the earliest kept.",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "The items.",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/DatedItem"
+          }
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "True when more than 500 items fell in the range and the latest were left out; absent = false."
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
     }
   }
 }

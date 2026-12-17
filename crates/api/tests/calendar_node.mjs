@@ -35,6 +35,7 @@ function days(from, to) {
     return { day: day, state: 'met', value: 7.5, text: '7:30' };
   });
   const goals = list.map(function (day) {
+    if (garden && day === '2026-12-15') return { day: day, state: 'met', value: 1, text: 'Return books', lines: ['Return books'] };
     if (day === TODAY) return { day: day, state: 'open', value: 1, text: '1 deadline', lines: ['Bank: sign the papers'] };
     if (day === next(TODAY)) return { day: day, state: 'open', value: 2, text: '2 deadlines', lines: ['Pay Kirill back', 'Book a cardiologist'] };
     return { day: day, state: 'no_data' };
@@ -54,6 +55,17 @@ function days(from, to) {
       ] } },
     ],
   };
+}
+// The core's own entry of the garden's important days (ADR-0190), answered once `garden` is on.
+let garden = false;
+function important(from, to) {
+  const marks = { '2026-12-14': ['Ada Example 🎂'], '2026-12-16': ['Launch of the example app', 'Team dinner'] };
+  const list = [];
+  for (let d = from; d <= to; d = next(d)) list.push(d);
+  return { plugin: 'garden', title: 'Garden', core: true, days: { from: from, to: to, layers: [{ id: 'important', label: 'Important days', unit: '', days: list.map(function (day) {
+    const lines = marks[day];
+    return lines ? { day: day, state: 'open', value: lines.length, text: lines[0] + (lines.length > 1 ? ' +' + (lines.length - 1) : ''), lines: lines } : { day: day, state: 'no_data' };
+  }) }] } };
 }
 function next(day) { const d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); }
 
@@ -78,7 +90,12 @@ const routes = {
       sources: ['chat', 'plugin'], generated_at: 1797379200, generated_local: '2026-12-17 03:00', model: 'qb/night' } } };
   },
   'GET /api/days/2026-12-15/summary': function () { return { body: { day: '2026-12-15', state: 'pending' } }; },
-  'GET /api/days': function (query) { asked.push(query); return { body: days(query.from, query.to) }; },
+  'GET /api/days': function (query) {
+    asked.push(query);
+    const answer = days(query.from, query.to);
+    if (garden) answer.plugins.push(important(query.from, query.to));
+    return { body: answer };
+  },
 };
 function fetch(url, opts) {
   const [p, q] = url.split('?');
@@ -306,6 +323,29 @@ function tones(row) {
   const sub = main.querySelector('p.today-sub');
   check(sub && sub.textContent === '3 things due today or tomorrow', 'a refused list of questions is not "none waits", got ' + (sub && sub.textContent));
   home = HOME;
+}
+
+// ---------- the core's important days (ADR-0190) and a judged deadline ----------
+{
+  garden = true;
+  await go('#/calendar/week/' + TODAY);
+  const imp = rowOf('important');
+  check(imp && !imp.classList.contains('is-place'), 'the garden\'s entry fills the important days row');
+  const cells = imp ? imp.querySelectorAll('td.cal-c') : [];
+  check(cells[3] && cells[3].textContent === 'Ada Example 🎂' && cells[3].classList.contains('cal-mark'), 'an important day is a mark, got ' + (cells[3] && cells[3].textContent));
+  check(cells[5] && cells[5].textContent === 'Launch of the example app +1', 'a day of two shows the first and the count, got ' + (cells[5] && cells[5].textContent));
+  const goal = rowOf('goals') ? rowOf('goals').querySelectorAll('td.cal-c')[4] : null;
+  check(goal && goal.classList.contains('cal-met') && !goal.classList.contains('cal-mark'), 'a deadline met keeps its green, not the mark\'s colour');
+  await go('#/calendar/month/2026-12');
+  const marks = main.querySelectorAll('span.cal-mw-important').map(function (s) { return s.textContent; });
+  check(marks.join(' | ') === '★ Ada Example 🎂 | ★ Launch of the example app | ★ Team dinner', 'the month draws each important day\'s lines, got ' + marks.join(' | '));
+  const met = main.querySelectorAll('span.cal-mw-goals').find(function (s) { return s.textContent.indexOf('Return books') >= 0; });
+  check(met && met.classList.contains('cal-met'), 'a deadline met is green in the month too');
+  await go('#/day/2026-12-16');
+  const rec = main.querySelectorAll('li.cal-rec').find(function (r) { return r.querySelector('.cal-rec-n').textContent === 'Important days'; });
+  check(rec && rec.textContent.indexOf('Team dinner') >= 0, 'the day page lists the day\'s important days, got ' + (rec && rec.textContent));
+  check(rec && rec.querySelector('a.cal-rec-p') === null, 'the core\'s entry links into no plugin tab');
+  garden = false;
 }
 
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }

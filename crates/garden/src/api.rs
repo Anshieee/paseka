@@ -19,6 +19,7 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, MutexGuard};
 
+use crate::dated;
 use crate::edge::{Edge, EdgeConfig, EdgeError, proof_count, seed_ref, wire_kind};
 use crate::embed::Embedder;
 use crate::embed::supervisor::Supervisor;
@@ -1287,6 +1288,40 @@ impl<R: Retriever> Garden<R> {
         req: &c7::MergeReviewRequest,
     ) -> Result<c7::MergeReviewResponse, ApiError> {
         Ok(merge::review(self.conn.read(), req)?)
+    }
+
+    /// The dated facts of the days `from` to `to` at `now` ([`dated::dated`], ADR-0190).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Invalid`] for a day that is no `YYYY-MM-DD`, `to` before `from` or more than
+    /// [`dated::MAX_DAYS`] days; failures of the store.
+    pub fn garden_dated(
+        &self,
+        req: &c7::DatedRequest,
+        now: UnixTime,
+    ) -> Result<c7::DatedResponse, ApiError> {
+        let day = |name: &str, text: &str| {
+            dated::parse_day(text).ok_or_else(|| {
+                ApiError::Invalid(format!("`{name}` is not a day YYYY-MM-DD: {text:?}"))
+            })
+        };
+        let (first, last) = (day("from", &req.from)?, day("to", &req.to)?);
+        if last < first {
+            return Err(ApiError::Invalid(format!(
+                "`to` {} is before `from` {}",
+                req.to, req.from
+            )));
+        }
+        if last - first + 1 > dated::MAX_DAYS {
+            return Err(ApiError::Invalid(format!(
+                "{} to {} is more than {} days",
+                req.from,
+                req.to,
+                dated::MAX_DAYS
+            )));
+        }
+        Ok(dated::dated(self.conn.read(), first, last, now)?)
     }
 
     /// Reverses one entity merge at `now` for the owner ([`merge::undo`]).

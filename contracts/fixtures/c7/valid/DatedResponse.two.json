@@ -1,0 +1,21 @@
+{
+  "items": [
+    {
+      "day": "2026-12-14",
+      "kind": "birthday",
+      "entity": "ada-example",
+      "name": "Ada Example",
+      "fact": "f-12",
+      "text": "Ada Example was born on 14 December 1990.",
+      "year": 1990
+    },
+    {
+      "day": "2026-12-16",
+      "kind": "event",
+      "entity": "launch-of-the-example-app",
+      "name": "Launch of the example app",
+      "fact": "f-40",
+      "text": "The example app launches on 16 December 2026."
+    }
+  ]
+}
