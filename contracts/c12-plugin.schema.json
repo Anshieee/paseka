@@ -424,6 +424,170 @@
         }
       }
     },
+    "DaysDecl": {
+      "type": "object",
+      "description": "The plugin's days (`[days]`, ADR-0187): the host calls this `read` tool with `{\"from\": <Day>, \"to\": <Day>, \"today\": <the logical day>}`, `to` not before `from` and at most 42 days in all, and passes its `Days` answer unchanged to the dashboard's calendar, the Today page's tiles and the day page. The plugin judges each day against its own goal; the host and the dashboard compute nothing of it.",
+      "required": [
+        "tool"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        }
+      }
+    },
+    "DayState": {
+      "type": "string",
+      "description": "A plugin's judgement of one day of a layer: `met` (the day reached the layer's goal), `missed` (it did not), `no_data` (nothing was recorded that day) or `open` (recorded but not judged: the layer has no goal set, or the day is not over yet).",
+      "enum": [
+        "met",
+        "missed",
+        "no_data",
+        "open"
+      ]
+    },
+    "DayCell": {
+      "type": "object",
+      "description": "One day of a layer.",
+      "required": [
+        "day",
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "day": {
+          "$ref": "#/$defs/Day"
+        },
+        "state": {
+          "$ref": "#/$defs/DayState"
+        },
+        "value": {
+          "type": "number",
+          "description": "The day's amount, rounded for display; absent without one."
+        },
+        "text": {
+          "type": "string",
+          "description": "The value as the owner reads it, such as `7:05` or `81,6`; the dashboard shows it instead of the bare value.",
+          "maxLength": 32
+        },
+        "lines": {
+          "type": "array",
+          "description": "Two or three short lines of the day's summary in the asked language, such as `белок 96 г` or `зал пропущен`; empty or absent without one.",
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        }
+      }
+    },
+    "DayTotal": {
+      "type": "object",
+      "description": "A layer's totals over the finished days of the range: today and later days are left out, so the dashboard reads them as \"without today\".",
+      "required": [
+        "met",
+        "judged"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sum": {
+          "type": "number",
+          "description": "The sum of the finished days' values; absent for a layer whose sum means nothing, such as sleep or weight."
+        },
+        "sum_text": {
+          "type": "string",
+          "description": "`sum` as the owner reads it.",
+          "maxLength": 32
+        },
+        "average": {
+          "type": "number",
+          "description": "The mean of the finished days that have a value; absent without one."
+        },
+        "average_text": {
+          "type": "string",
+          "description": "`average` as the owner reads it.",
+          "maxLength": 32
+        },
+        "met": {
+          "type": "integer",
+          "description": "Finished days judged `met`.",
+          "minimum": 0
+        },
+        "judged": {
+          "type": "integer",
+          "description": "Finished days judged `met` or `missed`.",
+          "minimum": 0
+        }
+      }
+    },
+    "DayLayer": {
+      "type": "object",
+      "description": "One row of the calendar: one thing the plugin judges day by day.",
+      "required": [
+        "id",
+        "label",
+        "unit",
+        "days"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable across plugins for the layers the dashboard knows and orders (`food`, `steps`, `sleep`, `weight`, `money`, `goals`, `important`); any other id comes after them.",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "label": {
+          "type": "string",
+          "description": "The row's name in the asked language, such as `Еда`.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "unit": {
+          "type": "string",
+          "description": "The display unit, such as `ккал`; empty without one.",
+          "maxLength": 16
+        },
+        "days": {
+          "type": "array",
+          "description": "One per day of the range, in day order; a day the plugin has nothing of is `no_data`.",
+          "maxItems": 42,
+          "items": {
+            "$ref": "#/$defs/DayCell"
+          }
+        },
+        "total": {
+          "$ref": "#/$defs/DayTotal"
+        }
+      }
+    },
+    "Days": {
+      "type": "object",
+      "description": "The answer of a plugin's `[days]` tool: its layers for the days `from` to `to`.",
+      "required": [
+        "from",
+        "to",
+        "layers"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Day"
+        },
+        "to": {
+          "$ref": "#/$defs/Day"
+        },
+        "layers": {
+          "type": "array",
+          "description": "The plugin's layers, in its order.",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/DayLayer"
+          }
+        }
+      }
+    },
     "Uses": {
       "type": "object",
       "description": "Another plugin this one depends on (`[[uses]]`).",
@@ -1412,7 +1576,7 @@
     },
     "Manifest": {
       "type": "object",
-      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[goals]`, `[connector]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[uses]]`, `[[reads]]`, `[[writes]]` and `[[introduces]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`. The keys `[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]] events`, `[[input]]` and `[budget]` are removed: the host refuses a manifest holding one, in any contract version, with a line naming its replacement.",
+      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[goals]`, `[days]`, `[connector]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[uses]]`, `[[reads]]`, `[[writes]]` and `[[introduces]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`. The keys `[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]] events`, `[[input]]` and `[budget]` are removed: the host refuses a manifest holding one, in any contract version, with a line naming its replacement.",
       "required": [
         "name",
         "version",
@@ -1493,6 +1657,9 @@
         },
         "goals": {
           "$ref": "#/$defs/GoalsDecl"
+        },
+        "days": {
+          "$ref": "#/$defs/DaysDecl"
         },
         "uses": {
           "type": "array",
