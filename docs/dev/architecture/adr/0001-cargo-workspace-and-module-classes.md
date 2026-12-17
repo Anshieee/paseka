@@ -116,5 +116,7 @@ The sections named below are those of the retired record, so an old reference st
 - `ci/engine_idle.py` measures both against a fake gateway that reads the complete turn request and
   never answers, with the work directory on the runner's disk, never tmpfs: the wake-ups are the
   difference of `voluntary_ctxt_switches` over 10 s (summed over all threads for `serve`), the idle
-  RSS is `VmHWM`. The run fails when the engine exits, sends no complete request within 10 s, or,
+  RSS is `VmHWM`. `ci/budgets.sh` runs it 3 times, each a fresh process and a fresh work directory,
+  holds the lowest `VmHWM` of the 3 rounds of each state to the RSS limit and the last round's
+  wake-ups to theirs. The run fails when the engine exits, sends no complete request within 10 s, or,
   for `serve`, answers the held request or starts or ends a thread while it is measured.
