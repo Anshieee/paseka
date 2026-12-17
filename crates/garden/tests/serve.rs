@@ -442,6 +442,23 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
         }
     );
 
+    // The dentist fact is no dated event; a range ending before it starts is refused.
+    let dated: c7::DatedResponse = serde_json::from_slice(&ok(
+        &socket,
+        "dated",
+        &json!({"from": "2026-12-11", "to": "2026-12-17"}),
+    ))
+    .unwrap();
+    assert!(dated.items.is_empty(), "{dated:?}");
+    assert_eq!(
+        refused(post(
+            &socket,
+            "dated",
+            &json!({"from": "2026-12-17", "to": "2026-12-11"})
+        )),
+        (400, c7::ErrorCode::InvalidRequest)
+    );
+
     // The killed daemon leaves a stale socket, which the next start replaces.
     drop(daemon);
     let _daemon = start_with(&scratch, open_gate);

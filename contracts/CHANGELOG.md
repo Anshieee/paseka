@@ -6,6 +6,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.23.0
+- New method `dated` (additive, ADR-0190): `DatedRequest` (`from` and `to`, days `YYYY-MM-DD`,
+  at most 62) answered by `DatedResponse` (`items`, at most 500, and the optional `truncated`).
+  A `DatedItem` is one current fact on one day: `day`, `kind` (`DatedKind`: `event`, a fact of an
+  `event` entity whose `valid_from` is a date its source gave; `birthday`, each anniversary of a
+  person's `birthday` given as a date), `entity`, `name`, `fact`, `text` and, of a birthday, the
+  `year` of its date. Reads only; the owner's alone, like every method but `search` and
+  `pointers`. No existing method or definition changes. Fixtures `DatedRequest.week`,
+  `DatedResponse.two`, `DatedResponse.empty`, `DatedRequest.missing_to`,
+  `DatedRequest.extra_view`, `DatedRequest.bad_day` and `DatedItem.unknown_kind`.
+
 ## C12 1.2.0
 - A plugin's days for the dashboard's calendar (additive, ADR-0187). `Manifest` gains the
   optional `[days]` (`DaysDecl`, the `tool` of a `read` tool). The host calls it with `from`,
