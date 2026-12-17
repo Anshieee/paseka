@@ -2240,6 +2240,7 @@ fn activity_goals_feed_the_goal_nudges() {
         offer
             .items
             .iter()
+            .filter_map(GoalOfferEntry::gap)
             .any(|i| i.label == "бег" && (i.remaining - 5.0).abs() < 1e-9)
     );
 }
