@@ -1,0 +1,4 @@
+⚠️ Модель не подключена: вход в qb не выполнен или не работает. Выполните на сервере под учётной записью установки:
+`qb login --config $HOME/.config/qb/gateway.toml anthropic-1`
+`XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service`
+Проверка: `paseka doctor`

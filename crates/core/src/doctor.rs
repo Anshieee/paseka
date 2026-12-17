@@ -1209,14 +1209,32 @@ fn text_of(table: &Table, key: &str) -> Option<String> {
     }
 }
 
-/// The qb check of a passing routes line `routes` ([`qb_routes`]) and the gateway config at
-/// `gateway` for the turn routes `wanted` ([`gateway_credentials`]): a failing `routes` stands
-/// as it is; a turn route without a login whose credential file exists fails even though the
-/// gateway reads it `ready`, naming the logins and the `qb login` todo.
+/// The qb check of a routes line `routes` ([`qb_routes`]) and the gateway config at `gateway`
+/// for the turn routes `wanted` ([`gateway_credentials`]): a turn route without a login whose
+/// credential file exists fails, naming the logins and ending in the `qb login` todo, also when
+/// `routes` already fails; any other failing `routes` stands as it is.
 #[must_use]
 pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
     if !routes.ok {
-        return routes;
+        let Credentials::Missing(logins) = gateway_credentials(gateway, wanted) else {
+            return routes;
+        };
+        let failed = routes
+            .text
+            .strip_prefix("FAIL qb: ")
+            .unwrap_or(&routes.text);
+        let login = if failed.ends_with(QB_LOGIN) {
+            String::new()
+        } else {
+            format!("; {QB_LOGIN}")
+        };
+        return Line {
+            ok: false,
+            text: format!(
+                "FAIL qb: the model is not connected: {} (qb login not done); {failed}{login}",
+                no_credentials(&logins)
+            ),
+        };
     }
     let observed = routes
         .text
@@ -1240,20 +1258,14 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
                 &format!("{observed}, {which} {} present", names.join(", ")),
             )
         }
-        Credentials::Missing(logins) => {
-            let each: Vec<String> = logins
-                .iter()
-                .map(|(name, file)| format!("login {name} has no credential at {}", file.display()))
-                .collect();
-            Line::fail(
-                "qb",
-                &format!(
-                    "{observed}, but the model is not connected: {} (qb login not done)",
-                    each.join(", ")
-                ),
-                QB_LOGIN,
-            )
-        }
+        Credentials::Missing(logins) => Line::fail(
+            "qb",
+            &format!(
+                "{observed}, but the model is not connected: {} (qb login not done)",
+                no_credentials(&logins)
+            ),
+            QB_LOGIN,
+        ),
         Credentials::Broken(reason) => Line::fail(
             "qb",
             &format!("{observed}, but gateway config {path}: {reason}"),
@@ -1263,6 +1275,15 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
             ),
         ),
     }
+}
+
+/// The logins `logins` of [`Credentials::Missing`] with the credential path each lacks.
+fn no_credentials(logins: &[(String, PathBuf)]) -> String {
+    let each: Vec<String> = logins
+        .iter()
+        .map(|(name, file)| format!("login {name} has no credential at {}", file.display()))
+        .collect();
+    each.join(", ")
 }
 
 /// The gateway config of the account doctor runs as: [`GATEWAY_CONFIG`] below an absolute

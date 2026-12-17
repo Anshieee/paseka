@@ -1487,6 +1487,64 @@ fn qb_keeps_the_routes_verdict_without_a_gateway_config() {
     );
 }
 
+/// The routes line of the gateway the tests' `ready_main` asks, with the route `main` in `state`.
+fn main_in(state: &str) -> Line {
+    doctor::qb_routes(
+        "/run/user/1000/qb-gateway/gateway.sock",
+        &health(),
+        &["main".to_owned()],
+        &routes(&format!(
+            r#"{{"routes":[{{"alias":"main","state":"{state}","resets_at":86400}}]}}"#
+        )),
+    )
+}
+
+#[test]
+fn a_failing_routes_line_names_the_missing_credential_and_keeps_the_qb_login_todo() {
+    let dir = Scratch::new();
+    let (path, credential) = gateway(&dir.0);
+    let main = ["main".to_owned()];
+    let down = main_in("unavailable");
+    assert!(!down.ok, "{}", down.text);
+    let line = doctor::qb_signed_in(down.clone(), &path, &main);
+    assert_eq!(
+        line,
+        fail(&format!(
+            "FAIL qb: the model is not connected: login anthropic-1 has no credential at {} \
+             (qb login not done); health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), \
+             but route main is unavailable: no login of the gateway can serve it (not signed in, \
+             credential missing or rejected, or qbd down), check the route names in \
+             gateway.toml and systemctl status qbd.socket; {}",
+            credential.display(),
+            doctor::QB_LOGIN
+        ))
+    );
+
+    let waits = doctor::qb_signed_in(main_in("exhausted"), &path, &main);
+    assert_eq!(
+        waits,
+        fail(&format!(
+            "FAIL qb: the model is not connected: login anthropic-1 has no credential at {} \
+             (qb login not done); health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), \
+             but route main is exhausted until 1970-01-02T00:00:00Z: every login of it waits, \
+             wait for the reset or add a login to the gateway; {}",
+            credential.display(),
+            doctor::QB_LOGIN
+        ))
+    );
+    assert!(
+        waits
+            .text
+            .ends_with(&format!("run as this account: {QB_TERMINAL}")),
+        "{}",
+        waits.text
+    );
+
+    fs::create_dir(dir.0.join("credentials")).expect("credentials dir");
+    fs::write(&credential, "{}").expect("credential");
+    assert_eq!(doctor::qb_signed_in(down.clone(), &path, &main), down);
+}
+
 #[test]
 fn only_the_logins_a_turn_route_lists_count_and_a_bad_gateway_config_fails() {
     let dir = Scratch::new();

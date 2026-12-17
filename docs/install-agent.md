@@ -337,7 +337,7 @@ off; it needs 8 GB or more. Its config, and turning it on by hand: [install](ins
 | `paseka: command not found` | A shell without `~/.local/bin` on `PATH`: run `~/.local/bin/paseka`, as the install's last lines say. |
 | The install prints `no terminal for qb login: ... run as root: stty -echo; runuser ...` and no URL | The waiting sign-in could not start. Run the install again (step 3.4); if it still prints no URL, run that command in `ssh -t admin@<host> 'sudo ...'`, pass the URL it prints to the person and type the code they send back. |
 | `the garden searches by words only: ...` | The run had no model to install (a `--release-dir` run without `--model`) or the installed one failed the release's check: the garden works, by words only. The command of step 3.3, which downloads the release by tag, installs the model and turns the vector search on. |
-| `FAIL qb: ... but the model is not connected: login anthropic-1 has no credential at ... (qb login not done)` | The model is not signed in: step 3.4. |
+| `FAIL qb: ... the model is not connected: login anthropic-1 has no credential at ... (qb login not done)` | The model is not signed in: step 3.4. |
 | `FAIL qb: ... route main is unavailable: no login of the gateway can serve it ...` | The credential is missing or the subscription refused it: move the credential file named under `~/.config/qb/credentials/` away and sign in again (step 3.4). |
 | `FAIL qb: ... route main is exhausted until <time>` | The subscription's limit is used up until that time; wait. |
 | `FAIL units: XDG_RUNTIME_DIR is not set and the user runtime directory ... does not exist` | The account's user manager is not running: as root, run what the line says (`loginctl enable-linger <uid> && systemctl start user@<uid>.service`). |
