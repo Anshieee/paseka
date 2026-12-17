@@ -92,7 +92,7 @@ GOOGLE_GRANT = json.dumps({
     "refresh_token": GOOGLE_REFRESH, "scope": "https://www.googleapis.com/auth/gmail.modify",
 })
 GOOGLE_ACCESS = "runs-access-0000"
-GOOGLE_SECRETS = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
+GOOGLE_STASH_NAMES = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
 # The fake Gmail's messages: id, internal date in ms, subject.
 GMAIL_MESSAGES = (
     ("18c0000000000001", 1765000060000, "Plan one"),
@@ -907,7 +907,7 @@ def keyed(bed: Bed, archive: FakeArchive, sources: Sources) -> str:
     if wrong:
         raise Failure("; ".join(wrong))
     return (
-        f"secrets {GOOGLE_SECRETS} from a synthetic stash, source.addresses [], unit "
+        f"secrets {GOOGLE_STASH_NAMES} from a synthetic stash, source.addresses [], unit "
         f"{record.get('unit')}: key_file null, no .key file in run_dir, no secret in the "
         f"request, environment, line or record; the token form carried the stash's client id and "
         f"refresh token; {', '.join(lines)} sent by the broker, each read with the access token; "
@@ -1044,7 +1044,7 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
             "broker": {"allow": listed},
             "limit": {"allow": listed},
             "direct": {"network": "direct", "allow": direct_entry},
-            "gmail": {"secrets": GOOGLE_SECRETS},
+            "gmail": {"secrets": GOOGLE_STASH_NAMES},
         },
         stash=stash,
     )

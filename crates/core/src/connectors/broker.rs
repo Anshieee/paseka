@@ -493,14 +493,14 @@ pub(super) fn serve<R, C>(
             return;
         };
         if let Ok(call) = serde_json::from_slice::<BrokerCall>(request) {
-            let answered = match calls.as_deref_mut() {
+            let replied = match calls.as_deref_mut() {
                 Some(calls) => calls.answer(&call, stream),
                 None => answer_line(
                     stream,
                     &failed(BrokerCallError::NotDeclared, "the run has no grant"),
                 ),
             };
-            if answered.is_err() {
+            if replied.is_err() {
                 return;
             }
             continue;
