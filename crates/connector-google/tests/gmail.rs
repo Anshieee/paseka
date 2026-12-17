@@ -130,7 +130,7 @@ fn a_message_over_the_cap_is_too_large_the_next_is_put_and_a_rerun_skips_both() 
     );
 
     let after_big = run(&gmail, &request(Some(&big.cursor()), 100));
-    assert_eq!(after_big.ids(&mails), [next.id.clone()]);
+    assert_eq!(after_big.ids(&mails), std::slice::from_ref(&next.id));
     assert_eq!(
         after_big.calls[1..],
         [format!("{message}/{}?format=raw", next.id)]
