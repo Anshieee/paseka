@@ -26,6 +26,7 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod fake_archive;
 mod fake_gateway;
 
 use std::collections::VecDeque;
@@ -34,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fake_archive::entry;
 use fake_gateway::{
     Answer, FakeGateway, Request, STREAM_HEAD, Scratch, chunk, json_bytes, line, route, stop, text,
     usage_of,
@@ -438,9 +440,7 @@ fn health_responder(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
 /// current record of the same session sharing a link, as the archive does.
 fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGateway {
     let fake = FakeGateway::start(vec![]);
-    let entries: Arc<Mutex<Vec<(&str, c10::Listed)>>> = Arc::new(Mutex::new(
-        listed.into_iter().map(|e| ("old-runtime", e)).collect(),
-    ));
+    let entries = fake_archive::entries("old-runtime", listed);
     let pending = Mutex::new(pending);
     let pulled = Arc::clone(&entries);
     fake.respond(
@@ -454,7 +454,7 @@ fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGate
             pulled
                 .lock()
                 .unwrap()
-                .extend(put.into_iter().map(|e| ("dialogue", e)));
+                .extend(put.into_iter().map(|e| ("dialogue".to_owned(), e)));
             json_bytes(200, &serde_json::to_vec(&answer).unwrap())
         }),
     );
@@ -481,63 +481,8 @@ fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGate
             json_bytes(200, &serde_json::to_vec(&answer).unwrap())
         }),
     );
-    let named = Arc::clone(&entries);
-    fake.respond(
-        "POST /v1/sources",
-        Box::new(move |_| {
-            let entries = named.lock().unwrap();
-            let mut sources: Vec<c10::SourceStats> = Vec::new();
-            for (source, e) in entries.iter() {
-                match sources.iter_mut().find(|s| s.source == *source) {
-                    Some(s) => {
-                        s.entries += 1;
-                        s.last_seq = s.last_seq.max(e.seq);
-                    }
-                    None => sources.push(c10::SourceStats {
-                        source: (*source).to_owned(),
-                        entries: 1,
-                        last_seq: e.seq,
-                    }),
-                }
-            }
-            sources.sort_by(|a, b| a.source.cmp(&b.source));
-            let answer = c10::SourcesResponse { sources };
-            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
-        }),
-    );
-    fake.respond(
-        "POST /v1/list",
-        Box::new(move |request| {
-            let list: c10::ListRequest = serde_json::from_slice(&request.body).unwrap();
-            let after = list.after.unwrap_or(0);
-            let limit = usize::try_from(list.limit.unwrap_or(100)).unwrap();
-            let entries = entries.lock().unwrap();
-            let rest: Vec<&c10::Listed> = entries
-                .iter()
-                .filter(|(source, e)| list.source == *source && e.seq > after)
-                .map(|(_, e)| e)
-                .collect();
-            let page: Vec<&c10::Listed> = rest.iter().take(limit).copied().collect();
-            let answer = json!({"entries": page, "more": rest.len() > limit});
-            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
-        }),
-    );
+    fake_archive::serve(&fake, &entries);
     fake
-}
-
-fn entry(seq: u64, external_id: &str, who: &str, at: f64, text: &str) -> c10::Listed {
-    c10::Listed {
-        seq,
-        id: format!("{seq:064x}"),
-        external_id: external_id.to_owned(),
-        who: Some(who.to_owned()),
-        at: Some(at),
-        kind: "application/json".to_owned(),
-        put_at: 1.0,
-        text: text.to_owned(),
-        text_truncated: None,
-        text_len: None,
-    }
 }
 
 /// Three sessions of two kept messages each, a session row and a tool message.

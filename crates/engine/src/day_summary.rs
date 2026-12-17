@@ -8,9 +8,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -29,7 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::{side_turn, text_message};
 use crate::config::{self, Config, Fault, Setting};
 use crate::gateway::Client;
-use crate::journal::{Journal, unix_now};
+use crate::journal::{self, Journal, unix_now};
 use crate::night::client::Archive;
 use crate::night::inventory::{self, Shape, Verdict};
 use crate::tools::{Interrupt, random_hex};
@@ -252,28 +251,14 @@ pub fn read(dir: &Path, day: &str) -> io::Result<Option<DaySummary>> {
     }
 }
 
-/// Stores `summary` of `day` in `dir`, created 0700 when missing: a 0600 temporary file written
-/// and synced, renamed over `<day>.json`, and the directory synced.
+/// Stores `summary` of `day` in `dir` as `<day>.json` through [`journal::replace_file`].
 ///
 /// # Errors
 /// Any I/O failure; nothing is stored then.
 pub fn write(dir: &Path, day: &str, summary: &DaySummary) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let name = format!("{day}.json");
-    let temporary = dir.join(format!(".{name}.tmp"));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temporary)?;
     let mut bytes = serde_json::to_vec(summary).map_err(io::Error::from)?;
     bytes.push(b'\n');
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, dir.join(name))?;
-    File::open(dir)?.sync_all()
+    journal::replace_file(dir, &format!("{day}.json"), &bytes)
 }
 
 /// What runs and what failed lately.
@@ -876,7 +861,7 @@ fn kept(source: &str, entry: &Listed, owner: Option<&str>, (start, end): (i64, i
 
 /// The session and message of a dialogue `external_id` `<key>/<session>/<seq>` of the session
 /// key `owner`.
-fn owner_message(external_id: &str, owner: &str) -> Option<(u64, u64)> {
+pub(crate) fn owner_message(external_id: &str, owner: &str) -> Option<(u64, u64)> {
     let (rest, seq) = external_id.rsplit_once('/')?;
     let (key, session) = rest.rsplit_once('/')?;
     if key != owner {
