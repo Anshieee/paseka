@@ -11,7 +11,8 @@
 //!
 //! The core's goals (`plugins::aims`, ADR-0189) remind through the same offers under the same
 //! budget: a live goal is due by its cadence ([`Cadence`], [`reminders`]), and a used offer moves
-//! each goal it carried to its next reminder, kept in the registry's `aim_reminder`.
+//! each goal it carried to its next reminder, kept in the registry's `aim_reminder`. The first
+//! time the reminders see a goal its newest journal entry counts as seen.
 //!
 //! The gate and the filters are the pure [`gate`] over a [`Moment`], so they are tested with a
 //! fake clock.
@@ -22,9 +23,8 @@ use paseka_contracts::generated::c12::{
     GoalItem, GoalItemState, GoalPeriod, GoalState, Op, Refusal, RefusalCode, RequestFace,
 };
 use paseka_contracts::plugin_client::{
-    AimNextStep, AimOfferItem, AimStepOwner, AimWhy, GoalNudgedAim, GoalNudgedGap, GoalNudgedItem,
-    GoalOffer, GoalOfferEntry, GoalOfferItem, GoalsContext, GoalsNone, GoalsNudged,
-    GoalsNudgedOutcome, Lang,
+    AimOfferItem, AimWhy, GoalNudgedAim, GoalNudgedGap, GoalNudgedItem, GoalOffer, GoalOfferEntry,
+    GoalOfferItem, GoalsContext, GoalsNone, GoalsNudged, GoalsNudgedOutcome, Lang,
 };
 use serde_json::{Map, Value, json};
 
@@ -33,7 +33,7 @@ use super::core_settings::{
     GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
     day_list, set_values,
 };
-use super::{DEADLINE, Host, answer, internal, is_day, lock, parse_hhmm, refusal};
+use super::{DEADLINE, Host, aim_ops, answer, internal, is_day, lock, parse_hhmm, refusal};
 use crate::plugins::aims::{self, Aim, Aims, Change, State, Who};
 use crate::plugins::layer::date_days;
 use crate::plugins::manifest::Package;
@@ -352,14 +352,7 @@ pub fn aim_item(view: &AimView, why: AimWhy) -> AimOfferItem {
     AimOfferItem {
         id: aim.id,
         gist: aim.gist.clone(),
-        next_step: aim.next_step.as_ref().map(|s| AimNextStep {
-            text: s.text.clone(),
-            owner: match s.who {
-                Who::Owner => AimStepOwner::Owner,
-                Who::Agent => AimStepOwner::Agent,
-                Who::ThirdParty => AimStepOwner::ThirdParty,
-            },
-        }),
+        next_step: aim.next_step.as_ref().map(aim_ops::next_step),
         due: aim.due.clone(),
         why,
         news: if why == AimWhy::Movement {
@@ -423,6 +416,17 @@ pub fn advanced(
         due_on,
         seen_entry: view.newest(),
         last_used: at,
+    }
+}
+
+/// The reminder state of the goal of `view` the first time the reminders see it: its newest
+/// journal entry counts as seen, and every cadence stays as it is without a mark.
+fn first_seen(view: &AimView) -> AimMark {
+    AimMark {
+        aim: view.aim.id,
+        anchor: view.anchor(),
+        seen_entry: view.newest(),
+        ..AimMark::default()
     }
 }
 
@@ -561,7 +565,7 @@ impl Host {
                 return Vec::new();
             }
         };
-        let marks = match lock(&self.registry).aim_marks() {
+        let marks = match self.seen_marks(&views) {
             Ok(marks) => marks,
             Err(e) => {
                 eprintln!("paseka-plugins: {e}");
@@ -569,6 +573,24 @@ impl Host {
             }
         };
         reminders(&c, now, &self.day_of(now), &views, &marks)
+    }
+
+    /// The reminder state of each goal of `views`, storing the [`first_seen`] state of each goal
+    /// the reminders had not seen yet.
+    ///
+    /// # Errors
+    /// The registry failed.
+    fn seen_marks(&self, views: &[AimView]) -> Result<Vec<AimMark>, String> {
+        let registry = lock(&self.registry);
+        let mut marks = registry.aim_marks()?;
+        for view in views {
+            if marks.iter().all(|m| m.aim != view.aim.id) {
+                let mark = first_seen(view);
+                registry.set_aim_mark(&mark)?;
+                marks.push(mark);
+            }
+        }
+        Ok(marks)
     }
 
     /// Moves goal `id` to its next reminder after one was used at `at`; a failure is one stderr

@@ -249,7 +249,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `Host::open` opens it, and `goals_context` reads its live goals in-process: a due goal rides in
   the goal nudges' offers under their budget, and a used offer moves it to its next reminder, kept
   per goal in the registry's `aim_reminder` with each offer's items in `goal_offer_item`
-  (`plugins/host/goals.rs`, ADR-0143, "Core goals in the channel"). `tests/aims.rs` drives the
-  store and `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock.
+  (`plugins/host/goals.rs`, ADR-0143, "Core goals in the channel"). Other processes reach it only
+  through the client ops `aims_list`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`,
+  ADR-0189 section 3), one store call each. `tests/aims.rs` drives the store,
+  `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock, and
+  `tests/aim_ops.rs` the ops over the client socket.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: as the root `AGENTS.md`, "Commands", says.

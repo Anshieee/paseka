@@ -156,6 +156,48 @@ fn a_step_of_someone_else_reminds_only_when_its_goal_moved_or_was_silent_for_lon
 }
 
 #[test]
+fn a_goal_of_someone_else_created_with_an_entry_reminds_only_after_a_new_one() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let step = Step {
+        text: "the synthetic office replies".to_owned(),
+        who: Who::ThirdParty,
+    };
+    let new = NewAim {
+        next_step: Some(&step),
+        ..aim("a synthetic permit is issued")
+    };
+    let letter = mail(4);
+    let id = store
+        .create(
+            &new,
+            &cause(By::Source(&letter), "the letter asks for it", 0),
+        )
+        .unwrap()
+        .id;
+    store
+        .append(
+            id,
+            &entry("the synthetic office opened a case", Some(&letter), 0),
+        )
+        .unwrap();
+    assert_eq!(
+        host.goals_context(t + HOUR, "en").none,
+        Some(GoalsNone::NoGaps),
+        "the initial entry is seen"
+    );
+    let reply = mail(5);
+    let news = "the synthetic office asked for a photo";
+    store.append(id, &entry(news, Some(&reply), 120)).unwrap();
+    let (_, goal) = offered_aim(&host, t + 3 * HOUR);
+    assert_eq!(
+        (goal.id, goal.why, goal.news.as_deref()),
+        (id, AimWhy::Movement, Some(news))
+    );
+}
+
+#[test]
 fn a_skipped_reminder_stays_due_and_only_a_used_one_moves_the_goal_on() {
     let scratch = Scratch::new();
     let t = AIM_AT;
@@ -255,6 +297,10 @@ fn goal_reminders_and_plugin_gaps_share_one_daily_budget() {
         .create(&moved, &cause(by, "the user set it", 0))
         .unwrap()
         .id;
+    assert_eq!(
+        host.goals_context(t + 2 * HOUR + 200, "en").none,
+        Some(GoalsNone::MaxPerDay)
+    );
     let letter = mail(3);
     store
         .append(

@@ -16,6 +16,7 @@ use paseka_contracts::plugin_client::{ClientOp, ClientRequest, ClientResponse, L
 use serde_json::Value;
 
 use super::Host;
+use super::host::now;
 use super::run::refusal;
 
 /// The most bytes of a request or an answer.
@@ -151,6 +152,8 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         None => host.settings().lang,
     };
     let plugin = || need(request.plugin.as_deref(), "plugin");
+    let aim = || need(request.aim.as_ref(), "aim").copied();
+    let cause = || need(request.cause.as_ref(), "cause");
     match request.op {
         ClientOp::Plugins => to_value(&host.entries(lang)),
         ClientOp::Toggle => {
@@ -185,14 +188,14 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             let name = need(request.connector.as_deref(), "connector")?;
             let dashboard = need(request.dashboard.as_deref(), "dashboard")?;
             let session = need(request.session.as_deref(), "session")?;
-            to_value(&host.connector_authorize(name, dashboard, session, super::host::now())?)
+            to_value(&host.connector_authorize(name, dashboard, session, now())?)
         }
         ClientOp::ConnectorGrant => {
             let name = need(request.connector.as_deref(), "connector")?;
             let session = need(request.session.as_deref(), "session")?;
             let state = need(request.state.as_deref(), "state")?;
             let code = need(request.code.as_deref(), "code")?;
-            to_value(&host.connector_grant(name, session, state, code, super::host::now())?)
+            to_value(&host.connector_grant(name, session, state, code, now())?)
         }
         ClientOp::CoreSettingsSet => {
             let key = need(request.key.as_deref(), "key")?;
@@ -202,11 +205,11 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         ClientOp::PluginRemove => {
             to_value(&host.plugin_remove(plugin()?, request.confirm.as_deref())?)
         }
-        ClientOp::GoalsContext => to_value(&host.goals_context(super::host::now(), lang)),
+        ClientOp::GoalsContext => to_value(&host.goals_context(now(), lang)),
         ClientOp::GoalsNudged => {
             let id = need(request.offer_id.as_deref(), "offer_id")?;
             let used = *need(request.used.as_ref(), "used")?;
-            to_value(&host.goals_nudged(id, used, super::host::now())?)
+            to_value(&host.goals_nudged(id, used, now())?)
         }
         ClientOp::Days => {
             let from = need(request.from.as_deref(), "from")?;
@@ -214,6 +217,26 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             super::host::days::check_range(from, to)?;
             to_value(&host.days(from, to, lang))
         }
+        ClientOp::AimsList => to_value(&host.aims_list(request.state.as_deref())?),
+        ClientOp::AimHistory => to_value(&host.aim_history(aim()?)?),
+        ClientOp::AimCreate => {
+            let goal = need(request.goal.as_ref(), "goal")?;
+            let state = need(request.state.as_deref(), "state")?;
+            to_value(&host.aim_create(goal, state, cause()?, now())?)
+        }
+        ClientOp::AimEdit => {
+            let edit = need(request.edit.as_ref(), "edit")?;
+            to_value(&host.aim_edit(aim()?, edit, cause()?, now())?)
+        }
+        ClientOp::AimState => {
+            let state = need(request.state.as_deref(), "state")?;
+            to_value(&host.aim_state(aim()?, state, cause()?, now())?)
+        }
+        ClientOp::AimAppend => {
+            let entry = need(request.entry.as_ref(), "entry")?;
+            to_value(&host.aim_append(aim()?, entry, now())?)
+        }
+        ClientOp::AimsCleanup => to_value(&host.aims_cleanup()?),
     }
 }
 
