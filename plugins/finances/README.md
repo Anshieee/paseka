@@ -10,7 +10,8 @@ ISO 4217 currency.
 
 - `plugin.toml`: the manifest (C12 `Manifest`); the setting `main_currency` (EUR by default) and
   the salary plan `salary_day`, `salary_currency`, `salary_usual`, `salary_time` with its monthly
-  schedule `salary` and the tool `finances_salary` (ADR-0150).
+  schedule `salary` and the tool `finances_salary` (ADR-0150); the calendar's optional
+  `daily_budget` (dated, in the main currency).
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only; a store older than
   v0.1.0-alpha.9's is refused) and the tools' input and output schemas (`tools.json`).
 - `skills/finances-logging/`: the agent's skill, copied into the engine's skills directory under
@@ -18,6 +19,12 @@ ISO 4217 currency.
 - `views/`: the web tab and the Mini App card (C12 `View`).
 - `seed/categories.json`: the default categories in Russian and English.
 - `evals/`: the scenarios of ADR-0142 section 7.
+
+The dashboard's calendar, the Today page and the day page read the plugin's days (`[days]`,
+`finances_days`, ADR-0187): the layer `money`, each day's expenses in the main currency converted
+as `finances_day` sums them, against the optional `daily_budget` in force that day (`met` at or
+under it, `missed` over it, `open` without a budget or while today runs, `no_data` without an
+expense), its two largest categories, and the sum and the mean of the days before today.
 
 Turn it on in Settings → Plugins or with `paseka plugin enable finances`; turn it off with `paseka
 plugin disable finances` (the data is kept).

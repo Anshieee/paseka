@@ -1,8 +1,8 @@
 # The nutrition product plugin (ADR-0126 section 11, ADR-0133). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "nutrition"
-version = "0.3.3"
-contract = "1.0.0"
+version = "0.4.0"
+contract = "1.2.0"
 class = "product"
 default_enabled = false
 title_en = "Nutrition and macros"
@@ -32,6 +32,11 @@ quiet_hours = true
 # the core decides when a gap is blended into an ordinary reply. The plugin nudges nothing itself.
 [goals]
 tool = "nutrition_goals"
+
+# The plugin's days for the dashboard's calendar, the Today page and the day page (ADR-0187): the
+# host calls `nutrition_days` with from, to and today and passes its C12 `Days` unchanged.
+[days]
+tool = "nutrition_days"
 
 [[tool]]
 name = "nutrition_find"
@@ -122,6 +127,15 @@ description_en = "Totals of each day over a period, sums, and averages over comp
 description_ru = "Итоги по дням за период, суммы и средние только по полным дням."
 input = "schema/tools.json#/nutrition_period/input"
 output = "schema/tools.json#/nutrition_period/output"
+
+[[tool]]
+name = "nutrition_days"
+kind = "read"
+faces = ["client"]
+description_en = "The days of the shared calendar (C12 Days, ADR-0187): from from to to, at most 42 days, the layer food with each day's energy judged against the energy target in force that day as nutrition_period judges it (met, missed, open while today runs or without a target, no_data without a meal), its protein and meals, and the totals of the days before today."
+description_ru = "Дни общего календаря (C12 Days): с from по to, не больше 42 дней, слой «Еда» — энергия каждого дня против цели этого дня, белок и приёмы пищи, итоги дней до сегодняшнего."
+input = "schema/tools.json#/nutrition_days/input"
+output = "schema/tools.json#/nutrition_days/output"
 
 [[tool]]
 name = "nutrition_waiting"

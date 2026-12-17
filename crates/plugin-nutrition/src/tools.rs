@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 pub use crate::catalogue::Product;
 use crate::catalogue::{find, lookup_barcode, product_upsert};
+use crate::days::days;
 use crate::dish::dish;
 use crate::meal::{correct, log};
 use crate::replay::replay;
@@ -169,6 +170,7 @@ pub fn call(
             })
         }
         "nutrition_period" => period(conn, ctx, &parse(args)?).map(Done::only),
+        "nutrition_days" => days(conn, ctx, &parse(args)?).map(Done::only),
         "nutrition_waiting" => waiting(conn, ctx, &parse(args)?),
         "nutrition_replay" => replay(conn, &parse(args)?),
         other => Err(Fail {

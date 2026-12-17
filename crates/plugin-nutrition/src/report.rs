@@ -55,7 +55,7 @@ fn range_target(ctx: &Ctx, key: &str, day: &str) -> Target {
 }
 
 /// The targets in force on `day`: only those the owner set; every other bound is absent.
-fn targets(ctx: &Ctx, day: &str) -> BTreeMap<&'static str, Target> {
+pub(crate) fn targets(ctx: &Ctx, day: &str) -> BTreeMap<&'static str, Target> {
     let mut out = BTreeMap::new();
     out.insert("energy_kcal", range_target(ctx, "energy_kcal_range", day));
     out.insert(
@@ -101,7 +101,10 @@ fn targets_json(targets: &BTreeMap<&'static str, Target>) -> Value {
 
 /// The stats of totals against `targets`: energy, protein, fat, carbs, fibre,
 /// caffeine, the shares.
-fn stats(totals: &BTreeMap<String, Total>, targets: &BTreeMap<&'static str, Target>) -> Value {
+pub(crate) fn stats(
+    totals: &BTreeMap<String, Total>,
+    targets: &BTreeMap<&'static str, Target>,
+) -> Value {
     let none = Total {
         value: None,
         complete: false,
@@ -193,7 +196,7 @@ const GOALS: [(&str, &str, &str, &str, &str, i32); 7] = [
     ),
 ];
 
-fn shown(x: f64, decimals: i32) -> f64 {
+pub(crate) fn shown(x: f64, decimals: i32) -> f64 {
     let scale = 10_f64.powi(decimals);
     (x * scale).round() / scale
 }

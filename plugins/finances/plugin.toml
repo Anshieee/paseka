@@ -1,8 +1,8 @@
 # The finances product plugin "Finances" (ADR-0142, ADR-0144). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "finances"
-version = "0.2.2"
-contract = "1.0.0"
+version = "0.3.0"
+contract = "1.2.0"
 class = "product"
 default_enabled = false
 title_en = "Finances"
@@ -25,6 +25,11 @@ id = "evening"
 evening = true
 tool = "finances_evening"
 quiet_hours = true
+
+# The plugin's days for the dashboard's calendar, the Today page and the day page (ADR-0187): the
+# host calls `finances_days` with from, to and today and passes its C12 `Days` unchanged.
+[days]
+tool = "finances_days"
 
 [[tool]]
 name = "finances_log"
@@ -79,6 +84,15 @@ description_en = "The expenses of each day over a period (30 days by default) in
 description_ru = "Расходы по дням за период (по умолчанию 30 дней) в основной валюте."
 input = "schema/tools.json#/finances_period/input"
 output = "schema/tools.json#/finances_period/output"
+
+[[tool]]
+name = "finances_days"
+kind = "read"
+faces = ["client"]
+description_en = "The days of the shared calendar (C12 Days, ADR-0187): from from to to, at most 42 days, the layer money with each day's expenses in the main currency as finances_day sums them, judged against the setting daily_budget (met at or under it, missed over it, open while today runs or without a budget, no_data without an expense), its two largest categories, and the totals of the days before today."
+description_ru = "Дни общего календаря (C12 Days): с from по to, не больше 42 дней, слой «Финансы» — расходы каждого дня в основной валюте против дневного бюджета, две крупнейшие категории и итоги дней до сегодняшнего."
+input = "schema/tools.json#/finances_days/input"
+output = "schema/tools.json#/finances_days/output"
 
 [[tool]]
 name = "finances_months"
@@ -162,6 +176,16 @@ dated = false
 options = ["EUR", "RSD", "USD", "GBP", "CHF", "RUB"]
 option_labels_en = ["Euro (EUR)", "Serbian dinar (RSD)", "US dollar (USD)", "Pound sterling (GBP)", "Swiss franc (CHF)", "Russian rouble (RUB)"]
 option_labels_ru = ["Евро (EUR)", "Сербский динар (RSD)", "Доллар США (USD)", "Фунт стерлингов (GBP)", "Швейцарский франк (CHF)", "Российский рубль (RUB)"]
+
+# The calendar's goal of a day's expenses (ADR-0187), in the main currency; dated, so a day is
+# judged by the budget it had, and no default: without it a day with expenses is open, never judged.
+[[setting]]
+key = "daily_budget"
+type = "decimal"
+default = ""
+label_en = "Daily budget: the most a day's expenses should be, in the main currency (no goal when empty)"
+label_ru = "Дневной бюджет: сколько можно тратить в день, в основной валюте (пусто — без цели)"
+dated = true
 
 [[setting]]
 key = "salary_day"

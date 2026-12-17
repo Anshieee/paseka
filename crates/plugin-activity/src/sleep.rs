@@ -9,7 +9,10 @@
 //! - `activity_sleep_correct` calls `data_correct`;
 //! - `activity_sleep` reads with `data_query`: last night is the latest night by its end.
 //!
-//! Sleep is not a kind: it has no day's sum, no goal and no place in the week's matrix.
+//! Sleep is not a kind: it has no day's sum and no place in the week's matrix; its only goal is
+//! the calendar's optional minimum `sleep_goal_hours` (`crate::days`, ADR-0187).
+
+use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -177,6 +180,44 @@ fn between(host: &mut Calls<'_>, from: &str, to: &str) -> Result<Vec<Slept>, Fai
         .collect::<Result<Vec<_>, _>>()?;
     out.sort_by_key(|s| (s.start, s.id));
     Ok(out)
+}
+
+/// A night as the calendar's days read it (ADR-0187).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Night {
+    /// Its logical day, the day it ended.
+    pub day: String,
+    /// From bed to waking, seconds.
+    pub seconds: i64,
+    /// Bed, local `YYYY-MM-DD HH:MM`.
+    pub start_local: String,
+    /// Waking, local `YYYY-MM-DD HH:MM`.
+    pub end_local: String,
+}
+
+/// The night of each day of `from..=to` that has one, by day: the latest live night by its end
+/// whose day it is, as `activity_sleep` picks last night; naps are not nights.
+///
+/// # Errors
+/// The refusal of `data_query`, a record that is not a sleep.
+pub fn nights(host: &mut Calls<'_>, from: &str, to: &str) -> Result<Vec<Night>, Fail> {
+    let all = between(host, from, to)?;
+    let mut last: BTreeMap<&str, &Slept> = BTreeMap::new();
+    for s in all.iter().filter(|s| s.kind == "night") {
+        let slot = last.entry(s.day.as_str()).or_insert(s);
+        if (s.end, s.id) > (slot.end, slot.id) {
+            *slot = s;
+        }
+    }
+    Ok(last
+        .into_values()
+        .map(|s| Night {
+            day: s.day.clone(),
+            seconds: s.end - s.start,
+            start_local: s.start_local.clone(),
+            end_local: s.end_local.clone(),
+        })
+        .collect())
 }
 
 // ---------------------------------------------------------------------------------------------

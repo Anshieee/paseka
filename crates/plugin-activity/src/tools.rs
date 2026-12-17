@@ -89,6 +89,10 @@ pub struct Ctx {
     pub words: Map<String, Value>,
     /// The setting `primary_source`, a connector's name; none when unset.
     pub primary_source: Option<String>,
+    /// The owner's current settings, key to text.
+    pub settings: Map<String, Value>,
+    /// The history of the dated settings as `(key, valid_from, value)`.
+    pub dated: Vec<(String, String, String)>,
 }
 
 impl Ctx {
@@ -147,6 +151,26 @@ impl Ctx {
     /// The day count of today.
     pub fn today(&self) -> i64 {
         time::parse_date(&self.day).unwrap_or(0)
+    }
+
+    /// The text of setting `key` in force on `day`: the dated history when it has one, else the
+    /// current value; none when it is empty.
+    pub fn setting_on(&self, key: &str, day: &str) -> Option<String> {
+        let history: Vec<&(String, String, String)> =
+            self.dated.iter().filter(|(k, _, _)| k == key).collect();
+        let value = if history.is_empty() {
+            self.settings
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        } else {
+            history
+                .iter()
+                .filter(|(_, from, _)| from.as_str() <= day)
+                .max_by(|a, b| a.1.cmp(&b.1))
+                .map(|(_, _, v)| v.clone())
+        };
+        value.filter(|v| !v.trim().is_empty())
     }
 }
 
@@ -219,6 +243,7 @@ pub fn call(
         "activity_sleep_log" => crate::sleep::log(conn, ctx, host, &parse(args)?),
         "activity_sleep_correct" => crate::sleep::correct(ctx, host, &parse(args)?),
         "activity_sleep" => crate::sleep::report(ctx, host, &parse(args)?).map(Done::only),
+        "activity_days" => crate::days::days(conn, ctx, host, &parse(args)?).map(Done::only),
         crate::source::DATA_TOOL => Err(invalid(format!(
             "{} is called by the host with a data event",
             crate::source::DATA_TOOL

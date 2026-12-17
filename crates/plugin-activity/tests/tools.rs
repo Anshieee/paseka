@@ -1020,3 +1020,269 @@ fn a_long_evening_line_is_cut_at_a_word_with_an_ellipsis() {
     let last = head.split_whitespace().next_back().unwrap();
     assert!(words.iter().any(|w| w == last), "{text}");
 }
+
+/// A live night of the layer from `start` to `end`, local `YYYY-MM-DD HH:MM` at UTC, by hand.
+fn night(id: u64, start: &str, end: &str) -> Value {
+    let at = |local: &str| format!("{}:00+00:00", local.replace(' ', "T"));
+    let delivered = json!({
+        "source_ref": format!("activity:hand:{id}"), "kind": "night",
+        "start": at(start), "start_local": start, "end": at(end), "end_local": end,
+        "day": &end[..10],
+    });
+    json!({
+        "id": id, "type": "sleep", "revision": 1, "start": at(start), "start_local": start,
+        "end": at(end), "end_local": end, "day": &end[..10], "value": {"kind": "night"},
+        "corrected": false, "deleted": false,
+        "sources": [{"source": "hand", "writer": "activity", "source_ref": delivered["source_ref"],
+                     "delivered": delivered, "last_seen": now(), "removed": false}],
+    })
+}
+
+/// A live weigh-in of the layer of `grams` at local `YYYY-MM-DD HH:MM` at UTC, by hand.
+fn weigh_in(id: u64, local: &str, grams: i64) -> Value {
+    let at = format!("{}:00+00:00", local.replace(' ', "T"));
+    let delivered = json!({
+        "source_ref": format!("activity:hand:{id}"), "at": at, "at_local": local,
+        "day": &local[..10], "weight_g": grams, "source_type": "chat",
+    });
+    json!({
+        "id": id, "type": "weight", "revision": 1, "at": at, "at_local": local,
+        "day": &local[..10], "value": {"weight_g": grams}, "corrected": false, "deleted": false,
+        "sources": [{"source": "hand", "writer": "activity", "source_ref": delivered["source_ref"],
+                     "delivered": delivered, "last_seen": now(), "removed": false}],
+    })
+}
+
+/// `activity_days` of `args` with the owner's `settings`, the layer answering `data_query` with
+/// the nights `sleep` and the weigh-ins `weight`.
+fn days_of(
+    s: &Store,
+    args: Value,
+    settings: &[(&str, &str)],
+    sleep: &[Value],
+    weight: &[Value],
+) -> Value {
+    let mut request = s.request(Op::Call, Some("activity_days"), args);
+    for (key, value) in settings {
+        request.settings.insert((*key).to_owned(), json!(value));
+    }
+    let response = paseka_plugin_activity::handle(&request, &mut |tool, args| {
+        assert_eq!(tool, "data_query");
+        let records = match args["type"].as_str() {
+            Some("sleep") => sleep,
+            Some("weight") => weight,
+            other => panic!("data_query of {other:?}"),
+        };
+        Ok(json!({"records": records}))
+    });
+    assert!(response.ok, "{:?}", response.refusal);
+    response.result.unwrap()
+}
+
+/// The layer `id` of a `Days` answer.
+fn day_layer<'a>(days: &'a Value, id: &str) -> &'a Value {
+    days["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["id"] == json!(id))
+        .unwrap()
+}
+
+/// The states of a layer's cells, in day order.
+fn layer_states(layer: &Value) -> Vec<&str> {
+    layer["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["state"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_days_judge_steps_sleep_and_weight_and_total_the_finished_days() {
+    let s = Store::new("days-week");
+    s.kind("шаги", "steps", "sum");
+    s.kind("бег", "km", "sum");
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "шаги", "period": "day", "min": 8000, "from": "2026-01-01"}),
+    );
+    for (amount, at) in [
+        (9000, "2026-01-12 20:00"),
+        (5000, "2026-01-13 20:00"),
+        (3000, "2026-01-15 08:00"),
+    ] {
+        s.ok(
+            "activity_log",
+            json!({"words": format!("{amount} шагов"), "kind": "шаги", "amount": amount, "at": at}),
+        );
+    }
+    s.ok(
+        "activity_log",
+        json!({"words": "пробежал 5,2 км", "kind": "бег", "amount": "5,2", "at": "2026-01-12 09:00"}),
+    );
+    let sleep = [
+        night(1, "2026-01-11 23:50", "2026-01-12 06:55"),
+        night(2, "2026-01-13 00:30", "2026-01-13 06:00"),
+        night(3, "2026-01-14 23:00", "2026-01-15 07:30"),
+    ];
+    let weight = [
+        weigh_in(4, "2026-01-12 07:00", 81_640),
+        weigh_in(5, "2026-01-12 20:00", 81_200),
+        weigh_in(6, "2026-01-13 07:00", 82_040),
+        weigh_in(7, "2026-01-15 07:00", 81_000),
+    ];
+    let days = days_of(
+        &s,
+        json!({"from": "2026-01-12", "to": "2026-01-16", "today": "2026-01-15"}),
+        &[("sleep_goal_hours", "7"), ("weight_goal_kg", "81.5")],
+        &sleep,
+        &weight,
+    );
+    assert_eq!(
+        (&days["from"], &days["to"]),
+        (&json!("2026-01-12"), &json!("2026-01-16"))
+    );
+    let ids: Vec<&Value> = days["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| &l["id"])
+        .collect();
+    assert_eq!(ids, [&json!("steps"), &json!("sleep"), &json!("weight")]);
+
+    let steps = day_layer(&days, "steps");
+    assert_eq!(
+        (&steps["label"], &steps["unit"]),
+        (&json!("Спорт / шаги"), &json!("шаг."))
+    );
+    // Today runs under its goal: open; the 14th has no entry; the 16th is to come.
+    assert_eq!(
+        layer_states(steps),
+        ["met", "missed", "no_data", "open", "no_data"]
+    );
+    assert_eq!(steps["days"][0]["value"], json!(9000));
+    let run = steps["days"][0]["lines"][0]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert_eq!(run, "бег 5,2 км");
+    assert_eq!(steps["days"][1]["value"], json!(5000));
+    assert_eq!(steps["days"][3]["value"], json!(3000));
+    assert_eq!(
+        steps["days"][4],
+        json!({"day": "2026-01-16", "state": "no_data"})
+    );
+    assert_eq!(
+        steps["total"],
+        json!({"sum": 14000, "sum_text": "14\u{a0}000", "average": 7000,
+               "average_text": "7000", "met": 1, "judged": 2})
+    );
+
+    let sleep = day_layer(&days, "sleep");
+    assert_eq!(
+        (&sleep["label"], &sleep["unit"]),
+        (&json!("Сон"), &json!("ч"))
+    );
+    // Last night is over: today's 8:30 is met already.
+    assert_eq!(
+        layer_states(sleep),
+        ["met", "missed", "no_data", "met", "no_data"]
+    );
+    assert_eq!(
+        sleep["days"][0],
+        json!({"day": "2026-01-12", "state": "met", "value": 7.08, "text": "7:05",
+               "lines": ["23:50 – 06:55"]})
+    );
+    assert_eq!(sleep["days"][1]["text"], json!("5:30"));
+    assert_eq!(sleep["days"][1]["value"], json!(5.5));
+    // No sum of sleep; the mean of 7:05 and 5:30 is 6:18, today left out.
+    assert_eq!(
+        sleep["total"],
+        json!({"average": 6.3, "average_text": "6:18", "met": 1, "judged": 2})
+    );
+
+    let weight = day_layer(&days, "weight");
+    assert_eq!(
+        (&weight["label"], &weight["unit"]),
+        (&json!("Вес"), &json!("кг"))
+    );
+    // The day's last weigh-in: 81,2 under the ceiling, then 82,0 over it; today open.
+    assert_eq!(
+        layer_states(weight),
+        ["met", "missed", "no_data", "open", "no_data"]
+    );
+    assert_eq!(
+        weight["days"][0],
+        json!({"day": "2026-01-12", "state": "met", "value": 81.2, "text": "81,2"})
+    );
+    assert_eq!(weight["days"][1]["text"], json!("82,0"));
+    assert_eq!(weight["days"][1]["value"], json!(82));
+    assert_eq!(
+        weight["total"],
+        json!({"average": 81.6, "average_text": "81,6", "met": 1, "judged": 2})
+    );
+}
+
+#[test]
+fn a_layer_without_its_goal_is_open_and_todays_steps_are_met_once_reached() {
+    let s = Store::with_lang("days-open", ContextLang::En);
+    s.kind("steps", "steps", "sum");
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "steps", "period": "day", "min": 5000, "from": "2026-01-01"}),
+    );
+    s.ok(
+        "activity_log",
+        json!({"words": "6000 steps", "kind": "steps", "amount": 6000, "at": "2026-01-15 08:00"}),
+    );
+    let days = days_of(
+        &s,
+        json!({"from": "2026-01-14", "to": "2026-01-15", "today": "2026-01-15"}),
+        &[("sleep_goal_hours", ""), ("weight_goal_kg", " ")],
+        &[night(1, "2026-01-13 23:00", "2026-01-14 07:00")],
+        &[weigh_in(2, "2026-01-14 07:00", 80_000)],
+    );
+    let steps = day_layer(&days, "steps");
+    assert_eq!(
+        (&steps["label"], &steps["unit"]),
+        (&json!("Sport / steps"), &json!("steps"))
+    );
+    // A goal without a maximum, reached: today cannot undo it.
+    assert_eq!(layer_states(steps), ["no_data", "met"]);
+    assert_eq!(steps["total"], json!({"met": 0, "judged": 0}));
+    let sleep = day_layer(&days, "sleep");
+    assert_eq!(
+        (&sleep["label"], &sleep["unit"]),
+        (&json!("Sleep"), &json!("h"))
+    );
+    assert_eq!(layer_states(sleep), ["open", "no_data"]);
+    assert_eq!(
+        sleep["total"],
+        json!({"average": 8, "average_text": "8:00", "met": 0, "judged": 0})
+    );
+    let weight = day_layer(&days, "weight");
+    assert_eq!(
+        (&weight["label"], &weight["unit"]),
+        (&json!("Weight"), &json!("kg"))
+    );
+    assert_eq!(layer_states(weight), ["open", "no_data"]);
+    assert_eq!(weight["days"][0]["text"], json!("80.0"));
+    assert_eq!(weight["total"]["judged"], json!(0));
+}
+
+#[test]
+fn the_days_refuse_a_reversed_or_too_long_range_and_bad_dates() {
+    let s = Store::new("days-range");
+    for args in [
+        json!({"from": "2026-01-15", "to": "2026-01-14", "today": "2026-01-15"}),
+        json!({"from": "2026-01-01", "to": "2026-02-12", "today": "2026-01-15"}),
+        json!({"from": "2026-02-30", "to": "2026-03-01", "today": "2026-01-15"}),
+        json!({"from": "2026-01-01", "to": "2026-01-02", "today": "yesterday"}),
+        json!({"from": "2026-01-01", "to": "2026-01-02"}),
+    ] {
+        let (code, message) = s.refused("activity_days", args.clone());
+        assert_eq!(code, RefusalCode::Invalid, "{args}: {message}");
+    }
+}
