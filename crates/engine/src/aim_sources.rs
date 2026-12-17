@@ -1,7 +1,7 @@
 //! The sources of the goals' run (ADR-0189 section 10), an owner-designed addition, not a port:
 //! each source is collected from the archive (C10) from its cursor up to the run's start, and its
 //! cursor and status are kept in [`FILE`]; a failed collection is an error with the cursor left,
-//! never an empty list.
+//! never an empty list, and a cursor moves only when the run commits it after its writes.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::day_summary::{DIALOGUE, owner_message};
-use crate::journal;
+use crate::journal::{self, Journal};
 use crate::night::client::Archive;
 use crate::night::inventory;
 use crate::wire::c10::{ListRequest, Listed};
@@ -27,6 +27,8 @@ pub const CHAT: &str = "chat";
 pub const CONNECTOR_ITEM: &str = "item";
 /// The runner's state file of a connector in `<connectors.state>/<name>`.
 const RUNNER_STATE: &str = "runner.json";
+/// Seconds before the run's start that a source with no cursor yet reads back: 14 days.
+pub const FIRST_WINDOW: f64 = 14.0 * 86_400.0;
 
 /// One new record of a source.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +43,8 @@ pub struct Item {
     pub owner: bool,
     /// The record's text: the archive's first 4,000 characters of it.
     pub text: String,
+    /// The archive `seq` of its entry, where a cursor may stop after it.
+    pub seq: u64,
 }
 
 /// Where a source's collection resumes.
@@ -52,7 +56,7 @@ pub struct Cursor {
     pub seq: u64,
 }
 
-/// What one successful collection read.
+/// What one successful collection read; its cursor moves only with [`Ledger::commit`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Collected {
     /// The new items, in the archive's order.
@@ -91,7 +95,7 @@ pub struct State {
     pub cursor: Cursor,
     /// Its last outcome.
     pub status: Status,
-    /// Unix time its last successful collection ended.
+    /// Unix time its cursor last moved.
     pub succeeded_at: Option<f64>,
 }
 
@@ -120,48 +124,75 @@ impl Ledger {
         })
     }
 
-    /// Collects `source` for the run started at `start`: on success its cursor moves to `start`
-    /// and the items are answered, on failure its cursor stays and its status is the error. The
-    /// state is stored before the answer.
+    /// Collects `source` for the run started at `start` and leaves its cursor; a source with no
+    /// cursor yet answers only the items of the [`FIRST_WINDOW`] before `start`. A failure is
+    /// stored as the source's status before it is answered.
     ///
     /// # Errors
-    /// The source's failure, or [`FILE`] could not be written; the cursor stays then.
-    pub fn collect(&mut self, source: &dyn Source, start: f64) -> Result<Vec<Item>, String> {
+    /// The source's failure, with the store's when [`FILE`] could not be written.
+    pub fn collect(&mut self, source: &dyn Source, start: f64) -> Result<Collected, String> {
         let name = source.name();
         let old = self.states.iter().find(|s| s.name == name).cloned();
         let cursor = old.as_ref().map_or_else(Cursor::default, |s| s.cursor);
-        let outcome = source.collect(&cursor, start);
-        let state = match &outcome {
-            Ok(collected) => State {
+        match source.collect(&cursor, start) {
+            Ok(mut collected) => {
+                if cursor.at.is_none() {
+                    let since = start - FIRST_WINDOW;
+                    collected.items.retain(|item| item.at >= since);
+                }
+                Ok(collected)
+            }
+            Err(reason) => {
+                let failed = State {
+                    name: name.to_owned(),
+                    cursor,
+                    status: Status::Error(reason.clone()),
+                    succeeded_at: old.and_then(|s| s.succeeded_at),
+                };
+                match self.store(vec![failed]) {
+                    Ok(()) => Err(reason),
+                    Err(stored) => Err(format!("{reason}; {stored}")),
+                }
+            }
+        }
+    }
+
+    /// Moves the cursor of each source of `moved`, its name and the `seq` its collection read, to
+    /// the run's start `start` with status `ok`, in one write of [`FILE`].
+    ///
+    /// # Errors
+    /// [`FILE`] could not be written; every cursor stays then.
+    pub fn commit(&mut self, start: f64, moved: &[(&str, u64)]) -> Result<(), String> {
+        let now = crate::trace::now();
+        let states = moved
+            .iter()
+            .map(|&(name, seq)| State {
                 name: name.to_owned(),
                 cursor: Cursor {
                     at: Some(start),
-                    seq: collected.seq,
+                    seq,
                 },
                 status: Status::Ok,
-                succeeded_at: Some(crate::trace::now()),
-            },
-            Err(reason) => State {
-                name: name.to_owned(),
-                cursor,
-                status: Status::Error(reason.clone()),
-                succeeded_at: old.and_then(|s| s.succeeded_at),
-            },
-        };
+                succeeded_at: Some(now),
+            })
+            .collect();
+        self.store(states)
+    }
+
+    /// Replaces the states of `changed` and writes [`FILE`]; the ledger changes only once it is
+    /// stored.
+    fn store(&mut self, changed: Vec<State>) -> Result<(), String> {
         let mut next = self.states.clone();
-        match next.iter_mut().find(|s| s.name == name) {
-            Some(slot) => *slot = state,
-            None => next.push(state),
+        for state in changed {
+            match next.iter_mut().find(|s| s.name == state.name) {
+                Some(slot) => *slot = state,
+                None => next.push(state),
+            }
         }
-        if let Err(e) = journal::replace_file(&self.dir, FILE, &render(&next)) {
-            let stored = format!("{}: {e}", self.dir.join(FILE).display());
-            return Err(match outcome {
-                Ok(_) => stored,
-                Err(reason) => format!("{reason}; {stored}"),
-            });
-        }
+        journal::replace_file(&self.dir, FILE, &render(&next))
+            .map_err(|e| format!("{}: {e}", self.dir.join(FILE).display()))?;
         self.states = next;
-        outcome.map(|c| c.items)
+        Ok(())
     }
 
     /// The state of every source collected, in the order first collected.
@@ -171,37 +202,67 @@ impl Ledger {
 }
 
 /// The engine's dialogue with the user: the archive source `dialogue`, its entries of the
-/// owner's session.
+/// owner's session that the journal does not mark forgotten.
 #[derive(Debug, Clone)]
 pub struct Chat {
     archive: Archive,
     owner: String,
+    journal: PathBuf,
+    pulled: Result<(), String>,
 }
 
 impl Chat {
-    /// The chat of the owner's session key `owner` in `archive`.
-    pub fn new(archive: Archive, owner: String) -> Self {
-        Self { archive, owner }
+    /// The chat of the owner's session key `owner` in `archive`, whose forget marks the journal
+    /// `journal` (`engine.journal`) holds; it is collected only after [`Chat::sync`].
+    pub fn new(archive: Archive, owner: String, journal: PathBuf) -> Self {
+        Self {
+            archive,
+            owner,
+            journal,
+            pulled: Err("the dialogue was not pulled before the run's start".to_owned()),
+        }
     }
 
-    /// The item of `entry`: the user's or the assistant's message of the owner's session.
-    fn item(&self, entry: Listed) -> Option<Item> {
-        let (session, seq) = owner_message(&entry.external_id, &self.owner)?;
+    /// Pulls the dialogue into the archive (C10 `sync`), which a run does before it takes its
+    /// start time; a failed pull is the error of the next collection.
+    pub fn sync(&mut self) {
+        self.pulled = match self.archive.sync() {
+            Ok(pulled) if pulled.synced => Ok(()),
+            Ok(_) => {
+                Err("the archive could not pull the dialogue; its health names why".to_owned())
+            }
+            Err(e) => Err(e.to_string()),
+        };
+    }
+
+    /// The item of `entry`: the user's or the assistant's message of the owner's session, none
+    /// when `journal` marks it forgotten.
+    fn item(&self, entry: Listed, journal: &Journal) -> Result<Option<Item>, String> {
+        let Some((session, seq)) = owner_message(&entry.external_id, &self.owner) else {
+            return Ok(None);
+        };
         let who = entry.who.as_deref();
         let (what, owner) = if inventory::owner_role(who) {
             ("owner", true)
         } else if who.is_some_and(|w| w.eq_ignore_ascii_case("assistant")) {
             ("assistant", false)
         } else {
-            return None;
+            return Ok(None);
         };
-        Some(Item {
+        let forgotten = journal
+            .forgotten(&self.owner, session, seq)
+            .map_err(|e| format!("{}: {e}", self.journal.display()))?;
+        if forgotten {
+            return Ok(None);
+        }
+        Ok(Some(Item {
             source: format!("{CHAT}:{what}:{session}/{seq}"),
             at: entry.at.unwrap_or(entry.put_at),
             who: entry.who,
             owner,
             text: entry.text,
-        })
+            seq: entry.seq,
+        }))
     }
 }
 
@@ -211,11 +272,12 @@ impl Source for Chat {
     }
 
     fn collect(&self, cursor: &Cursor, start: f64) -> Result<Collected, String> {
-        let pulled = self.archive.sync().map_err(|e| e.to_string())?;
-        if !pulled.synced {
-            return Err("the archive could not pull the dialogue; its health names why".to_owned());
-        }
-        walk(&self.archive, DIALOGUE, cursor.seq, start, |e| self.item(e))
+        self.pulled.clone()?;
+        let journal = Journal::open_read_only(&self.journal)
+            .map_err(|e| format!("{}: {e}", self.journal.display()))?;
+        walk(&self.archive, DIALOGUE, cursor.seq, start, |e| {
+            self.item(e, &journal)
+        })
     }
 }
 
@@ -276,25 +338,26 @@ impl Source for Connector {
         self.last_run()?;
         let writer = &self.name;
         walk(&self.archive, writer, cursor.seq, start, |e| {
-            Some(Item {
+            Ok(Some(Item {
                 source: format!("{writer}:{CONNECTOR_ITEM}:{}", native_id(&e.external_id)),
                 at: e.at.unwrap_or(e.put_at),
                 who: e.who,
                 owner: false,
                 text: e.text,
-            })
+                seq: e.seq,
+            }))
         })
     }
 }
 
 /// The items `map` makes of the entries of the archive source `source` after `seq`, up to the
-/// first one stored at or after `start`.
+/// first one stored at or after `start`; a failure of `map` fails the walk.
 fn walk(
     archive: &Archive,
     source: &str,
     seq: u64,
     start: f64,
-    mut map: impl FnMut(Listed) -> Option<Item>,
+    mut map: impl FnMut(Listed) -> Result<Option<Item>, String>,
 ) -> Result<Collected, String> {
     let listing = archive.sources().map_err(|e| e.to_string())?;
     let stats = listing
@@ -335,7 +398,7 @@ fn walk(
                 return Ok(collected);
             }
             collected.seq = entry.seq;
-            collected.items.extend(map(entry));
+            collected.items.extend(map(entry)?);
         }
         if !page.more {
             return Ok(collected);

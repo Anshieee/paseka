@@ -12,7 +12,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   answers in the vendored C4G form only, built from the generated types; a test of a field the
   types do not know sends raw bytes (`Answer::Raw`, `FakeGateway::answer_once`).
 - A test of the garden's C7 or the archive's C10 uses the same fake as its socket, answering
-  `POST /v1/<method>` through `FakeGateway::respond`.
+  `POST /v1/<method>` through `FakeGateway::respond`; the archive's `sources` and `list` over one
+  store of entries are `tests/fake_archive/` (`mod fake_gateway; mod fake_archive;`). A test of the
+  plugin host's client socket uses `tests/fake_host/` (`mod fake_host;`) with its own answers.
 - The garden reaches the model in three ways, all only with `garden.socket` or `garden.core_file`
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
   stored only when it changed; the recall of an owner turn, the text of the facts C7 `search` finds
@@ -118,6 +120,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `engine.c6_socket` and never changes the night's exit status. Tests: `tests/day_summary.rs`
   (`serve` with the fake gateway as model and archive, and `night --stage f`) and the unit tests
   of `day_summary`.
+- The goals' run (`src/aim_run.rs`, `src/aim_sources.rs`, the binary `src/bin/paseka-aims.rs`,
+  ADR-0189 sections 10 and 11) is an owner-designed addition, not a port. `paseka-engine` never
+  links it, so it stays out of `serve`'s size and RSS. One run cleans the goals' journals, pulls
+  the dialogue, collects every source from its cursor, asks one model request with no tools whose
+  answer only the schema of `aim_run::SYSTEM` admits, writes what passes the checks through the
+  host's `aim_*` ops and only then commits the cursors; `register` and `unregister` make and stop
+  its Hive series through the hive's CLI. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs` and
+  the unit tests of `aim_run`.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,

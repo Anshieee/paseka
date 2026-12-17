@@ -7,6 +7,7 @@
 | `paseka-inbox` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, publish p99 ≤ 50 ms (the lowest p99 of up to 3 rounds of 10,000 publishes, each on a fresh daemon; a round within the limit is the last), ≤ 128 KiB written per event |
 | `paseka status` run | 1 file opened (`paseka.toml`), ≤ 4 MiB peak RSS |
 | `paseka-engine` (static) | ≤ 4 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while `run` waits for the gateway and while `serve` is idle, `session_search` p50 ≤ 20 ms over 100 sessions of 100 messages |
+| `paseka-aims` goals' run (static; a hive series starts it, no process between runs) | ≤ 2 MiB binary |
 | `paseka-web` helper (static) | ≤ 2,752,512 B binary (ADR-0185), ≤ 80 MiB peak RSS for a `web_extract` reply near the 16 MiB cap |
 | `paseka-tg` channel (static) | ≤ 3,670,016 B binary (ADR-0185), ≤ 4 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
 | `paseka-garden` daemon (static) | ≤ 2.75 MiB binary (ADR-0178), ≤ 4.25 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `pointers` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 2,000 facts, `places_search` p95 ≤ 100 ms on 1,000 places, ≤ 128 KiB written per seedbed write and per processed record |

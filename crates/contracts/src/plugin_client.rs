@@ -50,7 +50,8 @@ pub enum ClientOp {
     AimsList,
     /// The revisions of goal `aim`, oldest first, an `AimRevision` list.
     AimHistory,
-    /// Creates `goal` in `state` (`open` or `draft`) for `cause`, the written `AimGoal`.
+    /// Creates `goal` in `state` (`open` or `draft`) for `cause`, with its first journal `entry`
+    /// when given, the written `AimGoal`.
     AimCreate,
     /// Applies `edit` to goal `aim` for `cause`, the written `AimGoal`.
     AimEdit,
@@ -149,7 +150,8 @@ pub struct ClientRequest {
     /// `aim_edit`: the one field to change and its new value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<AimEdit>,
-    /// `aim_append`: the journal entry; the host stamps its time.
+    /// `aim_append`: the journal entry; `aim_create`: the goal's first entry, written in the
+    /// same transaction. The host stamps its time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<AimNewEntry>,
 }
