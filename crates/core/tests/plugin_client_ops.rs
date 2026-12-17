@@ -6,41 +6,14 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::thread;
-
-use common::Scratch;
-use common::packages::{head, settings, tool, write_package};
+use common::packages::{head, tool, write_package};
+use common::{Scratch, ask, serve};
 use paseka_contracts::generated::c12::RefusalCode;
-use paseka_contracts::plugin_client::ClientResponse;
 use paseka_core::plugins::manifest::discover;
-use paseka_core::plugins::{Host, client};
 
 /// A product package `name` with one read tool.
 fn product(name: &str) -> String {
     head(name, "product") + &tool("fake_context", "read")
-}
-
-/// Serves the client socket of a host over `scratch`'s packages; returns the socket.
-fn serve(scratch: &Scratch) -> PathBuf {
-    let settings = settings(scratch);
-    let socket = settings.socket.clone();
-    let listener = client::bind(&socket).unwrap();
-    let host = Arc::new(Host::open(settings).unwrap());
-    thread::spawn(move || client::serve(&host, &listener));
-    socket
-}
-
-/// The host's answer to the raw request `line`.
-fn ask(socket: &Path, line: &str) -> ClientResponse {
-    let mut stream = UnixStream::connect(socket).unwrap();
-    stream.write_all(format!("{line}\n").as_bytes()).unwrap();
-    let mut answer = String::new();
-    BufReader::new(&stream).read_line(&mut answer).unwrap();
-    serde_json::from_str(&answer).unwrap()
 }
 
 #[test]

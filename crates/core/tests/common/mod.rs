@@ -1,7 +1,7 @@
 //! Helpers shared by the `paseka-core` integration tests: owner-only scratch roots, hex and
 //! packet signing, the golden fixture paths, the `serve` daemon, an in-process inbox, the
 //! fake's test packages, the goal nudges' quiet window, the builders of synthetic goals and of a
-//! host reminding of them, and the client socket of a host serving the goals' ops.
+//! host reminding of them, and a host's client socket with its requests.
 
 // Each test crate compiles this module and uses only a subset of it.
 #![allow(dead_code)]
@@ -26,7 +26,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
 use paseka_contracts::generated::c12::Refusal;
-use paseka_contracts::plugin_client::{AimOfferItem, ClientResponse, GoalOfferEntry};
+use paseka_contracts::plugin_client::{
+    AimOfferItem, ClientOp, ClientRequest, ClientResponse, GoalOfferEntry,
+};
 use paseka_core::inbox::{EventRow, canonical};
 use paseka_core::plugins::aims::{Aims, By, Cause, JOURNAL_LIMIT, NewAim, NewEntry, State};
 use paseka_core::plugins::{Host, client};
@@ -364,25 +366,22 @@ pub(crate) fn offered_aim(host: &Host, at: i64) -> (String, AimOfferItem) {
     (offer.id, goal)
 }
 
-/// Serves the client socket of a host over an empty install in `scratch` on a thread of its own,
-/// and answers the socket and a second handle of the host's goals' store whose journals keep
-/// `limit` entries.
-pub(crate) fn aim_socket(scratch: &Scratch, limit: usize) -> (PathBuf, Aims) {
+/// Serves the client socket of a host over `scratch`'s packages on a thread of its own; answers
+/// the socket.
+pub(crate) fn serve(scratch: &Scratch) -> PathBuf {
     let settings = packages::settings(scratch);
     let socket = settings.socket.clone();
     let listener = client::bind(&socket).expect("bind the client socket");
     let host = Arc::new(Host::open(settings).expect("the host"));
-    let store = Aims::open(&host.settings().state.join("aims.sqlite"), limit)
-        .expect("the host's goals' store");
     thread::spawn(move || client::serve(&host, &listener));
-    (socket, store)
+    socket
 }
 
-/// The host's answer at `socket` to the request line `request`.
-pub(crate) fn ask_socket(socket: &Path, request: &Value) -> ClientResponse {
+/// The host's answer at `socket` to the raw request `line`.
+pub(crate) fn ask(socket: &Path, line: &str) -> ClientResponse {
     let mut stream = UnixStream::connect(socket).expect("connect to the client socket");
     stream
-        .write_all(format!("{request}\n").as_bytes())
+        .write_all(format!("{line}\n").as_bytes())
         .expect("send the request");
     let mut answer = String::new();
     BufReader::new(&stream)
@@ -391,16 +390,56 @@ pub(crate) fn ask_socket(socket: &Path, request: &Value) -> ClientResponse {
     serde_json::from_str(&answer).expect("a ClientResponse")
 }
 
+/// A client request of `op` about `plugin`, without any other field.
+pub(crate) fn client_request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
+    ClientRequest {
+        op,
+        lang: None,
+        plugin: plugin.map(str::to_owned),
+        enabled: None,
+        view: None,
+        tool: None,
+        args: None,
+        key: None,
+        value: None,
+        valid_from: None,
+        offer_id: None,
+        used: None,
+        connector: None,
+        dashboard: None,
+        session: None,
+        state: None,
+        code: None,
+        confirm: None,
+        from: None,
+        to: None,
+        aim: None,
+        cause: None,
+        goal: None,
+        edit: None,
+        entry: None,
+    }
+}
+
+/// [`serve`] over an empty install in `scratch`, and a second handle of the host's goals' store
+/// whose journals keep `limit` entries.
+pub(crate) fn aim_socket(scratch: &Scratch, limit: usize) -> (PathBuf, Aims) {
+    let socket = serve(scratch);
+    let path = packages::settings(scratch).state.join("aims.sqlite");
+    let store = Aims::open(&path, limit).expect("the host's goals' store");
+    (socket, store)
+}
+
 /// The result of the host's answer at `socket` to `request`, which must succeed, as a `T`.
 pub(crate) fn aim_ok<T: DeserializeOwned>(socket: &Path, request: &Value) -> T {
-    let answer = ask_socket(socket, request);
+    let answer = ask(socket, &request.to_string());
     assert!(answer.ok, "{request}: {:?}", answer.refusal);
     serde_json::from_value(answer.result.expect("a result")).expect("the op's answer type")
 }
 
 /// The refusal of the host's answer at `socket` to `request`, which must be refused.
 pub(crate) fn aim_refused(socket: &Path, request: &Value) -> Refusal {
-    let answer = ask_socket(socket, request);
+    let answer = ask(socket, &request.to_string());
     assert!(!answer.ok, "{request}: {:?}", answer.result);
     answer.refusal.expect("a refusal")
 }

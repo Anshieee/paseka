@@ -44,17 +44,26 @@ fn invalid(message: impl Into<String>) -> Refusal {
     refusal(RefusalCode::Invalid, message)
 }
 
-/// The refusal of store error `e`; `source` names the request field a source error is about.
-fn store_refusal(e: Error, source: &str) -> Refusal {
+/// The refusal of store error `e`, in the store's words for a source error.
+fn store_refusal(e: Error) -> Refusal {
     match e {
-        Error::NoSource => invalid(format!("`{source}` is missing")),
-        Error::EmptySource => invalid(format!("`{source}` is empty")),
-        Error::MalformedSource => {
-            invalid(format!("`{source}` is not `<writer>:<what>:<native id>`"))
-        }
-        Error::Invalid(message) => invalid(message),
         Error::NotFound(id) => refusal(RefusalCode::NotFound, format!("no goal {id}")),
         Error::Store(message) => refusal(RefusalCode::Internal, message),
+        Error::Invalid(message) => invalid(message),
+        Error::NoSource | Error::EmptySource | Error::MalformedSource => invalid(e.to_string()),
+    }
+}
+
+/// The refusal of store error `e` of a call whose source errors are about the request field
+/// `field`.
+fn source_refusal(e: Error, field: &str) -> Refusal {
+    match e {
+        Error::NoSource => invalid(format!("`{field}` is missing")),
+        Error::EmptySource => invalid(format!("`{field}` is empty")),
+        Error::MalformedSource => {
+            invalid(format!("`{field}` is not `<writer>:<what>:<native id>`"))
+        }
+        other => store_refusal(other),
     }
 }
 
@@ -127,11 +136,11 @@ fn checked_cause(cause: &AimCause, at: i64) -> Result<Cause<'_>, Refusal> {
         (Some(AimActor::Owner), None) => By::Actor(Actor::Owner),
         (Some(AimActor::Agent), None) => By::Actor(Actor::Agent),
         (None, Some(source)) => By::Source(
-            aims::checked_source(Some(source)).map_err(|e| store_refusal(e, "cause.source"))?,
+            aims::checked_source(Some(source)).map_err(|e| source_refusal(e, "cause.source"))?,
         ),
         _ => return Err(invalid("`cause` names one of `actor` and `source`")),
     };
-    aims::check_text("cause.reason", &cause.reason).map_err(|e| store_refusal(e, "source"))?;
+    aims::check_text("cause.reason", &cause.reason).map_err(store_refusal)?;
     Ok(Cause {
         by,
         reason: &cause.reason,
@@ -147,9 +156,7 @@ impl Host {
     /// `invalid` for an unknown state, `internal` when the store fails.
     pub fn aims_list(&self, state: Option<&str>) -> Result<AimsList, Refusal> {
         let state = state.map(state_of).transpose()?;
-        let mut found = lock(&self.aims)
-            .list(state)
-            .map_err(|e| store_refusal(e, "source"))?;
+        let mut found = lock(&self.aims).list(state).map_err(store_refusal)?;
         let cut = found.len() > MAX_LISTED;
         let newest = found.split_off(found.len().saturating_sub(MAX_LISTED));
         Ok(AimsList {
@@ -163,9 +170,7 @@ impl Host {
     /// # Errors
     /// `not_found` for no such goal, `internal` when the store fails.
     pub fn aim_history(&self, id: i64) -> Result<Vec<AimRevision>, Refusal> {
-        let revisions = lock(&self.aims)
-            .history(id)
-            .map_err(|e| store_refusal(e, "source"))?;
+        let revisions = lock(&self.aims).history(id).map_err(store_refusal)?;
         Ok(revisions.into_iter().map(wire_revision).collect())
     }
 
@@ -193,7 +198,7 @@ impl Host {
         };
         let created = lock(&self.aims)
             .create(&new, &cause)
-            .map_err(|e| store_refusal(e, "goal.links"))?;
+            .map_err(|e| source_refusal(e, "goal.links"))?;
         Ok(wire_goal(created))
     }
 
@@ -224,7 +229,7 @@ impl Host {
         };
         let edited = lock(&self.aims)
             .edit(id, edit, &cause)
-            .map_err(|e| store_refusal(e, "edit.links"))?;
+            .map_err(|e| source_refusal(e, "edit.links"))?;
         Ok(wire_goal(edited))
     }
 
@@ -244,7 +249,7 @@ impl Host {
         let cause = checked_cause(cause, at)?;
         let set = lock(&self.aims)
             .set_state(id, state, &cause)
-            .map_err(|e| store_refusal(e, "cause.source"))?;
+            .map_err(store_refusal)?;
         Ok(wire_goal(set))
     }
 
@@ -267,7 +272,7 @@ impl Host {
         };
         let appended = lock(&self.aims)
             .append(id, &new)
-            .map_err(|e| store_refusal(e, "entry.source"))?;
+            .map_err(|e| source_refusal(e, "entry.source"))?;
         Ok(AimAppended {
             entry: wire_entry(appended.entry),
             removed: appended.removed.into_iter().map(wire_entry).collect(),
@@ -280,9 +285,7 @@ impl Host {
     /// # Errors
     /// `internal` when the store fails.
     pub fn aims_cleanup(&self) -> Result<Vec<AimEntry>, Refusal> {
-        let removed = lock(&self.aims)
-            .cleanup()
-            .map_err(|e| store_refusal(e, "source"))?;
+        let removed = lock(&self.aims).cleanup().map_err(store_refusal)?;
         Ok(removed.into_iter().map(wire_entry).collect())
     }
 }

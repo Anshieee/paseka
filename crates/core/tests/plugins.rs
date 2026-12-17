@@ -29,10 +29,10 @@ use std::time::{Duration, Instant};
 
 use common::inbox::{inbox_event, serve_inbox};
 use common::packages::{settings_in, write_package};
-use common::{day_start_before, turned_on_before_today, waking_at};
+use common::{client_request, day_start_before, turned_on_before_today, waking_at};
 use paseka_contracts::generated::c12::{DataType, Face, RefusalCode, SettingType, ViewKind};
 use paseka_contracts::plugin_client::{
-    ClientOp, ClientRequest, GoalOfferEntry, GoalsNone, GoalsNudgedOutcome, PluginEntry,
+    ClientOp, GoalOfferEntry, GoalsNone, GoalsNudgedOutcome, PluginEntry,
 };
 use paseka_core::plugins::host::{date_of_days, now};
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
@@ -330,7 +330,7 @@ fn toggle_lists_the_tools_at_once_and_off_records_a_declined_offer_until_on() {
             .collect()
     };
     let toggle = |name: &str, on: bool| -> PluginEntry {
-        let mut asked = request(ClientOp::Toggle, Some(name));
+        let mut asked = client_request(ClientOp::Toggle, Some(name));
         asked.enabled = Some(on);
         let answer = client::handle(&host, &asked);
         assert!(answer.ok, "{answer:?}");
@@ -990,36 +990,6 @@ fn tool_names(port: u16, token: &str, session: &str) -> Vec<String> {
         .collect()
 }
 
-fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
-    ClientRequest {
-        op,
-        lang: None,
-        plugin: plugin.map(str::to_owned),
-        enabled: None,
-        view: None,
-        tool: None,
-        args: None,
-        key: None,
-        value: None,
-        valid_from: None,
-        offer_id: None,
-        used: None,
-        connector: None,
-        dashboard: None,
-        session: None,
-        state: None,
-        code: None,
-        confirm: None,
-        from: None,
-        to: None,
-        aim: None,
-        cause: None,
-        goal: None,
-        edit: None,
-        entry: None,
-    }
-}
-
 fn cli(config: &Path, args: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
         .args(args)
@@ -1108,9 +1078,13 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         &json!({"name": "goal_nudges", "arguments": {"pause_until": "today"}}),
     );
     assert_eq!(paused["isError"], json!(false), "{paused}");
-    let context = client::send(&settings.socket, &request(ClientOp::GoalsContext, None)).unwrap();
+    let context = client::send(
+        &settings.socket,
+        &client_request(ClientOp::GoalsContext, None),
+    )
+    .unwrap();
     assert_eq!(context.result, Some(json!({"none": "paused"})));
-    let mut nudged = request(ClientOp::GoalsNudged, None);
+    let mut nudged = client_request(ClientOp::GoalsNudged, None);
     nudged.offer_id = Some("g-unknown".to_owned());
     nudged.used = Some(true);
     let answer = client::send(&settings.socket, &nudged).unwrap();
@@ -1128,7 +1102,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     let mcp_day = called["structuredContent"]["day"].clone();
     assert_eq!(energy(&mcp_day), json!(658.5));
 
-    let mut day = request(ClientOp::Call, Some("nutrition"));
+    let mut day = client_request(ClientOp::Call, Some("nutrition"));
     day.tool = Some("nutrition_day".to_owned());
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(answer.ok, "{:?}", answer.refusal);
@@ -1136,7 +1110,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&socket_day), energy(&mcp_day));
     assert_eq!(socket_day["stats"], mcp_day["stats"]);
 
-    let mut view = request(ClientOp::View, Some("nutrition"));
+    let mut view = client_request(ClientOp::View, Some("nutrition"));
     view.view = Some(ViewKind::Web);
     let answer = client::send(&settings.socket, &view).unwrap();
     assert!(
@@ -1144,12 +1118,12 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
             .as_array()
             .is_some_and(|c| !c.is_empty())
     );
-    let mut set = request(ClientOp::SettingsSet, Some("nutrition"));
+    let mut set = client_request(ClientOp::SettingsSet, Some("nutrition"));
     set.key = Some("protein_g_min".to_owned());
     set.value = Some("100".to_owned());
     let answer = client::send(&settings.socket, &set).unwrap();
     assert_eq!(answer.result.unwrap()["value"], json!("100"));
-    let answer = client::send(&settings.socket, &request(ClientOp::Waiting, None)).unwrap();
+    let answer = client::send(&settings.socket, &client_request(ClientOp::Waiting, None)).unwrap();
     assert_eq!(answer.result, Some(json!([])));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert_eq!(
@@ -1260,7 +1234,7 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     assert_eq!(hive_calls(&log), 0, "{:?}", fs::read_to_string(&log));
 
     // The owner sets the ask time on the web: one daily reminder series at that time.
-    let mut set = request(ClientOp::SettingsSet, Some("nutrition"));
+    let mut set = client_request(ClientOp::SettingsSet, Some("nutrition"));
     set.key = Some("ask_time".to_owned());
     set.value = Some("13:00".to_owned());
     assert!(client::send(&settings.socket, &set).unwrap().ok);
@@ -1317,7 +1291,7 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     );
     assert_eq!(wrong["isError"], json!(true), "{wrong}");
     // The web reads the same targets through the client socket.
-    let mut day = request(ClientOp::Call, Some("nutrition"));
+    let mut day = client_request(ClientOp::Call, Some("nutrition"));
     day.tool = Some("nutrition_day".to_owned());
     let stats = client::send(&settings.socket, &day)
         .unwrap()
@@ -2331,7 +2305,7 @@ fn the_plugins_operation_gives_the_packages_data_types() {
     for name in &names {
         host.package(name).unwrap();
     }
-    let answer = client::handle(&host, &request(ClientOp::Plugins, None));
+    let answer = client::handle(&host, &client_request(ClientOp::Plugins, None));
     assert!(answer.ok, "{answer:?}");
     let entries: Vec<PluginEntry> = serde_json::from_value(answer.result.unwrap()).unwrap();
     let core = |names: &[String]| -> Vec<DataType> {
