@@ -1,8 +1,9 @@
 # AGENTS.md: `paseka-connector-google`
 
 The Google source connectors of C11 (ADR-0191), one binary each: `paseka-connector-gmail` puts
-the owner's Gmail messages into the archive. They share the calls through the runner's broker
-(`broker`) and the C11 lines (`stdio`).
+the owner's Gmail messages into the archive, `paseka-connector-calendar` the events of the owner's
+primary calendar. They share the calls and the errors of Google's answers through the runner's
+broker (`broker`) and the run with its C11 lines (`stdio`).
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -14,10 +15,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the registry's `google` entry declares and the caller's policy allows, and answers the
   response or a `BrokerCallError`. A new call is an operation of that entry in `paseka-stash`,
   with its tag; a write is never sent by a scheduled run.
-- No message text, subject or Google error message reaches an error, stderr or an item's
-  cursor; errors name the call and the HTTP and Google status words, or carry the broker's
+- No message text, subject, event content or Google error message reaches an error, stderr or
+  an item's cursor; errors name the call and the HTTP and Google status words, or carry the broker's
   message, which holds no secret.
 - Test builders live only in `tests/common/mod.rs`.
-- Dependencies are `paseka-contracts`, `serde_json`, `rustix`, `listenfd` and `paseka-stash`
-  (ADR-0191); a new one needs an ADR.
+- Dependencies are `paseka-contracts`, `serde_json`, `rustix`, `listenfd`, `paseka-stash` and
+  `paseka-civil` (ADR-0191); a new one needs an ADR.
 - Check: as the root `AGENTS.md`, "Commands", says.

@@ -11,6 +11,7 @@ use paseka_contracts::generated::c11::{
     BrokerCall, BrokerCallError, BrokerCallReply, Error, ErrorCode,
 };
 use rustix::net::{AddressFamily, SocketType};
+use serde_json::Value;
 
 use crate::stdio::fail;
 
@@ -138,4 +139,42 @@ pub fn error(what: &str, refused: &Refused) -> Error {
         | BrokerCallError::Internal => ErrorCode::Internal,
     };
     fail(code, format!("{what}: {}", refused.message))
+}
+
+/// The JSON answer of a call to `what`: the broker's refusal as its C11 error, a non-2xx status
+/// as `rate_limited` for HTTP 429 or Google's `RESOURCE_EXHAUSTED`, `auth_failed` for 401 and
+/// 403, `source_unavailable` otherwise, with Google's status word and never its message.
+///
+/// # Errors
+/// The refusal or the status, or `source_unavailable` when the answer is not JSON.
+pub fn json(response: Result<Response, Refused>, what: &str) -> Result<Value, Error> {
+    let response = response.map_err(|refused| error(what, &refused))?;
+    if !(200..300).contains(&response.status) {
+        return Err(refused(what, &response));
+    }
+    serde_json::from_slice(&response.body).map_err(|_| unusable(what, "the answer is not JSON"))
+}
+
+/// The error of a non-2xx `response` to `what`.
+fn refused(what: &str, response: &Response) -> Error {
+    let status: Option<Value> = serde_json::from_slice(&response.body).ok();
+    let word = status
+        .as_ref()
+        .and_then(|answer| answer["error"]["status"].as_str())
+        .filter(|w| w.len() <= 64 && w.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
+    let code = match (response.status, word) {
+        (429, _) | (_, Some("RESOURCE_EXHAUSTED")) => ErrorCode::RateLimited,
+        (401 | 403, _) => ErrorCode::AuthFailed,
+        _ => ErrorCode::SourceUnavailable,
+    };
+    let word = word.map_or_else(String::new, |w| format!(" {w}"));
+    fail(
+        code,
+        format!("{what} answered HTTP {}{word}", response.status),
+    )
+}
+
+/// The `source_unavailable` of an answer to `what` the connector cannot use, for `why`.
+pub fn unusable(what: &str, why: &str) -> Error {
+    fail(ErrorCode::SourceUnavailable, format!("{what}: {why}"))
 }

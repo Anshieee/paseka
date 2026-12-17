@@ -791,6 +791,7 @@ name = "paseka-connector-google"
 version = "0.0.1"
 dependencies = [
  "listenfd",
+ "paseka-civil",
  "paseka-contracts",
  "paseka-stash",
  "rustix",

@@ -17,4 +17,10 @@ class = "lib"
 role = "Civil calendar: proleptic Gregorian day counts and the TZif reader (RFC 8536) with its POSIX TZ rule."
 contracts = []
 # Modules that may link this library; a new user needs an ADR (ADR-0072).
-users = ["paseka-api", "paseka-core", "paseka-channels", "paseka-engine"]
+users = [
+  "paseka-api",
+  "paseka-channels",
+  "paseka-connector-google",
+  "paseka-core",
+  "paseka-engine",
+]

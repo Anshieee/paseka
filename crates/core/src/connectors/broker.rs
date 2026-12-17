@@ -752,7 +752,8 @@ mod tests {
 
     use super::*;
     use crate::connectors::fake_google::{
-        self, ACCESS_TOKEN, CLIENT_SECRET, FakeGoogle, GMAIL_SCOPE, MESSAGE, REFRESH_TOKEN,
+        self, ACCESS_TOKEN, CALENDAR_SCOPE, CLIENT_SECRET, FakeGoogle, GMAIL_SCOPE, MESSAGE,
+        REFRESH_TOKEN,
     };
     use crate::connectors::holder;
     use crate::scratch::Scratch;
@@ -1311,6 +1312,56 @@ mod tests {
     }
 
     #[test]
+    fn a_background_calendar_run_reads_and_each_calendar_write_is_refused_before_a_byte_is_sent() {
+        const CALENDAR: &str = "www.googleapis.com";
+        const EVENTS: &str = "/calendar/v3/calendars/primary/events";
+        let google = FakeGoogle::start();
+        let event = format!("{EVENTS}/evt0001");
+        let moved = format!("{event}/move");
+        let background = || Some(grant(Caller::Background, Some(CALENDAR_SCOPE)));
+        let (got, _, starts) = exchange(
+            &google,
+            background(),
+            &[
+                ("POST", CALENDAR, EVENTS),
+                ("PATCH", CALENDAR, &event),
+                ("DELETE", CALENDAR, &event),
+                ("POST", CALENDAR, &moved),
+            ],
+        );
+        let refused = |name: &str, tag: &str| {
+            json!({
+                "error": "refused",
+                "message": format!("a background caller may not make {name} ({tag})"),
+                "operation": name,
+                "tag": tag,
+            })
+        };
+        let answers: Vec<Value> = got.into_iter().map(|(answer, _)| answer).collect();
+        assert_eq!(
+            answers,
+            [
+                refused("calendar.events.insert", "write_self"),
+                refused("calendar.events.patch", "write_self"),
+                refused("calendar.events.delete", "act_external"),
+                refused("calendar.events.move", "act_external"),
+            ]
+        );
+        assert_eq!(starts, 0);
+        assert_eq!(google.take_lines(), [] as [String; 0]);
+
+        let list = format!("{EVENTS}?maxResults=250&syncToken=sync-1");
+        let (got, _, starts) = exchange(&google, background(), &[("GET", CALENDAR, &list)]);
+        // The fake has no calendar: its 404 shows the read reached the API.
+        assert_eq!(got[0].0["status"], 404);
+        assert_eq!(starts, 1);
+        assert_eq!(
+            google.take_lines(),
+            ["POST /token".to_owned(), format!("GET {list}")]
+        );
+    }
+
+    #[test]
     fn the_assistant_writes_its_own_data_and_reaches_the_gate_for_an_external_act() {
         let google = FakeGoogle::start();
         let modify = format!("{MESSAGE}/18c0000000000001/modify");
@@ -1355,8 +1406,18 @@ mod tests {
         let dotted = format!("{MESSAGE}/../labels");
         let escaped = format!("{MESSAGE}/18c0%2F1");
         let spaced = format!("{MESSAGE}?q=a b");
-        let calls: [Call<'_>; 6] = [
+        let calls: [Call<'_>; 8] = [
             ("GET", GMAIL, settings),
+            (
+                "GET",
+                "www.googleapis.com",
+                "/calendar/v3/calendars/primary/acl",
+            ),
+            (
+                "GET",
+                "www.googleapis.com",
+                "/calendar/v3/calendars/owner%40example.test/events",
+            ),
             ("POST", "oauth2.googleapis.com", "/token"),
             ("GET", "mail.example.test", MESSAGE),
             ("GET", GMAIL, &dotted),
@@ -1374,7 +1435,7 @@ mod tests {
                 .iter()
                 .filter_map(|(a, _)| a["error"].as_str())
                 .collect();
-            assert_eq!(codes, ["not_declared"; 6], "{caller}");
+            assert_eq!(codes, ["not_declared"; 8], "{caller}");
             assert_eq!(starts, 0, "{caller}");
         }
         let (got, _, _) = exchange(&google, None, &[("GET", GMAIL, MESSAGE)]);

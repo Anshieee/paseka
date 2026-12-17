@@ -1,10 +1,11 @@
-# ADR-0191: Connector rights per caller, enforced by the broker that holds the grant, and the Gmail source connector
+# ADR-0191: Connector rights per caller, enforced by the broker that holds the grant, and the Gmail and Calendar source connectors
 
 Status: accepted
 Date: 2026-12-17
 Affects: crates/connector-google, crates/core, crates/https, crates/plugin-garmin, crates/stash,
-  crates/channels, contract:C11, dep:paseka-contracts, dep:serde_json, dep:rustix, dep:listenfd,
-  dep:paseka-https, dep:paseka-stash, dep:rustls, dep:webpki-roots, Cargo.toml, Cargo.lock,
+  crates/channels, crates/civil, contract:C11, dep:paseka-contracts, dep:serde_json, dep:rustix,
+  dep:listenfd, dep:paseka-https, dep:paseka-stash, dep:paseka-civil, dep:rustls, dep:webpki-roots,
+  Cargo.toml, Cargo.lock,
   ci/budgets.sh, ci/connectors_run.py, .github/workflows/ci.yml
 Relates to: ADR-0056 (C11, the runner, the broker of section 5.3 and the key of section 5.4),
 ADR-0159 (the registry's `google` connector, sections 4 and 6), ADR-0160 (data connectors and
@@ -62,7 +63,8 @@ operation is a name, a tag, a method, a host and a path pattern whose `{id}` mat
 | `gmail.labels.delete` | `act_external` | DELETE | `/gmail/v1/users/me/labels/{id}` |
 
 The write operations are declared so that the policy below covers them; no connector makes them
-yet. The other services of the registry declare none, so every call to them is refused.
+yet. The `calendar` service declares the operations of section 13. The other services of the
+registry declare none, so every call to them is refused.
 
 ### 2. Callers and the one policy
 
@@ -102,7 +104,8 @@ socket is fd 3 as before; besides `BrokerRequest` it now answers C11 `BrokerCall
 1. The connector writes `{"method", "host", "path"}`, the path with its query, and no header or
    body: it never has a credential to add.
 2. The broker matches the method, the host and the path without its query against the entry's
-   operations. No match is `not_declared`, whoever calls, before anything is sent.
+   operations, in their declared order; the first that matches is the call's operation. No match
+   is `not_declared`, whoever calls, before anything is sent.
 3. `decide` gives the caller's verdict: `refuse` answers `refused`, `gate` answers `gated`, both
    with the operation's name and tag.
 4. An allowed call goes to the run's holder, `paseka-connectors-https`, which the broker starts
@@ -168,9 +171,10 @@ connector opens no connection of its own, so `source.addresses` is empty and nee
 ### 6. The Gmail connector
 
 The crate `crates/connector-google` (`paseka-connector-google`, class 2, contract C11) holds every
-Google source connector: `broker` (the calls), `stdio` (the C11 lines), and the Gmail reader
-`gmail` with its MIME reader `mime`. Its binary `paseka-connector-gmail` holds no key, refresh,
-TLS or guard: every request is a `BrokerCall`. A run:
+Google source connector: `broker` (the calls and the error of a Google answer), `stdio` (the run
+and its C11 lines), the Gmail reader `gmail` with its MIME reader `mime`, and the Calendar reader
+`calendar` of section 13. Its binaries `paseka-connector-gmail` and `paseka-connector-calendar` hold
+no key, refresh, TLS or guard: every request is a `BrokerCall`. A Gmail run:
 
 1. The `Request` line; a missing field or a `limit` of 0 is `bad_request`, an argument is
    `bad_request`.
@@ -178,7 +182,9 @@ TLS or guard: every request is a `BrokerCall`. A run:
    [&pageToken=]`, newest first, page after page until the cursor's message or the last page.
    The search is `after:<cursor seconds - 1>`, or `newer_than:30d` on a first run.
 3. Oldest first, at most `limit` of them, `gmail.messages.get` with `format=raw`, then the
-   message's `item` line and a `checkpoint` at its cursor. The rest waits for the next run.
+   message's `item` line and a `checkpoint` at its cursor. The rest waits for the next run. An
+   item whose line is over C11's `max_line_bytes` (1,052,672 B) is a `too_large` line instead,
+   in either connector.
 4. A message whose answer is over 16 MiB (`too_large` from the broker) is fetched again with
    `format=minimal` for its `internalDate`, and is a C11 `too_large` line with its id followed by
    a `checkpoint` at its cursor: the runner counts it as one `too_large` record, the run goes on,
@@ -218,18 +224,20 @@ strings; no tagged union.
 
 ### 8. What is shared
 
-- **The HTTPS client** is the library crate `crates/https` (`paseka-https`, class `lib`, users
+- The HTTPS client is the library crate `crates/https` (`paseka-https`, class `lib`, users
   `paseka-core` and `paseka-plugin-garmin`): the `Https` trait, the `Client` over a `Dial` with
   its kept-alive connection, the request head and the response parser (`Content-Length` and
   chunked), and the rustls configuration. The library opens no socket (ADR-0072): the holder's
   `Dial` resolves the host on port 443, refuses a loopback, private or otherwise local address as
   the broker does (ADR-0056 section 5.3), connects and hands the socket to `paseka_https::tls`;
   the garmin plugin's `Dial` gets its socket from the plugin host's broker.
-- **The token refresh** uses `paseka-stash`: the registry entry `google` (host, token path,
+- The token refresh uses `paseka-stash`: the registry entry `google` (host, token path,
   service scopes and operations, secret names), `oauth::Client`, `oauth::Grant` and
   `oauth::refresh_form`, which `paseka-channels`' connector check builds with too.
-- **Copied:** the `listenfd` take of fd 3 from `connector-test`, since modules never link each
+- The `listenfd` take of fd 3 is copied from `connector-test`, since modules never link each
   other; the C11 wire fixes its shape. The standard base64 is the crate's own short module.
+- The Calendar reader's RFC 3339 times count days with the library crate `paseka-civil`, which
+  lists `paseka-connector-google` among its users (ADR-0072).
 
 ### 9. The test switch
 
@@ -241,17 +249,19 @@ run the holder's `serve` in process against the same loopback fake.
 
 ### 10. Budgets
 
-`paseka-connector-gmail` and `paseka-connectors-https`, static musl release binaries, are each at
-most 3,145,728 B (3 MiB); `paseka-connectors` keeps its limits. Section `paseka-connector-gmail` of
-`ci/budgets.sh` measures both in job `budgets-1`. A run and its holder have no RSS or wake-up row:
+`paseka-connector-gmail`, `paseka-connector-calendar` and `paseka-connectors-https`, static musl
+release binaries, are each at most 3,145,728 B (3 MiB), each against its own limit
+(`PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES`, `PASEKA_CONNECTOR_CALENDAR_MAX_BINARY_BYTES`,
+`PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES`); `paseka-connectors` keeps its limits. Section
+`paseka-connector-gmail` of `ci/budgets.sh` measures the three in job `budgets-1`. A run and its holder have no RSS or wake-up row:
 neither is resident, and the unit's `MemoryMax` bounds the connector (ADR-0056 section 8).
 
 ### 11. Tests
 
 - `crates/core/src/connectors/broker.rs` with a fake token server and a fake Google API on
   loopback: a background read reaches the API with the injected token and the connector's
-  answers never hold it; background `write_self` and `act_external` calls are refused before the
-  holder starts; the assistant's `write_self` passes and its `act_external` is `gated`; an
+  answers never hold it; background `write_self` and `act_external` calls, Gmail's and
+  Calendar's, are refused before the holder starts and a background Calendar read reaches the API; the assistant's `write_self` passes and its `act_external` is `gated`; an
   undeclared call is refused for every caller; a refused refresh ends the call in `auth_failed`.
 - `crates/core/src/connectors/policy.rs`: the table of section 2 for all three callers.
 - `crates/core/src/connectors/holder.rs`: one refresh serves every call, an answer over the cap is
@@ -260,6 +270,12 @@ neither is resident, and the unit's `MemoryMax` bounds the connector (ADR-0056 s
 - `crates/connector-google/tests/gmail.rs` drives the binary over C11 stdio against a fake Gmail
   behind a fake broker on fd 3: list pages, item fields, a rerun, the `limit` bound with a resumed
   run, a message over the cap followed by a normal one, broker refusals and Gmail statuses.
+- `crates/connector-google/tests/calendar.rs` drives `paseka-connector-calendar` the same way
+  against a fake Calendar, on the same fake broker and builders of `tests/common/mod.rs`: a first
+  full listing over pages, the item of an event, a rerun with nothing new, the `limit` bound with
+  a resumed run and an incremental one, an expired sync token and a second 410, cancelled and
+  deleted events, an event over the line cap, broker refusals and Calendar statuses, and an
+  argument or a bad cursor.
 - `ci/connectors_run.py broker` (job `systemd-units (connectors)`) runs the binary under the
   runner in a real `systemd-run --user` unit with Landlock and a synthetic stash: the request's
   `key_file` is `null`, no key file is in `run_dir`, no secret is in the connector's request or
@@ -267,10 +283,104 @@ neither is resident, and the unit's `MemoryMax` bounds the connector (ADR-0056 s
 
 ### 12. Not in this change
 
-The write operations themselves, the assistant's and the plugins' call paths, the Calendar
-connector, and release and install wiring (`ci/release.sh` packing the binaries and the
-manifest, `deploy/install.sh --connector gmail`) follow in their own changes. Connectors whose
+The write operations themselves, the assistant's and the plugins' call paths, and release and
+install wiring (`ci/release.sh` packing the binaries and the manifests, `deploy/install.sh
+--connector gmail`) follow in their own changes; so does a run of `paseka-connector-calendar` in
+`ci/connectors_run.py`. Connectors whose
 key is not a grant of the registry keep the key file of ADR-0056 section 5.4.
+
+### 13. The Calendar connector
+
+The `calendar` service of `google` declares, all on `www.googleapis.com`:
+
+| Operation | Tag | Method | Path |
+|---|---|---|---|
+| `calendar.calendarList.list` | `read` | GET | `/calendar/v3/users/me/calendarList` |
+| `calendar.events.list` | `read` | GET | `/calendar/v3/calendars/primary/events` |
+| `calendar.events.get` | `read` | GET | `/calendar/v3/calendars/primary/events/{id}` |
+| `calendar.events.insert` | `write_self` | POST | `/calendar/v3/calendars/primary/events` |
+| `calendar.events.patch` | `write_self` | PATCH | `/calendar/v3/calendars/primary/events/{id}` |
+| `calendar.events.invite` | `act_external` | POST | `/calendar/v3/calendars/primary/events` |
+| `calendar.events.notify` | `act_external` | PATCH | `/calendar/v3/calendars/primary/events/{id}` |
+| `calendar.events.move` | `act_external` | POST | `/calendar/v3/calendars/primary/events/{id}/move` |
+| `calendar.events.delete` | `act_external` | DELETE | `/calendar/v3/calendars/primary/events/{id}` |
+
+Every operation is on the owner's primary calendar: another calendar's id holds `@` and `.`,
+which no `{id}` segment matches. `write_self` is an insert or a patch of an event on that calendar
+with no attendees and `sendUpdates=none`. `act_external` is an insert or a patch with attendees or
+notifications, a move to another calendar and a delete. A `BrokerCall` carries no body (section
+3), so the broker tells them apart by route alone and takes the first match, `write_self`. The
+assistant's and the plugins' call paths, which alone may make a `write_self` call, do not exist
+yet (section 2), so no calendar write is sent. The change that builds them gives a call its body
+in C11 and makes the broker match an insert or a patch whose event has attendees, or whose
+`sendUpdates` is not `none`, to `calendar.events.invite` or `calendar.events.notify` before
+`decide`. Until then C11 is unchanged.
+
+The manifest:
+
+```json
+{
+  "name": "calendar",
+  "version": "0.0.1",
+  "contract": "0.4.0",
+  "transport": "stdio",
+  "command": ["paseka-connector-calendar"],
+  "schedule": {"every": 900},
+  "source": {"addresses": []},
+  "key": "google"
+}
+```
+
+The owner's record: `[connectors.calendar] secrets = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"`,
+the same grant as Gmail's with the `calendar` scope.
+
+`paseka-connector-calendar` reads with Calendar's incremental sync. A run:
+
+1. The `Request` line, and a missing field, a `limit` of 0 or an argument, as for Gmail.
+2. The listing, `calendar.events.list`: `GET /calendar/v3/calendars/primary/events?maxResults=250
+   &showDeleted=true&<timeMin=|syncToken=>[&pageToken=]`, page after page. A first run makes a
+   full listing of the events that end after `timeMin`, 30 days before the run's start. The last
+   page of a listing carries `nextSyncToken`; the next listing sends it as `syncToken` instead of
+   `timeMin` and lists every event changed since, cancelled and deleted ones included.
+3. The events of each page in its order, at most `limit` a run, each an `item` line and a
+   `checkpoint` at its cursor. An event whose item line is over C11's `max_line_bytes` is a
+   `too_large` line with its id and a `checkpoint`: the runner counts one `too_large` record and
+   the run goes on.
+4. Calendar answers HTTP 410 (`fullSyncRequired`) when a sync or page token expired. The run then
+   makes a full listing of the last 30 days from its first page, once a run; a second 410 in the
+   same run ends it with `source_unavailable`. A resync puts again what the archive holds, which
+   C10 answers `duplicate`.
+5. `done` with the cursor when it moved: after a listing's last page that is its sync token, so a
+   rerun with nothing new makes one call, puts nothing and ends with `done` and no cursor.
+
+A Calendar answer outside 2xx other than 410, and a broker refusal, end the run as Gmail's table
+of section 6 says: a grant without the `calendar` scope or a refused refresh is `auth_failed`,
+HTTP 401 and 403 are `auth_failed`, 429 is `rate_limited`, a 5xx is `source_unavailable`. The
+message names the call, the HTTP status and Google's status word only; no error, stderr line or
+cursor holds a token or anything of an event. A page over the broker's 16 MiB cap is
+`source_unavailable`.
+
+The cursor is `<full|sync> <timeMin|sync token> <page token|-> <n>`: the listing, the token of its
+current page (`-` for the first) and how many of that page's events the run put. A resumed run
+asks for that page again and skips its first `n` events. Tokens are printable ASCII without a
+space and at most 1,024 B, so a cursor stays within C11's 4,096 B; a longer token is
+`source_unavailable`. A stored cursor of another shape is `bad_cursor`.
+
+An item is:
+
+| Field | Value |
+|---|---|
+| `external_id` | the event id: ASCII letters, digits, `_` and `-`, at most 512 B; any other id is `source_unavailable` |
+| `at` | the event's `updated` in seconds; none for a deleted event that has no `updated` |
+| `who` | the organizer as `displayName <email>`, or whichever of the two it has |
+| `kind` | `application/json` |
+| `text` | the title, after `Cancelled: ` for a cancelled event (`Cancelled` alone without a title); the start and the end, each its `dateTime` or `date`; the location; an empty line and the description |
+| `bytes_b64` | the event's JSON from its page |
+
+The goals read it as the archive source `calendar`, each item `calendar:item:<escaped event id>`
+(ADR-0189 section 10). An event the archive already holds keeps its first bytes: C10 answers a
+later change of it, a cancellation included, `conflict`, which the runner counts and logs with the
+event id (ADR-0056 section 3).
 
 ## Consequences
 
@@ -279,5 +389,5 @@ key is not a grant of the registry keep the key file of ADR-0056 section 5.4.
 - No connector code, scheduled or not, holds the owner's Google credential; a defect in a
   connector can make at most the calls its caller may make.
 - A new external call is a new operation in the registry, with its tag, reviewed in the core.
-- Calendar adds a binary and its reader to `paseka-connector-google` and its operations to the
-  registry, and reuses the broker, the holder and `paseka-https` unchanged.
+- A further Google source adds a binary and its reader to `paseka-connector-google` and its
+  operations to the registry, and reuses the broker, the holder and `paseka-https` unchanged.
