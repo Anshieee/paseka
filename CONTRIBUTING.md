@@ -17,7 +17,7 @@ contracts, budgets.
 ## Checks
 Before you push, run the check that compiles nothing; CI runs all the others on your pull request:
 ```sh
-python3 -m ci.light_check     # cargo fmt, and each changed lockfile
+python3 -m ci.light_check     # cargo fmt, each changed lockfile, shellcheck when installed
 ```
 To see a failure before CI does, run the tests of the crate you changed, or all of it at once:
 ```sh
