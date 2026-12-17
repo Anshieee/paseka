@@ -191,6 +191,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   since the window ended (and one was recorded at all), no nudge was used, none is paused, a gap
   passes the filters and the summary is not within 90 minutes; it then counts as a used nudge
   (`plugins/host/lone.rs`, the pure `lone::lone`, ADR-0143 section 8 and its phase 5 amendment).
+  The client op `days` (`plugins/host/days.rs`, ADR-0187 section 2) refuses `invalid` a range
+  that is not two dates `from` and `to`, `to` not before `from`, of at most `days::MAX_DAYS` (42)
+  days; it calls the `[days]` tool of every enabled plugin (a `read` tool of the plugin, and none
+  in a connector: `manifest`) with face `host` and `{from, to, today}`, the runs at once, and
+  answers `DaysAnswer` in name order: each plugin's title and either its C12 `Days` or the
+  refusal it met (a failed run, an answer that is not `Days` or is of another range), which also
+  writes one audit line of the plugin; one plugin's failure never refuses the answer.
   A plugin's notify (`Host::plugin_notify`, `plugins/host/notify.rs`, ADR-0177 section 14) is one
   C1 `plugin_notify` (`plugin:<plugin>:notify:<n>`, the text cut to 280 characters and the ref to
   200), signed and sent as the summary is, at most 6 per plugin in any 60 minutes; one over that
@@ -207,7 +214,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   A package is refused at load, at enable and by `paseka plugin check`, with one line, when its
   manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
   events`, `[[input]]`, `[budget]`: the table `manifest::REMOVED`, in any contract version) or
-  names a contract other than C12 1.0.x or 1.1.x (`manifest::CONTRACT`; `manifest::PREVIOUS` holds
+  names a contract other than C12 1.0.x, 1.1.x or 1.2.x (`manifest::CONTRACT`; `manifest::PREVIOUS` holds
   the version before a break for one release, none now); a refused
   package is listed off with its line and the others run. An own plugin (ADR-0177 section 12,
   `plugins::install`): `paseka-plugins install` copies a package folder or a tar archive (listed

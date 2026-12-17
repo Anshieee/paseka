@@ -12,8 +12,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 use serde_json::{Map, Value};
 
 use rule::Shown;
-pub(super) use rule::is_date;
 pub use rule::{Field, FieldType, Form, HAND, Moment, Schema, Time, Type, UserType};
+pub(super) use rule::{date_days, is_date};
 
 const PRAGMAS: &str =
     "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";

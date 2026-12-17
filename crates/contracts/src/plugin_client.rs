@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::generated::c12::{
-    DataTypeName, Day, GoalPeriod, PluginClass, PluginName, Refusal, SettingType, ToolName,
+    DataTypeName, Day, Days, GoalPeriod, PluginClass, PluginName, Refusal, SettingType, ToolName,
     ViewKind,
 };
 
@@ -44,6 +44,8 @@ pub enum ClientOp {
     ConnectorGrant,
     /// What removing `plugin` would remove; with `confirm`, removes it. A `PluginRemoval`.
     PluginRemove,
+    /// The days `from` to `to` of every enabled plugin with `[days]`, a `DaysAnswer`.
+    Days,
 }
 
 /// The language of an answer's texts.
@@ -113,6 +115,12 @@ pub struct ClientRequest {
     /// `plugin_remove`: the `PluginRemoval.confirm` token of the state the owner saw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
+    /// `days`: the first day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Day>,
+    /// `days`: the last day, at most 42 days in all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Day>,
 }
 
 /// The host's answer: `ok` with `result`, or `refusal`.
@@ -343,6 +351,31 @@ pub struct GoalsNudged {
     pub offer_id: String,
     /// How it now counts.
     pub outcome: GoalsNudgedOutcome,
+}
+
+/// The answer of `days` (ADR-0187 section 2): one entry per enabled plugin with `[days]`, in
+/// name order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DaysAnswer {
+    /// The plugins' entries.
+    pub plugins: Vec<DaysEntry>,
+}
+
+/// One plugin's days: exactly one of `days` and `refusal`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DaysEntry {
+    /// The plugin.
+    pub plugin: PluginName,
+    /// Its title in the asked language.
+    pub title: String,
+    /// Its C12 `Days` of the asked range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<Days>,
+    /// Why its days are missing: its run failed, or its answer is not the asked range's `Days`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<Refusal>,
 }
 
 /// The answer of `connector_authorize`: exactly one of `url` and `todo`.
