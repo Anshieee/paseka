@@ -1907,14 +1907,7 @@ impl Server {
             | Method::AnswerDetached => {
                 return self.handle(method, input).map(Some);
             }
-            Method::DaySummary => {
-                let request: DaySummaryRequest =
-                    serde_json::from_value(input).map_err(|_| invalid_body())?;
-                match self.shared.runner.day_summary(&request) {
-                    Ok(answer) => serde_json::to_vec(&answer),
-                    Err((code, message)) => return Err(error(code, &message)),
-                }
-            }
+            Method::DaySummary => return self.day_summary(input).map(Some),
             Method::DraftBugReport => {
                 let request: DraftBugReportRequest =
                     serde_json::from_value(input).map_err(|_| invalid_body())?;
@@ -1989,6 +1982,20 @@ impl Server {
         }
         .map_err(|_| error(ErrorCode::Internal, "answer does not serialize"))?;
         Ok(Some((200, out)))
+    }
+
+    /// The `200` answer of `day_summary` with its `input`, or its C6 error (ADR-0188).
+    fn day_summary(&self, input: Value) -> Result<Reply, Reply> {
+        let request: DaySummaryRequest =
+            serde_json::from_value(input).map_err(|_| invalid_body())?;
+        let answer = self
+            .shared
+            .runner
+            .day_summary(&request)
+            .map_err(|(code, message)| error(code, &message))?;
+        serde_json::to_vec(&answer)
+            .map(|out| (200, out))
+            .map_err(|_| error(ErrorCode::Internal, "answer does not serialize"))
     }
 
     /// The `200` answer of a call on the core's prompts with its `input`, or its C6 error.
