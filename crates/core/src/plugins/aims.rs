@@ -718,11 +718,11 @@ impl Aims {
         check_edit(edit)?;
         self.change(id, cause, |aim| match edit {
             Edit::Gist(text) => {
-                aim.gist = text.to_owned();
+                text.clone_into(&mut aim.gist);
                 Change::Gist
             }
             Edit::DoneWhen(text) => {
-                aim.done_when = text.to_owned();
+                text.clone_into(&mut aim.done_when);
                 Change::DoneWhen
             }
             Edit::NextStep(step) => {
