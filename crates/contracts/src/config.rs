@@ -1,7 +1,7 @@
 //! The decoder of `paseka.toml` (C9): finds the file, reads it in a strict subset of TOML
-//! (section headers, `key = "string"` without escapes, `key = integer`, `key = true` or `false`,
-//! `key = ["string", ...]` on one line, comments, blank lines) and checks every section and key
-//! against [`c9::KEYS`].
+//! (section headers, bare or dotted keys, `key = "string"` without escapes, `key = integer`,
+//! `key = true` or `false`, `key = ["string", ...]` on one line, comments, blank lines) and
+//! checks every section and key against [`c9::KEYS`].
 //! An error is one line naming the file and the line, never a value.
 
 use std::ffi::OsString;
@@ -63,6 +63,8 @@ pub struct Config {
 pub enum Fault {
     /// The line is outside the subset, for this reason.
     Syntax(&'static str),
+    /// The key, as written, is not bare or dotted bare.
+    UnsupportedKey(String),
     /// The section is not in the catalogue.
     UnknownSection(String),
     /// The dotted key is not in the catalogue.
@@ -115,6 +117,10 @@ impl fmt::Display for Error {
                 write!(f, "config {} line {line}: ", path.display())?;
                 match fault {
                     Fault::Syntax(reason) => f.write_str(reason),
+                    Fault::UnsupportedKey(key) => write!(
+                        f,
+                        "unsupported key {key:?} (write bare keys: letters, digits, _ and -)"
+                    ),
                     Fault::UnknownSection(name) => write!(f, "unknown section [{name}]"),
                     Fault::UnknownKey(key) => write!(
                         f,
@@ -263,8 +269,8 @@ fn parse(text: &str) -> Result<(Vec<Entry>, Vec<Section>), (usize, Fault)> {
         }
         let (key, value) = line.split_once('=').ok_or(syntax("expected key = value"))?;
         let key = key.trim_matches([' ', '\t']);
-        if !is_bare_key(key) {
-            return Err(syntax("unsupported key"));
+        if !key.split('.').all(is_bare_key) {
+            return Err((n, Fault::UnsupportedKey(key.to_owned())));
         }
         let value = parse_value(value.trim_matches([' ', '\t'])).map_err(syntax)?;
         let key = if section.is_empty() {

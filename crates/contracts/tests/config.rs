@@ -247,8 +247,6 @@ fn every_line_outside_the_subset_names_its_reason() {
         ("[\"qb\"]\n", "unsupported section header"),
         ("[qb] x\n", "unexpected text after the section header"),
         ("[qb]\nsocket\n", "expected key = value"),
-        ("[qb]\n\"socket\" = \"x\"\n", "unsupported key"),
-        ("[qb]\na.b = \"x\"\n", "unsupported key"),
         ("[qb]\nsocket = \"x\n", "unterminated string"),
         (
             "[qb]\nsocket = \"a\\tb\"\n",
@@ -344,6 +342,69 @@ fn an_item_named_like_a_key_beside_it_is_refused() {
         config.get("connectors.logs.network").map(|e| &e.value),
         Some(&Value::String("direct".to_owned()))
     );
+}
+
+#[test]
+fn a_dotted_key_joins_its_section() {
+    let dir = Scratch::new();
+    let config = Config::load(&dir.file(
+        "[engine.mcp.peer]\n\
+         url = \"http://127.0.0.1:8792/peer/mcp\"\n\
+         tools.include = \"list_inbox,list_outbox\"\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        config.get("engine.mcp.peer.tools.include"),
+        Some(&Entry {
+            key: "engine.mcp.peer.tools.include".to_owned(),
+            line: 3,
+            value: Value::String("list_inbox,list_outbox".to_owned()),
+        })
+    );
+    let top = Config::load(&dir.file("engine.language = \"ru\"\n")).unwrap();
+    assert_eq!(top.language().unwrap(), Language::Ru);
+}
+
+#[test]
+fn a_dotted_key_goes_through_the_catalogue_and_kind_checks() {
+    let (got, path) = refusal("[engine.mcp.peer]\ntools.headers = \"x\"\n");
+    assert_eq!(got, unknown_key(&path, 2, "engine.mcp.peer.tools.headers"));
+    line_error(
+        "[engine.mcp.peer]\ntools.include = 4\n",
+        2,
+        "engine.mcp.peer.tools.include must be a string",
+    );
+}
+
+#[test]
+fn the_dotted_and_the_table_form_of_one_key_are_a_duplicate() {
+    line_error(
+        "[engine.mcp.peer]\ntools.include = \"a\"\n[engine.mcp.peer.tools]\ninclude = \"b\"\n",
+        4,
+        "duplicate key",
+    );
+    line_error(
+        "[engine.mcp.peer.tools]\ninclude = \"a\"\n[engine.mcp.peer]\ntools.include = \"b\"\n",
+        4,
+        "duplicate key",
+    );
+}
+
+#[test]
+fn a_key_outside_the_subset_is_named_as_written() {
+    for (text, key) in [
+        ("[qb]\n\"socket\" = \"x\"\n", r#""\"socket\"""#),
+        ("[qb]\na..b = \"x\"\n", r#""a..b""#),
+        ("[qb]\na b = \"x\"\n", r#""a b""#),
+        ("[qb]\n.a = \"x\"\n", r#"".a""#),
+        ("[qb]\n = \"x\"\n", r#""""#),
+    ] {
+        line_error(
+            text,
+            2,
+            &format!("unsupported key {key} (write bare keys: letters, digits, _ and -)"),
+        );
+    }
 }
 
 /// The refusal of `key` on `line` of the file at `path`: it names the file, the line and the key

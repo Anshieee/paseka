@@ -747,8 +747,14 @@ fn an_unsupported_config_line_is_named() {
         ("ratio = 1.5", "unsupported value"),
         ("big = 1_000", "unsupported value"),
         ("flag = True", "unsupported value"),
-        ("a.b = \"x\"", "unsupported key"),
-        ("\"quoted\" = \"x\"", "unsupported key"),
+        (
+            "a..b = \"x\"",
+            "unsupported key \"a..b\" (write bare keys: letters, digits, _ and -)",
+        ),
+        (
+            "\"quoted\" = \"x\"",
+            "unsupported key \"\\\"quoted\\\"\" (write bare keys: letters, digits, _ and -)",
+        ),
         ("path = \"a\\nb\"", "escapes in strings are not supported"),
         ("path = \"open", "unterminated string"),
         ("path = \"a\" \"b\"", "unexpected text after the value"),

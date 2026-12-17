@@ -92,9 +92,11 @@ contract.
   `$XDG_CONFIG_HOME/ulei/ulei.toml` when `XDG_CONFIG_HOME` is an absolute path, else
   `$HOME/.config/ulei/ulei.toml`. Every binary that reads the file follows this order; a missing
   file at the chosen path is an error, so no binary runs without one.
-- Syntax: the subset both readers accept today, unchanged: section headers, `key = "string"`
-  without escapes, `key = integer`, `key = true` or `false`, comments and blank lines; a
-  duplicate section or key is an error.
+- Syntax: section headers, `key = "string"` without escapes, `key = integer`, `key = true` or
+  `false`, comments and blank lines. A key is bare (letters, digits, `_` and `-`) or dotted, each
+  part bare, at top level or under a section: `tools.include = "a"` under `[engine.mcp.peer]` is
+  the key `engine.mcp.peer.tools.include`, the same key as `include` under
+  `[engine.mcp.peer.tools]`. A duplicate section or key is an error.
 - Kinds: string, integer, boolean, or integer-or-string for values the subset can only write as
   text (decimal seconds such as `"2.5"`, a step limit such as `"unlimited"`, owner ids as
   `"1,2"`), or any of the three for the engine's switches, which the engine reads from a
@@ -108,6 +110,7 @@ contract.
 |---|---|
 | Unreadable file | `config <path>: <reason>` |
 | Line outside the subset | `config <path> line <n>: <reason>` (today's reasons) |
+| Key not bare or dotted bare | `config <path> line <n>: unsupported key "<key as written>" (write bare keys: letters, digits, _ and -)` |
 | Section not in the catalogue | `config <path> line <n>: unknown section [<name>]` |
 | Key not in the catalogue | `config <path> line <n>: unknown key <dotted key>` |
 | Wrong kind | `config <path> line <n>: <dotted key> must be a string`, `an integer`, `true or false` or `an integer or a string` |

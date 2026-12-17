@@ -13,8 +13,8 @@ use std::time::Duration;
 use fake_gateway::Scratch;
 use paseka_engine::compress::{Prune, Settings as CompressionSettings};
 use paseka_engine::config::{
-    CONCURRENT_TOOL_TIMEOUT, Config, Error, MAX_STEPS, MAX_TIMEOUT, ROUTE_CONTEXT_LENGTH,
-    ROUTE_MAX_TOKENS, WEB_BASE_URL, removed_variables,
+    CONCURRENT_TOOL_TIMEOUT, Config, Error, MAX_STEPS, MAX_TIMEOUT, MCP_TOOLS_INCLUDE,
+    ROUTE_CONTEXT_LENGTH, ROUTE_MAX_TOKENS, WEB_BASE_URL, removed_variables,
 };
 use paseka_engine::garden;
 use paseka_engine::policy::GuardrailConfig;
@@ -540,6 +540,23 @@ fn a_server_section_that_the_server_list_does_not_name_is_refused_with_its_line(
     let env =
         |name: &str| (name == "PASEKA_ENGINE_MCP_SERVERS").then(|| OsString::from("docs, stale"));
     assert!(read(&path, &env).is_ok());
+}
+
+#[test]
+fn a_dotted_tools_key_under_a_server_section_is_read_as_the_table_form() {
+    let dir = Scratch::new();
+    let path = write(
+        &dir,
+        "[engine.mcp.peer]\n\
+         url = \"http://127.0.0.1:8792/peer/mcp\"\n\
+         tools.include = \"list_inbox,list_outbox\"\n",
+    );
+    let env = |name: &str| (name == "PASEKA_ENGINE_MCP_SERVERS").then(|| OsString::from("peer"));
+    let config = read(&path, &env).unwrap();
+    assert_eq!(
+        config.item_names(MCP_TOOLS_INCLUDE, "peer", &|_| None),
+        ["list_inbox", "list_outbox"]
+    );
 }
 
 #[test]
