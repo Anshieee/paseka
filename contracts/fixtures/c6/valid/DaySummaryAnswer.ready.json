@@ -1,0 +1,48 @@
+{
+  "day": "2026-12-16",
+  "state": "ready",
+  "summary": {
+    "text": "A quiet working day. Alex confirmed the Thursday review by mail, and in the evening the owner agreed with Sam on the weekend hike.",
+    "events": [
+      {
+        "time": "09:40",
+        "text": "Alex confirmed the Thursday review.",
+        "source": {
+          "kind": "mail",
+          "label": "mail"
+        }
+      },
+      {
+        "time": "19:15",
+        "text": "Agreed with Sam on the weekend hike.",
+        "source": {
+          "kind": "chat",
+          "label": "messenger"
+        }
+      },
+      {
+        "text": "Walked 9,400 steps, over the goal.",
+        "source": {
+          "kind": "plugin",
+          "label": "Activity"
+        }
+      }
+    ],
+    "people": [
+      {
+        "name": "Alex",
+        "note": "the Thursday review"
+      },
+      {
+        "name": "Sam"
+      }
+    ],
+    "sources": [
+      "mail",
+      "chat",
+      "plugin"
+    ],
+    "generated_at": 1797000000,
+    "model": "qb/small"
+  }
+}
