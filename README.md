@@ -55,8 +55,10 @@ the memory, the garden, the backups and the hive).
   `--bot-name`). The install then prints a sign-in URL for the model: open it, sign in with your
   Claude subscription and give the agent the `code#state` the page shows, which it pipes into
   `sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -` within 30
-  minutes. You never need a shell on the server. The agent's guide, from renting a server to the
-  bot's first answer: [docs/install-agent.md](docs/install-agent.md).
+  minutes. You never need a shell on the server. Nobody can open the URL in a browser? Sign
+  in with a Claude Code token instead: [headless sign-in](docs/install.md#headless-sign-in).
+  The agent's guide, from renting a server to the bot's first answer:
+  [docs/install-agent.md](docs/install-agent.md).
 
 Without root, verifying downloads and the other options: [docs/install.md](docs/install.md).
 
