@@ -28,14 +28,8 @@ fn a_goal_keeps_a_revision_of_its_creation_each_edit_and_each_change_of_state_in
         state: State::Draft,
         ..aim("a synthetic account is open")
     };
-    let created = s
-        .store
-        .create(
-            &new,
-            &cause(By::Source(&word), "the user asked for it", 0),
-            None,
-        )
-        .unwrap();
+    let asked = cause(By::Source(&word), "the user asked for it", 0);
+    let created = s.store.create(&new, &asked, None).unwrap();
     assert_eq!(
         (created.revision, created.state, created.created_at),
         (1, State::Draft, AIM_AT)
