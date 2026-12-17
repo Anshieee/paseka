@@ -1,0 +1,44 @@
+# /etc/qb/qbd.toml of a ChatGPT install, written by deploy/bootstrap.sh in root mode; format: qb's
+# docs/config.md at the commit ecosystem.lock pins. The owner's ChatGPT subscription as one vendor
+# with its windows and one login, the role of the gateway's routes, and the gateway as a client by
+# bearer: qbd.service runs with PrivateUsers=yes, which hides the callers' uids. A rerun replaces
+# this file and the account's gateway.toml together with the release's, keeping this host's values,
+# while both are as bootstrap.sh wrote them (sha256 in /var/lib/paseka/bootstrap.<account>.sha256);
+# an edited file stays, and when the release changes it the run names this file's .new to merge. A
+# file that does not admit the gateway's bearer is replaced in any case.
+
+[journal]
+mode = "off"
+
+[[vendors]]
+name = "openai"
+windows = [
+  { name = "five_hour", length_s = 18000, t_burn_s = 1800 },
+  { name = "seven_day", length_s = 604800, t_burn_s = 43200 },
+]
+
+[[logins]]
+name = "@LOGIN@"
+vendor = "openai"
+
+# One step per model, the cheaper at difficulty 0: the gateway's routes compact and small
+# (compaction's summary, a bug report's draft, the night gardener, a card's title) on step 0, the
+# owner's conversation on route main on step 1. These are the two models of the subscription the
+# owner chose, gpt-6-luna with effort medium and gpt-6-sol with effort low; gpt-6-luna on step 0
+# is not field-tested yet. When a step's model is unavailable on the login, qbd picks the
+# neighbouring step.
+[[roles]]
+name = "paseka"
+
+[[roles.ladder]]
+difficulty = 0
+candidates = [{ vendor = "openai", model = "gpt-6-luna", effort = "medium", tier = 1 }]
+
+[[roles.ladder]]
+difficulty = 1
+candidates = [{ vendor = "openai", model = "gpt-6-sol", effort = "low", tier = 1 }]
+
+[[clients]]
+name = "gateway"
+bearer_sha256 = "@BEARER_SHA256@"
+role = "paseka"
