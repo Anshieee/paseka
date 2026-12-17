@@ -145,6 +145,19 @@ pub(crate) fn lexical_garden(people: &[(&str, &str)], facts: &[Fact]) -> Garden 
     lexical(store)
 }
 
+/// [`lexical_garden`] with each person written under its own id, even when another bears its
+/// name.
+pub(crate) fn unresolved_garden(people: &[(&str, &str)], facts: &[Fact]) -> Garden {
+    let mut store = Store::open_in_memory().unwrap();
+    for (id, name) in people {
+        store
+            .upsert_entity_unresolved(&entity(id, EntityKind::Person, name, &[]))
+            .unwrap();
+    }
+    store.insert_facts(facts).unwrap();
+    lexical(store)
+}
+
 /// The C7 garden over `store`, without an embedder or reranker.
 pub(crate) fn lexical(store: Store) -> Garden {
     Garden::new(

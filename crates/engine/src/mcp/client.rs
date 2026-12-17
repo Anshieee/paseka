@@ -801,9 +801,7 @@ fn whole_body(conn: &mut Conn<TcpStream>, head: &Head) -> Result<Vec<u8>, gatewa
     loop {
         match feed(conn, &mut chunk, &mut body) {
             Ok(()) if body.len() > MAX_JSON_BODY => {
-                return Err(gateway::Error::Malformed(gateway::Malformed::Body(
-                    "body over the limit",
-                )));
+                return Err(gateway::Error::Malformed(gateway::Malformed::BodyOverLimit));
             }
             Ok(()) => {}
             Err(gateway::Error::Cut) => return Ok(body),
