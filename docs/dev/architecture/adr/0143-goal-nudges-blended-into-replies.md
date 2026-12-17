@@ -653,4 +653,5 @@ blended into an ordinary reply, never a message of their own here.
    the index of the next step reminder, the due day and the logical day of the last due reminder,
    the newest entry seen and the time of the use. `goals_context` reads the goals from the store
    in-process (`Host::open` opens `aims.sqlite`); the scheduled run creates and moves them.
+   The plugin host's binary budget is 10 MiB by the owner's decision (`docs/budgets.md`).
 

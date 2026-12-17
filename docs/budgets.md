@@ -16,7 +16,7 @@
 | `paseka-connectors` daemon (static) | ≤ 2.5 MiB binary, ready ≤ 10 ms, 0 wake-ups with nothing due, ≤ 4 MiB peak RSS after 100 runs and after one MCP page of ten items of 1 MB (1,000,000 bytes) and one of 2 MiB over the cap, ≤ 16 KiB written per run |
 | `paseka-api` daemon (static, with the web client) | ≤ 1.5 MiB binary, ≤ 4 MiB peak RSS after 200 requests with answers of 256 KiB, ready ≤ 10 ms, 0 wake-ups when idle |
 | `paseka-hive-mcp` daemon (static) | ≤ 1 MiB binary, ≤ 2 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle |
-| `paseka-plugins` host (static) | ≤ 2.5 MiB binary |
+| `paseka-plugins` host (static) | ≤ 10 MiB binary: the plugin host carries the core goals (ADR-0189), budget raised by the owner's decision |
 | `paseka-plugin-nutrition`, `paseka-plugin-finances`, `paseka-plugin-activity` (static) | ≤ 2 MiB binary each |
 | `paseka-plugin-garmin` (static) | ≤ 3.5 MiB binary |
 | `paseka-feedback` and `paseka-feedback-upload` (static) | ≤ 2 MiB `paseka-feedback`, ≤ 2,490,368 B `paseka-feedback-upload` (ADR-0185) |
