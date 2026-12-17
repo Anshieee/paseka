@@ -9,7 +9,9 @@ Relates to: ADR-0126 (product plugins; section 6 promised quiet hours as a core 
 ADR-0129 (C12 and the host, its amendment of 2026-11-30: schedules as hive series), ADR-0139
 (the core's settings and the one evening summary), ADR-0141 (the activity plugin; this record
 amends its section 5 and its open question 5), ADR-0077 (the turn's ephemeral context, garden
-pointers), ADR-0138 (the core's prompts in a store), ADR-0036 (the owner inbox's delivery)
+pointers), ADR-0138 (the core's prompts in a store), ADR-0036 (the owner inbox's delivery),
+ADR-0189 (the core's goals, which remind through this channel: section "Core goals in the
+channel")
 
 ## Context
 
@@ -593,3 +595,62 @@ does for items 1 to 14, with no `goal_nudges` pause. `GOAL_NUDGE_POLICY` (the lo
 section 8) is not a reply and does not change. An install whose `goal_nudges` text is the seed
 gets the item with the upgrade; a text the owner or the agent changed stays in force and is
 reported `against_older_seed` (ADR-0138 section 1).
+
+## Core goals in the channel
+
+The core's goals (ADR-0189, `aim` in code) remind the owner through this channel: one line
+blended into an ordinary reply, never a message of their own here.
+
+1. **One budget.** `goals_context` considers the plugins' gaps and the due goals together and
+   gives at most one offer per turn under the rules of section 5: N a logical day, M hours apart,
+   the quiet window, the last call, the pause, the skip pause and one offer out at a time. The
+   offer holds at most one due goal, first, then the gaps, three items in all. A used offer counts
+   once toward N and M whatever it holds; the lone message of section 8 stays the plugins' gaps
+   only. The serious topics of section 7 hold for a goal line as for any other.
+2. **The offer.** Each item names its `kind`: `plugin`, a gap as in section 5, or `aim`: the
+   goal's `id`, `gist`, `next_step` (`text` and `owner`: `owner`, `agent` or `third_party`),
+   `due`, `why` (`step`, `due`, `movement` or `silence`) and, for `movement`, `news`, the text of
+   the journal's newest entry. The engine renders a goal item as one line of the `<goals-today>`
+   block, in English whatever the language, since the goal's texts are the owner's own words:
+   `- goal <id>: <gist> | next step (<owner>): <text> | due <day> | why now: <why>`. The marker,
+   the strip and the report of section 5 and its phase 2 amendment are unchanged. `goals_nudged`
+   answers each item of the offer with its outcome (`items`: `plugin` with `plugin` and `label`,
+   or `aim` with `id` and `why`).
+3. **What makes a goal due.** Only a goal in state `open`, `draft` or `looks_done` reminds; `done`
+   and `rejected` never do. In this order:
+   - `due`: the logical day is one of the due days before its due day, once on each such day;
+   - `step`, a next step the owner owns: its anchor is the later of the time the step was set
+     (its last revision of `next_step`, else the goal's creation) and the newest journal entry;
+     it reminds at the anchor plus each of the step days, then every so many days after the last
+     of them;
+   - `movement`, a step of the agent or someone else: the journal holds an entry newer than the
+     one seen at the goal's last used reminder;
+   - `silence`, such a step: neither news nor a used reminder for the silence days.
+
+   A goal with no next step reminds only by its due day. Among due goals a due day comes first,
+   then `step`, `movement` and `silence`, each in goal order.
+4. **Only a used reminder moves a goal on.** A goal the gate does not offer, or whose offer is
+   skipped or left unreported, stays due. The report that settles an offer as used (a late one
+   included) moves each goal it held on: the step cadence to its first reminder after the use,
+   the due day's reminder of that day spent, the newest entry seen, the use's time kept for
+   `silence`. A new anchor (a new step or a journal entry) starts the step cadence again.
+5. **Settings.** Core settings beside those of section 4, shown in the block "Goal nudges" (the
+   switch, and the cadence under "More") and set by the agent's `goal_nudges` tool too; an
+   empty value restores the default:
+
+   | Key | Values | Default | What |
+   |---|---|---|---|
+   | `aim_reminders` | bool | on | goal reminders at all; plugin gaps are not touched |
+   | `aim_reminders_step_days` | days 1 to 365, separated by commas | `1,2,4` | days after the anchor of a step the owner owns |
+   | `aim_reminders_step_every_days` | 1 to 365 | 7 | days between the step reminders after the last of those |
+   | `aim_reminders_due_days` | days 0 to 30, separated by commas | `0,1` | days before the due day, 0 the day itself |
+   | `aim_reminders_silence_days` | 1 to 365 | 14 | days without news after which a step of the agent or someone else reminds |
+
+   `goal_nudges` off turns the whole channel off, goals included.
+6. **Where the state lives.** In the host's registry `host.sqlite`, never in `aims.sqlite`: table
+   `goal_offer_item` keeps each offer's items, so a report knows the goals it carried, and table
+   `aim_reminder` keeps per goal, by its id, the state of its last used reminder: the anchor and
+   the index of the next step reminder, the due day and the logical day of the last due reminder,
+   the newest entry seen and the time of the use. `goals_context` reads the goals from the store
+   in-process (`Host::open` opens `aims.sqlite`); the scheduled run creates and moves them.
+

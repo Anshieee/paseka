@@ -292,6 +292,7 @@ input.item-copy-field { width: 16em; min-height: 34px; font-size: 14px; }
 .gn-more > summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .gn-nums { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 4px; }
 .gn-num input[type="number"] { width: 3.5em; }
+.gn-num input[type="text"] { width: 5em; }
 .blk-goals.is-off .gn-body { opacity: .55; }
 
 /* ---------- settings: one place, sub-tabs, search, plugins (ADR-0130 section 10) ---------- */

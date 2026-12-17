@@ -1,7 +1,7 @@
 //! The registry `<plugins.state>/host.sqlite` (ADR-0129 section 4): installed plugins, their
 //! flags, settings, prompt overrides, audit lines, the event outbox and its deliveries, the
-//! plugins' last goal states and the goal-nudge offers (ADR-0143). Only the
-//! process holding `host.lock` opens it.
+//! plugins' last goal states, the goal-nudge offers with their items and each core goal's
+//! reminder state (ADR-0143). Only the process holding `host.lock` opens it.
 
 use std::path::Path;
 
@@ -81,6 +81,19 @@ CREATE TABLE IF NOT EXISTS goal_offer (
   outcome TEXT,
   settled_at INTEGER,
   reported INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS goal_offer_item (
+  offer_id TEXT PRIMARY KEY,
+  items TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aim_reminder (
+  aim_id INTEGER PRIMARY KEY,
+  anchor INTEGER NOT NULL,
+  next INTEGER NOT NULL,
+  due_for TEXT,
+  due_on TEXT,
+  seen_entry INTEGER NOT NULL,
+  last_used INTEGER NOT NULL
 );
 ";
 
@@ -739,6 +752,13 @@ impl Registry {
                     params![forget_before],
                 )
             })
+            .and_then(|_| {
+                self.conn.execute(
+                    "DELETE FROM goal_offer_item
+                     WHERE offer_id NOT IN (SELECT id FROM goal_offer)",
+                    [],
+                )
+            })
             .map(|_| ())
             .map_err(|e| sql(&e))
     }
@@ -770,28 +790,141 @@ impl Registry {
     }
 
     /// Settles the offer `id` as reported at `at`: `used` or skipped. A second report changes
-    /// nothing. Answers the offer's outcome, none for an unknown id.
+    /// nothing. Answers the offer's outcome and whether this report settled it, none for an
+    /// unknown id.
     ///
     /// # Errors
     /// A database error.
-    pub fn report_offer(&self, id: &str, used: bool, at: i64) -> Result<Option<String>, String> {
+    pub fn report_offer(
+        &self,
+        id: &str,
+        used: bool,
+        at: i64,
+    ) -> Result<Option<(String, bool)>, String> {
         let outcome = if used { "used" } else { "skipped" };
-        self.conn
+        let settled = self
+            .conn
             .execute(
                 "UPDATE goal_offer SET outcome = ?2, settled_at = ?3, reported = 1
                  WHERE id = ?1 AND reported = 0",
                 params![id, outcome, at],
             )
             .map_err(|e| sql(&e))?;
-        self.conn
+        let outcome: Option<String> = self
+            .conn
             .query_row(
                 "SELECT outcome FROM goal_offer WHERE id = ?1",
                 params![id],
                 |r| r.get(0),
             )
             .optional()
+            .map_err(|e| sql(&e))?;
+        Ok(outcome.map(|o| (o, settled > 0)))
+    }
+
+    /// Keeps the items (JSON) of the offer `id`.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn set_offer_items(&self, id: &str, items: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO goal_offer_item (offer_id, items) VALUES (?1, ?2)
+                 ON CONFLICT(offer_id) DO UPDATE SET items = ?2",
+                params![id, items],
+            )
+            .map(|_| ())
             .map_err(|e| sql(&e))
     }
+
+    /// The items (JSON) of the offer `id`, none when they were not kept.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn offer_items(&self, id: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT items FROM goal_offer_item WHERE offer_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| sql(&e))
+    }
+
+    /// The reminder state of every core goal that was reminded of, by the goal's id.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn aim_marks(&self) -> Result<Vec<AimMark>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT aim_id, anchor, next, due_for, due_on, seen_entry, last_used
+                 FROM aim_reminder ORDER BY aim_id",
+            )
+            .map_err(|e| sql(&e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AimMark {
+                    aim: r.get(0)?,
+                    anchor: r.get(1)?,
+                    next: r.get(2)?,
+                    due_for: r.get(3)?,
+                    due_on: r.get(4)?,
+                    seen_entry: r.get(5)?,
+                    last_used: r.get(6)?,
+                })
+            })
+            .map_err(|e| sql(&e))?;
+        rows.collect::<Result<_, _>>().map_err(|e| sql(&e))
+    }
+
+    /// Stores the reminder state `mark` of its goal.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn set_aim_mark(&self, mark: &AimMark) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO aim_reminder
+                   (aim_id, anchor, next, due_for, due_on, seen_entry, last_used)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(aim_id) DO UPDATE SET anchor = ?2, next = ?3, due_for = ?4,
+                   due_on = ?5, seen_entry = ?6, last_used = ?7",
+                params![
+                    mark.aim,
+                    mark.anchor,
+                    mark.next,
+                    mark.due_for,
+                    mark.due_on,
+                    mark.seen_entry,
+                    mark.last_used
+                ],
+            )
+            .map(|_| ())
+            .map_err(|e| sql(&e))
+    }
+}
+
+/// A core goal's reminder state, kept from its last used reminder (ADR-0143, "Core goals in
+/// the channel").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AimMark {
+    /// The goal's id in the aims' store.
+    pub aim: i64,
+    /// The time its step was set or last moved when the reminder was used.
+    pub anchor: i64,
+    /// The index of the next step reminder after `anchor`.
+    pub next: i64,
+    /// The due day of the last due reminder used.
+    pub due_for: Option<String>,
+    /// The logical day that reminder was used on.
+    pub due_on: Option<String>,
+    /// The id of the journal's newest entry then, 0 for none.
+    pub seen_entry: i64,
+    /// When the last reminder was used, Unix seconds.
+    pub last_used: i64,
 }
 
 /// The goal-nudge offers' record the gate reads (ADR-0143 section 5).

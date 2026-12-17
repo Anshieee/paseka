@@ -272,8 +272,36 @@ pub struct GoalOffer {
     pub id: String,
     /// The language of the labels.
     pub lang: Lang,
-    /// At most three gaps, the largest share missing first.
-    pub items: Vec<GoalOfferItem>,
+    /// At most three items: a due goal first, then the gaps, the largest share missing first.
+    pub items: Vec<GoalOfferEntry>,
+}
+
+/// One item of an offer, named by its `kind`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GoalOfferEntry {
+    /// A gap of a plugin's goal.
+    Plugin(GoalOfferItem),
+    /// A due reminder of one of the core's goals (ADR-0189).
+    Aim(AimOfferItem),
+}
+
+impl GoalOfferEntry {
+    /// The plugin's gap, none for a goal.
+    pub fn gap(&self) -> Option<&GoalOfferItem> {
+        match self {
+            Self::Plugin(gap) => Some(gap),
+            Self::Aim(_) => None,
+        }
+    }
+
+    /// The goal's reminder, none for a plugin's gap.
+    pub fn aim(&self) -> Option<&AimOfferItem> {
+        match self {
+            Self::Aim(aim) => Some(aim),
+            Self::Plugin(_) => None,
+        }
+    }
 }
 
 /// One gap of an offer, with the plugin's own numbers.
@@ -297,6 +325,63 @@ pub struct GoalOfferItem {
     pub period: GoalPeriod,
 }
 
+/// A due reminder of one of the core's goals, with the store's own words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimOfferItem {
+    /// The goal's id in the store.
+    pub id: i64,
+    /// The state of the world to reach.
+    pub gist: String,
+    /// The next step and who owns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<AimNextStep>,
+    /// The due day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Day>,
+    /// Why it is due now.
+    pub why: AimWhy,
+    /// The text of the journal's newest entry, with `why` `movement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub news: Option<String>,
+}
+
+/// A goal's next step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimNextStep {
+    /// What to do.
+    pub text: String,
+    /// Who owns it.
+    pub owner: AimStepOwner,
+}
+
+/// Who owns a goal's next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AimStepOwner {
+    /// The user.
+    Owner,
+    /// The agent.
+    Agent,
+    /// Someone else the goal waits on.
+    ThirdParty,
+}
+
+/// Why a goal reminds now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AimWhy {
+    /// The cadence of a step the user owns.
+    Step,
+    /// The due day is near or today.
+    Due,
+    /// A step of the agent or someone else: the journal has a new entry.
+    Movement,
+    /// A step of the agent or someone else: no news for too long.
+    Silence,
+}
+
 /// Why `goals_context` gave no offer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -317,7 +402,7 @@ pub enum GoalsNone {
     Pending,
     /// The owner paused them.
     Paused,
-    /// No item passes the filters.
+    /// No item passes the filters and no goal is due.
     NoGaps,
 }
 
@@ -351,6 +436,33 @@ pub struct GoalsNudged {
     pub offer_id: String,
     /// How it now counts.
     pub outcome: GoalsNudgedOutcome,
+    /// Each item of the offer with how it counts, in the offer's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<GoalNudgedItem>,
+}
+
+/// How one item of a reported offer counts, named by its `kind`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GoalNudgedItem {
+    /// A plugin's gap.
+    Plugin {
+        /// The plugin of the goal.
+        plugin: PluginName,
+        /// The goal's label.
+        label: String,
+        /// How it counts.
+        outcome: GoalsNudgedOutcome,
+    },
+    /// A core goal's reminder; a used one moves the goal to its next reminder.
+    Aim {
+        /// The goal's id.
+        id: i64,
+        /// Why it was due.
+        why: AimWhy,
+        /// How it counts.
+        outcome: GoalsNudgedOutcome,
+    },
 }
 
 /// The answer of `days` (ADR-0187 section 2): one entry per enabled plugin with `[days]`, in

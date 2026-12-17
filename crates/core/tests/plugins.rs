@@ -29,9 +29,10 @@ use std::time::{Duration, Instant};
 
 use common::inbox::{inbox_event, serve_inbox};
 use common::packages::{settings_in, write_package};
+use common::{day_start_before, turned_on_before_today, waking_at};
 use paseka_contracts::generated::c12::{DataType, Face, RefusalCode, SettingType, ViewKind};
 use paseka_contracts::plugin_client::{
-    ClientOp, ClientRequest, GoalsNone, GoalsNudgedOutcome, PluginEntry,
+    ClientOp, ClientRequest, GoalOfferEntry, GoalsNone, GoalsNudgedOutcome, PluginEntry,
 };
 use paseka_core::plugins::host::{date_of_days, now};
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
@@ -1362,40 +1363,6 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     assert_eq!(hive_calls(&log), calls);
 }
 
-/// Sets the quiet window so that now is `elapsed` minutes into a waking window of `waking`
-/// minutes.
-fn waking_now(host: &Host, elapsed: i64, waking: i64) {
-    let minute = i64::from(host.moment(now()).minute);
-    let hhmm = |m: i64| {
-        let m = m.rem_euclid(1_440);
-        format!("{:02}:{:02}", m / 60, m % 60)
-    };
-    // Each end set apart from the other first: the two may never be equal.
-    host.set_core_setting("quiet_start", "", "en").unwrap();
-    host.set_core_setting("quiet_end", "", "en").unwrap();
-    let (start, end) = (hhmm(minute - elapsed + waking), hhmm(minute - elapsed));
-    if end == "01:00" {
-        host.set_core_setting("quiet_start", &start, "en").unwrap();
-        host.set_core_setting("quiet_end", &end, "en").unwrap();
-    } else {
-        host.set_core_setting("quiet_end", &end, "en").unwrap();
-        host.set_core_setting("quiet_start", &start, "en").unwrap();
-    }
-}
-
-/// Moves the day `plugin` was turned on before today, as if it had been on since an earlier day:
-/// its goals take part in today's nudges (ADR-0143, amendment of 2026-12-06).
-fn turned_on_before_today(host: &Host, plugin: &str) {
-    let moved = rusqlite::Connection::open(host.settings().state.join("host.sqlite"))
-        .unwrap()
-        .execute(
-            "UPDATE core_state SET value = '2000-01-01' WHERE key = ?1",
-            [format!("goal_nudges.turned_on.{plugin}")],
-        )
-        .unwrap();
-    assert_eq!(moved, 1, "{plugin} was never turned on");
-}
-
 /// The first install from scratch (2026-12-06): right after nutrition was turned on, with an
 /// empty day, a goal nudge named "fibre 0 of 25 g", a target the owner never set. A fresh plugin
 /// has no goal until the owner sets one, and the day it is turned on gives no nudge
@@ -1403,11 +1370,11 @@ fn turned_on_before_today(host: &Host, plugin: &str) {
 #[test]
 fn a_fresh_plugin_has_no_goal_and_its_first_day_no_nudge() {
     let (_scratch, mut settings) = install("goals-fresh");
-    settings.day_start = day_start_before_now(360);
+    settings.day_start = day_start_before(now(), 360);
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
     // Late in the waking day, when an empty day is behind pace on any minimum.
-    waking_now(&host, 600, 900);
+    waking_at(&host, now(), 600, 900);
     let today = host.day_of(now());
     let day = host
         .call("nutrition", "nutrition_day", Map::new(), Face::Client, "en")
@@ -1445,7 +1412,12 @@ fn a_fresh_plugin_has_no_goal_and_its_first_day_no_nudge() {
     // From the next day on it is nudged about.
     turned_on_before_today(&host, "nutrition");
     let offer = host.goals_context(now(), "en").offer.expect("an offer");
-    let labels: Vec<&str> = offer.items.iter().map(|i| i.label.as_str()).collect();
+    let labels: Vec<&str> = offer
+        .items
+        .iter()
+        .filter_map(GoalOfferEntry::gap)
+        .map(|i| i.label.as_str())
+        .collect();
     assert_eq!(labels, ["protein"]);
     // Enabling a plugin that is on (an upgrade, a rerun of bootstrap) keeps its first day; off
     // and on again, today is its first day again.
@@ -1691,13 +1663,6 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
     assert_eq!(n.exclude, ["nutrition"]);
 }
 
-/// An `engine.day_start` that puts the logical day's start `minutes` before the real now (UTC,
-/// the tests' zone): a negative value puts the next boundary `-minutes` after it.
-fn day_start_before_now(minutes: i64) -> u32 {
-    let minute = now().rem_euclid(86_400) / 60;
-    u32::try_from((minute - minutes).rem_euclid(1_440)).unwrap()
-}
-
 #[test]
 fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     let (_scratch, mut settings) = install("goals-gate");
@@ -1705,7 +1670,7 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     // before now, so its next boundary is 18 h away and the day never turns inside it; with
     // the fixed 02:00 the test failed from 23:17 to 02:00 UTC (a boundary 60 minutes after now
     // reproduces it: no offer "after M").
-    settings.day_start = day_start_before_now(360);
+    settings.day_start = day_start_before(now(), 360);
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
     turned_on_before_today(&host, "nutrition");
@@ -1714,7 +1679,7 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     host.call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
         .unwrap();
     // Now is 10 h into a 15 h waking window: f = 0.67, so the protein eaten is behind.
-    waking_now(&host, 600, 900);
+    waking_at(&host, now(), 600, 900);
     let goals = host
         .call(
             "nutrition",
@@ -1727,7 +1692,12 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     let t = now();
     let first = host.goals_context(t, "ru");
     let offer = first.offer.expect("an offer");
-    let protein = offer.items.iter().find(|i| i.label == "protein").unwrap();
+    let protein = offer
+        .items
+        .iter()
+        .filter_map(GoalOfferEntry::gap)
+        .find(|i| i.label == "protein")
+        .unwrap();
     let mine = goals["items"]
         .as_array()
         .unwrap()
@@ -1798,7 +1768,7 @@ fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     // A goal behind pace, so each reason below is what holds the offer back.
     host.set_setting("nutrition", "protein_g_min", "120", None, "en")
         .unwrap();
-    waking_now(&host, 600, 900);
+    waking_at(&host, now(), 600, 900);
     let t = now();
     let none = |host: &Host| host.goals_context(t, "en").none;
     // The paused day.
@@ -1850,9 +1820,9 @@ fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     assert_eq!(none(&host), Some(GoalsNone::Off));
     host.set_core_setting("goal_nudges", "true", "en").unwrap();
     // The quiet window and the last call.
-    waking_now(&host, 900 + 30, 900);
+    waking_at(&host, now(), 900 + 30, 900);
     assert_eq!(none(&host), Some(GoalsNone::Quiet));
-    waking_now(&host, 900 - 60, 900);
+    waking_at(&host, now(), 900 - 60, 900);
     assert_eq!(none(&host), Some(GoalsNone::LastCall));
 }
 
@@ -1874,7 +1844,7 @@ fn the_lone_goal_nudge_is_one_inbox_event_when_the_owner_was_silent() {
     assert_eq!(host.moment(host.lone_at(t)).minute, 22 * 60);
     // Now is 10 h into a 13 h waking window, so the quiet window starts in 3 h and the check
     // is this minute; the empty day's fibre (0 of the owner's 25 g) is behind.
-    waking_now(&host, 600, 780);
+    waking_at(&host, now(), 600, 780);
     let at = host.lone_at(t);
     assert_eq!(at, t - t.rem_euclid(60));
     let day = host.day_of(t);
@@ -2247,14 +2217,19 @@ fn activity_goals_feed_the_goal_nudges() {
     assert_eq!(item("отжимания").remaining, Some(70.0));
     // 10 h of a 15 h waking window: 30 of 100 is behind; the run has no pace and is offered too,
     // once activity has been on since before today.
-    waking_now(&host, 600, 900);
+    waking_at(&host, now(), 600, 900);
     assert_eq!(
         host.goals_context(now(), "ru").none,
         Some(GoalsNone::NoGaps)
     );
     turned_on_before_today(&host, "activity");
     let offer = host.goals_context(now(), "ru").offer.expect("an offer");
-    let gap = offer.items.iter().find(|i| i.label == "отжимания").unwrap();
+    let gap = offer
+        .items
+        .iter()
+        .filter_map(GoalOfferEntry::gap)
+        .find(|i| i.label == "отжимания")
+        .unwrap();
     assert_eq!(gap.plugin, "activity");
     assert_eq!(
         (gap.value, gap.min, gap.remaining),

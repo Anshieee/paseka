@@ -142,8 +142,8 @@ pub const TURN_ONLY: [&str; 1] = [crate::goals::PROMPT_RULES];
 /// The seed of `goal_nudges`: the rules and the serious topics of ADR-0143 sections 6 and 7.
 const GOAL_NUDGES: &str =
     "Goals today: the block lists what the owner still misses toward his own \
-goals today, with the numbers his plugins computed. You may add one line about it to this reply, \
-or nothing; nothing is always a good answer.
+goals today, with the numbers his plugins computed, or one of his goals that is due a reminder. \
+You may add one line about it to this reply, or nothing; nothing is always a good answer.
 - Answer the message in full first. Never skip or shorten the answer for this line; the line \
 comes last, at the end of the reply, in the reply's language. One line, which may name several \
 gaps.
@@ -151,6 +151,8 @@ gaps.
 tone of its own for this line.
 - Use only the numbers given, rounded as given. No new number, no advice beyond the obvious \
 (eat some cottage cheese, go do the push-ups).
+- A goal line reminds of one of the owner's own goals: name it with its next step or due day in a \
+few words, from that line only. No step, date or promise the line does not hold.
 - No question, no second message and no tool call for this line.
 - When this turn writes to a plugin (a meal, an activity), use that tool's fresh answer for that \
 plugin or say nothing about it: the block was read before the write.

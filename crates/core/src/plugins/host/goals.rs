@@ -9,6 +9,10 @@
 //! start when it was turned on, not when the day did, and the talk around turning it on is setup
 //! (ADR-0143, amendment of 2026-12-06).
 //!
+//! The core's goals (`plugins::aims`, ADR-0189) remind through the same offers under the same
+//! budget: a live goal is due by its cadence ([`Cadence`], [`reminders`]), and a used offer moves
+//! each goal it carried to its next reminder, kept in the registry's `aim_reminder`.
+//!
 //! The gate and the filters are the pure [`gate`] over a [`Moment`], so they are tested with a
 //! fake clock.
 
@@ -18,17 +22,21 @@ use paseka_contracts::generated::c12::{
     GoalItem, GoalItemState, GoalPeriod, GoalState, Op, Refusal, RefusalCode, RequestFace,
 };
 use paseka_contracts::plugin_client::{
-    GoalOffer, GoalOfferItem, GoalsContext, GoalsNone, GoalsNudged, GoalsNudgedOutcome, Lang,
+    AimNextStep, AimOfferItem, AimStepOwner, AimWhy, GoalNudgedItem, GoalOffer, GoalOfferEntry,
+    GoalOfferItem, GoalsContext, GoalsNone, GoalsNudged, GoalsNudgedOutcome, Lang,
 };
 use serde_json::{Map, Value, json};
 
 use super::core_settings::{
-    EXCLUDE, GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
-    set_values,
+    AIM_DUE_DAYS, AIM_REMINDERS, AIM_SILENCE_DAYS, AIM_STEP_DAYS, AIM_STEP_EVERY, EXCLUDE,
+    GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
+    day_list, set_values,
 };
-use super::{DEADLINE, Host, answer, is_day, lock, parse_hhmm, refusal};
+use super::{DEADLINE, Host, answer, internal, is_day, lock, parse_hhmm, refusal};
+use crate::plugins::aims::{self, Aim, Aims, Change, State, Who};
+use crate::plugins::layer::date_days;
 use crate::plugins::manifest::Package;
-use crate::plugins::registry::OfferLedger;
+use crate::plugins::registry::{AimMark, OfferLedger};
 
 /// The host's own `agent` tool of the goal nudges' settings and pause (ADR-0143 section 5).
 pub const GOAL_NUDGES_TOOL: &str = "goal_nudges";
@@ -49,6 +57,8 @@ pub const LAST_TURN: &str = "goal_nudges.last_turn";
 /// The prefix of the `core_state` key of the logical day a plugin with `[goals]` was turned on,
 /// before the plugin's name; empty while it is off.
 const TURNED_ON: &str = "goal_nudges.turned_on.";
+/// Seconds of a day.
+const DAY: i64 = 86_400;
 
 /// How often the goal nudges come: N a day, M hours apart and the pace's slack `s`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,7 +222,226 @@ fn gap(n: &Nudging, at: &Moment, waking: f64, elapsed: i64, item: &GoalItem) -> 
     Some(remaining / min)
 }
 
-/// The gate of ADR-0143 section 5 at `at`: the gaps of an offer, or why there is none.
+/// When the core's goals remind: the settings of ADR-0143, "Core goals in the channel".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cadence {
+    /// `aim_reminders`.
+    pub on: bool,
+    /// `aim_reminders_step_days`: days after a user's step was set or moved, ascending.
+    pub step_days: Vec<i64>,
+    /// `aim_reminders_step_every_days`: days between the step reminders after those.
+    pub step_every: i64,
+    /// `aim_reminders_due_days`: days before a due day that remind, 0 the day itself.
+    pub due_days: Vec<i64>,
+    /// `aim_reminders_silence_days`: silent days after which a step of someone else reminds.
+    pub silence_days: i64,
+}
+
+impl Default for Cadence {
+    fn default() -> Self {
+        Self {
+            on: true,
+            step_days: vec![1, 2, 4],
+            step_every: 7,
+            due_days: vec![0, 1],
+            silence_days: 14,
+        }
+    }
+}
+
+impl Cadence {
+    /// Seconds after a step's anchor of its reminder `index`, 0 the first.
+    pub fn step_after(&self, index: i64) -> i64 {
+        let listed = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.step_days.get(i));
+        let days = match (listed, self.step_days.last()) {
+            (Some(days), _) => *days,
+            (None, Some(last)) => {
+                let past = index - i64::try_from(self.step_days.len()).unwrap_or(i64::MAX) + 1;
+                last + self.step_every.max(1) * past
+            }
+            (None, None) => self.step_every.max(1) * (index + 1),
+        };
+        days * DAY
+    }
+
+    /// The index of the first step reminder after `anchor` that falls later than `at`.
+    pub fn next_after(&self, anchor: i64, at: i64) -> i64 {
+        let mut index = 0;
+        while anchor + self.step_after(index) <= at {
+            index += 1;
+        }
+        index
+    }
+}
+
+/// A live goal as its reminders read it: the goal with its journal, and when its current next
+/// step was set (its last revision of the step, else its creation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AimView {
+    /// The goal.
+    pub aim: Aim,
+    /// When its next step was set, Unix seconds.
+    pub step_set: i64,
+}
+
+impl AimView {
+    /// When the step was set or last moved: the later of `step_set` and the newest entry.
+    pub fn anchor(&self) -> i64 {
+        self.aim
+            .journal
+            .last()
+            .map_or(self.step_set, |e| e.at.max(self.step_set))
+    }
+
+    /// The id of the journal's newest entry, 0 for an empty journal.
+    fn newest(&self) -> i64 {
+        self.aim.journal.last().map_or(0, |e| e.id)
+    }
+}
+
+/// Whether `due` is one of `c`'s due-reminder days seen from the logical day `today`.
+fn due_day(c: &Cadence, due: &str, today: &str) -> bool {
+    date_days(due)
+        .zip(date_days(today))
+        .is_some_and(|(due, today)| c.due_days.contains(&(due - today)))
+}
+
+/// Why the goal of `view` reminds at `now` in the logical day `today` after its last used
+/// reminder `mark`, none when it does not. Only an `open`, `draft` or `looks_done` goal reminds.
+pub fn due_reason(
+    c: &Cadence,
+    now: i64,
+    today: &str,
+    view: &AimView,
+    mark: Option<&AimMark>,
+) -> Option<AimWhy> {
+    let aim = &view.aim;
+    if !matches!(aim.state, State::Open | State::Draft | State::LooksDone) {
+        return None;
+    }
+    if let Some(due) = aim.due.as_deref()
+        && due_day(c, due, today)
+        && mark
+            .is_none_or(|m| m.due_for.as_deref() != Some(due) || m.due_on.as_deref() != Some(today))
+    {
+        return Some(AimWhy::Due);
+    }
+    let step = aim.next_step.as_ref()?;
+    let anchor = view.anchor();
+    match step.who {
+        Who::Owner => {
+            let next = mark.filter(|m| m.anchor == anchor).map_or(0, |m| m.next);
+            (now >= anchor + c.step_after(next)).then_some(AimWhy::Step)
+        }
+        Who::Agent | Who::ThirdParty => {
+            if view.newest() > mark.map_or(0, |m| m.seen_entry) {
+                return Some(AimWhy::Movement);
+            }
+            let quiet = anchor.max(mark.map_or(0, |m| m.last_used));
+            (now - quiet >= c.silence_days * DAY).then_some(AimWhy::Silence)
+        }
+    }
+}
+
+/// The offer's item of the goal of `view`, due for `why`.
+pub fn aim_item(view: &AimView, why: AimWhy) -> AimOfferItem {
+    let aim = &view.aim;
+    AimOfferItem {
+        id: aim.id,
+        gist: aim.gist.clone(),
+        next_step: aim.next_step.as_ref().map(|s| AimNextStep {
+            text: s.text.clone(),
+            owner: match s.who {
+                Who::Owner => AimStepOwner::Owner,
+                Who::Agent => AimStepOwner::Agent,
+                Who::ThirdParty => AimStepOwner::ThirdParty,
+            },
+        }),
+        due: aim.due.clone(),
+        why,
+        news: if why == AimWhy::Movement {
+            aim.journal.last().map(|e| e.text.clone())
+        } else {
+            None
+        },
+    }
+}
+
+/// The due reminders of `views` at `now` in the logical day `today`, given each goal's last used
+/// reminder in `marks`: a due day first, then a user's step, movement and silence, each in goal
+/// order.
+pub fn reminders(
+    c: &Cadence,
+    now: i64,
+    today: &str,
+    views: &[AimView],
+    marks: &[AimMark],
+) -> Vec<AimOfferItem> {
+    let order = |why: AimWhy| match why {
+        AimWhy::Due => 0,
+        AimWhy::Step => 1,
+        AimWhy::Movement => 2,
+        AimWhy::Silence => 3,
+    };
+    let mut due: Vec<(u8, i64, AimOfferItem)> = views
+        .iter()
+        .filter_map(|view| {
+            let mark = marks.iter().find(|m| m.aim == view.aim.id);
+            let why = due_reason(c, now, today, view, mark)?;
+            Some((order(why), view.aim.id, aim_item(view, why)))
+        })
+        .collect();
+    due.sort_by_key(|(rank, id, _)| (*rank, *id));
+    due.into_iter().map(|(_, _, item)| item).collect()
+}
+
+/// The reminder state of the goal of `view` after a reminder of it was used at `at` in the
+/// logical day `today`: the step cadence moves past `at`, a due day's reminder of `today` is
+/// spent, and the journal's newest entry is seen.
+pub fn advanced(
+    c: &Cadence,
+    at: i64,
+    today: &str,
+    view: &AimView,
+    mark: Option<&AimMark>,
+) -> AimMark {
+    let anchor = view.anchor();
+    let due = view.aim.due.as_deref().filter(|due| due_day(c, due, today));
+    let (due_for, due_on) = match (due, mark) {
+        (Some(due), _) => (Some(due.to_owned()), Some(today.to_owned())),
+        (None, Some(m)) => (m.due_for.clone(), m.due_on.clone()),
+        (None, None) => (None, None),
+    };
+    AimMark {
+        aim: view.aim.id,
+        anchor,
+        next: c.next_after(anchor, at),
+        due_for,
+        due_on,
+        seen_entry: view.newest(),
+        last_used: at,
+    }
+}
+
+/// The goal `aim` as its reminders read it from `store`.
+fn view_of(store: &Aims, aim: Aim) -> Result<AimView, aims::Error> {
+    let step_set = if aim.next_step.is_some() {
+        store
+            .history(aim.id)?
+            .iter()
+            .rev()
+            .find(|r| r.change == Change::NextStep)
+            .map_or(aim.created_at, |r| r.at)
+    } else {
+        aim.created_at
+    };
+    Ok(AimView { aim, step_set })
+}
+
+/// The gate of ADR-0143 section 5 at `at`: the items of an offer, or why there is none. The
+/// offer holds the first of the due goal `reminders`, then the gaps, at most [`MAX_ITEMS`].
 ///
 /// # Errors
 /// The reason of no offer.
@@ -222,7 +451,8 @@ pub fn gate(
     ledger: &OfferLedger,
     paused: bool,
     states: &[(String, GoalState)],
-) -> Result<Vec<GoalOfferItem>, GoalsNone> {
+    reminders: &[AimOfferItem],
+) -> Result<Vec<GoalOfferEntry>, GoalsNone> {
     if !n.on {
         return Err(GoalsNone::Off);
     }
@@ -252,7 +482,14 @@ pub fn gate(
     if ledger.pending_since.is_some() {
         return Err(GoalsNone::Pending);
     }
-    let items = gaps(n, at, states);
+    let items: Vec<GoalOfferEntry> = reminders
+        .iter()
+        .take(1)
+        .cloned()
+        .map(GoalOfferEntry::Aim)
+        .chain(gaps(n, at, states).into_iter().map(GoalOfferEntry::Plugin))
+        .take(MAX_ITEMS)
+        .collect();
     if items.is_empty() {
         return Err(GoalsNone::NoGaps);
     }
@@ -272,6 +509,89 @@ impl Host {
             exclude: set_values(&self.core_value(EXCLUDE)),
             quiet_start: parse_hhmm(&self.core_value(QUIET_START)).unwrap_or(60),
             quiet_end: parse_hhmm(&self.core_value(QUIET_END)).unwrap_or(480),
+        }
+    }
+
+    /// The core goals' reminder cadence in force.
+    pub fn cadence(&self) -> Cadence {
+        let fallback = Cadence::default();
+        let days = |key: &str, fallback: &[i64]| {
+            day_list(&self.core_value(key), (i64::MIN, i64::MAX))
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| fallback.to_vec())
+        };
+        let number = |key: &str, fallback: i64| self.core_value(key).parse().unwrap_or(fallback);
+        Cadence {
+            on: self.core_value(AIM_REMINDERS) != "false",
+            step_days: days(AIM_STEP_DAYS, &fallback.step_days),
+            step_every: number(AIM_STEP_EVERY, fallback.step_every),
+            due_days: days(AIM_DUE_DAYS, &fallback.due_days),
+            silence_days: number(AIM_SILENCE_DAYS, fallback.silence_days),
+        }
+    }
+
+    /// The live goals of the store (`open`, `draft`, `looks_done`) in id order.
+    ///
+    /// # Errors
+    /// The store failed.
+    fn live_aims(&self) -> Result<Vec<AimView>, aims::Error> {
+        let store = lock(&self.aims);
+        let mut views = Vec::new();
+        for state in [State::Open, State::Draft, State::LooksDone] {
+            for aim in store.list(Some(state))? {
+                views.push(view_of(&store, aim)?);
+            }
+        }
+        views.sort_by_key(|v| v.aim.id);
+        Ok(views)
+    }
+
+    /// The core goals due to remind at `now`, most urgent first; none while `aim_reminders` is
+    /// off. A failing store or registry is one stderr line and no reminder.
+    pub fn due_aims(&self, now: i64) -> Vec<AimOfferItem> {
+        let c = self.cadence();
+        if !c.on {
+            return Vec::new();
+        }
+        let views = match self.live_aims() {
+            Ok(views) => views,
+            Err(e) => {
+                eprintln!("paseka-plugins: {e}");
+                return Vec::new();
+            }
+        };
+        let marks = match lock(&self.registry).aim_marks() {
+            Ok(marks) => marks,
+            Err(e) => {
+                eprintln!("paseka-plugins: {e}");
+                return Vec::new();
+            }
+        };
+        reminders(&c, now, &self.day_of(now), &views, &marks)
+    }
+
+    /// Moves goal `id` to its next reminder after one was used at `at`; a failure is one stderr
+    /// line.
+    fn advance_aim(&self, id: i64, at: i64) {
+        let c = self.cadence();
+        let view = {
+            let store = lock(&self.aims);
+            store.get(id).and_then(|aim| view_of(&store, aim))
+        };
+        let view = match view {
+            Ok(view) => view,
+            Err(e) => {
+                eprintln!("paseka-plugins: goal {id} not moved to its next reminder: {e}");
+                return;
+            }
+        };
+        let registry = lock(&self.registry);
+        let moved = registry.aim_marks().and_then(|marks| {
+            let mark = marks.iter().find(|m| m.aim == id);
+            registry.set_aim_mark(&advanced(&c, at, &self.day_of(at), &view, mark))
+        });
+        if let Err(e) = moved {
+            eprintln!("paseka-plugins: goal {id} not moved to its next reminder: {e}");
         }
     }
 
@@ -435,7 +755,9 @@ impl Host {
         };
         let n = self.nudging();
         let states = self.nudgeable_states(&day);
-        let items = match gate(&n, &self.moment(now), &ledger, self.paused(&day), &states) {
+        let reminders = self.due_aims(now);
+        let paused = self.paused(&day);
+        let items = match gate(&n, &self.moment(now), &ledger, paused, &states, &reminders) {
             Ok(items) => items,
             Err(none) => {
                 return GoalsContext {
@@ -447,7 +769,15 @@ impl Host {
         let seq = self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let salt = crate::plugins::mcp::random_hex(4).unwrap_or_default();
         let id = format!("g-{now}-{seq}{salt}");
-        if let Err(e) = lock(&self.registry).add_offer(&id, &day, now) {
+        let kept = serde_json::to_string(&items)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                let registry = lock(&self.registry);
+                registry
+                    .add_offer(&id, &day, now)
+                    .and_then(|()| registry.set_offer_items(&id, &text))
+            });
+        if let Err(e) = kept {
             eprintln!("paseka-plugins: {e}");
             return GoalsContext {
                 offer: None,
@@ -464,23 +794,55 @@ impl Host {
         }
     }
 
-    /// The answer of `goals_nudged`: the offer `id` used or skipped at `now`; a second report
-    /// changes nothing.
+    /// The answer of `goals_nudged`: the offer `id` used or skipped at `now`, with each of its
+    /// items. The report that settles an offer as used moves each goal it carried to its next
+    /// reminder; a second report changes nothing.
     ///
     /// # Errors
-    /// `not_found` for an unknown offer, `internal` when the registry fails.
+    /// `not_found` for an unknown offer, `internal` when the registry fails or holds items that
+    /// do not parse.
     pub fn goals_nudged(&self, id: &str, used: bool, now: i64) -> Result<GoalsNudged, Refusal> {
-        let outcome = lock(&self.registry)
-            .report_offer(id, used, now)
-            .map_err(|e| refusal(RefusalCode::Internal, e))?
-            .ok_or_else(|| refusal(RefusalCode::NotFound, format!("no goal offer {id}")))?;
+        let ((outcome, settled), items) = {
+            let registry = lock(&self.registry);
+            let report = registry
+                .report_offer(id, used, now)
+                .map_err(internal)?
+                .ok_or_else(|| refusal(RefusalCode::NotFound, format!("no goal offer {id}")))?;
+            (report, registry.offer_items(id).map_err(internal)?)
+        };
+        let items: Vec<GoalOfferEntry> = match items {
+            Some(text) => serde_json::from_str(&text)
+                .map_err(|e| internal(format!("the items of goal offer {id}: {e}")))?,
+            None => Vec::new(),
+        };
+        let outcome = if outcome == "used" {
+            GoalsNudgedOutcome::Used
+        } else {
+            GoalsNudgedOutcome::Skipped
+        };
+        if settled && outcome == GoalsNudgedOutcome::Used {
+            for aim in items.iter().filter_map(GoalOfferEntry::aim) {
+                self.advance_aim(aim.id, now);
+            }
+        }
         Ok(GoalsNudged {
             offer_id: id.to_owned(),
-            outcome: if outcome == "used" {
-                GoalsNudgedOutcome::Used
-            } else {
-                GoalsNudgedOutcome::Skipped
-            },
+            outcome,
+            items: items
+                .into_iter()
+                .map(|item| match item {
+                    GoalOfferEntry::Plugin(gap) => GoalNudgedItem::Plugin {
+                        plugin: gap.plugin,
+                        label: gap.label,
+                        outcome,
+                    },
+                    GoalOfferEntry::Aim(aim) => GoalNudgedItem::Aim {
+                        id: aim.id,
+                        why: aim.why,
+                        outcome,
+                    },
+                })
+                .collect(),
         })
     }
 
@@ -623,11 +985,20 @@ mod tests {
 
     #[test]
     fn goal_gate_offers_a_gap_in_the_afternoon() {
-        let items = gate(&Nudging::default(), &at(15, 0), &none(), false, &behind()).unwrap();
+        let items = gate(
+            &Nudging::default(),
+            &at(15, 0),
+            &none(),
+            false,
+            &behind(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].label, "protein");
-        assert_eq!(items[0].remaining, 120.0);
-        assert_eq!(items[0].plugin, "food");
+        let gap = items[0].gap().unwrap();
+        assert_eq!(gap.label, "protein");
+        assert_eq!(gap.remaining, 120.0);
+        assert_eq!(gap.plugin, "food");
     }
 
     #[test]
@@ -635,14 +1006,14 @@ mod tests {
         let n = Nudging::default();
         for (hh, mm) in [(1, 0), (3, 30), (7, 59)] {
             assert_eq!(
-                gate(&n, &at(hh, mm), &none(), false, &behind()),
+                gate(&n, &at(hh, mm), &none(), false, &behind(), &[]),
                 Err(GoalsNone::Quiet),
                 "{hh}:{mm}"
             );
         }
         // The window's end opens the day; a window across midnight works the same.
         assert_ne!(
-            gate(&n, &at(8, 0), &none(), false, &behind()),
+            gate(&n, &at(8, 0), &none(), false, &behind(), &[]),
             Err(GoalsNone::Quiet)
         );
         let late = Nudging {
@@ -651,7 +1022,7 @@ mod tests {
             ..Nudging::default()
         };
         assert_eq!(
-            gate(&late, &at(23, 0), &none(), false, &behind()),
+            gate(&late, &at(23, 0), &none(), false, &behind(), &[]),
             Err(GoalsNone::Quiet)
         );
     }
@@ -660,10 +1031,10 @@ mod tests {
     fn goal_gate_gives_no_offer_after_the_last_call() {
         let n = Nudging::default();
         // Quiet from 01:00: the last call is 23:00, and too little day is left after it.
-        assert!(gate(&n, &at(22, 59), &none(), false, &behind()).is_ok());
+        assert!(gate(&n, &at(22, 59), &none(), false, &behind(), &[]).is_ok());
         for (hh, mm) in [(23, 0), (23, 30), (0, 45)] {
             assert_eq!(
-                gate(&n, &at(hh, mm), &none(), false, &behind()),
+                gate(&n, &at(hh, mm), &none(), false, &behind(), &[]),
                 Err(GoalsNone::LastCall),
                 "{hh}:{mm}"
             );
@@ -680,13 +1051,13 @@ mod tests {
             last_used: Some(t.now - 5 * 3_600),
             ..none()
         };
-        assert!(gate(&n, &t, &one, false, &behind()).is_ok());
+        assert!(gate(&n, &t, &one, false, &behind(), &[]).is_ok());
         let two = OfferLedger {
             used_today: 2,
             ..one
         };
         assert_eq!(
-            gate(&n, &t, &two, false, &behind()),
+            gate(&n, &t, &two, false, &behind(), &[]),
             Err(GoalsNone::MaxPerDay)
         );
         let rarely = Nudging {
@@ -694,7 +1065,7 @@ mod tests {
             ..n
         };
         assert_eq!(
-            gate(&rarely, &t, &one, false, &behind()),
+            gate(&rarely, &t, &one, false, &behind(), &[]),
             Err(GoalsNone::MaxPerDay)
         );
     }
@@ -710,14 +1081,14 @@ mod tests {
             ..none()
         };
         assert_eq!(
-            gate(&n, &t, &used(4 * 3_600 - 1), false, &behind()),
+            gate(&n, &t, &used(4 * 3_600 - 1), false, &behind(), &[]),
             Err(GoalsNone::MinGap)
         );
         assert_eq!(
-            gate(&n, &t, &used(60), false, &behind()),
+            gate(&n, &t, &used(60), false, &behind(), &[]),
             Err(GoalsNone::MinGap)
         );
-        assert!(gate(&n, &t, &used(4 * 3_600), false, &behind()).is_ok());
+        assert!(gate(&n, &t, &used(4 * 3_600), false, &behind(), &[]).is_ok());
     }
 
     #[test]
@@ -729,16 +1100,16 @@ mod tests {
             ..none()
         };
         assert_eq!(
-            gate(&n, &t, &skipped(29 * 60), false, &behind()),
+            gate(&n, &t, &skipped(29 * 60), false, &behind(), &[]),
             Err(GoalsNone::SkipPause)
         );
-        assert!(gate(&n, &t, &skipped(30 * 60), false, &behind()).is_ok());
+        assert!(gate(&n, &t, &skipped(30 * 60), false, &behind(), &[]).is_ok());
         let pending = OfferLedger {
             pending_since: Some(t.now - 60),
             ..none()
         };
         assert_eq!(
-            gate(&n, &t, &pending, false, &behind()),
+            gate(&n, &t, &pending, false, &behind(), &[]),
             Err(GoalsNone::Pending)
         );
     }
@@ -750,11 +1121,18 @@ mod tests {
             ..Nudging::default()
         };
         assert_eq!(
-            gate(&off, &at(15, 0), &none(), false, &behind()),
+            gate(&off, &at(15, 0), &none(), false, &behind(), &[]),
             Err(GoalsNone::Off)
         );
         assert_eq!(
-            gate(&Nudging::default(), &at(15, 0), &none(), true, &behind()),
+            gate(
+                &Nudging::default(),
+                &at(15, 0),
+                &none(),
+                true,
+                &behind(),
+                &[]
+            ),
             Err(GoalsNone::Paused)
         );
     }
@@ -770,10 +1148,13 @@ mod tests {
             item("fat", 120.0, Some(50.0), Some(80.0)),
         ]);
         assert_eq!(
-            gate(&n, &t, &none(), false, &met_and_over),
+            gate(&n, &t, &none(), false, &met_and_over, &[]),
             Err(GoalsNone::NoGaps)
         );
-        assert_eq!(gate(&n, &t, &none(), false, &[]), Err(GoalsNone::NoGaps));
+        assert_eq!(
+            gate(&n, &t, &none(), false, &[], &[]),
+            Err(GoalsNone::NoGaps)
+        );
     }
 
     #[test]
