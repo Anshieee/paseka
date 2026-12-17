@@ -1200,6 +1200,28 @@ pub fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs().cast_signed())
 }
 
+/// Replaces the file `name` in `dir`, created 0700 when missing, with `bytes`: a 0600 temporary
+/// file written and synced, renamed over it, and the directory synced.
+///
+/// # Errors
+/// Any I/O failure; the file is then the old one.
+pub fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let temporary = dir.join(format!(".{name}.tmp"));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, dir.join(name))?;
+    std::fs::File::open(dir)?.sync_all()
+}
+
 /// Checks that `key` is a session key: 1 to [`MAX_KEY_CHARS`] chars.
 ///
 /// # Errors

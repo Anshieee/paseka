@@ -2,11 +2,12 @@
 
 Status: accepted
 Date: 2026-12-17
-Affects: crates/core
+Affects: crates/core, crates/engine
 Relates to: ADR-0143 (plugin goals and their reminder channel and budget), ADR-0167 (the data
 layer, the pattern of this store), ADR-0160 (the `source_ref` form), ADR-0118 (the backup's scan of
 SQLite files), ADR-0187 (plugin days and the shared calendar's `goals` layer), ADR-0159 and
-ADR-0177 (connectors and the plugin host's client socket)
+ADR-0177 (connectors and the plugin host's client socket), ADR-0056 (the connectors' runner and
+`connectors.log`), ADR-0186 (the night's walk of the archive)
 
 ## Context
 
@@ -137,6 +138,41 @@ state follow any other: the draft and closing rules are the run's, not the store
 
 Export of goals to files is left for later; when it comes, it reads the store and never becomes a
 second place goals are written.
+
+### 10. Sources and cursors
+
+- Every source of the run is read from the archive, `paseka-memory` (C10), through the engine's C10
+  client: the engine's dialogue with the user is the archive source `dialogue`, and each C11
+  connector's items are the archive source of its manifest name. The module `aim_sources` of
+  `paseka-engine` holds the interface; the run never reads a source past it.
+- A source has a name (its archive source), and a collection: from the source's cursor up to the
+  run's start time it answers the new items or an error. An item carries its source (section 6), its
+  time (the record's own time, else when the archive stored it), its author as the source names it
+  with whether it is the user's own word, and its text (the archive's first 4,000 characters).
+- The cursor is the start time of the last successful collection and the archive `seq` of the last
+  entry it read. A collection reads the entries after that `seq` and stops at the first one the
+  archive stored at or after the run's start time, so an entry stored during a run is read by the
+  next run. A collection that succeeds moves the cursor to the run's start time and the `seq` of
+  the last entry it read before that stop or the source's end, and only then; a failed collection
+  leaves it, so the next run reads the same items.
+- A source's status is `ok` or `error` with its reason. A failed collection is `error`, and the run
+  gets the error, never an empty list: the archive unreachable or answering an error, a pull of the
+  dialogue (C10 `sync`) that fails or answers `synced: false`, the source missing from C10
+  `sources`, and for a connector's source its last `RunRecord` in `connectors.log` absent or with an
+  outcome other than `ok`, or a later start in its `<connectors.state>/<name>/runner.json` than that
+  record, a run that still runs or ended without a record. A source with nothing new and no error is
+  `ok` with an empty list. One call answers the status of every source collected.
+- The state of the sources (per source: the cursor, the status, the last error and the time of the
+  last success) is the file `aim_sources.json` in the directory of `engine.journal`, which only
+  the run writes, replaced whole through a synced temporary file and a rename. A failure to write it
+  fails the collection, so a cursor moves only once it is stored.
+- The dialogue maps to the writer `chat`, its entries of the owner's session
+  (`engine.owner_session`) only: the user's message is `chat:owner:<session>/<seq>`, the user's own
+  word, and the assistant's `chat:assistant:<session>/<seq>`, not the user's word; `<session>/<seq>`
+  is the message's id in the journal. Tool and system rows and other sessions are not items.
+- A connector's archive source maps to the writer of its name and the kind `item`:
+  `<connector>:item:<external_id>`, with each white space or control character and `%` of the
+  `external_id` written as `%` and two upper-case hex digits per UTF-8 byte; none is the user's word.
 
 ## Consequences
 
