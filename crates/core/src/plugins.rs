@@ -63,6 +63,9 @@ pub struct Settings {
     /// saved through /secret are read for a plugin's `rights.secrets` (ADR-0151); none when the
     /// environment gives no home, and then no plugin gets a secret.
     pub stash: Option<PathBuf>,
+    /// `garden.socket`: the garden whose dated facts answer the calendar's important days
+    /// (C7 `dated`, ADR-0190); none when the key is unset, and then the layer stays unanswered.
+    pub garden: Option<PathBuf>,
 }
 
 fn optional(config: &Config, key: &str) -> Result<Option<String>, String> {
@@ -180,6 +183,11 @@ impl Settings {
                 paseka_stash::default_dir(env("XDG_STATE_HOME").as_deref(), env("HOME").as_deref())
             }
         };
+        let garden = match optional(config, "garden.socket")? {
+            Some(text) if Path::new(&text).is_absolute() => Some(PathBuf::from(text)),
+            Some(_) => return Err("garden.socket must be an absolute path".to_owned()),
+            None => None,
+        };
         let bin_dir = launcher
             .parent()
             .map(Path::to_path_buf)
@@ -200,6 +208,7 @@ impl Settings {
             hive,
             inbox,
             stash,
+            garden,
         })
     }
 }

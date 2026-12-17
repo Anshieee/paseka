@@ -78,6 +78,7 @@ pub(crate) fn settings_in(root: &Path) -> Settings {
         hive: None,
         inbox: None,
         stash: None,
+        garden: None,
     }
 }
 

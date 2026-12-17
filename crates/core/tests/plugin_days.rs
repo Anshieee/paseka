@@ -4,13 +4,19 @@
 //! gets its entry's refusal and one audit line while the others answer; a range backwards, of
 //! more than 42 days, of a text that is no date or without an end is refused `invalid`. A
 //! `[days]` that names no read tool of the plugin is refused at load. Fixture packages run by the
-//! scripted `paseka-plugin-fake`. Fictional data only.
+//! scripted `paseka-plugin-fake`. With `garden.socket` set, the core's own entry `garden` follows
+//! the plugins', the layer `important` of a fake garden's C7 `dated` (ADR-0190), or the refusal
+//! its call met. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod common;
 
 use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::thread::{self, JoinHandle};
 
 use common::Scratch;
 use common::packages::{audit, head, settings, tool, write_package};
@@ -18,7 +24,7 @@ use paseka_contracts::generated::c12::{DayState, RefusalCode};
 use paseka_contracts::plugin_client::{ClientRequest, ClientResponse, DaysAnswer};
 use paseka_core::plugins::host::now;
 use paseka_core::plugins::manifest::Package;
-use paseka_core::plugins::{Host, client};
+use paseka_core::plugins::{Host, Settings, client};
 use serde_json::{Value, json};
 
 /// A product `name` of C12 1.2.0 with the read tools `fake_days` and `fake_refuse` and the write
@@ -241,4 +247,197 @@ fn days_naming_a_write_tool_or_no_tool_of_the_plugin_is_refused() {
     write_package(&dir, "good", &product("good", Some("fake_days")));
     let good = Package::load(&dir.join("good")).unwrap();
     assert_eq!(good.manifest.days.unwrap().tool, "fake_days");
+}
+
+/// A garden on `socket` that answers one request with `status` and `body`, then closes; joins to
+/// the request it read, head and body.
+fn fake_garden(socket: PathBuf, status: u16, body: &Value) -> JoinHandle<String> {
+    let listener = UnixListener::bind(socket).unwrap();
+    let payload = body.to_string();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut chunk).unwrap();
+            request.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&request).into_owned();
+            if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .map_or(0, |v| v.trim().parse::<usize>().unwrap());
+                if rest.len() >= length {
+                    break;
+                }
+            }
+            assert!(n > 0, "the request ended early");
+        }
+        write!(
+            stream,
+            "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )
+        .unwrap();
+        String::from_utf8(request).unwrap()
+    })
+}
+
+/// A host in `scratch` over `packages` asking the garden at `socket`.
+fn host_with_garden(
+    scratch: &Scratch,
+    packages: &[(&str, Option<&str>, bool)],
+    socket: PathBuf,
+) -> Host {
+    let plain = settings(scratch);
+    for (name, days, _) in packages {
+        write_package(&plain.dir, name, &product(name, *days));
+    }
+    let host = Host::open(Settings {
+        garden: Some(socket),
+        ..plain
+    })
+    .unwrap();
+    for (name, _, on) in packages {
+        if *on {
+            host.enable(name, "en").unwrap();
+        }
+    }
+    host
+}
+
+#[test]
+fn the_gardens_dated_facts_are_the_cores_own_entry_of_important_days() {
+    let scratch = Scratch::new();
+    let socket = scratch.0.join("garden.sock");
+    let garden = fake_garden(
+        socket.clone(),
+        200,
+        &json!({"items": [
+            {"day": "2026-12-14", "kind": "birthday", "entity": "p-ada", "name": "Ada Example",
+             "fact": "f-1", "text": "Ada Example was born on 14 December 1990.", "year": 1990},
+            {"day": "2026-12-16", "kind": "event", "entity": "e-launch",
+             "name": "Launch of the example app", "fact": "f-2",
+             "text": "The example app launches on 16 December."},
+            {"day": "2026-12-16", "kind": "event", "entity": "e-dinner", "name": "Team dinner",
+             "fact": "f-3", "text": "The team dinner is on 16 December."}
+        ]}),
+    );
+    let host = host_with_garden(&scratch, &[], socket);
+
+    let answer = ask(
+        &host,
+        &json!({"op": "days", "from": "2026-12-14", "to": "2026-12-17"}),
+    );
+    assert!(answer.ok, "{:?}", answer.refusal);
+    let wire = answer.result.unwrap();
+    assert_eq!(wire["plugins"][0]["core"], json!(true));
+    let answer: DaysAnswer = serde_json::from_value(wire).unwrap();
+    let request = garden.join().unwrap();
+    assert!(
+        request.starts_with("POST /v1/dated HTTP/1.1\r\n"),
+        "{request}"
+    );
+    assert!(
+        request.ends_with(r#"{"from":"2026-12-14","to":"2026-12-17"}"#),
+        "{request}"
+    );
+
+    assert_eq!(answer.plugins.len(), 1);
+    let entry = &answer.plugins[0];
+    assert_eq!(
+        (entry.plugin.as_str(), entry.title.as_str(), entry.core),
+        ("garden", "Garden", true)
+    );
+    assert_eq!(entry.refusal, None);
+    let days = entry.days.as_ref().unwrap();
+    assert_eq!(days.layers.len(), 1);
+    let layer = &days.layers[0];
+    assert_eq!(
+        (layer.id.as_str(), layer.label.as_str()),
+        ("important", "Important days")
+    );
+    let cells: Vec<(&str, DayState, Option<&str>, Vec<String>)> = layer
+        .days
+        .iter()
+        .map(|c| {
+            (
+                c.day.as_str(),
+                c.state,
+                c.text.as_deref(),
+                c.lines.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        cells,
+        vec![
+            (
+                "2026-12-14",
+                DayState::Open,
+                Some("Ada Example 🎂"),
+                vec!["Ada Example 🎂".to_owned()]
+            ),
+            ("2026-12-15", DayState::NoData, None, vec![]),
+            (
+                "2026-12-16",
+                DayState::Open,
+                Some("Launch of the example app +1"),
+                vec![
+                    "Launch of the example app".to_owned(),
+                    "Team dinner".to_owned()
+                ]
+            ),
+            ("2026-12-17", DayState::NoData, None, vec![]),
+        ]
+    );
+}
+
+#[test]
+fn a_garden_that_refuses_is_the_entrys_refusal_and_the_plugins_still_answer() {
+    let scratch = Scratch::new();
+    let socket = scratch.0.join("garden.sock");
+    let garden = fake_garden(
+        socket.clone(),
+        503,
+        &json!({"code": "busy", "message": "the store is busy"}),
+    );
+    let host = host_with_garden(&scratch, &[("alpha", Some("fake_days"), true)], socket);
+    let answer = host.days("2026-12-11", "2026-12-17", "en");
+    garden.join().unwrap();
+    let names: Vec<(&str, bool)> = answer
+        .plugins
+        .iter()
+        .map(|e| (e.plugin.as_str(), e.core))
+        .collect();
+    assert_eq!(names, [("alpha", false), ("garden", true)]);
+    assert!(answer.plugins[0].days.is_some());
+    let refused = answer.plugins[1].refusal.as_ref().unwrap();
+    assert_eq!(refused.code, RefusalCode::Unavailable);
+    assert_eq!(
+        refused.message,
+        "the garden's dated facts: busy the store is busy"
+    );
+    assert_eq!(answer.plugins[1].days, None);
+}
+
+#[test]
+fn a_garden_that_is_not_there_is_the_entrys_refusal() {
+    let scratch = Scratch::new();
+    let socket = scratch.0.join("no-garden.sock");
+    let host = host_with_garden(&scratch, &[], socket.clone());
+    let answer = host.days("2026-12-17", "2026-12-17", "ru");
+    assert_eq!(answer.plugins.len(), 1);
+    let entry = &answer.plugins[0];
+    assert!(entry.core);
+    assert_ne!(entry.title, "Garden", "the title in the asked language");
+    let refused = entry.refusal.as_ref().unwrap();
+    assert_eq!(refused.code, RefusalCode::Unavailable);
+    assert!(
+        refused
+            .message
+            .starts_with(&format!("the garden's dated facts: {}", socket.display())),
+        "{}",
+        refused.message
+    );
 }
