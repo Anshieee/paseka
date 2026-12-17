@@ -14,7 +14,8 @@ use crate::render::pytext::{is_space, is_word};
 /// is the same in every language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureReply {
-    /// The model is not signed in: the gateway or the provider refused the login.
+    /// The model is not signed in or has no working login: the gateway or the provider refused
+    /// the login, or the gateway has no route with a live login.
     Auth,
     /// The provider refused the request by its policy.
     Policy,
@@ -36,6 +37,8 @@ pub enum FailureReply {
     Transient,
 }
 
+/// The Russian of [`FailureReply::Auth`], a locale file.
+const AUTH_RU: &str = include_str!("auth.ru.txt");
 /// The Russian of [`FailureReply::EngineRestarting`], a locale file.
 const RESTARTING_RU: &str = include_str!("restarting.ru.txt");
 /// The Russian of [`FailureReply::GatewayBusy`], a locale file.
@@ -47,16 +50,10 @@ impl FailureReply {
     /// The reply's text in `language`.
     pub fn text(self, language: Language) -> &'static str {
         match (self, language) {
-            (Self::Auth, Language::Ru) => {
-                "⚠️ Модель не подключена: вход в qb не выполнен. Выполните на сервере под учётной \
-                 записью установки:\n\
-                 `qb login --config $HOME/.config/qb/gateway.toml anthropic-1`\n\
-                 `XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service`\n\
-                 Проверка: `paseka doctor`"
-            }
+            (Self::Auth, Language::Ru) => AUTH_RU.trim_end(),
             (Self::Auth, Language::En) => {
-                "⚠️ The model is not connected: qb is not signed in. Run on the server as the \
-                 install account:\n\
+                "⚠️ The model is not connected: qb is not signed in or has no working login. Run \
+                 on the server as the install account:\n\
                  `qb login --config $HOME/.config/qb/gateway.toml anthropic-1`\n\
                  `XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service`\n\
                  Check: `paseka doctor`"

@@ -1383,6 +1383,35 @@ fn the_auth_reply_is_in_the_install_language_with_the_qb_login_reload_and_doctor
 }
 
 #[test]
+fn a_no_route_failure_gets_the_not_signed_in_reply_in_the_install_language() {
+    let line = "paseka-engine: gateway error no_route: route main: all_dead";
+    for language in [Language::Ru, Language::En] {
+        let shown = shown_in(language, &[end(2, "failed", Some(line))]);
+        assert_eq!(
+            shown,
+            [sent(7, FailureReply::Auth.text(language))],
+            "{language:?}"
+        );
+        let text = &shown[0].1;
+        assert!(in_order(text, &AUTH_COMMANDS), "{text}");
+        assert!(!text.contains("all_dead"), "{text}");
+    }
+    let en_text = FailureReply::Auth.text(Language::En);
+    assert!(
+        en_text.contains("qb is not signed in or has no working login"),
+        "{en_text}"
+    );
+    assert_eq!(
+        shown_for(&[end(
+            2,
+            "failed",
+            Some("paseka-engine: gateway error no_login_for_tag: unknown tag")
+        )]),
+        [sent(7, en(FailureReply::Provider))]
+    );
+}
+
+#[test]
 fn an_engine_failure_is_answered_in_the_install_language_naming_paseka_doctor() {
     let cases = [
         (Language::Ru, "⚠️ Движок Пасеки недоступен"),

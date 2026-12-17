@@ -244,7 +244,10 @@ sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -
 terminal (...), run as this account: stty -echo; qb login --config $HOME/.config/qb/gateway.toml
 anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service; stty
 echo`: first the sign-in without a terminal, as an agent does it, then a command to paste as
-printed into any shell of the account, `su - <account>` included (doctor only looks the file up,
+printed into any shell of the account, `su - <account>` included; when the routes already fail
+(qb marks such a login dead after its first turn), the failing line starts with `FAIL qb: the model
+is not connected: login anthropic-1 has no credential at <path> (qb login not done);` and ends in
+the same sign-in todo (doctor only looks the file up,
 never reads it; without that gateway config the line says the credential was not checked;
 ADR-0121), the hive is of
 the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
