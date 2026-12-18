@@ -2217,7 +2217,7 @@ fn a_registered_wrapper_puts_the_test_connectors_bodies_byte_for_byte_for_the_sa
 }
 
 #[test]
-fn an_unexplored_custom_connector_is_listed_and_its_run_ends_error_internal_storing_nothing() {
+fn an_unexplored_custom_connector_stores_its_listing_and_ends_internal_until_its_recipe_pulls() {
     let bed = Bed::new();
     bed.config("", "");
     register(&bed, "notes", "mcp", &synthetic(&["--count", "3"]), None);
@@ -2233,15 +2233,74 @@ fn an_unexplored_custom_connector_is_listed_and_its_run_ends_error_internal_stor
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     let line = stderr(&out);
     assert!(
-        line.contains("notes error internal: stored 0")
-            && line.contains("; unexplored: no recipe at"),
+        line.contains(
+            "notes error internal: stored 0, duplicate 0, conflict 0, too_large 0, \
+             cursor unchanged"
+        ) && line.contains("; unexplored: listing stored, no recipe"),
         "{line}"
     );
     let record = bed.last();
-    assert_eq!(record.outcome, RunOutcome::Error);
-    assert_eq!(record.code.as_deref(), Some("internal"));
+    assert_eq!(
+        (record.outcome, record.code.as_deref()),
+        (RunOutcome::Error, Some("internal"))
+    );
+    // The goals run shows a source `error` when its last recorded run is not `ok` and no later
+    // run started.
+    assert_eq!(bed.runner_state("notes")["last_start"], json!(record.at));
+    let path = bed.state().join("notes/listing.json");
+    let mode = fs::metadata(&path)
+        .expect("listing.json")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let stored = fs::read(&path).expect("listing.json");
+    let listing: Value = serde_json::from_slice(&stored).expect("JSON");
+    assert_eq!(listing["at"], json!(record.at));
+    let tools = &listing["listing"]["tools"];
+    assert_eq!(tools[0]["name"], "list_records", "{listing}");
+    assert_eq!(tools[0]["read_only"], "allowed");
+    assert!(
+        tools[0]["sample"]
+            .as_str()
+            .expect("sample")
+            .contains("synthetic item 3"),
+        "{listing}"
+    );
+    assert_eq!(tools[1]["name"], "send_message");
+    assert!(
+        tools[1]["read_only"]
+            .as_str()
+            .expect("verdict")
+            .starts_with("refused tool send_message: "),
+        "{listing}"
+    );
     assert_eq!(archive.ids(), Vec::<String>::new());
     assert_eq!(bed.cursor("notes"), None);
+
+    let recipe = json!({"tool": "list_records", "entries": "records", "id": "id",
+        "text": "body", "cursor": "seq", "after": "after", "limit": "limit"});
+    fs::write(bed.dir().join("notes/recipe.json"), recipe.to_string()).expect("recipe");
+    let out = bed.run("notes");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(archive.ids(), items(1, 3));
+    assert_eq!(bed.cursor("notes").as_deref(), Some("3"));
+    assert_eq!(fs::read(&path).expect("listing.json"), stored, "left alone");
+    register(
+        &bed,
+        "mapped",
+        "mcp",
+        &synthetic(&["--count", "2"]),
+        Some(&recipe),
+    );
+    let out = bed.run("mapped");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!bed.state().join("mapped/listing.json").exists());
+
+    assert_eq!(
+        host(&bed).connector_custom_remove("notes"),
+        Ok("notes".to_owned())
+    );
+    assert!(!path.exists());
 }
 
 #[test]
@@ -2300,6 +2359,7 @@ impl Bed {
             header: "X-Api-Key".to_owned(),
             prefix: "Key ".to_owned(),
             secret: NOTES_KEY.0.to_owned(),
+            explore: "/".to_owned(),
         };
         host(self)
             .connector_custom_add_api("notes", &api)

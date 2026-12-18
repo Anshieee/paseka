@@ -1,12 +1,14 @@
 //! The source connectors' runner (ADR-0056 sections 3 to 5.5): discovery of the connected
 //! connectors, one run of a stdio or MCP connector in its transient unit over pipes into C10
-//! `put` with its network broker, its state and lock, its run record, `reset`, the schedule of
-//! `serve`, and the launcher inside the unit with its Landlock.
+//! `put`, or the exploration of a custom connector without a recipe, with its network broker,
+//! its state and lock, its run record, `reset`, the schedule of `serve`, and the launcher inside
+//! the unit with its Landlock.
 
 mod api;
 pub(crate) mod broker;
 mod cursor;
 mod daemon;
+mod explore;
 #[cfg(test)]
 mod fake_google;
 pub mod holder;
@@ -43,7 +45,7 @@ pub(crate) use api::API;
 pub use api::Api;
 pub use cursor::reset;
 pub use daemon::{Wake, say, serve, stop_on_signals, sync_every};
-pub(crate) use manifest::{CUSTOM, CUSTOM_PROGRAM, MANIFEST, c11_version};
+pub(crate) use manifest::{CUSTOM, CUSTOM_PROGRAM, MANIFEST, RECIPE, c11_version};
 pub use manifest::{Connector, Discovery, discover, enabled, is_name};
 pub(crate) use sandbox::confine;
 pub use unit::{Launch, REFUSED_EXIT, exec, refusal_line};
@@ -145,8 +147,9 @@ pub fn append(log: &Path, record: &RunRecord) -> io::Result<()> {
 
 /// Runs `connector` once in its transient unit through `systemd-run`, whose stdio are this
 /// process's pipes, puts its items into the archive under its name as `uid`, and moves its
-/// cursor after the archive answered every item before it. A run of the same connector in
-/// flight in any process makes it `busy`; `runs` holds its unit while it runs.
+/// cursor after the archive answered every item before it. A registered custom connector without
+/// a recipe is explored instead: its listing is stored and the run ends `internal`. A run of the
+/// same connector in flight in any process makes it `busy`; `runs` holds its unit while it runs.
 ///
 /// # Errors
 /// The clock is before the Unix epoch.
@@ -329,6 +332,8 @@ struct Refusal {
 /// A run ready to start.
 struct Prepared {
     transport: Transport,
+    /// Whether the run explores a registered custom connector that has no recipe.
+    explore: bool,
     unit: String,
     timeout: u64,
     /// `<connectors.run_dir>/<unit>.sock`.
@@ -497,10 +502,12 @@ fn prepare(
             });
         }
     };
+    let explore = connector.custom && !connector.dir.join(RECIPE).exists();
     if connector.custom {
         // The wrapper's read-only rule refuses a cli source that the owner's record widens.
         let granted = [OsString::from("--granted"), widenings(grants).into()];
-        args = granted.into_iter().chain(args).collect();
+        let explored = explore.then(|| OsString::from("--explore"));
+        args = explored.into_iter().chain(granted).chain(args).collect();
     }
     let program = if program.starts_with('/') {
         PathBuf::from(program)
@@ -533,6 +540,7 @@ fn prepare(
     let key_file = key.file;
     Ok(Prepared {
         transport: manifest.transport,
+        explore,
         unit,
         timeout: manifest.timeout.unwrap_or(unit::DEFAULT_TIMEOUT),
         broker,
@@ -1037,6 +1045,9 @@ fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
     };
     let watch = child.stderr.take().map(|pipe| watch_stderr(pipe, on_start));
     let stop = match prepared.transport {
+        _ if prepared.explore => {
+            explore::feed(&mut child, sink.state_dir, prepared.state.last_start)
+        }
         Transport::Stdio => feed(&mut child, &prepared.request, sink),
         Transport::Mcp => mcp::feed(&mut child, &prepared.request, sink),
     };
@@ -1044,7 +1055,9 @@ fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
     let stopped = match stop {
         Stop::Protocol(_) | Stop::Archive(_) => stop_unit(&mut child, &prepared.unit),
         // The MCP server got the end of its stdin after its last answer and should exit.
-        Stop::Done | Stop::Error(..) if prepared.transport == Transport::Mcp => {
+        Stop::Done | Stop::Error(..)
+            if prepared.transport == Transport::Mcp && !prepared.explore =>
+        {
             let (ended, stopped) = mcp::linger(watch.as_ref(), mcp::LINGER, || {
                 stop_unit(&mut child, &prepared.unit)
             });

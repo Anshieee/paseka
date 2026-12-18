@@ -1,6 +1,7 @@
 //! One page of an api source (ADR-0193 section 10): a `GET` of the recipe's path with the cursor
-//! and the limit as query parameters, sent to the registered host as a C11 `BrokerCall` on the
-//! run's broker, whose holder adds the owner's key; the wrapper never holds the key.
+//! and the limit as query parameters, or for its exploration one `GET` of its explore path, sent
+//! to the registered host as a C11 `BrokerCall` on the run's broker, whose holder adds the
+//! owner's key; the wrapper never holds the key.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -19,14 +20,17 @@ use crate::{error, internal, unavailable};
 
 /// The owner's registration beside the recipe, which names the host.
 const API: &str = "api.json";
+/// The path an exploration reads when the registration names none.
+const ROOT: &str = "/";
 /// The longest answer line the broker sends, newline included.
 const MAX_ANSWER: u64 = 4096;
 /// The most bytes of a response body, C11 `BrokerCallReply.length`.
 const MAX_BODY: u64 = 16 * 1024 * 1024;
 
-/// An api source: its registered host and the run's broker.
+/// An api source: its registered host and explore path, and the run's broker.
 pub(crate) struct Api {
     host: String,
+    explore: String,
     reader: BufReader<UnixStream>,
     writer: UnixStream,
 }
@@ -47,7 +51,8 @@ impl Api {
     /// The api source registered beside `recipe`, read through `broker`.
     ///
     /// # Errors
-    /// Its `api.json` cannot be read or names no host, or the broker cannot be shared.
+    /// Its `api.json` cannot be read, names no host or an `explore` that is not a string, or the
+    /// broker cannot be shared.
     pub(crate) fn open(recipe: &Path, broker: UnixStream) -> Result<Self, String> {
         let path = recipe.with_file_name(API);
         let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -58,9 +63,15 @@ impl Api {
             .filter(|host| !host.is_empty())
             .ok_or_else(|| format!("{} names no host", path.display()))?
             .to_owned();
+        let explore = match &registration["explore"] {
+            Value::Null => ROOT.to_owned(),
+            Value::String(explore) => explore.clone(),
+            _ => return Err(format!("{}: explore is not a string", path.display())),
+        };
         let writer = broker.try_clone().map_err(|e| format!("broker: {e}"))?;
         Ok(Self {
             host,
+            explore,
             reader: BufReader::new(broker),
             writer,
         })
@@ -131,6 +142,27 @@ impl Api {
         let content = serde_json::from_slice(&response.body)
             .map_err(|_| unavailable(format!("{from} answered no JSON")))?;
         Ok((from, content))
+    }
+
+    /// The call of the registration's explore path, as `GET host/path`, and the status and body
+    /// the broker relayed for it.
+    ///
+    /// # Errors
+    /// The read-only rule's refusal before the call is sent, or the broker's refusal.
+    pub(crate) fn explore(&mut self) -> Result<(String, u16, Vec<u8>), Error> {
+        read_only(&Call::Http {
+            method: "GET",
+            host: &self.host,
+            registered: &self.host,
+        })?;
+        let from = format!("GET {}{}", self.host, self.explore);
+        let call = BrokerCall {
+            method: "GET".to_owned(),
+            host: self.host.clone(),
+            path: self.explore.clone(),
+        };
+        let response = self.call(&call).map_err(|r| refusal(&from, &r))?;
+        Ok((from, response.status, response.body))
     }
 
     /// The broker's relay of `call`, or its refusal; `internal` when the broker cannot be asked

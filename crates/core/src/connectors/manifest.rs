@@ -19,6 +19,9 @@ pub(crate) const CUSTOM: &str = "custom";
 /// The program of a registered custom connector: its own copy of the wrapper, which holds the
 /// read-only rule.
 pub(crate) const CUSTOM_PROGRAM: &str = "bin/paseka-connector-custom";
+/// The recipe's file name in a custom connector's directory; a connector without one is
+/// explored.
+pub(crate) const RECIPE: &str = "recipe.json";
 /// Most `source.addresses` of a manifest.
 const MAX_ADDRESSES: usize = 8;
 

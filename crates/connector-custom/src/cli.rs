@@ -1,5 +1,5 @@
-//! One run of the user's CLI program per page: its argv with the cursor and the limit appended, a
-//! cleared environment, no stdin, and the one JSON document it prints on stdout.
+//! One run of the user's CLI program per page, or one for its exploration: its argv with the
+//! cursor and the limit appended, a cleared environment, no stdin, and what it prints on stdout.
 
 use std::io::Read as _;
 use std::process::Stdio;
@@ -23,18 +23,30 @@ pub(crate) fn list(
     recipe: &Recipe,
     request: &Request,
 ) -> Result<Value, Error> {
+    let mut flags = Vec::new();
+    if let Some(cursor) = &request.cursor {
+        flags.extend([recipe.after.clone(), cursor.clone()]);
+    }
+    if let Some(limit) = &recipe.limit {
+        flags.extend([limit.clone(), request.limit.to_string()]);
+    }
+    let printed = run(program, args, &flags)?;
+    serde_json::from_slice(&printed)
+        .map_err(|e| internal(format!("{program} printed no JSON document: {e}")))
+}
+
+/// What `program` with the arguments of `args` and then `flags` prints on stdout.
+///
+/// # Errors
+/// The read-only rule's refusal before the program starts, a program that does not start, exits
+/// unsuccessfully or prints more than [`MAX_MESSAGE`] bytes.
+pub(crate) fn run(program: &str, args: &Args, flags: &[String]) -> Result<Vec<u8>, Error> {
     read_only(&Call::Command {
         program,
         granted: args.granted.as_deref(),
     })?;
-    let mut command = crate::child(program, &args.argv);
-    if let Some(cursor) = &request.cursor {
-        command.arg(&recipe.after).arg(cursor);
-    }
-    if let Some(limit) = &recipe.limit {
-        command.arg(limit).arg(request.limit.to_string());
-    }
-    let mut child = command
+    let mut child = crate::child(program, &args.argv)
+        .args(flags)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -62,6 +74,5 @@ pub(crate) fn list(
     if !status.success() {
         return Err(unavailable(format!("{program} ended with {status}")));
     }
-    serde_json::from_slice(&printed)
-        .map_err(|e| internal(format!("{program} printed no JSON document: {e}")))
+    Ok(printed)
 }

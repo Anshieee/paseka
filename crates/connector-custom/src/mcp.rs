@@ -99,16 +99,12 @@ impl Wrapped {
             .tool
             .as_deref()
             .ok_or_else(|| internal("the recipe names no tool to call".to_owned()))?;
-        read_only(&Call::Tool {
-            tool,
-            tools: &self.tools,
-        })?;
         let mut arguments = Map::new();
         arguments.insert(recipe.after.clone(), request.cursor.clone().into());
         if let Some(limit) = &recipe.limit {
             arguments.insert(limit.clone(), request.limit.into());
         }
-        let mut result = self.call("tools/call", &json!({"name": tool, "arguments": arguments}))?;
+        let mut result = self.call_tool(tool, &Value::Object(arguments))?;
         if result["isError"] == true {
             return Err(
                 match serde_json::from_value::<Error>(result["structuredContent"].clone()) {
@@ -125,6 +121,23 @@ impl Wrapped {
                 "{tool} answered neither structuredContent nor JSON text"
             ))
         })
+    }
+
+    /// The tools the server's `tools/list` answered in this session.
+    pub(crate) fn tools(&self) -> &[Value] {
+        &self.tools
+    }
+
+    /// The result of `tools/call` of `tool` with `arguments`.
+    ///
+    /// # Errors
+    /// The read-only rule's refusal before any byte of the call is sent, or a failed call.
+    pub(crate) fn call_tool(&mut self, tool: &str, arguments: &Value) -> Result<Value, Error> {
+        read_only(&Call::Tool {
+            tool,
+            tools: &self.tools,
+        })?;
+        self.call("tools/call", &json!({"name": tool, "arguments": arguments}))
     }
 
     /// Sends request `method` and reads until its result, answering the server's own requests.

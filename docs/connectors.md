@@ -126,26 +126,32 @@ connector's state, and refuses one without the marker. A marked directory is con
 edit of `connectors.enabled`, and only while its command starts with the wrapper. The goals run
 reads the same directory, so the connector's items reach it as an archive source.
 
-The wrapper maps the source's answer by the connector's `recipe.json`; until one is written the
-connector is unexplored and each run ends `error` with code `internal`. It runs nothing that may
-change the source: an MCP tool runs only while the server's live `tools/list` annotates it
+The wrapper maps the source's answer by the connector's `recipe.json`. Until one is written the
+connector is unexplored: each run explores it read-only and writes what the source offers to
+`<connectors.state>/<name>/listing.json` (mode 0600, at most 256 KiB): an MCP server's tools with
+their descriptions, input schemas, annotations and whether the read-only rule allows them, and one
+small sample of each allowed tool's answer, a `cli` program's first 32 KiB, or an `api` source's
+status and first 32 KiB of one `GET` of its explore path. The run then ends `error` with code
+`internal` and "unexplored: listing stored, no recipe", and stores no item. The wrapper runs nothing
+that may change the source: an MCP tool runs only while the server's live `tools/list` annotates it
 `readOnlyHint: true` and not `destructiveHint: true`, checked on every run, and a `cli` connector
 runs only while the owner's `[connectors.<name>]` grants no `network`, `write`, `allow` or
-`landlock`, so the program has no socket and writes only its temporary directory. A refusal ends
-the run `error` with code `internal` and names the tool or the command.
+`landlock`, so the program has no socket and writes only its temporary directory. A refusal ends the
+run `error` with code `internal` and names the tool or the command.
 
 An `api` source is registered with `connector_custom_add {connector, kind: "api", args}`, whose
-`args` are `host` (a lowercase DNS name reached at 443; an IP literal, `localhost`, a port or a
-path is `invalid`), `header` (default `Authorization`), `prefix` (default `Bearer `) and `secret`,
-the name of the stash secret that holds the key. The add writes `api.json` with them beside the
-manifest, whose command runs the wrapper with `--kind api` and no program. Its recipe names a
-`path` (`/PATH` with a fixed query, or an `https://` URL of the same host) in place of a tool, and
-`after` and `limit` name query parameters; each page is one `GET`. The runner reads the secret
-before the unit starts (a missing one ends the run `refused` with code `key_unreadable`) and hands
-it only to the broker's `paseka-connectors-https`, which adds `<header>: <prefix><key>` to each
-call; the connector never sees the key. Only `GET` and `HEAD` to the registered host are sent: the
-wrapper refuses anything else, and the broker answers any other call `not_declared`. HTTP 401 and
-403 end the run `error` with code `auth_failed`, 429 and 5xx with `source_unavailable`.
+`args` are `host` (a lowercase DNS name reached at 443; an IP literal, `localhost`, a port or a path
+is `invalid`), `header` (default `Authorization`), `prefix` (default `Bearer `), `secret`, the name
+of the stash secret that holds the key, and `explore`, the absolute path an unexplored source's run
+reads (default `/`; a space or a control character is `invalid`). The add writes `api.json` with
+them beside the manifest, whose command runs the wrapper with `--kind api` and no program. Its
+recipe names a `path` (`/PATH` with a fixed query, or an `https://` URL of the same host) in place
+of a tool, and `after` and `limit` name query parameters; each page is one `GET`. The runner reads
+the secret before the unit starts (a missing one ends the run `refused` with code `key_unreadable`)
+and hands it only to the broker's `paseka-connectors-https`, which adds `<header>: <prefix><key>` to
+each call; the connector never sees the key. Only `GET` and `HEAD` to the registered host are sent:
+the wrapper refuses anything else, and the broker answers any other call `not_declared`. HTTP 401
+and 403 end the run `error` with code `auth_failed`, 429 and 5xx with `source_unavailable`.
 
 ## The connector registry
 

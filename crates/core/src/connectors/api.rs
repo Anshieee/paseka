@@ -19,6 +19,8 @@ pub(crate) const API: &str = "api.json";
 const DEFAULT_HEADER: &str = "Authorization";
 /// The text before the key when the registration names none.
 const DEFAULT_PREFIX: &str = "Bearer ";
+/// The path an exploration reads when the registration names none.
+const DEFAULT_EXPLORE: &str = "/";
 /// The holder's service of an api source's calls.
 pub(crate) const SERVICE: &str = "api";
 /// The tag of both operations.
@@ -27,7 +29,7 @@ pub(crate) const TAG: Tag = Tag::Read;
 /// its one host.
 const OPERATIONS: [(&str, &str); 2] = [("GET", "api.get"), ("HEAD", "api.head")];
 /// The values a registration takes.
-const VALUES: [&str; 4] = ["host", "header", "prefix", "secret"];
+const VALUES: [&str; 5] = ["host", "header", "prefix", "secret", "explore"];
 /// Headers the holder's request head sets itself.
 const FRAMING: [&str; 4] = ["host", "content-length", "transfer-encoding", "connection"];
 
@@ -43,11 +45,15 @@ pub struct Api {
     pub prefix: String,
     /// The name of the stash secret that holds the key.
     pub secret: String,
+    /// The absolute path, with its query, of the one `GET` that explores the source while it has
+    /// no recipe.
+    #[serde(default = "default_explore")]
+    pub explore: String,
 }
 
 impl Api {
-    /// The registration of the client request's `args`: `host` and `secret`, and `header` and
-    /// `prefix`, by default `Authorization` and `Bearer `.
+    /// The registration of the client request's `args`: `host` and `secret`, and `header`,
+    /// `prefix` and `explore`, by default `Authorization`, `Bearer ` and `/`.
     ///
     /// # Errors
     /// An unknown value, a missing `host` or `secret`, or a value that is not a string.
@@ -67,12 +73,14 @@ impl Api {
             header: text("header", Some(DEFAULT_HEADER))?,
             prefix: text("prefix", Some(DEFAULT_PREFIX))?,
             secret: text("secret", None)?,
+            explore: text("explore", Some(DEFAULT_EXPLORE))?,
         })
     }
 
     /// Checks the registration: the host a lowercase DNS name of two labels or more without a
     /// port or path, never an IP literal or `localhost`; the header an RFC 9110 token the request
-    /// head does not set itself; the prefix visible ASCII and spaces; the secret a stash name.
+    /// head does not set itself; the prefix visible ASCII and spaces; the secret a stash name;
+    /// the explore path absolute and of visible ASCII.
     ///
     /// # Errors
     /// The first value that fails, named.
@@ -125,6 +133,15 @@ impl Api {
                 self.secret
             ));
         }
+        let explore = self.explore.as_str();
+        if !explore.starts_with('/') {
+            return Err(format!("explore {explore:?} is not an absolute path"));
+        }
+        if !explore.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(format!(
+                "explore {explore:?} holds a space, a control character or other than ASCII"
+            ));
+        }
         Ok(())
     }
 
@@ -155,6 +172,11 @@ impl Api {
             .find(|(declared, _)| *declared == method)
             .map(|(_, name)| *name)
     }
+}
+
+/// The explore path of a registration that names none.
+fn default_explore() -> String {
+    DEFAULT_EXPLORE.to_owned()
 }
 
 /// Whether `b` is a `tchar` of an RFC 9110 token.

@@ -1528,6 +1528,7 @@ mod tests {
                     header: "Authorization".to_owned(),
                     prefix: "Token ".to_owned(),
                     secret: "NOTES_KEY".to_owned(),
+                    explore: "/".to_owned(),
                 },
             },
             caller,

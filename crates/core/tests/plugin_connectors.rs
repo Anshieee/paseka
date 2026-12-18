@@ -895,6 +895,7 @@ fn notes_api() -> Api {
         header: "X-Api-Key".to_owned(),
         prefix: "Key ".to_owned(),
         secret: "NOTES_KEY".to_owned(),
+        explore: "/".to_owned(),
     }
 }
 
@@ -921,7 +922,7 @@ fn an_api_source_is_registered_with_its_api_json_and_a_wrapper_naming_no_program
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&written).expect("JSON"),
         serde_json::json!({"host": "api.example.test", "header": "X-Api-Key", "prefix": "Key ",
-            "secret": "NOTES_KEY"})
+            "secret": "NOTES_KEY", "explore": "/"})
     );
     assert!(dir.join("notes/custom").is_file());
     let found = discover(&dir, &[]).expect("discovery");
@@ -970,6 +971,61 @@ fn an_api_source_through_the_client_reads_its_key_as_a_bearer_authorization_by_d
             ..notes_api()
         }
     );
+}
+
+#[test]
+fn an_api_source_through_the_client_explores_its_own_absolute_path_or_else_the_root() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let add = |explore: Option<&str>| {
+        let mut args = serde_json::json!({"host": "api.example.test", "secret": "NOTES_KEY"});
+        if let Some(explore) = explore {
+            args["explore"] = serde_json::json!(explore);
+        }
+        let mut request = client_request(ClientOp::ConnectorCustomAdd, None);
+        request.connector = Some("notes".to_owned());
+        request.kind = Some("api".to_owned());
+        request.args = args.as_object().cloned();
+        client::handle(&host, &request)
+    };
+    let kept = || {
+        let written = fs::read(dir.join("notes/api.json")).expect("api.json");
+        serde_json::from_slice::<Api>(&written)
+            .expect("a registration")
+            .explore
+    };
+
+    for (explore, message) in [
+        ("v1/index", r#"explore "v1/index" is not an absolute path"#),
+        (
+            "/v1/an index",
+            r#"explore "/v1/an index" holds a space, a control character or other than ASCII"#,
+        ),
+        (
+            "/v1/index\n",
+            r#"explore "/v1/index\n" holds a space, a control character or other than ASCII"#,
+        ),
+        (
+            "/v1/\u{7f}",
+            r#"explore "/v1/\u{7f}" holds a space, a control character or other than ASCII"#,
+        ),
+    ] {
+        let refusal = add(Some(explore)).refusal.expect("refused");
+        assert_eq!(refusal.code, RefusalCode::Invalid, "{explore:?}");
+        assert_eq!(refusal.message, message);
+        assert!(!dir.join("notes").exists(), "{explore:?}");
+    }
+
+    let answer = add(Some("/v1/index?verbose=1"));
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(kept(), "/v1/index?verbose=1");
+    assert_eq!(
+        host.connector_custom_remove("notes"),
+        Ok("notes".to_owned())
+    );
+    let answer = add(None);
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(kept(), "/");
 }
 
 #[test]
