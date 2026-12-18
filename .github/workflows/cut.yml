@@ -85,8 +85,12 @@ jobs:
           since=$(date -u -d "$(( ($(date -u +%u) + 3) % 7 )) days ago" +%Y-%m-%dT00:00:00Z)
           recent=""
           if [ "$EVENT" = schedule ]; then
-            recent=$(gh pr list --repo "$REPO" --base "$branch" --state all \
-              --search "\"release: cut\" in:title created:>=$since" --json url --jq '.[0].url // ""')
+            # Every pull request into the branch since then; ci/release_cycle.py recent-cut keeps
+            # only a cut (title "release: cut 0.M.P", head cut/0.M.P or main). A search for the
+            # phrase drops its punctuation and matched backports titled "ci(release): cut" (#999).
+            recent=$(gh pr list --repo "$REPO" --base "$branch" --state all --limit 100 \
+              --search "created:>=$since" --json url,title,headRefName |
+              python3 -I ci/release_cycle.py recent-cut)
           fi
           if [ -n "$recent" ]; then
             say "nothing to cut: a cut into $branch was opened since $since ($recent)"
@@ -163,8 +167,8 @@ jobs:
         run: |
           set -euo pipefail
           say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
-          open=$(gh pr list --repo "$REPO" --base "$BRANCH" --state open --json url,title \
-            --jq '[.[] | select(.title | startswith("release: cut"))][0].url // ""')
+          open=$(gh pr list --repo "$REPO" --base "$BRANCH" --state open --limit 100 \
+            --json url,title,headRefName | python3 -I ci/release_cycle.py recent-cut)
           if [ -n "$open" ]; then
             say "the cut of $VERSION is open already: $open"
             exit 0
