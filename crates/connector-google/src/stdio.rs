@@ -2,8 +2,46 @@
 //! on stdout, each item followed by its checkpoint, and `done` or `error` last.
 
 use std::io::{self, BufRead, Write};
+use std::process::ExitCode;
 
 use paseka_contracts::generated::c11::{Error, ErrorCode, Item, Line, LineType, Request};
+
+/// C11 `x-stdio.max_line_bytes`: the most bytes of a line, its newline aside, the runner keeps.
+const MAX_LINE: usize = 1_052_672;
+
+/// One run of `program` with `args`, the arguments after the program, on `input` and `output`:
+/// `run` puts the lines of the request and gives the cursor `done` carries. The run's last line
+/// is `done`, exit 0, or `error`, exit 1, which stderr repeats.
+pub fn main<W: Write>(
+    program: &str,
+    args: &[String],
+    input: &mut impl BufRead,
+    output: W,
+    run: impl FnOnce(&Request, &mut Out<W>) -> Result<Option<String>, Error>,
+) -> ExitCode {
+    let mut out = Out::new(output);
+    let outcome = request(input).and_then(|request| {
+        if args.is_empty() {
+            run(&request, &mut out)
+        } else {
+            Err(fail(
+                ErrorCode::BadRequest,
+                format!("unknown arguments {args:?}"),
+            ))
+        }
+    });
+    let written = match outcome {
+        Ok(cursor) => out.done(cursor).map(|()| ExitCode::SUCCESS),
+        Err(error) => {
+            eprintln!("{program}: {}: {}", error.code.as_str(), error.message);
+            out.error(error).map(|()| ExitCode::FAILURE)
+        }
+    };
+    written.unwrap_or_else(|e| {
+        eprintln!("{program}: stdout: {e}");
+        ExitCode::FAILURE
+    })
+}
 
 /// The C11 `Error` of `code` with `message`.
 pub fn fail(code: ErrorCode, message: impl Into<String>) -> Error {
@@ -19,7 +57,7 @@ pub fn fail(code: ErrorCode, message: impl Into<String>) -> Error {
 /// # Errors
 /// `internal` when `input` cannot be read; `bad_request` when the line is not a C11 `Request`
 /// with every field and a `limit` above 0.
-pub fn request(input: &mut impl BufRead) -> Result<Request, Error> {
+fn request(input: &mut impl BufRead) -> Result<Request, Error> {
     let mut text = String::new();
     input
         .read_line(&mut text)
@@ -51,21 +89,28 @@ impl<W: Write> Out<W> {
         Self { writer }
     }
 
-    /// Writes `item` and then its checkpoint at `cursor`, and flushes both.
+    /// Writes `item`, or its `too_large` line when the item's line is over C11's
+    /// `max_line_bytes`, then its checkpoint at `cursor`, and flushes both.
     ///
     /// # Errors
-    /// `internal` when stdout fails.
+    /// `internal` when the item does not serialize or stdout fails.
     pub fn item(&mut self, item: Item, cursor: String) -> Result<(), Error> {
         let mut put = line(LineType::Item);
-        put.external_id = Some(item.external_id);
+        put.external_id = Some(item.external_id.clone());
         put.who = item.who;
         put.at = item.at;
         put.kind = Some(item.kind);
         put.text = Some(item.text);
         put.bytes_b64 = Some(item.bytes_b64);
+        let bytes = serde_json::to_vec(&put)
+            .map_err(|e| fail(ErrorCode::Internal, format!("an item: {e}")))?;
+        if bytes.len() > MAX_LINE {
+            return self.too_large(item.external_id, cursor);
+        }
         let mut checkpoint = line(LineType::Checkpoint);
         checkpoint.cursor = Some(cursor);
-        self.write(&put)
+        (self.writer.write_all(&bytes))
+            .and_then(|()| self.writer.write_all(b"\n"))
             .and_then(|()| self.write(&checkpoint))
             .and_then(|()| self.writer.flush())
             .map_err(|e| fail(ErrorCode::Internal, format!("stdout: {e}")))
