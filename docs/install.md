@@ -50,7 +50,10 @@ and the artifact `evals-long` of the newest successful `assurance.yml` run of th
 an ancestor, against the metrics file of the previous release: the newest earlier stable
 release for a stable tag, the newest earlier release of any kind for a pre-release. A profile
 without a report this release keeps its previous figures and shows the date and release of its last
-run; a previous release without the file means no comparison. A failure of the job leaves the
+run; a previous release without the file means no comparison. The same job attaches
+`paseka-metrics.jsonl` (ADR-0180 section 5 item 4): the `paseka-metric` records of the newest
+artifacts `metrics-evals-snapshot` and `metrics-night-replay` of a run of the tagged commit or an
+ancestor, one record per line; with no such artifact there is no file. A failure of the job leaves the
 release and its notes as published.
 
 On a fresh Ubuntu 24.04 host, as root, one command installs the newest stable release for the account
