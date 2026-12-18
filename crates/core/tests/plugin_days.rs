@@ -6,7 +6,7 @@
 //! `[days]` that names no read tool of the plugin is refused at load. Fixture packages run by the
 //! scripted `paseka-plugin-fake`. With `garden.socket` set, the core's own entry `garden` follows
 //! the plugins', the layer `important` of a fake garden's C7 `dated` (ADR-0190), or the refusal
-//! its call met. Fictional data only.
+//! its call met. The core's entry `goals` comes last (ADR-0189). Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -103,7 +103,7 @@ fn days_answers_each_enabled_plugin_with_days_in_name_order_and_a_failure_as_its
     assert!(answer.ok, "{:?}", answer.refusal);
     let answer: DaysAnswer = serde_json::from_value(answer.result.unwrap()).unwrap();
     let names: Vec<&str> = answer.plugins.iter().map(|e| e.plugin.as_str()).collect();
-    assert_eq!(names, ["alpha", "delta", "gamma"]);
+    assert_eq!(names, ["alpha", "delta", "gamma", "goals"]);
 
     let alpha = &answer.plugins[0];
     assert_eq!(alpha.title, "alpha");
@@ -155,7 +155,7 @@ fn an_answer_that_is_not_c12_days_is_the_entrys_refusal() {
     let host = host(&scratch, &[("alpha", Some("fake_days"), true)]);
     stage_days(&scratch, "alpha", &json!({"days": []}));
     let answer = host.days("2026-12-17", "2026-12-17", "en");
-    assert_eq!(answer.plugins.len(), 1);
+    assert_eq!(answer.plugins.len(), 2, "alpha and the core's goals");
     let refused = answer.plugins[0].refusal.as_ref().unwrap();
     assert_eq!(refused.code, RefusalCode::Internal);
     assert!(
@@ -167,7 +167,34 @@ fn an_answer_that_is_not_c12_days_is_the_entrys_refusal() {
 }
 
 #[test]
-fn without_an_enabled_plugin_with_days_the_answer_is_empty() {
+fn a_goals_store_that_cannot_be_read_is_the_goals_entrys_refusal_and_the_plugins_still_answer() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("alpha", Some("fake_days"), true)]);
+    rusqlite::Connection::open(host.settings().state.join("aims.sqlite"))
+        .unwrap()
+        .execute_batch("ALTER TABLE aim RENAME TO kept")
+        .unwrap();
+    let answer = host.days("2026-12-11", "2026-12-17", "en");
+    let names: Vec<(&str, bool)> = answer
+        .plugins
+        .iter()
+        .map(|e| (e.plugin.as_str(), e.core))
+        .collect();
+    assert_eq!(names, [("alpha", false), ("goals", true)]);
+    assert!(answer.plugins[0].days.is_some());
+    assert_eq!(answer.plugins[0].refusal, None);
+    assert_eq!(answer.plugins[1].days, None);
+    let refused = answer.plugins[1].refusal.as_ref().unwrap();
+    assert_eq!(refused.code, RefusalCode::Internal);
+    assert!(
+        refused.message.contains("no such table: aim"),
+        "{}",
+        refused.message
+    );
+}
+
+#[test]
+fn without_an_enabled_plugin_with_days_only_the_cores_goals_answer() {
     let scratch = Scratch::new();
     let host = host(
         &scratch,
@@ -178,7 +205,13 @@ fn without_an_enabled_plugin_with_days_the_answer_is_empty() {
         &json!({"op": "days", "from": "2026-12-17", "to": "2026-12-17"}),
     );
     assert!(answer.ok, "{:?}", answer.refusal);
-    assert_eq!(answer.result, Some(json!({"plugins": []})));
+    let answer: DaysAnswer = serde_json::from_value(answer.result.unwrap()).unwrap();
+    let names: Vec<(&str, bool)> = answer
+        .plugins
+        .iter()
+        .map(|e| (e.plugin.as_str(), e.core))
+        .collect();
+    assert_eq!(names, [("goals", true)]);
 }
 
 #[test]
@@ -343,7 +376,7 @@ fn the_gardens_dated_facts_are_the_cores_own_entry_of_important_days() {
         "{request}"
     );
 
-    assert_eq!(answer.plugins.len(), 1);
+    assert_eq!(answer.plugins.len(), 2, "the garden and the core's goals");
     let entry = &answer.plugins[0];
     assert_eq!(
         (entry.plugin.as_str(), entry.title.as_str(), entry.core),
@@ -410,7 +443,7 @@ fn a_garden_that_refuses_is_the_entrys_refusal_and_the_plugins_still_answer() {
         .iter()
         .map(|e| (e.plugin.as_str(), e.core))
         .collect();
-    assert_eq!(names, [("alpha", false), ("garden", true)]);
+    assert_eq!(names, [("alpha", false), ("garden", true), ("goals", true)]);
     assert!(answer.plugins[0].days.is_some());
     let refused = answer.plugins[1].refusal.as_ref().unwrap();
     assert_eq!(refused.code, RefusalCode::Unavailable);
@@ -427,7 +460,7 @@ fn a_garden_that_is_not_there_is_the_entrys_refusal() {
     let socket = scratch.0.join("no-garden.sock");
     let host = host_with_garden(&scratch, &[], socket.clone());
     let answer = host.days("2026-12-17", "2026-12-17", "ru");
-    assert_eq!(answer.plugins.len(), 1);
+    assert_eq!(answer.plugins.len(), 2, "the garden and the core's goals");
     let entry = &answer.plugins[0];
     assert!(entry.core);
     assert_ne!(entry.title, "Garden", "the title in the asked language");

@@ -91,6 +91,7 @@ fn goal_op_requests_read_and_written_back_the_same() {
                "entry": {"text": "the synthetic office wrote", "source": "mail:message:<2@x>"}}),
         json!({"op": "aim_append", "aim": 3, "entry": {"text": "no source"}}),
         json!({"op": "aims_cleanup"}),
+        json!({"op": "aims_today"}),
     ];
     for edit in &edits {
         requests.push(json!({"op": "aim_edit", "aim": 3, "edit": edit, "cause": by_owner}));

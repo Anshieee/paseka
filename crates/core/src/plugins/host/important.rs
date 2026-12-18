@@ -108,13 +108,22 @@ fn dated(socket: &Path, from: &str, to: &str) -> Result<Value, String> {
 }
 
 /// `text` cut to at most `max` characters, its end an ellipsis when cut.
-fn clip(text: &str, max: usize) -> String {
+pub(super) fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }
     let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// A cell's text within C12's bound: its first line, then ` +<more>` for the `more` lines after it.
+pub(super) fn cell_text(first: &str, more: usize) -> String {
+    if more == 0 {
+        return clip(first, MAX_TEXT);
+    }
+    let suffix = format!(" +{more}");
+    clip(first, MAX_TEXT - suffix.chars().count()) + &suffix
 }
 
 /// The layer `important` labelled `label` of the C7 `DatedResponse` `answer`, one cell per day
@@ -158,13 +167,7 @@ pub fn layer(answer: &Value, from: &str, to: &str, label: &str) -> Days {
                     lines: None,
                 };
             }
-            let more = lines.len() - 1;
-            let text = if more == 0 {
-                clip(&lines[0], MAX_TEXT)
-            } else {
-                let suffix = format!(" +{more}");
-                clip(&lines[0], MAX_TEXT - suffix.chars().count()) + &suffix
-            };
+            let text = cell_text(&lines[0], lines.len() - 1);
             let value = f64::from(u32::try_from(lines.len()).unwrap_or(u32::MAX));
             lines.truncate(MAX_LINES);
             DayCell {

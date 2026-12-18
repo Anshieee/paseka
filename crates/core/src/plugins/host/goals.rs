@@ -330,11 +330,25 @@ impl AimView {
     }
 }
 
-/// Whether `due` is one of `c`'s due-reminder days seen from the logical day `today`.
-fn due_day(c: &Cadence, due: &str, today: &str) -> bool {
+/// The days from the logical day `today` to the day `due`, negative once it is past; none for a
+/// text that is not a day.
+pub fn days_to(due: &str, today: &str) -> Option<i64> {
     date_days(due)
         .zip(date_days(today))
-        .is_some_and(|(due, today)| c.due_days.contains(&(due - today)))
+        .map(|(due, today)| due - today)
+}
+
+/// Whether `due` is one of `c`'s due-reminder days seen from the logical day `today`.
+fn due_day(c: &Cadence, due: &str, today: &str) -> bool {
+    days_to(due, today).is_some_and(|days| c.due_days.contains(&days))
+}
+
+/// When the user's step of the goal of `view` reminds next after its last used reminder `mark`,
+/// Unix seconds.
+pub fn step_due_at(c: &Cadence, view: &AimView, mark: Option<&AimMark>) -> i64 {
+    let anchor = view.anchor();
+    let next = mark.filter(|m| m.anchor == anchor).map_or(0, |m| m.next);
+    anchor + c.step_after(next)
 }
 
 /// Why the goal of `view` reminds at `now` in the logical day `today` after its last used
@@ -370,17 +384,13 @@ pub fn due_reason(
         }
     }
     let step = aim.next_step.as_ref()?;
-    let anchor = view.anchor();
     match step.who {
-        Who::Owner => {
-            let next = mark.filter(|m| m.anchor == anchor).map_or(0, |m| m.next);
-            (now >= anchor + c.step_after(next)).then_some(AimWhy::Step)
-        }
+        Who::Owner => (now >= step_due_at(c, view, mark)).then_some(AimWhy::Step),
         Who::Agent | Who::ThirdParty => {
             if view.newest() > mark.map_or(0, |m| m.seen_entry) {
                 return Some(AimWhy::Movement);
             }
-            let quiet = anchor.max(mark.map_or(0, |m| m.last_used));
+            let quiet = view.anchor().max(mark.map_or(0, |m| m.last_used));
             (now - quiet >= c.silence_days * DAY).then_some(AimWhy::Silence)
         }
     }
@@ -521,7 +531,7 @@ fn never_reported(view: &AimView, mark: &AimMark) -> Option<AimMark> {
 }
 
 /// The goal `aim` as its reminders read it from `store`.
-fn view_of(store: &Aims, aim: Aim) -> Result<AimView, aims::Error> {
+pub(super) fn view_of(store: &Aims, aim: Aim) -> Result<AimView, aims::Error> {
     let done = aim.state == State::Done;
     let history = if aim.next_step.is_some() || done {
         store.history(aim.id)?

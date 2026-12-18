@@ -8,14 +8,46 @@ use paseka_contracts::plugin_client::{
     AimNextStep, AimRevision, AimState, AimStepOwner, AimsList,
 };
 
+use serde::Serialize;
+
 use super::{Host, lock, refusal};
 use crate::plugins::aims::{
     self, Actor, Aim, By, Cause, Change, Edit, Entry, Error, NewAim, NewEntry, Revision, State,
     Step, Who,
 };
+use crate::plugins::client::MAX_BYTES;
 
 /// The most goals `aims_list` answers, the newest ones.
 pub const MAX_LISTED: usize = 200;
+
+/// The most bytes of the goals of an `aims_list` answer: the client socket's 1 MiB less room
+/// for the answer's envelope.
+pub const MAX_LISTED_BYTES: usize = MAX_BYTES - 64;
+
+/// The leading `items` whose JSON, a comma each, fits in `budget` bytes, and whether any was
+/// left out.
+///
+/// # Errors
+/// `internal` when an item does not encode.
+pub fn fitting<T: Serialize>(
+    items: impl IntoIterator<Item = T>,
+    budget: usize,
+) -> Result<(Vec<T>, bool), Refusal> {
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for item in items {
+        let size = serde_json::to_vec(&item)
+            .map_err(|e| refusal(RefusalCode::Internal, format!("encode: {e}")))?
+            .len()
+            + 1;
+        if used + size > budget {
+            return Ok((kept, true));
+        }
+        used += size;
+        kept.push(item);
+    }
+    Ok((kept, false))
+}
 
 /// The wire form of a goal's next step.
 pub fn next_step(step: &Step) -> AimNextStep {
@@ -82,7 +114,8 @@ fn wire_state(state: State) -> AimState {
     }
 }
 
-fn wire_entry(entry: Entry) -> AimEntry {
+/// The wire form of journal entry `entry`.
+pub fn wire_entry(entry: Entry) -> AimEntry {
     AimEntry {
         id: entry.id,
         aim: entry.aim,
@@ -149,19 +182,22 @@ fn checked_cause(cause: &AimCause, at: i64) -> Result<Cause<'_>, Refusal> {
 }
 
 impl Host {
-    /// The answer of `aims_list`: the newest [`MAX_LISTED`] goals in `state`, or of every state,
-    /// in id order with their journals, and whether older ones were left out.
+    /// The answer of `aims_list`: the newest goals in `state`, or of every state, at most
+    /// [`MAX_LISTED`] and [`MAX_LISTED_BYTES`] of whole goals, in id order with their journals,
+    /// and whether older ones were left out.
     ///
     /// # Errors
     /// `invalid` for an unknown state, `internal` when the store fails.
     pub fn aims_list(&self, state: Option<&str>) -> Result<AimsList, Refusal> {
         let state = state.map(state_of).transpose()?;
-        let mut found = lock(&self.aims).list(state).map_err(store_refusal)?;
-        let cut = found.len() > MAX_LISTED;
-        let newest = found.split_off(found.len().saturating_sub(MAX_LISTED));
+        let found = lock(&self.aims).list(state).map_err(store_refusal)?;
+        let counted = found.len() > MAX_LISTED;
+        let newest = found.into_iter().rev().take(MAX_LISTED).map(wire_goal);
+        let (mut aims, sized) = fitting(newest, MAX_LISTED_BYTES)?;
+        aims.reverse();
         Ok(AimsList {
-            aims: newest.into_iter().map(wire_goal).collect(),
-            cut,
+            aims,
+            cut: counted || sized,
         })
     }
 

@@ -3,7 +3,8 @@
 // is the last 7 days by default, from Monday or from Sunday by the setting, and the page asks the host for exactly
 // those days; the month grid starts on the setting's weekday; a cell is green, amber or grey only by the plugin's
 // state, today and later days stay plain; the totals are the plugin's; the places of the goals and the important days
-// are rows even before anything answers them; Today draws its tiles and the goals due from the same answer; a past
+// are rows even before anything answers them; Today draws its tiles from the same answer and its goals from home's
+// `goals`, a refused list as a warning; a past
 // day's page lists the layers with links into the plugins on that day and draws its summary (ADR-0188); Agents is the
 // board, off Today.
 // usage: node calendar_node.mjs <dir of i18n.js, views.js, calendar.js and app.js>; exit 0 when every check holds.
@@ -70,7 +71,17 @@ function important(from, to) {
 function next(day) { const d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); }
 
 const asked = [];
+// The core's goals of Today (ADR-0189): a draft due today with a linked last fact, one due tomorrow waiting on the
+// assistant, and one with the owner's step and no due day or fact.
+const GOALS = [
+  { id: 3, gist: 'The papers are signed', draft: true, due: TODAY, next_step: { text: 'Sign at the bank', owner: 'owner' },
+    last: { id: 11, aim: 3, text: 'The bank sent the papers', at: 1797400000, source: 'site:page:https://example.invalid/papers' }, link: 'https://example.invalid/papers' },
+  { id: 5, gist: 'The loan is repaid', draft: false, due: next(TODAY), next_step: { text: 'Draft the transfer', owner: 'agent' },
+    last: { id: 12, aim: 5, text: 'The amount is agreed', at: 1797300000, source: 'mail:message:<9@example.test>' }, link: null },
+  { id: 8, gist: 'A cardiologist is booked', draft: false, next_step: { text: 'Pick a clinic', owner: 'owner' }, due: null, last: null, link: null },
+];
 const HOME = { today: TODAY, waiting: [{ plugin: 'nutrition', id: 1, question: 'One piece or two?', options: ['one', 'two'] }], prompt_proposals: [],
+  goals: GOALS,
   done: [{ at_local: TODAY + ' 09:10', text: 'Reconciled the statement' }], next: [{ text: 'Book a cardiologist' }] };
 let home = HOME;
 const store = { 'paseka.lang': 'en' };
@@ -295,10 +306,20 @@ function tones(row) {
   check(tiles.length === 2, 'a tile per answered layer of food, steps, sleep and weight, got ' + tiles.length);
   check(tiles[0] && tiles[0].querySelector('.cal-tile-value').textContent.indexOf('1,640') === 0, 'the food tile shows today\'s value, got ' + (tiles[0] && tiles[0].textContent));
   check(tiles[0] && tiles[0].classList.contains('cal-open'), 'an open today is not coloured');
-  const goals = main.querySelectorAll('li.today-goal').map(function (li) { return li.textContent; });
-  check(goals.length === 3 && goals[0].indexOf('today') === 0 && goals[1].indexOf('tomorrow') === 0, 'the goals due today and tomorrow, got ' + goals.join(' | '));
+  const items = main.querySelectorAll('li.today-goal');
+  const goals = items.map(function (li) { return li.textContent; });
+  check(goals.length === 3, 'the goals of home, not of the calendar\'s layer, got ' + goals.join(' | '));
+  check(goals[0] && goals[0].indexOf('today created automatically, please check The papers are signed') === 0, 'a draft due today has both marks, got ' + goals[0]);
+  check(goals[0] && goals[0].indexOf('Next step: Sign at the bank') >= 0, 'the owner\'s next step, got ' + goals[0]);
+  const link = items[0] && items[0].querySelector('a');
+  check(link && link.getAttribute('href') === 'https://example.invalid/papers' && link.textContent === 'The bank sent the papers', 'the last fact links its source\'s address');
+  check(goals[0] && goals[0].indexOf('Last fact: The bank sent the papers') >= 0, 'the last fact, got ' + goals[0]);
+  check(goals[1] && goals[1].indexOf('tomorrow The loan is repaid') === 0 && goals[1].indexOf('Next step, the assistant\'s: Draft the transfer') >= 0, 'a goal due tomorrow with the assistant\'s step, got ' + goals[1]);
+  check(items[1] && items[1].querySelector('a') === null && goals[1].indexOf('Last fact: The amount is agreed') >= 0, 'a last fact without an address is no link, got ' + goals[1]);
+  check(items[1] && items[1].querySelectorAll('span.due').length === 1, 'a confirmed goal has no draft mark');
+  check(goals[2] === 'A cardiologist is booked' + 'Next step: Pick a clinic', 'a goal without a due day or a fact, got ' + goals[2]);
   const sub = main.querySelector('p.today-sub');
-  check(sub && sub.textContent === '3 things due today or tomorrow · 1 question waits for you', 'the one-line summary, got ' + (sub && sub.textContent));
+  check(sub && sub.textContent === '2 things due today or tomorrow · 1 question waits for you', 'the one-line summary counts the goals due, got ' + (sub && sub.textContent));
   check(main.querySelector('section.blk-done') === null, 'the agents\' work is not on Today');
   const nav = document.getElementById('nav');
   const labels = nav.querySelectorAll('a.tab').map(function (a) { return a.textContent; });
@@ -321,7 +342,20 @@ function tones(row) {
   home = Object.assign({}, HOME, { waiting: undefined, waiting_refusal: { code: 'internal', message: 'the inbox is down' } });
   await go('#/');
   const sub = main.querySelector('p.today-sub');
-  check(sub && sub.textContent === '3 things due today or tomorrow', 'a refused list of questions is not "none waits", got ' + (sub && sub.textContent));
+  check(sub && sub.textContent === '2 things due today or tomorrow', 'a refused list of questions is not "none waits", got ' + (sub && sub.textContent));
+  home = HOME;
+}
+
+// ---------- Today without the goals ----------
+{
+  home = Object.assign({}, HOME, { goals: null, goals_refusal: { code: 'internal', message: 'the goals\' store is locked' } });
+  await go('#/');
+  const box = main.querySelector('div.today-goals-box');
+  const notice = box && box.querySelector('p.notice-warn');
+  check(notice && notice.textContent.indexOf('the goals\' store is locked') >= 0, 'a refused list of goals is the warning, got ' + (box && box.textContent));
+  check(box && box.querySelector('p.empty') === null && main.querySelectorAll('li.today-goal').length === 0, 'a refused list of goals is not "no goals"');
+  const sub = main.querySelector('p.today-sub');
+  check(sub && sub.textContent === '1 question waits for you', 'a refused list of goals counts nothing due, got ' + (sub && sub.textContent));
   home = HOME;
 }
 

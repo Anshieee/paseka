@@ -729,22 +729,41 @@
       V.clear(tilesBox);
       const tiles = C.tiles(rows, today);
       tilesBox.appendChild(tiles || h('p.small.muted', { text: t('today_tiles_none') }));
-      const due = C.goalsDue(rows, today);
-      counts.due = due.length;
-      drawSub();
-      V.clear(goalsBox);
-      goalsBox.appendChild(due.length
-        ? h('ul.plain-list.today-goals', null, due.map(function (g) {
-          return h('li.today-goal', null, h('span.due' + (g.day === today ? '.due-today' : '.due-tomorrow'), { text: t(g.day === today ? 'today_due_today' : 'today_due_tomorrow') }), ' ', h('span.today-goal-title', { text: g.text }));
-        }))
-        : h('p.empty', { text: t('today_goals_none') }));
     }, function (err) {
       if (err.status === 401) return;
       V.clear(tilesBox);
       tilesBox.appendChild(h('p.notice.notice-warn', { text: t('cal_failed', { m: err.message }) }));
-      V.clear(goalsBox);
-      goalsBox.appendChild(h('p.empty', { text: t('today_goals_none') }));
     });
+    // The goals of Today (ADR-0189): the core's goals whose next step is the owner's or that are due today or
+    // tomorrow, each with its due mark, the draft mark, its next step and its last fact, linked when it has an address.
+    const tomorrow = C.addDays(today, 1);
+    const stepKeys = { owner: 'today_goal_step', agent: 'today_goal_step_agent', third_party: 'today_goal_step_others' };
+    const goalItem = function (g) {
+      const due = g.due === today ? 'today' : g.due === tomorrow ? 'tomorrow' : null;
+      const last = g.last;
+      const link = last && typeof g.link === 'string' && g.link.indexOf('https://') === 0 ? g.link : null;
+      return h('li.today-goal', null,
+        due ? [h('span.due.due-' + due, { text: t('today_due_' + due) }), ' '] : null,
+        g.draft ? [h('span.due', { text: t('today_goal_draft') }), ' '] : null,
+        h('span.today-goal-title', { text: g.gist }),
+        g.next_step ? h('p.small.muted', { text: t(stepKeys[g.next_step.owner] || 'today_goal_step', { s: g.next_step.text }) }) : null,
+        last ? h('p.small.muted', null, t('today_goal_last') + ' ',
+          link ? h('a', { href: link, target: '_blank', rel: 'noopener noreferrer', title: last.source, text: last.text }) : h('span', { title: last.source, text: last.text })) : null);
+    };
+    const drawGoals = function (home) {
+      V.clear(goalsBox);
+      if (home.goals_refusal) {
+        counts.due = null;
+        goalsBox.appendChild(h('p.notice.notice-warn', { text: t('today_goals_failed', { m: home.goals_refusal.message }) }));
+      } else {
+        const goals = Array.isArray(home.goals) ? home.goals : [];
+        counts.due = goals.filter(function (g) { return g.due === today || g.due === tomorrow; }).length;
+        goalsBox.appendChild(goals.length
+          ? h('ul.plain-list.today-goals', null, goals.map(goalItem))
+          : h('p.empty', { text: t('today_goals_none') }));
+      }
+      drawSub();
+    };
     // "Waiting for you" is drawn from the server's list, and drawn again after a question leaves it and
     // when the owner comes back to the page, so a question answered elsewhere does not stay
     // (msg:15263). It is not redrawn while an answer is on its way or turning green.
@@ -787,6 +806,7 @@
       api('GET', '/api/home').then(function (home) {
         if (route().length || !list.isConnected || settling()) return;
         drawWaiting(home);
+        drawGoals(home);
       }, function () {});
     };
     if (homeShown) document.removeEventListener('visibilitychange', homeShown);
@@ -797,10 +817,13 @@
     document.addEventListener('visibilitychange', homeShown);
     api('GET', '/api/home').then(function (home) {
       drawWaiting(home);
+      drawGoals(home);
     }, function (err) {
       if (err.status === 401) return;
       V.clear(list);
       list.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
+      V.clear(goalsBox);
+      goalsBox.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
     });
   }
 

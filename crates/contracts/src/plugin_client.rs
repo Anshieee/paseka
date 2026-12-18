@@ -65,6 +65,8 @@ pub enum ClientOp {
     AimAppend,
     /// Trims every journal to the store's limit, the removed `AimEntry` list, oldest first.
     AimsCleanup,
+    /// The goals the dashboard's Today lists (ADR-0189 section 12).
+    AimsToday,
 }
 
 /// The language of an answer's texts.
@@ -588,8 +590,8 @@ pub struct DaysEntry {
     /// Why its days are missing: its run failed, or its answer is not the asked range's `Days`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<Refusal>,
-    /// True for the entry the core answers itself, not a plugin, so it has no tab: `garden`,
-    /// the important days of the garden's dated facts (ADR-0190). Absent = false.
+    /// True for an entry the core answers itself, not a plugin, so it has no tab: `garden`
+    /// (ADR-0190) and `goals` (ADR-0189). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub core: bool,
 }
@@ -838,13 +840,13 @@ pub struct AimEntry {
     pub source: String,
 }
 
-/// The answer of `aims_list`: the newest goals in id order, at most `200`.
+/// The answer of `aims_list`: the newest goals in id order, at most `200` in 1 MiB.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AimsList {
     /// The goals.
     pub aims: Vec<AimGoal>,
-    /// True when older goals were left out to keep the bound.
+    /// True when older goals were left out to keep the count or the byte bound.
     pub cut: bool,
 }
 

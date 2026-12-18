@@ -1,6 +1,6 @@
 //! The client socket's ops of the core's goals (ADR-0189 section 3): each op's round trip
 //! through the real socket of a host, the refusals that write nothing, `aims_cleanup` after a
-//! lowered journal limit and the cap of `aims_list`. Synthetic data only.
+//! lowered journal limit and the count and byte bounds of `aims_list`. Synthetic data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -295,4 +295,33 @@ fn aims_list_answers_the_newest_200_goals_and_says_it_is_cut() {
     assert_eq!(answered, created[2..]);
     let open: AimsList = aim_ok(&socket, &json!({"op": "aims_list", "state": "open"}));
     assert_eq!((open.cut, open.aims.len()), (true, 200));
+}
+
+#[test]
+fn aims_list_cuts_whole_goals_to_keep_its_answer_within_1_mib_and_says_it_is_cut() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let by = By::Actor(Actor::Owner);
+    // A control character is six bytes of JSON: 36 entries are over 216 KiB, five goals over 1 MiB.
+    let wide = "\u{1}".repeat(1000);
+    let mut created = Vec::new();
+    for n in 0..5 {
+        let gist = format!("a synthetic crate {n} is shipped");
+        let id = store
+            .create(&aim(&gist), &cause(by, "the user set it", 0), None)
+            .unwrap()
+            .id;
+        for minute in 0..36 {
+            let source = mail(u32::try_from(minute).unwrap());
+            store
+                .append(id, &entry(&wide, Some(&source), minute))
+                .unwrap();
+        }
+        created.push(id);
+    }
+    let listed: AimsList = aim_ok(&socket, &json!({"op": "aims_list"}));
+    assert!(listed.cut);
+    let answered: Vec<i64> = listed.aims.iter().map(|a| a.id).collect();
+    assert_eq!(answered, created[1..]);
+    assert!(listed.aims.iter().all(|a| a.journal.len() == 36));
 }
