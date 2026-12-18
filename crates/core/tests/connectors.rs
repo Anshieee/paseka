@@ -1,9 +1,12 @@
 //! `paseka-connectors` against a fake C10 socket, with `paseka-connector-test`, scripted stdio
 //! connectors and scripted MCP servers over pipes; `serve` under SIGTERM. A fake `systemd-run` on `PATH` records its argv, skips the launcher,
 //! which refuses outside a unit, runs the connector under `timeout` for `RuntimeMaxSec=` and
-//! prints the real one's start and result lines, or fails to start under a marker file; a fake
-//! `systemctl` records its argv and stops the run. A scripted connector stands in for the
-//! launcher's stderr line where a test needs it.
+//! prints the real one's start and result lines, or fails to start under a marker file; under
+//! another marker it connects the run's broker as fd 3 named `broker`, as `OpenFile=` does, and
+//! keeps the connector's environment. A fake `systemctl` records its argv and stops the run. A
+//! scripted connector stands in for the launcher's stderr line where a test needs it. An api
+//! source's holder is `paseka-connectors-https` built with its `connectors-loopback-http` test
+//! switch, sending to a loopback fake of the source.
 
 mod common;
 
@@ -21,11 +24,13 @@ use std::thread;
 use std::time::Duration;
 
 use paseka_contracts::generated::c11::{RunOutcome, RunRecord};
+use paseka_core::connectors::Api;
+use paseka_core::connectors::holder::LOOPBACK;
 use paseka_core::plugins::{Host, Settings};
 use serde_json::{Value, json};
 
 use common::checks::{
-    MULTILINE, SECRETS, STASH_KEY, copy_key, key_entries, put_google, put_stash_key,
+    Checks, MULTILINE, SECRETS, STASH_KEY, copy_key, key_entries, put, put_google, put_stash_key,
     stash_key_records,
 };
 use common::http::{json_answer, read_request};
@@ -187,7 +192,17 @@ shift
 while [ "$1" != -- ]; do shift; done
 shift
 echo "Running as unit: $unit; invocation ID: 0f" >&2
-sh -c 'echo $$ > "$0"; exec timeout "$@"' '{fakes}/'"$unit.pid" "$max" "$@"
+if [ -e '{fakes}/pass-broker' ]; then
+  env > '{fakes}/unit-env'
+  python3 -c 'import os, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+os.dup2(s.fileno(), 3)
+os.execvp(sys.argv[2], sys.argv[2:])' "${{broker%:broker}}" timeout "$max" \
+    sh -c 'LISTEN_PID=$$ LISTEN_FDS=1 LISTEN_FDNAMES=broker exec "$0" "$@"' "$@"
+else
+  sh -c 'echo $$ > "$0"; exec timeout "$@"' '{fakes}/'"$unit.pid" "$max" "$@"
+fi
 code=$?
 case $code in
   0) result=success ;;
@@ -2267,4 +2282,164 @@ fn a_cli_connector_runs_only_while_the_owners_record_gives_it_no_network_or_writ
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(archive.ids(), items(1, 3));
     assert_eq!(fs::read_to_string(calls).expect("calls"), "run\n");
+}
+
+/// The stash secret of the api source `notes` and its synthetic key.
+const NOTES_KEY: (&str, &str) = ("NOTES_KEY", "synthetic-key-one");
+
+impl Bed {
+    /// The api source `notes` of `api.example.test` registered through the host with its recipe,
+    /// its key the stash secret [`NOTES_KEY`] of `stash` in `X-Api-Key` after `Key `; the fake
+    /// `systemd-run` passes its runs the broker.
+    fn api_source(&self, stash: &Path) {
+        self.config("", &format!("[stash]\ndir = \"{}\"\n", stash.display()));
+        let api = Api {
+            host: "api.example.test".to_owned(),
+            header: "X-Api-Key".to_owned(),
+            prefix: "Key ".to_owned(),
+            secret: NOTES_KEY.0.to_owned(),
+        };
+        host(self)
+            .connector_custom_add_api("notes", &api)
+            .expect("registered");
+        let recipe = json!({"path": "/v1/notes", "entries": "records", "id": "id", "text": "body",
+            "cursor": "seq", "after": "after", "limit": "limit"});
+        fs::write(self.dir().join("notes/recipe.json"), recipe.to_string()).expect("recipe");
+        fs::write(self.fakes().join("pass-broker"), "").expect("marker");
+    }
+
+    /// One run of `notes` whose holder sends every call to `checks`.
+    fn run_api(&self, checks: &Checks) -> Output {
+        let addr = checks.url.strip_prefix("http://").expect("an http URL");
+        self.command(&["run", "notes"])
+            .env(LOOPBACK, addr)
+            .output()
+            .expect("run paseka-connectors")
+    }
+}
+
+/// Every regular file under `dir` with its bytes; none when `dir` does not exist.
+fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("{}: {e}", dir.display()),
+        };
+        for entry in entries {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.is_file() {
+                let bytes = fs::read(&path).expect("a file");
+                files.push((path, bytes));
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn an_api_source_pulls_a_page_through_its_holder_and_its_key_reaches_only_the_source() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put(&stash, NOTES_KEY.0, NOTES_KEY.1);
+    bed.api_source(&stash);
+    let checks = Checks::start();
+    let records = json!({"records": [{"id": 1, "body": "note 1", "seq": 1},
+        {"id": 2, "body": "note 2", "seq": 2}]});
+    checks.answer_with("200 OK", &records.to_string());
+    let archive = bed.archive("notes");
+
+    let out = bed.run_api(&checks);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // The goals run reads a source whose last run ended `ok` with status `ok`.
+    assert_eq!(bed.last().outcome, RunOutcome::Ok, "{}", stderr(&out));
+    assert_eq!(archive.ids(), ["1", "2"]);
+    assert_eq!(bed.cursor("notes").as_deref(), Some("2"));
+    let heads: Vec<Vec<String>> = checks.heads.try_iter().collect();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0][0], "GET /v1/notes?limit=100 HTTP/1.1");
+    let keyed = format!("X-Api-Key: Key {}", NOTES_KEY.1);
+    assert!(
+        heads[0].contains(&keyed),
+        "the key goes in the registered header after its prefix"
+    );
+
+    let key = NOTES_KEY.1.as_bytes();
+    let mut seen = vec![
+        (
+            PathBuf::from("the run record"),
+            fs::read(bed.log()).expect("log"),
+        ),
+        (
+            PathBuf::from("the unit's argv"),
+            bed.calls().join("\n").into_bytes(),
+        ),
+        (
+            PathBuf::from("the unit's environment"),
+            fs::read(bed.fakes().join("unit-env")).expect("unit env"),
+        ),
+        (PathBuf::from("stderr"), out.stderr.clone()),
+    ];
+    seen.extend(files_under(&bed.run_dir()));
+    seen.extend(files_under(&bed.state()));
+    seen.extend(files_under(&bed.dir()));
+    for (what, bytes) in &seen {
+        assert!(
+            !bytes.windows(key.len()).any(|w| w == key),
+            "the key is in {}",
+            what.display()
+        );
+    }
+}
+
+#[test]
+fn an_api_source_without_its_secret_is_refused_key_unreadable_and_a_401_ends_auth_failed() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put(&stash, "OTHER_KEY", "synthetic-key-two");
+    bed.api_source(&stash);
+    let checks = Checks::start();
+    checks.answer_with("200 OK", r#"{"records": []}"#);
+    let archive = bed.archive("notes");
+
+    let out = bed.run_api(&checks);
+    let record = bed.last();
+    // A run that ends other than `ok` makes the goals run's status of the source `error`.
+    assert_eq!(
+        (record.outcome, record.code.as_deref()),
+        (RunOutcome::Refused, Some("key_unreadable")),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("api.json of notes: the stash holds no secret NOTES_KEY"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(record.unit, None);
+    assert_eq!(bed.calls(), Vec::<String>::new());
+    assert_eq!(checks.heads.try_iter().count(), 0);
+
+    put(&stash, NOTES_KEY.0, NOTES_KEY.1);
+    checks.answer_with("401 Unauthorized", "{}");
+    let out = bed.run_api(&checks);
+    let record = bed.last();
+    assert_eq!(
+        (record.outcome, record.code.as_deref()),
+        (RunOutcome::Error, Some("auth_failed")),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("GET api.example.test/v1/notes answered HTTP 401"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(checks.heads.try_iter().count(), 1);
+    assert_eq!(archive.ids(), Vec::<String>::new());
+    assert_eq!(bed.cursor("notes"), None);
 }

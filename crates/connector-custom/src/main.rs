@@ -1,9 +1,11 @@
 //! `paseka-connector-custom`, the C11 MCP connector that serves the user's own source, a ready MCP
-//! server or a CLI program that prints JSON (ADR-0193). It serves `paseka_pull` over stdio: each
-//! call asks the source for the entries after the cursor and answers them mapped by the
-//! connector's recipe as one `Page`, or an `Error` with `isError`.
+//! server, a CLI program that prints JSON or an HTTPS source read with the owner's key
+//! (ADR-0193). It serves `paseka_pull` over stdio: each call asks the source for the entries after
+//! the cursor and answers them mapped by the connector's recipe as one `Page`, or an `Error` with
+//! `isError`.
 //!
 //! `paseka-connector-custom --kind mcp|cli --recipe PATH [--granted KEYS] -- PROGRAM [ARG...]`
+//! `paseka-connector-custom --kind api --recipe PATH [--granted KEYS]`
 //!
 //! - `--recipe` is the connector's `recipe.json` ([`recipe::Recipe`]); a connector without one is
 //!   unexplored.
@@ -12,23 +14,30 @@
 //! - `mcp`: the first call starts PROGRAM as a child over stdio and lists its tools, and each call
 //!   calls the recipe's tool. `cli`: each call runs PROGRAM with its ARGs, the recipe's `after`
 //!   flag with the cursor when there is one and its `limit` flag with the request's limit, and
-//!   reads the one JSON document it prints.
+//!   reads the one JSON document it prints. `api`: each call sends one `GET` of the recipe's path,
+//!   its `after` and `limit` query parameters added, to the host of `api.json` beside the recipe
+//!   as a C11 `BrokerCall` on the run's broker, whose holder adds the key.
 //! - [`read_only::read_only`] decides before every call; a refused call never starts.
 //!
 //! Errors: a `Request` that is not a C11 `Request` is `bad_request`; an argv that does not parse,
-//! a missing recipe (unexplored), a recipe that does not parse, a refused tool or program (named),
-//! a program that does not start, a result without the entries array, or an entry that maps to no
-//! C11 `Item`, `internal`; the wrapped server ending or answering anything but its JSON-RPC 2.0
-//! result, or a cli program that exits unsuccessfully, `source_unavailable`; an `isError` result
-//! passes on its `structuredContent` when that is a C11 `Error` and is `source_unavailable` with
-//! its text otherwise.
+//! a missing recipe (unexplored), a recipe that does not parse, a refused tool, program or HTTPS
+//! call (named), a program that does not start, a result without the entries array, an entry
+//! that maps to no C11 `Item`, or a call the broker does not send, `internal`; the wrapped server
+//! ending or answering anything but its JSON-RPC 2.0 result, a cli program that exits
+//! unsuccessfully, or an HTTPS answer of another status than 2xx, 401 and 403 or not JSON,
+//! `source_unavailable`; 401 and 403, `auth_failed`; a key the holder cannot read,
+//! `key_unreadable`; an `isError` result passes on its `structuredContent` when that is a C11
+//! `Error` and is `source_unavailable` with its text otherwise.
 
+mod api;
 mod cli;
 mod mcp;
 mod read_only;
 mod recipe;
 
 use std::io::{self, BufRead, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
@@ -52,9 +61,8 @@ const MAX_CURSOR: usize = 4096;
 
 fn main() -> ExitCode {
     let mut server = Server {
-        source: close_broker()
-            .and_then(|()| Args::parse(std::env::args().skip(1)))
-            .and_then(Source::read),
+        source: take_broker()
+            .and_then(|broker| Source::read(Args::parse(std::env::args().skip(1))?, broker)),
         wrapped: None,
     };
     let mut out = io::stdout().lock();
@@ -86,6 +94,8 @@ enum Kind {
     Mcp,
     /// A program run once per page that prints one JSON document.
     Cli,
+    /// An HTTPS source read through the run's broker with the owner's key.
+    Api,
 }
 
 /// What argv names.
@@ -94,17 +104,18 @@ struct Args {
     recipe: PathBuf,
     /// The owner's widenings `--granted` lists; none when argv names no `--granted`.
     granted: Option<Vec<String>>,
-    program: String,
+    /// PROGRAM of an `mcp` or `cli` source; an `api` source names none.
+    program: Option<String>,
     argv: Vec<String>,
 }
 
 impl Args {
     fn parse(mut argv: impl Iterator<Item = String>) -> Result<Self, String> {
-        let (mut kind, mut recipe, mut granted) = (None, None, None);
-        let program = loop {
-            let flag = argv.next().ok_or("argv has no -- PROGRAM")?;
+        let (mut kind, mut recipe, mut granted, mut program) = (None, None, None, None);
+        while let Some(flag) = argv.next() {
             if flag == "--" {
-                break argv.next().ok_or("argv names no PROGRAM after --")?;
+                program = Some(argv.next().ok_or("argv names no PROGRAM after --")?);
+                break;
             }
             let value = argv.next().ok_or_else(|| format!("{flag} needs a value"))?;
             let slot = match flag.as_str() {
@@ -116,13 +127,23 @@ impl Args {
             if slot.replace(value).is_some() {
                 return Err(format!("repeated argument {flag}"));
             }
-        };
+        }
         let kind = match kind.as_deref() {
             Some("mcp") => Kind::Mcp,
             Some("cli") => Kind::Cli,
-            Some(other) => return Err(format!("--kind {other} is neither mcp nor cli")),
+            Some("api") => Kind::Api,
+            Some(other) => return Err(format!("--kind {other} is neither mcp, cli nor api")),
             None => return Err("argv lacks --kind".to_owned()),
         };
+        match (kind, &program) {
+            (Kind::Api, Some(program)) => {
+                return Err(format!(
+                    "an api source runs no program, and argv names {program}"
+                ));
+            }
+            (Kind::Mcp | Kind::Cli, None) => return Err("argv has no -- PROGRAM".to_owned()),
+            _ => {}
+        }
         let granted = granted.map(|list| {
             list.split(',')
                 .map(str::trim)
@@ -144,14 +165,31 @@ impl Args {
 struct Source {
     args: Args,
     recipe: Recipe,
+    /// An `api` source's registered host and the run's broker.
+    api: Option<api::Api>,
 }
 
 impl Source {
-    fn read(args: Args) -> Result<Self, String> {
-        Ok(Self {
-            recipe: Recipe::read(&args.recipe, args.kind)?,
-            args,
-        })
+    /// The source `args` name; an `api` source keeps `broker`, another drops it, closing it
+    /// before any program starts.
+    fn read(args: Args, broker: Option<UnixStream>) -> Result<Self, String> {
+        let recipe = Recipe::read(&args.recipe, args.kind)?;
+        let api = match args.kind {
+            Kind::Api => {
+                let broker = broker.ok_or("no fd named broker was passed to an api source")?;
+                Some(api::Api::open(&args.recipe, broker)?)
+            }
+            Kind::Mcp | Kind::Cli => None,
+        };
+        Ok(Self { args, recipe, api })
+    }
+
+    /// PROGRAM of an `mcp` or `cli` source.
+    fn program(&self) -> Result<&str, Error> {
+        self.args
+            .program
+            .as_deref()
+            .ok_or_else(|| internal("argv has no -- PROGRAM".to_owned()))
     }
 }
 
@@ -222,23 +260,37 @@ impl Server {
 
     fn page(&mut self, arguments: &Value) -> Result<Page, Error> {
         let request = request(arguments).map_err(|m| error(ErrorCode::BadRequest, m))?;
-        let source = self.source.as_ref().map_err(|m| internal(m.clone()))?;
-        let content = match source.args.kind {
-            Kind::Cli => cli::list(&source.args, &source.recipe, &request)?,
+        let source = self.source.as_mut().map_err(|m| internal(m.clone()))?;
+        let (from, content) = match source.args.kind {
+            Kind::Api => {
+                let api = source
+                    .api
+                    .as_mut()
+                    .ok_or_else(|| internal("an api source without its broker".to_owned()))?;
+                api.list(&source.recipe, &request)?
+            }
+            Kind::Cli => {
+                let program = source.program()?;
+                let content = cli::list(program, &source.args, &source.recipe, &request)?;
+                (program.to_owned(), content)
+            }
             Kind::Mcp => {
                 let wrapped = match &mut self.wrapped {
                     Some(wrapped) => wrapped,
-                    None => self.wrapped.insert(mcp::Wrapped::start(&source.args)?),
+                    None => {
+                        let started = mcp::Wrapped::start(source.program()?, &source.args)?;
+                        self.wrapped.insert(started)
+                    }
                 };
                 let listed = wrapped.list(&source.recipe, &request);
                 if listed.is_err() {
                     // A server that failed once is started afresh by the next call.
                     self.wrapped = None;
                 }
-                listed?
+                (source.program()?.to_owned(), listed?)
             }
         };
-        let from = source.recipe.tool.as_ref().unwrap_or(&source.args.program);
+        let from = source.recipe.tool.as_ref().unwrap_or(&from);
         source.recipe.page(from, &request, &content)
     }
 }
@@ -279,11 +331,12 @@ fn child(program: &str, args: &[String]) -> Command {
     command
 }
 
-/// Closes the run's broker socket, the fd named `broker` systemd passed to this process
-/// (`sd_listen_fds(3)`), so the wrapped program does not inherit it.
-fn close_broker() -> Result<(), String> {
+/// Takes the run's broker socket, the fd named `broker` systemd passed to this process
+/// (`sd_listen_fds(3)`) and marks it close-on-exec, so no wrapped program inherits it; none when
+/// none was passed to this process.
+fn take_broker() -> Result<Option<UnixStream>, String> {
     let Ok(names) = std::env::var("LISTEN_FDNAMES") else {
-        return Ok(());
+        return Ok(None);
     };
     let pid = std::env::var("LISTEN_PID")
         .ok()
@@ -293,12 +346,12 @@ fn close_broker() -> Result<(), String> {
         .position(|name| name == "broker")
         .filter(|_| pid == Some(std::process::id()))
     else {
-        return Ok(());
+        return Ok(None);
     };
-    // `listenfd` checks the fd is an AF_UNIX stream socket and owns it; the drop closes it.
+    // `listenfd` checks the fd is an AF_UNIX stream socket, the connected one systemd passes.
     ListenFd::from_env()
         .take_unix_listener(index)
-        .map(drop)
+        .map(|taken| taken.map(|socket| UnixStream::from(OwnedFd::from(socket))))
         .map_err(|e| format!("broker fd {index}: {e}"))
 }
 

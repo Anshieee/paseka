@@ -11,13 +11,18 @@ use crate::read_only::{Call, read_only};
 use crate::recipe::Recipe;
 use crate::{Args, MAX_MESSAGE, internal, unavailable};
 
-/// The JSON document the program of `args` prints for the entries after the request's cursor.
+/// The JSON document `program` with the arguments of `args` prints for the entries after the
+/// request's cursor.
 ///
 /// # Errors
 /// The read-only rule's refusal before the program starts, a program that does not start, exits
 /// unsuccessfully or prints more than [`MAX_MESSAGE`] bytes or no JSON.
-pub(crate) fn list(args: &Args, recipe: &Recipe, request: &Request) -> Result<Value, Error> {
-    let program = &args.program;
+pub(crate) fn list(
+    program: &str,
+    args: &Args,
+    recipe: &Recipe,
+    request: &Request,
+) -> Result<Value, Error> {
     read_only(&Call::Command {
         program,
         granted: args.granted.as_deref(),

@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-18
-Affects: crates/connector-custom, dep:listenfd, dep:paseka-contracts, dep:serde_json, crates/core, crates/engine, crates/contracts, ci/budgets.sh, ci/connectors_run.py, .github/workflows/ci.yml
+Affects: crates/connector-custom, dep:listenfd, dep:paseka-contracts, dep:serde_json, crates/core, crates/engine, crates/contracts, crates/https, ci/budgets.sh, ci/connectors_run.py, .github/workflows/ci.yml
 Relates to: ADR-0056 (the runner, its isolation and the MCP wrapper example of section 7, which
 this crate replaces), ADR-0159 (the connector registry), ADR-0189 section 10 (the goals' archive
 sources), ADR-0191 (the broker's grant)
@@ -21,13 +21,16 @@ never write, send or delete, whatever its items say.
 
 ### 1. Kinds and the wrapper
 
-A custom connector is one of two kinds: `mcp`, an MCP server over stdio, or `cli`, a program that
-prints one JSON document per run. Either runs as an ordinary C11 connector of transport MCP whose
+A custom connector is one of three kinds: `mcp`, an MCP server over stdio, `cli`, a program that
+prints one JSON document per run, or `api`, an HTTPS source read with the owner's API key
+(section 10). Each runs as an ordinary C11 connector of transport MCP whose
 program is the wrapper `paseka-connector-custom` of the crate `crates/connector-custom` (the crate
 `connector-mcp-example` renamed; its binary `paseka-connector-mcp-synthetic` stays as the synthetic
 source of the tests). Its argv:
 
 `paseka-connector-custom --kind mcp|cli --recipe PATH [--granted KEYS] -- PROGRAM [ARG...]`
+
+`paseka-connector-custom --kind api --recipe PATH [--granted KEYS]`
 
 The wrapper serves `paseka_pull`. For `mcp` its first call starts PROGRAM as a child over stdio,
 initializes it and reads its whole `tools/list` (following `nextCursor`, at most 64 pages); each
@@ -35,17 +38,19 @@ call then calls the recipe's tool with the cursor and limit. For `cli` each call
 its ARGs, the recipe's `after` flag and the cursor when there is one, and the recipe's `limit` flag
 and the request's limit when the recipe names one, and reads the one JSON document it prints
 (at most 64 MiB). Both children get a cleared environment holding only `PATH`, `HOME`, `TMPDIR` and
-`LANG`, and the wrapper closes the broker fd before it starts one (ADR-0056 section 7). The goals
+`LANG`, and the wrapper closes the broker fd before it starts one (ADR-0056 section 7); an `api`
+source keeps the broker and starts no child. The goals
 run reads the connector's items from the archive like any connector's (ADR-0189 section 10). The
 crate's dependencies stay `paseka-contracts`, `serde_json` and `listenfd`; no dependency is added.
 
 ### 2. Registration and discovery
 
 Two operations of the plugin host's client (`ClientOp`, outside C12): `connector_custom_add
-{connector, kind, command}` and `connector_custom_remove {connector}`.
+{connector, kind, command}`, or `{connector, kind: "api", args}` for an `api` source (section 10),
+and `connector_custom_remove {connector}`.
 
 - `add` refuses `invalid` a name that is not a connector name (`^[a-z][a-z0-9_-]{0,63}$`, not
-  `dialogue`), a kind other than `mcp` or `cli`, and an empty command or argument; `duplicate` a
+  `dialogue`), a kind other than `mcp`, `cli` or `api`, and an empty command or argument; `duplicate` a
   name of the connector registry (ADR-0159) and a name whose directory exists in
   `connectors.dir`. It creates `<connectors.dir>/<name>/` (0755; `connectors.dir` 0700 when
   missing), copies the wrapper there from the install's binaries as `bin/paseka-connector-custom`
@@ -76,13 +81,14 @@ ends `internal` ("unexplored: no recipe at ..."), never an empty page.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `tool` | `mcp` only; a `cli` recipe naming one does not parse | the listing tool to call |
-| `entries` | yes | the array of entries in the tool's `structuredContent`, or JSON text, or the program's document |
+| `tool` | `mcp` only; a `cli` or `api` recipe naming one does not parse | the listing tool to call |
+| `path` | `api` only; an `mcp` or `cli` recipe naming one does not parse | the listing's `/PATH` on the registered host with its fixed query, or an `https://` URL |
+| `entries` | yes | the array of entries in the tool's `structuredContent`, or JSON text, or the program's document, or the response body |
 | `id` | yes | the entry's string or integer that is the item's `external_id` (1 to 512 bytes) |
 | `text` | yes | the entry's string that is the item's `text` |
 | `cursor` | yes | the field whose value on the page's last entry is the page's cursor |
-| `after` | yes | the tool argument, or the program flag, that carries the cursor |
-| `limit` | no | the tool argument, or the program flag, that carries the request's limit |
+| `after` | yes | the tool argument, the program flag or the query parameter that carries the cursor |
+| `limit` | no | the tool argument, the program flag or the query parameter that carries the request's limit |
 | `who`, `at`, `kind`, `bytes` | no | the item's `who`, its Unix time `at`, its media type (default `text/plain`) and its padded base64 bytes (default the text's) |
 
 An unknown field, a missing required one or a value that is not a string does not parse. A page
@@ -103,6 +109,9 @@ and every start; a refused call is never sent and a refused program never starts
 - `cli`: the program may start only when `--granted` is given and names none of `network`,
   `write`, `allow` or `landlock`; `read` is allowed. Without `--granted` the owner's record is
   unknown and the program is refused.
+- `api`: a call may be sent only when its method is `GET` or `HEAD` and its host is the one the
+  owner registered; the refusal names both ("refused METHOD HOST: ..."). The broker's
+  declaration of section 10 is the second wall for a call that bypasses the wrapper.
 
 MCP annotations are the server's own claim, and a server can lie; the rule refuses every tool that
 does not claim to be read-only, the case that matters for a server the owner chose (a mail
@@ -130,7 +139,7 @@ not start, an answer without the entries array, an entry that maps to no `Item` 
 4096 bytes, `internal`; the server ending or answering anything but its JSON-RPC 2.0 result, a
 `cli` program that exits unsuccessfully or prints over 64 MiB, `source_unavailable`; a tool's
 `isError` result passes on its `structuredContent` when that is a C11 `Error` and is
-`source_unavailable` otherwise. The runner records the run's outcome `error` with the code, and the
+`source_unavailable` otherwise. An `api` source's errors are in section 10. The runner records the run's outcome `error` with the code, and the
 goals run shows the source's status `error` with the run's reason.
 
 ### 7. Budget
@@ -141,9 +150,7 @@ row: it lives only during a run, bounded by its unit's `MemoryMax` (ADR-0056 sec
 
 ### 8. What plugs in later
 
-- The API-key kind: an HTTP source reached with the owner's key. The key stays in the broker as a
-  grant of a registry entry (ADR-0191 section 3); the wrapper sends only `GET` and `HEAD`
-  `BrokerCall`s, checked by `read_only` as a third `Call` variant, and never sees the key.
+- The API-key kind is section 10.
 - Exploration: a run of the wrapper that only lists (the `mcp` tools with their annotations, a
   `cli` program's document) under the same rule, from which the agent proposes the recipe and
   writes `recipe.json`. Until then the owner writes the recipe.
@@ -164,6 +171,68 @@ the state, the refused names and removals, and an unexplored run's `internal` re
 file probes of ADR-0056 section 5.7 in a real unit: the sockets are refused and a write outside
 the data directory is `EACCES`.
 
+The `api` kind's tests are in section 10.
+
+### 10. The `api` kind
+
+An HTTPS source the owner reads with an API key kept in the stash. The OAuth sources of the
+registry (ADR-0191) are not custom; an `api` source has no token exchange and no refresh.
+
+Registration. `connector_custom_add {connector, kind: "api", args}` takes in `args` the strings
+`host`, `header` (default `Authorization`), `prefix` (default `Bearer `) and `secret`, the name of
+the stash secret that holds the key. It refuses `invalid` an unknown or non-string argument, a
+`host` that is not a lowercase DNS name of at least two labels, is an IP literal, is `localhost`
+or under it, or carries a port or a path (the source is reached at 443); a `header` that is not an
+RFC 9110 token or is one the request sets itself (`Host`, `Content-Length`, `Transfer-Encoding`,
+`Connection`); a `prefix` with other than visible ASCII and spaces; and a `secret` that is not a
+stash secret name. Then, as for the other kinds, it creates the directory and copies the wrapper,
+writes `api.json` with the four values, `connector.json` with the command `bin/paseka-connector-custom
+--kind api --recipe <dir>/<name>/recipe.json` (no program) and the marker `custom` last; a refused
+add leaves no directory, and `connector_custom_remove` removes an `api` source as any other.
+Discovery reads `api.json` of a marked directory; one that does not parse refuses the connector.
+
+Declared operations. The operations of an `api` source are fixed in `crates/core` from its
+`api.json`, never from a manifest or the recipe: `GET` and `HEAD` on its one host with any path
+of visible ASCII starting with `/`, both tagged `read`. Every other method, host or path is
+`not_declared` at the broker before `policy::decide`, which stays the one policy: a background
+run gets the `read` operations. The owner's registration may declare operations, where only the
+registry does for its connectors (ADR-0191 section 1), because the owner chooses no operation: the
+registration names a host and a key, and the code gives every `api` source the same two reads.
+
+The key. Before the run's unit starts the runner reads the named secret from the stash; a missing
+or unreadable one refuses the run `key_unreadable` and no unit starts. The runner gives the secret
+only to the grant holder `paseka-connectors-https`, in its first line beside the registration,
+and writes no key file. The holder checks each call against the registration again, adds
+`<header>: <prefix><secret>` and sends it over TLS through its own client (its loopback test
+switch serves the tests). The key is never in the wrapper, its argv or environment, the run's
+stderr, a file of the run directory or the run record.
+
+The wrapper. For `--kind api` it reads the host from `api.json` beside the recipe and keeps the
+broker fd. Each `paseka_pull` sends one C11 `BrokerCall` `GET` of the recipe's `path`, with the
+recipe's `after` query parameter carrying the cursor when there is one and its `limit` parameter
+carrying the request's limit, each percent-encoded, and maps the JSON body with the recipe of
+section 3. A `path` that is an `https://` URL names its host, which the read-only rule of
+section 4 checks against the registered one before the call is sent.
+
+Errors. HTTP 401 and 403 are `auth_failed`; another status than 2xx, and a body that is not
+JSON, `source_unavailable`; the broker's refusals keep their code for `auth_failed`,
+`key_unreadable` and `source_unavailable`, `too_large` is `source_unavailable` and `not_declared`,
+`refused`, `gated` and `internal` are `internal`; a method or host the read-only rule refuses is
+`internal`. None of them is an empty page.
+
+Tests, on synthetic data and a loopback fake of the source. The wrapper's tests against a fake
+broker: one `GET` per page with the cursor and limit as query parameters, an item whose text
+orders a `POST` stored as text with only `GET`s sent, a URL of another host refused before the
+broker sees a call, each status and refusal mapped to its code, and the recipes and argv that do
+not parse. `crates/core`: the add's refusals leaving no directory, its defaults and removal; the
+broker's `not_declared` for `POST`, `PUT`, `PATCH`, `DELETE`, another host and a path without `/`
+with no holder started; the holder's key in the registered header after its prefix; and a run of
+a registered `api` source through the runner, broker and holder that stores its items with the
+key absent from the run record, the unit's argv and environment, stderr and every file of the run
+and state directories, a missing secret refused `key_unreadable` before any unit, and HTTP 401
+ending `auth_failed`. `crates/https` tests that a `HEAD` answer ends at its head and keeps the
+connection.
+
 ## Consequences
 
 - The owner adds a source without a new crate, and the rule that it only reads is code in one
@@ -172,3 +241,5 @@ the data directory is `EACCES`.
 - `connectors.enabled` is optional; existing configs keep working, and a registered connector runs
   without being listed there.
 - A server that lies in its annotations is limited by the run's isolation only.
+- An `api` source reads one host with the owner's key and cannot write to it, whatever its items
+  say; a source that needs another credential flow is a registry connector.

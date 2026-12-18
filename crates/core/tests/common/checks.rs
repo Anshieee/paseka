@@ -140,11 +140,12 @@ pub(crate) fn tg_beside(exe: &Path) -> PathBuf {
 }
 
 /// A fake that answers every request with the status and body last [`Checks::answer`]ed or
-/// [`Checks::answer_with`]ed; the receiver gets each request line.
+/// [`Checks::answer_with`]ed; `requests` gets each request line, `heads` each request's head.
 pub(crate) struct Checks {
     pub(crate) url: String,
     status: Arc<Mutex<(String, String)>>,
     pub(crate) requests: Receiver<String>,
+    pub(crate) heads: Receiver<Vec<String>>,
 }
 
 impl Checks {
@@ -154,6 +155,7 @@ impl Checks {
         let status = Arc::new(Mutex::new(("200 OK".to_owned(), String::new())));
         let answer = Arc::clone(&status);
         let (tx, requests) = mpsc::channel();
+        let (heads_tx, heads) = mpsc::channel();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
@@ -178,6 +180,8 @@ impl Checks {
                     .unwrap_or(0);
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).expect("body");
+                let _ = heads_tx.send(head.clone());
+                let _ = tx.send(head.swap_remove(0));
                 let (status, body) = answer.lock().expect("status").clone();
                 let mut stream = stream;
                 write!(
@@ -186,13 +190,13 @@ impl Checks {
                     body.len()
                 )
                 .expect("answer");
-                let _ = tx.send(head.swap_remove(0));
             }
         });
         Self {
             url,
             status,
             requests,
+            heads,
         }
     }
 

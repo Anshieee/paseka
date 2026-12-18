@@ -3,6 +3,7 @@
 //! `put` with its network broker, its state and lock, its run record, `reset`, the schedule of
 //! `serve`, and the launcher inside the unit with its Landlock.
 
+mod api;
 pub(crate) mod broker;
 mod cursor;
 mod daemon;
@@ -38,6 +39,8 @@ use paseka_contracts::generated::c11::{
     Transport,
 };
 
+pub(crate) use api::API;
+pub use api::Api;
 pub use cursor::reset;
 pub use daemon::{Wake, say, serve, stop_on_signals, sync_every};
 pub(crate) use manifest::{CUSTOM, CUSTOM_PROGRAM, MANIFEST, c11_version};
@@ -47,7 +50,7 @@ pub use unit::{Launch, REFUSED_EXIT, exec, refusal_line};
 
 use crate::config::optional;
 use crate::serve::now;
-use broker::{Broker, Grant, Policy};
+use broker::{Broker, Entry, Grant, Policy};
 use cursor::{STATE, State};
 use policy::Caller;
 use put::MAX_BODY;
@@ -510,7 +513,18 @@ fn prepare(
     })?;
     let paths = |list: &Option<Vec<String>>| list.iter().flatten().map(PathBuf::from).collect();
     let (policy, direct) = network(&manifest.source.addresses, grants);
-    let grant = key.grant.map(|stash| Grant {
+    let grant = match &connector.api {
+        // The key reaches only the holder; the run sees no key file.
+        Some(api) => Some(StashGrant {
+            entry: Entry::Api {
+                name: name.clone(),
+                api: api.clone(),
+            },
+            secrets: stash_secrets(config, &format!("{API} of {name}"), &api.secret)?,
+        }),
+        None => key.grant,
+    };
+    let grant = grant.map(|stash| Grant {
         entry: stash.entry,
         caller: Caller::Background,
         secrets: stash.secrets.into_iter().collect(),
@@ -561,9 +575,9 @@ struct RunKey {
     grant: Option<StashGrant>,
 }
 
-/// A grant of the registry and its stash secrets.
+/// A grant of the registry, or a registered api source, and its stash secrets.
 struct StashGrant {
-    entry: &'static paseka_stash::connectors::Connector,
+    entry: Entry,
     secrets: Vec<(String, String)>,
 }
 
@@ -583,7 +597,10 @@ fn run_key(
         .filter(|entry| matches!(entry.check, paseka_stash::connectors::Check::OAuth(_)));
     match (owner_key(config, name, key)?, grant) {
         (OwnerKey::Secrets(secrets), Some(entry)) => Ok(RunKey {
-            grant: Some(StashGrant { entry, secrets }),
+            grant: Some(StashGrant {
+                entry: Entry::Registry(entry),
+                secrets,
+            }),
             ..RunKey::default()
         }),
         (OwnerKey::File(_), Some(_)) => Err(Refusal {

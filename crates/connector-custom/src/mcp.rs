@@ -33,17 +33,18 @@ impl Drop for Wrapped {
 }
 
 impl Wrapped {
-    /// Starts the server of `args`, initializes it and lists its tools.
+    /// Starts the server `program` with the arguments of `args`, initializes it and lists its
+    /// tools.
     ///
     /// # Errors
     /// `internal` when it does not start, `source_unavailable` when it answers amiss.
-    pub(crate) fn start(args: &Args) -> Result<Self, Error> {
-        let mut child = crate::child(&args.program, &args.argv)
+    pub(crate) fn start(program: &str, args: &Args) -> Result<Self, Error> {
+        let mut child = crate::child(program, &args.argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|e| internal(format!("{}: {e}", args.program)))?;
+            .map_err(|e| internal(format!("{program}: {e}")))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(internal("no pipes to the wrapped server".into()));
         };

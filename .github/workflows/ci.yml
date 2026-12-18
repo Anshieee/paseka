@@ -106,7 +106,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # --all-features: the feature-gated `paseka-web` helper and its tests (ADR-0015).
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked --keep-going -- -D warnings
       # Every crate's public docs without a warning: no broken or ambiguous link and none to a
       # private item (issue #360). It reuses the dependencies the clippy run above checked.
       - name: Workspace rustdoc without warnings
@@ -185,7 +185,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - name: CPU features of the runner
         run: grep -m1 -E '^Features' /proc/cpuinfo | tee -a "$GITHUB_STEP_SUMMARY"
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked --keep-going -- -D warnings
       - run: cargo test --locked -p paseka-infer --all-features
       - run: cargo +1.89 check --locked -p paseka-infer --all-targets --all-features
 

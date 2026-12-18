@@ -113,9 +113,10 @@ code `exec_failed`, and the run takes it only as the line right after the Landlo
 
 ## Custom connectors
 
-The owner's own source runs as a connector of one of two kinds (ADR-0193): `mcp`, an MCP server
-over stdio, or `cli`, a program that prints one JSON document. The plugin host's client operation
-`connector_custom_add {connector, kind, command}` registers one: it writes
+The owner's own source runs as a connector of one of three kinds (ADR-0193): `mcp`, an MCP server
+over stdio, `cli`, a program that prints one JSON document, or `api`, an HTTPS source read with an
+API key from the stash. The plugin host's client operation
+`connector_custom_add {connector, kind, command}` registers an `mcp` or `cli` one: it writes
 `<connectors.dir>/<name>/connector.json`, whose command is the wrapper `bin/paseka-connector-custom`
 (copied from the install's binaries) with `--kind`, `--recipe <dir>/recipe.json` and the owner's
 command after `--`, runs it every hour and lists no source addresses, then the empty marker file
@@ -132,6 +133,19 @@ change the source: an MCP tool runs only while the server's live `tools/list` an
 runs only while the owner's `[connectors.<name>]` grants no `network`, `write`, `allow` or
 `landlock`, so the program has no socket and writes only its temporary directory. A refusal ends
 the run `error` with code `internal` and names the tool or the command.
+
+An `api` source is registered with `connector_custom_add {connector, kind: "api", args}`, whose
+`args` are `host` (a lowercase DNS name reached at 443; an IP literal, `localhost`, a port or a
+path is `invalid`), `header` (default `Authorization`), `prefix` (default `Bearer `) and `secret`,
+the name of the stash secret that holds the key. The add writes `api.json` with them beside the
+manifest, whose command runs the wrapper with `--kind api` and no program. Its recipe names a
+`path` (`/PATH` with a fixed query, or an `https://` URL of the same host) in place of a tool, and
+`after` and `limit` name query parameters; each page is one `GET`. The runner reads the secret
+before the unit starts (a missing one ends the run `refused` with code `key_unreadable`) and hands
+it only to the broker's `paseka-connectors-https`, which adds `<header>: <prefix><key>` to each
+call; the connector never sees the key. Only `GET` and `HEAD` to the registered host are sent: the
+wrapper refuses anything else, and the broker answers any other call `not_declared`. HTTP 401 and
+403 end the run `error` with code `auth_failed`, 429 and 5xx with `source_unavailable`.
 
 ## The connector registry
 

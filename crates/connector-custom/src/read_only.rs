@@ -9,6 +9,8 @@ use crate::internal;
 /// The widenings of the owner's record that give a cli program the network or a write path
 /// beyond its temporary directory.
 const WIDENINGS: [&str; 4] = ["network", "write", "allow", "landlock"];
+/// The methods an api source may send: the ones that only read.
+const READS: [&str; 2] = ["GET", "HEAD"];
 
 /// A call the wrapper is about to make to the user's source.
 pub(crate) enum Call<'a> {
@@ -20,14 +22,22 @@ pub(crate) enum Call<'a> {
         program: &'a str,
         granted: Option<&'a [String]>,
     },
+    /// An HTTPS call `method` to `host` of an api source whose owner registered the host
+    /// `registered`.
+    Http {
+        method: &'a str,
+        host: &'a str,
+        registered: &'a str,
+    },
 }
 
 /// Allows `call` only when it can do nothing but read: a tool the server's `tools/list`
-/// annotates `readOnlyHint` true and not `destructiveHint` true, or a program the owner's record
-/// gives neither the network nor a write path beyond its temporary directory.
+/// annotates `readOnlyHint` true and not `destructiveHint` true, a program the owner's record
+/// gives neither the network nor a write path beyond its temporary directory, or a `GET` or
+/// `HEAD` to the registered host.
 ///
 /// # Errors
-/// An `internal` C11 `Error` that names the refused tool or program and why.
+/// An `internal` C11 `Error` that names the refused tool, program, or method and host, and why.
 pub(crate) fn read_only(call: &Call<'_>) -> Result<(), Error> {
     match call {
         Call::Tool { tool, tools } => {
@@ -66,6 +76,58 @@ pub(crate) fn read_only(call: &Call<'_>) -> Result<(), Error> {
                  that needs the network as an MCP server",
                 widened.join(", ")
             )))
+        }
+        Call::Http {
+            method,
+            host,
+            registered,
+        } => {
+            if READS.contains(method) && host == registered {
+                return Ok(());
+            }
+            Err(internal(format!(
+                "refused {method} {host}: an api source sends only GET or HEAD, and only to its \
+                 registered host {registered}"
+            )))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_api_source_reads_its_registered_host_and_nothing_else() {
+        let call = |method, host| Call::Http {
+            method,
+            host,
+            registered: "api.example.test",
+        };
+        for method in ["GET", "HEAD"] {
+            assert_eq!(
+                read_only(&call(method, "api.example.test")),
+                Ok(()),
+                "{method}"
+            );
+        }
+        for (method, host) in [
+            ("POST", "api.example.test"),
+            ("PUT", "api.example.test"),
+            ("PATCH", "api.example.test"),
+            ("DELETE", "api.example.test"),
+            ("get", "api.example.test"),
+            ("GET", "other.example.test"),
+            ("GET", "api.example.test.other.example"),
+        ] {
+            let refused = read_only(&call(method, host)).expect_err(method);
+            assert_eq!(
+                refused.message,
+                format!(
+                    "refused {method} {host}: an api source sends only GET or HEAD, and only to \
+                     its registered host api.example.test"
+                ),
+            );
         }
     }
 }

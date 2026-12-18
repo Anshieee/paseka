@@ -3,7 +3,8 @@
 //! runs it, every check of one request at once; and an OAuth connector's consent: its page with a
 //! single-use `state` bound to the asking session, and the exchange of the code that comes back,
 //! run by `paseka-tg connector-grant NAME`, which stores the grant; and the registration of a
-//! custom connector, the user's MCP server or CLI program (ADR-0193 section 2).
+//! custom connector, the user's MCP server, CLI program or HTTPS source read with a key from the
+//! stash (ADR-0193 sections 2 and 10).
 
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -24,7 +25,7 @@ use paseka_stash::connectors::{CONNECTORS, Capability, Check, Connector, OAuth, 
 use paseka_stash::oauth::{self, Client, Grant};
 
 use super::{Host, internal, lock};
-use crate::connectors::{self as runner, CUSTOM, CUSTOM_PROGRAM, MANIFEST};
+use crate::connectors::{self as runner, API, Api, CUSTOM, CUSTOM_PROGRAM, MANIFEST};
 use crate::doctor::{self, Checked, Verdict};
 use crate::plugins::run::refusal;
 
@@ -198,17 +199,6 @@ impl Host {
         command: &[String],
     ) -> Result<Manifest, Refusal> {
         let invalid = |message: String| refusal(RefusalCode::Invalid, message);
-        if !runner::is_name(name) {
-            return Err(invalid(format!(
-                "{name:?} is not a connector name (^[a-z][a-z0-9_-]{{0,63}}$, not dialogue)"
-            )));
-        }
-        if find(name).is_some() {
-            return Err(refusal(
-                RefusalCode::Duplicate,
-                format!("{name} is a connector of the registry"),
-            ));
-        }
         if !matches!(kind, "mcp" | "cli") {
             return Err(invalid(format!("kind {kind:?} is neither mcp nor cli")));
         }
@@ -217,30 +207,24 @@ impl Host {
                 "command needs a program and no empty argument".to_owned(),
             ));
         }
-        let (dir, _) = self.connector_dirs()?;
-        let target = dir.join(name);
-        let failed = |path: &Path, e: io::Error| internal(format!("{}: {e}", path.display()));
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| failed(&dir, e))?;
-        match DirBuilder::new().mode(0o755).create(&target) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(refusal(
-                    RefusalCode::Duplicate,
-                    format!("{} exists", target.display()),
-                ));
-            }
-            Err(e) => return Err(failed(&target, e)),
-        }
-        let written = self.write_custom(&target, name, kind, command);
-        if written.is_err() {
-            // This call created the directory, so removing it loses nothing of the owner's.
-            let _ = fs::remove_dir_all(&target);
-        }
-        written
+        self.register(name, |target| {
+            self.write_custom(target, name, kind, command, None)
+        })
+    }
+
+    /// Registers the custom connector `name`, the HTTPS source `api` read with the owner's key
+    /// from the stash (ADR-0193 section 10): as [`Host::connector_custom_add`] with `api.json`
+    /// written before the marker and a wrapper that names no program.
+    ///
+    /// # Errors
+    /// `invalid` for a name that is no connector name or a registration that fails
+    /// [`Api::check`]; otherwise as [`Host::connector_custom_add`].
+    pub fn connector_custom_add_api(&self, name: &str, api: &Api) -> Result<Manifest, Refusal> {
+        api.check()
+            .map_err(|message| refusal(RefusalCode::Invalid, message))?;
+        self.register(name, |target| {
+            self.write_custom(target, name, "api", &[], Some(api))
+        })
     }
 
     /// Removes the custom connector `name` that [`Host::connector_custom_add`] registered: its
@@ -277,14 +261,63 @@ impl Host {
         }
     }
 
-    /// Writes the custom connector `name` into its new directory `target`, the marker last, so
-    /// discovery never finds it half written.
+    /// Creates the directory of the custom connector `name` in `connectors.dir` and has `write`
+    /// fill it; a failed `write` removes the directory, which this call created.
+    fn register(
+        &self,
+        name: &str,
+        write: impl FnOnce(&Path) -> Result<Manifest, Refusal>,
+    ) -> Result<Manifest, Refusal> {
+        if !runner::is_name(name) {
+            return Err(refusal(
+                RefusalCode::Invalid,
+                format!(
+                    "{name:?} is not a connector name (^[a-z][a-z0-9_-]{{0,63}}$, not dialogue)"
+                ),
+            ));
+        }
+        if find(name).is_some() {
+            return Err(refusal(
+                RefusalCode::Duplicate,
+                format!("{name} is a connector of the registry"),
+            ));
+        }
+        let (dir, _) = self.connector_dirs()?;
+        let target = dir.join(name);
+        let failed = |path: &Path, e: io::Error| internal(format!("{}: {e}", path.display()));
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| failed(&dir, e))?;
+        match DirBuilder::new().mode(0o755).create(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(refusal(
+                    RefusalCode::Duplicate,
+                    format!("{} exists", target.display()),
+                ));
+            }
+            Err(e) => return Err(failed(&target, e)),
+        }
+        let written = write(&target);
+        if written.is_err() {
+            // This call created the directory, so removing it loses nothing of the owner's.
+            let _ = fs::remove_dir_all(&target);
+        }
+        written
+    }
+
+    /// Writes the custom connector `name` of `kind` into its new directory `target`: its wrapper,
+    /// `api`'s registration when given, its manifest running the wrapper with `command` when
+    /// that names a program, and the marker last, so discovery never finds it half written.
     fn write_custom(
         &self,
         target: &Path,
         name: &str,
         kind: &str,
         command: &[String],
+        api: Option<&Api>,
     ) -> Result<Manifest, Refusal> {
         let failed = |path: &Path, e: io::Error| internal(format!("{}: {e}", path.display()));
         let recipe = target.join(RECIPE);
@@ -298,9 +331,11 @@ impl Host {
             kind.to_owned(),
             "--recipe".to_owned(),
             recipe,
-            "--".to_owned(),
         ];
-        argv.extend_from_slice(command);
+        if !command.is_empty() {
+            argv.push("--".to_owned());
+            argv.extend_from_slice(command);
+        }
         let manifest = Manifest {
             name: name.to_owned(),
             version: "0.1.0".to_owned(),
@@ -323,6 +358,11 @@ impl Host {
             .map_err(|e| failed(&bin, e))?;
         let wrapper = self.settings().bin_dir.join(WRAPPER);
         fs::copy(&wrapper, target.join(CUSTOM_PROGRAM)).map_err(|e| failed(&wrapper, e))?;
+        if let Some(api) = api {
+            let text = serde_json::to_vec_pretty(api).map_err(|e| internal(e.to_string()))?;
+            let path = target.join(API);
+            fs::write(&path, text).map_err(|e| failed(&path, e))?;
+        }
         let text = serde_json::to_vec_pretty(&manifest).map_err(|e| internal(e.to_string()))?;
         let path = target.join(MANIFEST);
         fs::write(&path, text).map_err(|e| failed(&path, e))?;

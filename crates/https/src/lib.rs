@@ -94,10 +94,11 @@ impl<D: Dial> Https for Client<D> {
         body: &[u8],
     ) -> Result<Reply, String> {
         let head = request_head(self.agent, method, host, path, headers, body.len())?;
+        let no_body = method == "HEAD";
         if let Some((open, mut conn)) = self.open.take()
             && open == host
         {
-            match exchange(&mut conn, &head, body) {
+            match exchange(&mut conn, &head, body, no_body) {
                 Ok((reply, keep)) => {
                     if keep {
                         self.open = Some((open, conn));
@@ -112,7 +113,7 @@ impl<D: Dial> Https for Client<D> {
         }
         let mut conn = self.dial.dial(host)?;
         let (reply, keep) =
-            exchange(&mut conn, &head, body).map_err(|(e, _)| format!("{host}: {e}"))?;
+            exchange(&mut conn, &head, body, no_body).map_err(|(e, _)| format!("{host}: {e}"))?;
         if keep {
             self.open = Some((host.to_owned(), conn));
         }
@@ -159,12 +160,14 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-/// Sends `head` and `body` on `conn` and reads one response: the reply and whether `conn` may
-/// carry the next request, or the error and whether nothing at all came back.
+/// Sends `head` and `body` on `conn` and reads one response, which ends at its head when
+/// `no_body` (the answer to `HEAD`): the reply and whether `conn` may carry the next request, or
+/// the error and whether nothing at all came back.
 fn exchange(
     conn: &mut (impl Read + Write),
     head: &str,
     body: &[u8],
+    no_body: bool,
 ) -> Result<(Reply, bool), (String, bool)> {
     conn.write_all(head.as_bytes())
         .and_then(|()| conn.write_all(body))
@@ -188,6 +191,9 @@ fn exchange(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err((e.to_string(), raw.is_empty())),
         };
+        if no_body && let Some((reply, keep)) = bodiless(&raw).map_err(|e| (e, false))? {
+            return Ok((reply, keep && !ended));
+        }
         if ended {
             if raw.is_empty() {
                 return Err(("the connection closed".to_owned(), true));
@@ -254,6 +260,21 @@ fn head(raw: &[u8]) -> Result<Option<Head>, String> {
         }
     }
     Ok(Some(head))
+}
+
+/// The status of the response at the start of `raw` that has no body, and whether its connection
+/// may carry the next request; none while its head has not all arrived.
+///
+/// # Errors
+/// No status line.
+fn bodiless(raw: &[u8]) -> Result<Option<(Reply, bool)>, String> {
+    Ok(head(raw)?.map(|head| {
+        let reply = Reply {
+            status: head.status,
+            body: Vec::new(),
+        };
+        (reply, !head.close)
+    }))
 }
 
 /// The length of the whole response at the start of `raw` and whether its connection may carry
@@ -475,7 +496,12 @@ mod tests {
                 } else {
                     ""
                 };
-                let response = if self.answered.is_multiple_of(2) {
+                let response = if head.starts_with("HEAD ") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\n{close}Content-Length: {}\r\n\r\n",
+                        path.len()
+                    )
+                } else if self.answered.is_multiple_of(2) {
                     format!(
                         "HTTP/1.1 200 OK\r\n{close}Content-Length: {}\r\n\r\n{path}",
                         path.len()
@@ -598,6 +624,24 @@ mod tests {
         );
         get_many(&mut client, 3);
         assert_eq!(client.dial.dials, 3);
+    }
+
+    #[test]
+    fn a_head_answer_ends_at_its_head_and_its_connection_carries_the_next_request() {
+        let mut client = Client::new(
+            Script {
+                dials: 0,
+                per_conn: usize::MAX,
+                close: false,
+            },
+            AGENT,
+        );
+        let reply = client
+            .request("HEAD", "h.example", "/items", &[], b"")
+            .unwrap();
+        assert_eq!((reply.status, reply.body), (200, Vec::new()));
+        get_many(&mut client, 2);
+        assert_eq!(client.dial.dials, 1);
     }
 
     #[test]
