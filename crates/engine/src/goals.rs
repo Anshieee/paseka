@@ -101,6 +101,8 @@ fn request(op: ClientOp) -> ClientRequest {
         offer_id: None,
         used: None,
         connector: None,
+        kind: None,
+        command: None,
         dashboard: None,
         session: None,
         state: None,

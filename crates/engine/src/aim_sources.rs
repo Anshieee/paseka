@@ -4,7 +4,7 @@
 //! never an empty list, and a cursor moves only when the run commits it after its writes.
 
 use std::fmt::Write as _;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
@@ -27,6 +27,9 @@ pub const CHAT: &str = "chat";
 pub const CONNECTOR_ITEM: &str = "item";
 /// The runner's state file of a connector in `<connectors.state>/<name>`.
 const RUNNER_STATE: &str = "runner.json";
+/// The marker the plugin host's `connector_custom_add` writes into the directory of a custom
+/// connector it registered (ADR-0193 section 2).
+const CUSTOM: &str = "custom";
 /// Seconds before the run's start that a source with no cursor yet reads back: 14 days.
 pub const FIRST_WINDOW: f64 = 14.0 * 86_400.0;
 
@@ -383,6 +386,30 @@ impl Source for Connector {
             }))
         })
     }
+}
+
+/// The registered custom connectors of `dir` (`connectors.dir`), in name order; none when `dir`
+/// does not exist.
+///
+/// # Errors
+/// `dir` cannot be listed.
+pub fn registered(dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().into_string()
+            && entry.path().join(CUSTOM).is_file()
+        {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 /// The items `map` makes of the entries of the archive source `source` after `seq`, up to the

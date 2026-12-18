@@ -21,6 +21,7 @@ use std::thread;
 use std::time::Duration;
 
 use paseka_contracts::generated::c11::{RunOutcome, RunRecord};
+use paseka_core::plugins::{Host, Settings};
 use serde_json::{Value, json};
 
 use common::checks::{
@@ -28,6 +29,7 @@ use common::checks::{
     stash_key_records,
 };
 use common::http::{json_answer, read_request};
+use common::packages::settings_in;
 use common::{Scratch, unix_now, write_mode};
 
 const RUNNER: &str = env!("CARGO_BIN_EXE_paseka-connectors");
@@ -2134,43 +2136,49 @@ fn an_mcp_server_that_stops_answering_ends_at_the_manifest_timeout() {
     );
 }
 
+/// A plugin host whose config is the bed's `paseka.toml`, with its own files beside the bed's.
+fn host(bed: &Bed) -> Host {
+    let settings = Settings {
+        config: bed.scratch.0.join("paseka.toml"),
+        ..settings_in(&bed.scratch.0.join("host"))
+    };
+    Host::open(settings).expect("host")
+}
+
+/// The synthetic source's argv: `paseka-connector-mcp-synthetic` with `args`.
+fn synthetic(args: &[&str]) -> Vec<String> {
+    let program = built("paseka-connector-mcp-synthetic");
+    std::iter::once(program.to_str().expect("UTF-8 path"))
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `command` registered through the host as the custom connector `name` of `kind`, with
+/// `recipe` as its `recipe.json` when given; the bed's config is written first.
+fn register(bed: &Bed, name: &str, kind: &str, command: &[String], recipe: Option<&Value>) {
+    host(bed)
+        .connector_custom_add(name, kind, command)
+        .expect("registered");
+    if let Some(recipe) = recipe {
+        fs::write(bed.dir().join(name).join("recipe.json"), recipe.to_string()).expect("recipe");
+    }
+}
+
 #[test]
-fn the_mcp_example_puts_the_test_connectors_bodies_byte_for_byte_for_the_same_records() {
+fn a_registered_wrapper_puts_the_test_connectors_bodies_byte_for_byte_for_the_same_records() {
     let bodies = |transport: &str| {
         let bed = Bed::new();
         if transport == "mcp" {
-            let bin = bed.dir().join("synthetic").join("bin");
-            fs::create_dir_all(&bin).expect("bin dir");
-            let example = bin.join("paseka-connector-mcp-example");
-            symlink(built("paseka-connector-mcp-example"), &example).expect("symlink");
-            let mut manifest = manifest("synthetic", "bin/paseka-connector-mcp-example");
-            manifest["transport"] = json!("mcp");
-            manifest["command"] = json!([
-                "bin/paseka-connector-mcp-example",
-                "--tool",
-                "list_records",
-                "--entries",
-                "records",
-                "--id",
-                "id",
-                "--text",
-                "body",
-                "--cursor",
-                "seq",
-                "--after",
-                "after",
-                "--limit",
-                "limit",
-                "--",
-                built("paseka-connector-mcp-synthetic"),
-                "--count",
-                "100",
-            ]);
-            bed.manifest("synthetic", &manifest);
+            bed.config("", "");
+            let recipe = json!({"tool": "list_records", "entries": "records", "id": "id",
+                "text": "body", "cursor": "seq", "after": "after", "limit": "limit"});
+            let server = synthetic(&["--count", "100"]);
+            register(&bed, "synthetic", "mcp", &server, Some(&recipe));
         } else {
             bed.test_connector("synthetic", None);
+            bed.config("synthetic", "");
         }
-        bed.config("synthetic", "");
         let archive = bed.archive("synthetic");
         let out = bed.run("synthetic");
         assert!(out.status.success(), "{transport}: {}", stderr(&out));
@@ -2189,4 +2197,74 @@ fn the_mcp_example_puts_the_test_connectors_bodies_byte_for_byte_for_the_same_re
         r#"{"source":"synthetic","external_id":"item-1","kind":"text/plain","text":"synthetic item 1","bytes_b64":"c3ludGhldGljIGl0ZW0gMQ=="}"#
     );
     assert!(stdio == mcp, "the bodies differ");
+}
+
+#[test]
+fn an_unexplored_custom_connector_is_listed_and_its_run_ends_error_internal_storing_nothing() {
+    let bed = Bed::new();
+    bed.config("", "");
+    register(&bed, "notes", "mcp", &synthetic(&["--count", "3"]), None);
+    let archive = bed.archive("notes");
+
+    let listed = bed.runner(&["list"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(
+        String::from_utf8_lossy(&listed.stdout),
+        "notes mcp every 3600s\n"
+    );
+    let out = bed.run("notes");
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let line = stderr(&out);
+    assert!(
+        line.contains("notes error internal: stored 0")
+            && line.contains("; unexplored: no recipe at"),
+        "{line}"
+    );
+    let record = bed.last();
+    assert_eq!(record.outcome, RunOutcome::Error);
+    assert_eq!(record.code.as_deref(), Some("internal"));
+    assert_eq!(archive.ids(), Vec::<String>::new());
+    assert_eq!(bed.cursor("notes"), None);
+}
+
+#[test]
+fn a_cli_connector_runs_only_while_the_owners_record_gives_it_no_network_or_write_path() {
+    let bed = Bed::new();
+    let calls = bed.scratch.0.join("calls-of-the-program");
+    let calls = calls.to_str().expect("UTF-8 path");
+    let recipe = json!({"entries": "records", "id": "id", "text": "body", "cursor": "seq",
+        "after": "--after", "limit": "--limit"});
+    bed.config("", "");
+    let program = synthetic(&["--cli", "--calls", calls, "--count", "3"]);
+    register(&bed, "notes", "cli", &program, Some(&recipe));
+    let archive = bed.archive("notes");
+    let outbox = bed.scratch.0.join("outbox");
+    fs::create_dir(&outbox).expect("outbox");
+    for widening in [
+        "network = \"direct\"".to_owned(),
+        format!("write = \"{}\"", outbox.display()),
+        "allow = \"source.example.org:443\"".to_owned(),
+        "landlock = \"off\"".to_owned(),
+    ] {
+        bed.config("", &format!("[connectors.notes]\n{widening}\n"));
+        let out = bed.run("notes");
+        assert_eq!(out.status.code(), Some(1), "{widening}: {}", stderr(&out));
+        let line = stderr(&out);
+        assert!(
+            line.contains("notes error internal: stored 0")
+                && line.contains("refused command ")
+                && line.contains("so register one that needs the network as an MCP server"),
+            "{widening}: {line}"
+        );
+        assert!(
+            !Path::new(calls).exists(),
+            "{widening}: the program started"
+        );
+    }
+
+    bed.config("", "[connectors.notes]\nread = \"/usr/share\"\n");
+    let out = bed.run("notes");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(archive.ids(), items(1, 3));
+    assert_eq!(fs::read_to_string(calls).expect("calls"), "run\n");
 }

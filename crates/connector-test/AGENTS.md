@@ -9,7 +9,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `paseka_contracts::generated::c11` types, free text on stderr. The run's last line is `done` or
   `error`. A `Request` missing a field or with `limit` 0 is `bad_request`.
 - Items are synthetic and deterministic: item `n` after cursor `n - 1`, a checkpoint after each.
-  The runner's and the MCP example's tests compare against these bytes.
+  The runner's and the custom wrapper's tests compare against these bytes.
 - A key's value never reaches stdout or stderr; only its file's SHA-256 does.
 - The probes run only when argv names them (`--probe-inet`, `--probe-unix PATH`, `--probe-read`,
   `--probe-write`, `--probe-create`, `--probe-truncate` with a `PATH`, `--connect HOST:PORT`,
@@ -21,7 +21,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   after `LISTEN_PID` names this process, through `listenfd` (ADR-0065), which checks it is a
   Unix stream socket and removes `LISTEN_FDS` and `LISTEN_PID`. `LISTEN_FDNAMES` stays: removing a
   variable is `unsafe` in Rust 2024, the crate holds no `unsafe`, and the connector starts no
-  child. A connector that starts one clears its environment, as the MCP example does.
+  child. A connector that starts one clears its environment, as the custom wrapper does.
 - Dependencies are `paseka-contracts` and `serde_json` (ADR-0061), `rustix` (ADR-0063) and
   `listenfd` (ADR-0065); a new one needs an ADR.
 - Released as `connectors/test/` with the manifest `deploy/connectors/test/connector.json`

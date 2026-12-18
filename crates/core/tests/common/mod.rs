@@ -406,6 +406,8 @@ pub(crate) fn client_request(op: ClientOp, plugin: Option<&str>) -> ClientReques
         offer_id: None,
         used: None,
         connector: None,
+        kind: None,
+        command: None,
         dashboard: None,
         session: None,
         state: None,

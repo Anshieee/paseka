@@ -2,9 +2,9 @@
 
 Status: accepted
 Date: 2026-11-22
-Affects: crates/core, crates/contracts, crates/connector-test, crates/connector-mcp-example, contract:C11, contract:C9, dep:landlock, dep:ulei-contracts, dep:serde, dep:serde_json, dep:rustix, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, .github/workflows/ci.yml
+Affects: crates/core, crates/contracts, crates/connector-test, crates/connector-custom, contract:C11, contract:C9, dep:landlock, dep:ulei-contracts, dep:serde, dep:serde_json, dep:rustix, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, .github/workflows/ci.yml
 Takes over: ADR-0059, ADR-0061, ADR-0063, ADR-0064, ADR-0065, ADR-0067 (the last section).
-Amended by: the amendment of 2026-12-17 in section 5.4 (the owner's `secrets` make up a run's key from the stash, written into a key file of that run only; C9 0.36.0, C11 0.3.1); ADR-0191 (section 8: a connector binary that links TLS has a size row; section 5.3: the broker answers `BrokerCall`s with the grant it holds, checked against the registry's operations and the caller's policy; section 5.4: a key that is a grant of the registry reaches only the broker, never a key file).
+Amended by: the amendment of 2026-12-17 in section 5.4 (the owner's `secrets` make up a run's key from the stash, written into a key file of that run only; C9 0.36.0, C11 0.3.1); ADR-0191 (section 10: a connector binary that links TLS has a size row; section 5.3: the broker answers `BrokerCall`s with the grant it holds, checked against the registry's operations and the caller's policy; section 5.4: a key that is a grant of the registry reaches only the broker, never a key file); ADR-0193 (section 7 and "From ADR-0067": the MCP wrapper example is the custom connector wrapper `crates/connector-custom`, mapped by a recipe and read-only by code).
 
 ## Context
 
@@ -77,7 +77,7 @@ ported by this record.
 | Runner | binary `ulei-connectors` of `ulei-core` (`src/bin/ulei_connectors.rs`, module `src/connectors/`): `serve` (the schedule), `run <name>` (one run now, same isolation), `list`, `reset <name>` (drops the cursor), and `exec`, the launcher inside a run's unit (section 5) | scope 2, 11:24 ("the schedule in the core") |
 | Its unit | `deploy/systemd/ulei-connectors.service`, in the layout of ADR-0042 | scope 2 |
 | Test connector | crate `crates/connector-test`, `ulei-connector-test`, binary `ulei-connector-test`, transport stdio | scope 5 |
-| MCP wrapper example | crate `crates/connector-mcp-example`, `ulei-connector-mcp-example`, transport MCP | scope 5 |
+| MCP wrapper (ADR-0193) | crate `crates/connector-custom`, `paseka-connector-custom`, transport MCP | scope 5 |
 | Connectors on a server | `connectors.dir` of `ulei.toml`: one subdirectory per connector holding `connector.json` and its program; may be a git work tree | 12:01 |
 
 A connector crate is a class-2 crate under the existing arch rules: it lives in
@@ -575,7 +575,7 @@ probe.
 - `ci/release.sh` adds `ulei-connectors` to the core binaries and a tree `connectors/<name>/`
   per released connector with its `connector.json` and binary; the one `SHA256SUMS` lists every
   file by its relative path. The released connector is `test` (`ulei-connector-test`), so the
-  owner can check isolation on a host; the MCP example is not released. Its manifest is the
+  owner can check isolation on a host; the custom connector wrapper (ADR-0193) is not released yet. Its manifest is the
   checked-in `deploy/connectors/test/connector.json`, which the released `ulei-connectors list`
   must accept, and the static check of every binary is one notice of the `release` job.
 - `deploy/install.sh RELEASE_DIR` verifies the whole `SHA256SUMS` before any copy, as now, and
@@ -600,22 +600,14 @@ Rejected:
   a checkpoint after each item), reads its key file when given one and puts a hash of it into an
   item, connects to its source through the broker when its manifest has one, and runs the probes
   of section 5.7 when its argv names them. It is the conformance subject of every runner test.
-- `ulei-connector-mcp-example` (MCP): an MCP server over stdio serving `ulei_pull` that wraps a
-  ready MCP server given as its argv: its first call starts that server as a child over stdio,
-  and each call asks the listing tool named in its argv for the entries after the cursor and maps
-  each entry to an `Item` with the field names given in its argv. The cursor is the field of the
-  page's last entry its argv names, passed back as the tool's "after" argument; a page that holds
-  `limit` entries has `more`, and an empty page keeps the request's cursor. The child gets a
-  cleared environment holding only `PATH`, `HOME`, `TMPDIR` and `LANG`, and the example closes its
-  broker fd before it starts the child, so neither the fd nor the `LISTEN_*` variables pass on. A
-  `Request` that is not C11 is `bad_request`; a fault of its argv, of starting the program, or of
-  a result or entry that does not map to a C11 `Page` is `internal`; the wrapped server ending or
-  answering anything but the JSON-RPC result is `source_unavailable`; a listing tool's `isError`
-  result passes on its `structuredContent` when that is a C11 `Error` and is
-  `source_unavailable` otherwise. Its tests wrap the crate's synthetic stdio MCP server; the same
-  synthetic records delivered through the example and through the test connector produce
-  byte-identical C10 `put` bodies. A wrapped server with its own network stack runs under
-  `network = "direct"` (section 5.5); without it the child has no socket.
+- `paseka-connector-custom` (MCP), the custom connector wrapper of ADR-0193, which holds its
+  argv, recipe, read-only rule and error codes: an MCP server over stdio serving `paseka_pull`
+  that runs the owner's MCP server or CLI program as a child and maps its entries to `Item`s by
+  the connector's `recipe.json`. The child gets a cleared environment holding only `PATH`,
+  `HOME`, `TMPDIR` and `LANG`, and the wrapper closes its broker fd before it starts the child,
+  so neither the fd nor the `LISTEN_*` variables pass on. Its tests wrap the crate's synthetic
+  stdio MCP server; the same synthetic records delivered through the wrapper and through the
+  test connector produce byte-identical C10 `put` bodies.
 
 Traces to scope 5 and the decision of 11:24.
 
@@ -642,7 +634,7 @@ connectors, never run, so all due at start, run four at a time against a fake C1
 `serve` and its wchar, which holds the writes of its reaped `systemd-run` children, over the 100
 runs; then VmHWM of a second `serve` after its run of that MCP page. Connector binaries have no
 RSS or wake-up row: they are not resident, and the unit's `MemoryMax` bounds a run. One that
-links TLS has a size row of its own (ADR-0191 section 8).
+links TLS has a size row of its own (ADR-0191 section 10).
 
 ### 9. Implementation cards, in order
 
@@ -792,7 +784,7 @@ The sections named below are those of the retired record, so an old reference st
 
 ### From ADR-0065: `listenfd` in `connector-test` for the broker's fd
 
-- `listenfd` takes the broker's fd (section 5.3) in the test connector and in the MCP example.
+- `listenfd` takes the broker's fd (section 5.3) in the test connector and in the custom wrapper.
   Neither std nor `rustix` owns an inherited fd by its number without `unsafe`: opening
   `/proc/self/fd/3` fails with `ENXIO` on a socket, and `pidfd_getfd` is outside the unit's
   `@system-service` filter.
@@ -802,8 +794,8 @@ The sections named below are those of the retired record, so an old reference st
 
 ### From ADR-0067: The crate `connector-mcp-example`, the MCP wrapper example of C11
 
-- `crates/connector-mcp-example` holds the example and `ulei-connector-mcp-synthetic`, the stdio
-  MCP server its tests and CI wrap. It is not released (section 6).
+- `crates/connector-custom` (ADR-0193) holds the wrapper and `paseka-connector-mcp-synthetic`,
+  the stdio MCP server its tests and CI wrap. It is not released yet (section 6).
 - It shares no JSON-RPC types with the runner on purpose: the runner's MCP client stays in
   `crates/core`, and `crates/contracts` holds no logic. It closes the broker's fd before it starts
   the wrapped server, which would inherit it, and clears the child's environment.

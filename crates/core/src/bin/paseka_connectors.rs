@@ -15,7 +15,7 @@ use std::sync::mpsc;
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c11::RunOutcome;
 use paseka_core::cli::{flags, version};
-use paseka_core::config::string;
+use paseka_core::config::{optional, string};
 use paseka_core::connectors::{
     self, Discovery, Launch, Paths, REFUSED_EXIT, Runs, refusal_line, say,
 };
@@ -161,7 +161,7 @@ fn run(flag: Option<&Path>, name: &str) -> ExitCode {
     let Some(connector) = discovery.connectors.iter().find(|c| c.name == name) else {
         return refuse(&match discovery.refused.iter().find(|(n, _)| n == name) {
             Some((_, reason)) => format!("{name}: {reason}"),
-            None => format!("{name}: not in connectors.enabled"),
+            None => format!("{name}: not in connectors.enabled and no registered custom connector"),
         });
     };
     let report = match own_uid()
@@ -210,11 +210,12 @@ fn exec(args: &[OsString]) -> ExitCode {
     ExitCode::from(REFUSED_EXIT)
 }
 
-/// Discovery over `connectors.dir` for `connectors.enabled`.
+/// Discovery over `connectors.dir` for `connectors.enabled` and the registered custom connectors,
+/// which run whether `connectors.enabled` is set or not.
 fn found(config: &Config) -> Result<Discovery, String> {
     let dir = PathBuf::from(string(config, "connectors.dir")?);
-    let enabled = connectors::enabled(&string(config, "connectors.enabled")?);
-    connectors::discover(&dir, &enabled)
+    let enabled = optional(config, "connectors.enabled")?.unwrap_or_default();
+    connectors::discover(&dir, &connectors::enabled(&enabled))
 }
 
 fn usage() -> ExitCode {

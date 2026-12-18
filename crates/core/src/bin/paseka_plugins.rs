@@ -298,6 +298,8 @@ fn console_request(op: ClientOp, plugin: Option<&str>, enabled: Option<bool>) ->
         offer_id: None,
         used: None,
         connector: None,
+        kind: None,
+        command: None,
         dashboard: None,
         session: None,
         state: None,
