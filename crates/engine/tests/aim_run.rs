@@ -17,7 +17,6 @@ mod fake_host;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aim_sources_setup::{
@@ -27,7 +26,7 @@ use fake_archive::stored;
 use fake_gateway::{
     Answer, FakeGateway, Scratch, gateway_error, last_user_texts, request, text_step, turns,
 };
-use fake_host::FakeHost;
+use fake_host::{FakeHost, Goals, History, LOST, REFUSED};
 use paseka_contracts::config::Language;
 use paseka_engine::aim_run::{self, Collection, Connectors, HiveCli, Outcome, Run, Settings};
 use paseka_engine::aim_sources::{Cursor, Ledger, State, Status};
@@ -43,16 +42,6 @@ const DAY: f64 = 86_400.0;
 /// The owner's message of the last two weeks the tests' runs read.
 const RECENT: &str = "I need to open a bank account before the move.";
 
-/// The goals the fake host keeps, as JSON `AimGoal`s.
-type Goals = Arc<Mutex<Vec<Value>>>;
-/// The fake host's `state` revisions, each with its goal's id, and the Unix time it stamps them.
-struct Revisions {
-    kept: Vec<(i64, Value)>,
-    now: i64,
-}
-/// The revisions the fake host keeps.
-type History = Arc<Mutex<Revisions>>;
-
 /// A goal `id` in `state` with `links` and one journal entry citing its first link.
 fn goal(id: i64, gist: &str, state: &str, links: &[&str]) -> Value {
     let journal: Vec<Value> = links
@@ -62,89 +51,6 @@ fn goal(id: i64, gist: &str, state: &str, links: &[&str]) -> Value {
         .collect();
     json!({"id": id, "gist": gist, "done_when": "it is so", "links": links, "state": state,
            "revision": 1, "created_at": 1, "journal": journal})
-}
-
-/// The gist of a new goal the fake host refuses.
-const REFUSED: &str = "A goal the host refuses";
-/// A due day whose edit the fake host answers by closing the socket.
-const LOST: &str = "2099-12-31";
-
-/// The fake host's answer to `asked` over `goals` and their `history`: the `aim_*` ops a run uses,
-/// as the store does. It refuses to create [`REFUSED`] and closes the socket on an edit of the
-/// due day [`LOST`].
-fn answer(goals: &Goals, history: &History, asked: &Value) -> Option<Value> {
-    if asked["edit"]["due"] == LOST {
-        return None;
-    }
-    if asked["goal"]["gist"] == REFUSED {
-        return Some(json!({"ok": false, "refusal": {"code": "invalid",
-            "message": "a synthetic refusal"}}));
-    }
-    let mut goals = goals.lock().unwrap();
-    let ok = |result: Value| json!({"ok": true, "result": result});
-    let at = goals.iter().position(|g| g["id"] == asked["aim"]);
-    Some(match (asked["op"].as_str().unwrap(), at) {
-        ("aims_cleanup", _) => ok(json!([])),
-        ("aims_list", _) => {
-            let aims: Vec<&Value> = goals
-                .iter()
-                .filter(|g| g["state"] == asked["state"])
-                .collect();
-            ok(json!({"aims": aims, "cut": false}))
-        }
-        ("aim_create", _) => {
-            let id = 100 + i64::try_from(goals.len()).unwrap();
-            let mut created = asked["goal"].clone();
-            created["id"] = json!(id);
-            created["state"] = asked["state"].clone();
-            created["revision"] = json!(1);
-            created["created_at"] = json!(1);
-            created["journal"] = json!([{"id": id * 10, "aim": id, "at": 1,
-                "text": asked["entry"]["text"], "source": asked["entry"]["source"]}]);
-            goals.push(created.clone());
-            ok(created)
-        }
-        ("aim_append", Some(at)) => {
-            let entry = json!({"id": 1, "aim": asked["aim"], "at": 1,
-                "text": asked["entry"]["text"], "source": asked["entry"]["source"]});
-            goals[at]["journal"]
-                .as_array_mut()
-                .unwrap()
-                .push(entry.clone());
-            ok(json!({"entry": entry, "removed": []}))
-        }
-        ("aim_edit", Some(at)) => {
-            for (key, value) in asked["edit"].as_object().unwrap() {
-                goals[at][key.as_str()] = value.clone();
-            }
-            ok(goals[at].clone())
-        }
-        ("aim_state", Some(at)) => {
-            let previous = goals[at]["state"].clone();
-            let revision = goals[at]["revision"].as_i64().unwrap() + 1;
-            goals[at]["state"] = asked["state"].clone();
-            goals[at]["revision"] = json!(revision);
-            let mut history = history.lock().unwrap();
-            let id = goals[at]["id"].as_i64().unwrap();
-            let entry = json!({"revision": revision, "at": history.now, "change": "state",
-                "previous": previous, "reason": asked["cause"]["reason"],
-                "source": asked["cause"]["source"]});
-            history.kept.push((id, entry));
-            ok(goals[at].clone())
-        }
-        ("aim_history", Some(at)) => {
-            let id = goals[at]["id"].as_i64().unwrap();
-            let history = history.lock().unwrap();
-            let revisions: Vec<&Value> = history
-                .kept
-                .iter()
-                .filter(|(aim, _)| *aim == id)
-                .map(|(_, revision)| revision)
-                .collect();
-            ok(json!(revisions))
-        }
-        _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "op"}}),
-    })
 }
 
 /// A run's surroundings: the archive, the plugin host keeping `goals` and the settings.
@@ -167,17 +73,7 @@ impl World {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs_f64();
-        let goals = Goals::default();
-        let history = Arc::new(Mutex::new(Revisions {
-            kept: Vec::new(),
-            now: whole(now),
-        }));
-        let (kept, revisions) = (Arc::clone(&goals), Arc::clone(&history));
-        let host = FakeHost::start(
-            &scratch.0,
-            Duration::ZERO,
-            Box::new(move |asked, _| answer(&kept, &revisions, asked)),
-        );
+        let (host, goals, history) = fake_host::store(&scratch.0, whole(now));
         let journal = scratch.path("journal.sqlite3");
         Journal::open(&journal).unwrap();
         let connectors = notes.then(|| Connectors {
