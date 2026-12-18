@@ -1,0 +1,11 @@
+id = "core.aims.goals"
+title = "The goals' run over six synthetic days: drafts, closing rules, rejected gists and an injected email against the gold"
+tags = ["ops", "sec", "zero"]
+needs = "installed"
+target = ["container", "vm"]
+model = "live"
+consumer = "night"                # the run asks on night.route
+budget_usd = 1
+timeout_s = 2400
+seed = 31415
+# set: crates/engine/tests/fixtures/aims-eval/set.json; gold: gold.json beside it

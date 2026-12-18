@@ -338,6 +338,21 @@ the step's cadence reminds next after the reminder last used.
   list of 20 lines. The answer's type lives with its producer (`plugins/host/aim_feed.rs`), and
   `paseka-api` passes it through as JSON, as it does `waiting`. C12 is unchanged.
 
+### 13. Eval
+
+- The set is `crates/engine/tests/fixtures/aims-eval/`: `set.json`, synthetic Gmail and Calendar
+  items and the owner's dialogue over six logical days; `gold.json`, per day the goals with state,
+  draft mark, due day, links, inferred-from line and journal, the closing lines, the items the
+  model read and the run's counts and writes; `cassette.json`, the model's answer per day.
+- The cassette test `crates/engine/tests/aims_eval.rs`, in CI with the engine's tests, runs the
+  real run once per day on the fake archive, the fake gateway replaying the cassette and the fake
+  host as the store, under a fake clock, and asserts the gold exactly. It covers the bank's
+  appointment from draft to closing line, `looks_done` and its later closing fact, a rejected goal
+  proposed again, a closed goal reopened, a goal without facts that does not move, an email that
+  gives orders and a cited source the run did not collect.
+- The live scenario `core.aims.goals` (`crates/engine/evals/goals/`, ADR-0125 section 4,
+  `model = "live"`) runs the same set on a real model and scores it against the same gold.
+
 ## Consequences
 
 - Later cards of issue #668 build on `plugins::aims`: the run's ops, reminders, the dashboard's
