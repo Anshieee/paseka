@@ -17,7 +17,7 @@ CALLS = f"""jobs:
   a:
     uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@{PIN}
   b:
-    uses: 'pasekahq/paseka-evals/.github/workflows/night-replay.yml@{PIN}' # pinned
+    uses: 'pasekahq/paseka-evals/.github/workflows/night-replay.yml@{PIN}' # pinned by ci/paseka-evals.pin
   c:
     steps:
       - uses: actions/checkout@{OTHER}
@@ -65,6 +65,14 @@ class PinCheck(unittest.TestCase):
                 status, out = run(workflows={"ci.yml": f"jobs:\n  a:\n    uses: {call}\n"})
                 self.assertEqual(status, 1)
                 self.assertIn(".github/workflows/ci.yml:3: ", out)
+
+    def test_a_one_word_ref_comment_on_a_call_fails(self):
+        for comment in ("# main", "#v1.2.3", "# tag=v1   "):
+            with self.subTest(comment=comment):
+                call = f"pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@{PIN} {comment}"
+                status, out = run(workflows={"ci.yml": f"jobs:\n  a:\n    uses: {call}\n"})
+                self.assertEqual(status, 1)
+                self.assertIn(".github/workflows/ci.yml:3: the comment `# ", out)
 
     def test_a_malformed_or_missing_runner_pin_fails(self):
         for text in (None, "", PIN[:7] + "\n", PIN + "\n" + PIN + "\n", PIN.upper() + "\n"):
