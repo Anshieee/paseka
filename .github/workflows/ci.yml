@@ -777,7 +777,7 @@ jobs:
     needs: evals-snapshot-bin
     permissions:
       contents: read # the called workflow checks out paseka-evals
-    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@bd6de4a6c6100464d538202e19948433e72479b0 # main
+    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@bd6de4a6c6100464d538202e19948433e72479b0 # pinned by ci/paseka-evals.pin
     with:
       binaries-artifact: evals-snapshot-bin
       pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
@@ -789,7 +789,7 @@ jobs:
     needs: evals-snapshot-bin
     permissions:
       contents: read # the called workflow checks out paseka-evals
-    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@bd6de4a6c6100464d538202e19948433e72479b0 # main
+    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@bd6de4a6c6100464d538202e19948433e72479b0 # pinned by ci/paseka-evals.pin
     with:
       binaries-artifact: evals-snapshot-bin
       pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
