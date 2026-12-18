@@ -787,6 +787,15 @@ name = "paseka-civil"
 version = "0.0.1"
 
 [[package]]
+name = "paseka-connector-custom"
+version = "0.0.1"
+dependencies = [
+ "listenfd",
+ "paseka-contracts",
+ "serde_json",
+]
+
+[[package]]
 name = "paseka-connector-google"
 version = "0.0.1"
 dependencies = [
@@ -795,15 +804,6 @@ dependencies = [
  "paseka-contracts",
  "paseka-stash",
  "rustix",
- "serde_json",
-]
-
-[[package]]
-name = "paseka-connector-mcp-example"
-version = "0.0.1"
-dependencies = [
- "listenfd",
- "paseka-contracts",
  "serde_json",
 ]
 

@@ -12,7 +12,7 @@ members = [
   "crates/glue",
   "crates/engine",
   "crates/connector-test",
-  "crates/connector-mcp-example",
+  "crates/connector-custom",
   "crates/connector-google",
   "crates/hive-mcp",
   "crates/priv",

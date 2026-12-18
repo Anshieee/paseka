@@ -20,7 +20,7 @@ use paseka_contracts::plugin_client::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::aim_sources::{Chat, Connector, FIRST_WINDOW, Item, Ledger, Source};
+use crate::aim_sources::{self, Chat, Connector, FIRST_WINDOW, Item, Ledger, Source};
 use crate::config::{self, Config, Setting};
 use crate::goals::one_line;
 use crate::night::client::Archive;
@@ -78,6 +78,12 @@ pub const CONNECTORS_LOG: Setting = Setting {
     key: "connectors.log",
     env: "PASEKA_CONNECTORS_LOG",
 };
+/// The connectors' directories; a registered custom connector there is a source without
+/// `connectors.enabled` (ADR-0193 section 2).
+pub const CONNECTORS_DIR: Setting = Setting {
+    key: "connectors.dir",
+    env: "PASEKA_CONNECTORS_DIR",
+};
 /// The connectors' runner state directory.
 pub const CONNECTORS_STATE: Setting = Setting {
     key: "connectors.state",
@@ -124,7 +130,8 @@ on the user's word, a direct fact or a fact newer than the one that set it; a lo
 goal becomes open when the user says it is not done. Silence and time move nothing. Every text is \
 1 to 1000 characters and a goal has at most 20 links.";
 
-/// The connectors of `connectors.enabled` with their log and runner state.
+/// The connectors of `connectors.enabled` and the registered custom connectors with their log and
+/// runner state.
 #[derive(Debug, Clone)]
 pub struct Connectors {
     /// Their names.
@@ -152,7 +159,7 @@ pub struct Settings {
     pub route: String,
     /// The language of the goals' texts (`engine.language`).
     pub language: Language,
-    /// The enabled connectors, none when `connectors.enabled` is empty.
+    /// The enabled and the registered custom connectors, none when there is neither.
     pub connectors: Option<Connectors>,
 }
 
@@ -172,7 +179,20 @@ impl Settings {
         let route = config
             .text(night::ROUTE, env(night::ROUTE.env))?
             .unwrap_or_else(|| night::DEFAULT_ROUTE.to_owned());
-        let names = config.names(CONNECTORS_ENABLED, env(CONNECTORS_ENABLED.env));
+        let mut names = config.names(CONNECTORS_ENABLED, env(CONNECTORS_ENABLED.env));
+        match config.path(CONNECTORS_DIR, env(CONNECTORS_DIR.env)) {
+            Ok(dir) => {
+                let custom = aim_sources::registered(&dir)
+                    .map_err(|e| config::Error::Unreadable(CONNECTORS_DIR, dir.clone(), e))?;
+                for name in custom {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            Err(config::Error::Missing(_)) => {}
+            Err(e) => return Err(e),
+        }
         let connectors = if names.is_empty() {
             None
         } else {
@@ -374,7 +394,7 @@ pub struct Run {
     pub language: Language,
     /// The engine's dialogue with the user.
     pub chat: Chat,
-    /// The enabled connectors.
+    /// The enabled and the registered custom connectors.
     pub connectors: Vec<Connector>,
     /// Most bytes of the items the model reads, [`INPUT_BYTES`] unless set.
     pub input_bytes: usize,

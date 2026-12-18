@@ -3,12 +3,13 @@
 //! and `paseka-tg connector-grant google` beside it, built with the `connector-loopback-http` test
 //! switch, against a loopback fake of the services; each state, its todo, the guide and Google's
 //! services in the request's language, the consent page and its single-use state, and no secret
-//! in any answer.
+//! in any answer. Then `connector_custom_add` and `connector_custom_remove` (ADR-0193 section 2)
+//! on an in-process host.
 
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,11 +19,14 @@ use common::checks::{
 };
 use common::packages::settings;
 use common::{Scratch, client_request};
+use paseka_contracts::generated::c11::Transport;
+use paseka_contracts::generated::c12::RefusalCode;
 use paseka_contracts::plugin_client::{
     ClientOp, ClientRequest, ClientResponse, ConnectorAuthorization, ConnectorCapability,
     ConnectorEntry, ConnectorGrant, ConnectorGrantReason, ConnectorGuideStep, ConnectorService,
     ConnectorState, Lang,
 };
+use paseka_core::connectors::discover;
 use paseka_core::plugins::client;
 use paseka_core::plugins::{Host, Settings};
 
@@ -754,4 +758,131 @@ fn only_an_oauth_connector_has_a_consent() {
             "{name}"
         );
     }
+}
+
+/// A host over the scratch install whose `paseka.toml` names `connectors.dir` and
+/// `connectors.state` in `scratch`, and those two directories.
+fn custom_host(scratch: &Scratch) -> (Host, PathBuf, PathBuf) {
+    let dir = scratch.0.join("connectors");
+    let state = scratch.0.join("connector-state");
+    let settings = settings(scratch);
+    fs::write(
+        &settings.config,
+        format!(
+            "[connectors]\ndir = \"{}\"\nstate = \"{}\"\n",
+            dir.display(),
+            state.display()
+        ),
+    )
+    .expect("paseka.toml");
+    (Host::open(settings).expect("host"), dir, state)
+}
+
+/// The synthetic program of a custom connector.
+fn program() -> Vec<String> {
+    vec!["/usr/bin/synthetic-source".to_owned(), "--stdio".to_owned()]
+}
+
+#[test]
+fn a_custom_connector_added_is_discovered_without_enabled_and_removed_with_its_state() {
+    let scratch = Scratch::new();
+    let (host, dir, state) = custom_host(&scratch);
+
+    let manifest = host
+        .connector_custom_add("notes", "mcp", &program())
+        .expect("added");
+    let recipe = dir.join("notes/recipe.json");
+    assert_eq!(
+        manifest.command,
+        [
+            "bin/paseka-connector-custom",
+            "--kind",
+            "mcp",
+            "--recipe",
+            recipe.to_str().expect("UTF-8 path"),
+            "--",
+            "/usr/bin/synthetic-source",
+            "--stdio"
+        ]
+    );
+    assert_eq!(manifest.transport, Transport::Mcp);
+    assert_eq!(manifest.source.addresses, Vec::<String>::new());
+    assert!(dir.join("notes/bin/paseka-connector-custom").is_file());
+    assert!(!recipe.exists(), "unexplored until its recipe is written");
+    let found = discover(&dir, &[]).expect("discovery");
+    assert_eq!(found.refused, Vec::<(String, String)>::new());
+    let names: Vec<(&str, bool)> = found
+        .connectors
+        .iter()
+        .map(|c| (c.name.as_str(), c.custom))
+        .collect();
+    assert_eq!(names, [("notes", true)]);
+    assert_eq!(found.connectors[0].manifest, manifest);
+
+    fs::create_dir_all(state.join("notes/data")).expect("state dir");
+    fs::write(state.join("notes/runner.json"), "{\"cursor\": \"3\"}").expect("runner.json");
+    assert_eq!(
+        host.connector_custom_remove("notes"),
+        Ok("notes".to_owned())
+    );
+    assert!(!dir.join("notes").exists());
+    assert!(!state.join("notes").exists());
+    assert_eq!(discover(&dir, &[]).expect("discovery").connectors.len(), 0);
+}
+
+#[test]
+fn a_name_of_the_registry_or_of_an_existing_directory_is_refused_and_left_as_it_was() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let refused = |name: &str, kind: &str, command: &[String]| {
+        host.connector_custom_add(name, kind, command)
+            .expect_err(name)
+            .code
+    };
+
+    assert_eq!(refused("google", "mcp", &program()), RefusalCode::Duplicate);
+    assert!(!dir.join("google").exists());
+    let own = dir.join("notes");
+    fs::create_dir_all(&own).expect("the owner's connector");
+    fs::write(own.join("connector.json"), "{}").expect("its manifest");
+    assert_eq!(refused("notes", "cli", &program()), RefusalCode::Duplicate);
+    assert_eq!(
+        fs::read_dir(&own).expect("listing").count(),
+        1,
+        "only the owner's file"
+    );
+    for (name, kind, command) in [
+        ("Notes", "mcp", program()),
+        ("other", "api", program()),
+        ("other", "mcp", Vec::new()),
+        (
+            "other",
+            "cli",
+            vec!["/usr/bin/synthetic-source".to_owned(), String::new()],
+        ),
+    ] {
+        assert_eq!(
+            refused(name, kind, &command),
+            RefusalCode::Invalid,
+            "{name} {kind}"
+        );
+    }
+    assert!(!dir.join("other").exists());
+}
+
+#[test]
+fn removing_a_directory_that_add_did_not_create_is_refused_and_keeps_it() {
+    let scratch = Scratch::new();
+    let (host, dir, state) = custom_host(&scratch);
+    let own = dir.join("notes");
+    fs::create_dir_all(&own).expect("the owner's connector");
+    fs::write(own.join("connector.json"), "{}").expect("its manifest");
+    fs::create_dir_all(state.join("notes")).expect("its state");
+
+    for name in ["notes", "absent"] {
+        let refused = host.connector_custom_remove(name).expect_err(name);
+        assert_eq!(refused.code, RefusalCode::NotAllowed, "{name}");
+    }
+    assert!(own.join("connector.json").is_file());
+    assert!(state.join("notes").is_dir());
 }

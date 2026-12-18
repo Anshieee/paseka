@@ -163,7 +163,7 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 | `crates/hive-mcp/src/bin/fake_hive.rs` | `paseka-hive-mcp-fake-hive`, a stand-in for the hive CLI that logs its argv | the hive-mcp tests (`tests/common/`), `ci/units_run.py` (`ci/hive_mcp_budget.py` writes a stdlib fake of its own) |
 | `crates/runtime-adapters/tests/common/` | Scratch socket directory, JSON answer framing | the tests of the C6 client |
 | `crates/connector-test` | `paseka-connector-test`, a C11 stdio connector over a synthetic source | its `tests/stdio.rs`; `ci/connectors_run.py`, `ci/connectors_budget.py`, `ci/connectors_e2e.py`, `ci/units_run.py`, the release and install tests |
-| `crates/connector-mcp-example/src/bin/synthetic.rs` | A synthetic MCP server the example wraps | `tests/example.rs`, `ci/connectors_run.py` |
+| `crates/connector-custom/src/bin/synthetic.rs` | `paseka-connector-mcp-synthetic`, a synthetic MCP server that logs its calls and can annotate its tools from a file, and with `--cli` a JSON-printing program | `tests/custom.rs`, `crates/core/tests/connectors.rs`, `ci/connectors_run.py` |
 | `hive-py/tests/hive/fake_*.py`, `fake_inbox_library/` | Fake owner-inbox library and C1 daemon, delivery adapter, `paseka-tg notify`, watchdog source, qb gateway, heads | the hive's tests (see `hive-py/AGENTS.md`) |
 | `ci/*.py` | Stdlib drivers with their own fakes: C1/C6/C4G sockets (`ci/status_run.py`), a loopback Bot API and `systemctl` (`ci/doctor_run.py`), a gateway stream (`ci/engine_idle.py`), C1 for the garden (`ci/garden_run.py`), an engine for the archive (`ci/memory_run.py`), a GitHub API (`ci/bootstrap_run.py`), a model vendor and a Bot API that answers turns (`ci/upgrade_run.py`) | the CI jobs named in `AGENTS.md` |
 

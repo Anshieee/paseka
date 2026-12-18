@@ -468,10 +468,12 @@ jobs:
       # The Gmail and Calendar source connectors (ADR-0191): calls through the runner's broker,
       # whose holder paseka-connectors-https came with paseka-core.
       - run: cargo build --release --locked -p paseka-connector-google --bin paseka-connector-gmail --bin paseka-connector-calendar --target x86_64-unknown-linux-musl
+      # The custom connector wrapper (ADR-0193).
+      - run: cargo build --release --locked -p paseka-connector-custom --bin paseka-connector-custom --target x86_64-unknown-linux-musl
       # The builds above are at the default paths of ci/budgets.sh.
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-aims, paseka-tg, paseka-connectors, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin, paseka-intake and paseka-connector-gmail
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-aims, paseka-tg, paseka-connectors, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin, paseka-intake, paseka-connector-gmail and paseka-connector-custom
         env:
-          PASEKA_BUDGETS_ONLY: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake paseka-connector-gmail
+          PASEKA_BUDGETS_ONLY: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake paseka-connector-gmail paseka-connector-custom
         run: ci/budgets.sh
       # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
       # all ok, then route main unavailable (before qb login), then the system engine inactive,
@@ -525,7 +527,7 @@ jobs:
       # The builds above are at the default paths of ci/budgets.sh.
       - name: Budgets of paseka-web, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback and paseka-api
         env:
-          PASEKA_BUDGETS_SKIP: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake paseka-connector-gmail
+          PASEKA_BUDGETS_SKIP: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake paseka-connector-gmail paseka-connector-custom
         run: ci/budgets.sh
 
   # The required check over both parts. Skipped with them on a docs-only pull request, which
@@ -1103,14 +1105,14 @@ jobs:
         run: ci/release.sh "$RUNNER_TEMP/release"
       # The holder of the runner's grant with its loopback test switch, for the Gmail connector's
       # keyed run against a fake Google.
-      - name: Build the connector runner and its holder, the test connector, the MCP example, the Gmail connector and the fake hive CLI
+      - name: Build the connector runner and its holder, the test connector, the custom connector wrapper, the Gmail connector and the fake hive CLI
         if: env.FULL_RUN == 'true'
         run: |
-          cargo build --locked -p paseka-core -p paseka-connector-test -p paseka-connector-mcp-example \
+          cargo build --locked -p paseka-core -p paseka-connector-test -p paseka-connector-custom \
             -p paseka-hive-mcp --bin paseka-hive-mcp-fake-hive \
             -p paseka-connector-google --features paseka-core/connectors-loopback-http \
             --bin paseka-connectors --bin paseka-connectors-https --bin paseka-connector-test \
-            --bin paseka-connector-mcp-example --bin paseka-connector-mcp-synthetic \
+            --bin paseka-connector-custom --bin paseka-connector-mcp-synthetic \
             --bin paseka-connector-gmail
       - name: Install the release where the units run it
         if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'

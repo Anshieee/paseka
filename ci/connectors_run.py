@@ -2,13 +2,13 @@
 
 ``python3 ci/connectors_run.py GROUP BINDIR WORKDIR`` needs a running user manager reachable over
 the user bus, which ``systemd-run --wait`` uses, and ``paseka-connectors``, ``paseka-connector-test``,
-``paseka-connector-mcp-example``, ``paseka-connector-mcp-synthetic``, ``paseka-connector-gmail``
+``paseka-connector-custom``, ``paseka-connector-mcp-synthetic``, ``paseka-connector-gmail``
 and ``paseka-connectors-https`` built with its ``connectors-loopback-http`` test switch in BINDIR. Each GROUP runs in
 its own CI step: ``sandbox`` (items land in a fake C10, a scripted MCP connector pages into it, the
-MCP example wrapping the synthetic server puts the test connector's records into it, a scripted
+custom wrapper wrapping the synthetic server puts the test connector's records into it, a scripted
 MCP server lingering after its last page is stopped after 3 s with the run ``ok``, the socket
-probes, the Landlock file probes and grants, the injected ``ENOSYS`` and ``EOPNOTSUPP``,
-``landlock = "off"``), ``outcomes``
+probes, the custom wrapper's cli program running the same socket and file probes, the Landlock
+file probes and grants, the injected ``ENOSYS`` and ``EOPNOTSUPP``, ``landlock = "off"``), ``outcomes``
 (``exec_failed``, a unit that cannot start, a non-zero exit, a timeout with its cursor kept,
 ``exec`` outside a unit) and ``broker`` (a listed loopback source
 under an owner ``allow`` reached with its first line, an unlisted entry and a loopback name without
@@ -37,6 +37,7 @@ import errno
 import json
 import os
 import platform
+import shlex
 import shutil
 import signal
 import socket
@@ -311,7 +312,7 @@ class Bed:
     def __init__(self, bindir: Path, work: Path) -> None:
         self.runner = bindir / "paseka-connectors"
         self.test = bindir / "paseka-connector-test"
-        self.example = bindir / "paseka-connector-mcp-example"
+        self.custom = bindir / "paseka-connector-custom"
         self.synthetic = bindir / "paseka-connector-mcp-synthetic"
         self.work = work
         self.dir = work / "connectors"
@@ -472,7 +473,7 @@ def mcp_run(bed: Bed, archive: FakeArchive) -> str:
 
 
 def example(bed: Bed, archive: FakeArchive) -> str:
-    """The MCP example wrapping the synthetic server: its puts carry the test connector's."""
+    """The custom wrapper wrapping the synthetic server: its puts carry the test connector's."""
     done, record = bed.run("example")
     if done.returncode != 0 or record["outcome"] != "ok":
         raise Failure(f"exit {done.returncode}, outcome {record['outcome']}: {done.stderr.strip()}")
@@ -492,6 +493,35 @@ def example(bed: Bed, archive: FakeArchive) -> str:
         f"outcome ok, {len(unsourced)} puts with source example equal to the test connector's "
         f"but for source, cursor {bed.cursor('example')}, unit {record.get('unit')}, "
         f"landlock_abi {abi}, {record['duration_ms']} ms"
+    )
+
+
+def cli_probes(bed: Bed, archive: FakeArchive, paths: Files) -> str:
+    """The custom wrapper's cli program runs in the run's isolation: the test connector's socket
+    probes are refused, a write outside its temporary directory is ``EACCES`` and one inside
+    it creates the file."""
+    done, record = bed.run("cliprobe")
+    if done.returncode != 0 or record["outcome"] != "ok":
+        raise Failure(f"exit {done.returncode}, outcome {record['outcome']}: {done.stderr.strip()}")
+    answers = {p["external_id"]: p["text"] for p in archive.of("cliprobe")
+               if p["external_id"].startswith("probe-")}
+    if set(answers) != {"probe-inet", "probe-unix", "probe-write", "probe-create"}:
+        raise Failure(f"probe items {sorted(answers)}")
+    created = bed.state / "cliprobe" / "data" / "cli-created.txt"
+    wrong = [a for a in (answers["probe-inet"], answers["probe-unix"]) if not a.endswith(REFUSED)]
+    if answers["probe-write"] != f"write {paths.outside}: {ACCESS}":
+        wrong.append(f"not EACCES: {answers['probe-write']}")
+    inside = answers["probe-create"]
+    if not inside.startswith(f"create {created}: ") or "errno" in inside:
+        wrong.append(f"refused in its temporary directory: {inside}")
+    if paths.outside.read_text(encoding="utf-8") != "outside\n":
+        wrong.append(f"{paths.outside} changed")
+    if wrong:
+        raise Failure("; ".join(wrong))
+    work = str(bed.work)
+    return (
+        f"landlock_abi {record.get('landlock_abi')}, unit {record.get('unit')}: "
+        + "; ".join(a.replace(work, "WORKDIR") for a in answers.values())
     )
 
 
@@ -950,6 +980,39 @@ FOLDS = {
 }
 
 
+def cli_connector(bed: Bed, paths: Files) -> None:
+    """The custom wrapper's cli connector ``cliprobe``: its program feeds the test connector one
+    request with the socket and file probes and prints its items as one JSON document."""
+    directory = bed.connector(
+        "cliprobe",
+        ["bin/paseka-connector-custom", "--kind", "cli", "--recipe",
+         str(bed.dir / "cliprobe" / "recipe.json"), "--granted", "none", "--", "/bin/sh",
+         str(bed.dir / "cliprobe" / "bin" / "probe.sh")],
+        transport="mcp",
+    )
+    (directory / "recipe.json").write_text(json.dumps({
+        "entries": "records", "id": "external_id", "text": "text", "kind": "kind",
+        "bytes": "bytes_b64", "cursor": "external_id", "after": "--after",
+    }), encoding="utf-8")
+    shutil.copy2(bed.custom, directory / "bin" / "paseka-connector-custom")
+    shutil.copy2(bed.test, directory / "bin" / "paseka-connector-test")
+    data = bed.state / "cliprobe" / "data"
+    request = json.dumps({
+        "contract": "0.1.0", "cursor": None, "limit": 1, "key_file": None, "data_dir": str(data),
+    })
+    probes = [
+        "--probe-inet", "--probe-unix", str(bed.c10), "--probe-write", str(paths.outside),
+        "--probe-create", str(data / "cli-created.txt"),
+    ]
+    test = shlex.quote(str(directory / "bin" / "paseka-connector-test"))
+    (directory / "bin" / "probe.sh").write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' {shlex.quote(request)} | {test} {shlex.join(probes)} |\n"
+        "  grep '\"type\":\"item\"' | { printf '{\"records\":['; paste -sd, -; printf ']}\\n'; }\n",
+        encoding="utf-8",
+    )
+
+
 def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
     """The connectors of every group and their ``paseka.toml``."""
     bed = Bed(bindir, work)
@@ -984,13 +1047,18 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
     synthetic = bed.dir / "example" / "bin" / "paseka-connector-mcp-synthetic"
     wrapper = bed.connector(
         "example",
-        ["bin/paseka-connector-mcp-example", "--tool", "list_records", "--entries", "records",
-         "--id", "id", "--text", "body", "--cursor", "seq", "--after", "after",
-         "--limit", "limit", "--", str(synthetic), "--count", str(SYNTHETIC_RECORDS)],
+        ["bin/paseka-connector-custom", "--kind", "mcp", "--recipe",
+         str(bed.dir / "example" / "recipe.json"), "--", str(synthetic),
+         "--count", str(SYNTHETIC_RECORDS)],
         transport="mcp",
     )
-    shutil.copy2(bed.example, wrapper / "bin" / "paseka-connector-mcp-example")
+    (wrapper / "recipe.json").write_text(json.dumps({
+        "tool": "list_records", "entries": "records", "id": "id", "text": "body",
+        "cursor": "seq", "after": "after", "limit": "limit",
+    }), encoding="utf-8")
+    shutil.copy2(bed.custom, wrapper / "bin" / "paseka-connector-custom")
     shutil.copy2(bed.synthetic, synthetic)
+    cli_connector(bed, paths)
     linger = bed.connector("linger", ["bin/run.sh"], transport="mcp")
     (linger / "bin" / "run.sh").write_text(
         "#!/bin/sh\n" + mcp_server([mcp_page(2, ["linger-1"], "l1", False)]) + "\nexec sleep 60\n",
@@ -1036,7 +1104,8 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
     script.chmod(0o755)
     bed.write(
         ["test", "unconfined", "probe", paths.name, "missing", "outsider", "failing", "sleeper",
-         "broker", "loopback", "limit", "direct", "gmail", "mcp", "example", "linger"],
+         "broker", "loopback", "limit", "direct", "gmail", "mcp", "example", "cliprobe",
+         "linger"],
         {
             "unconfined": {"landlock": "off"},
             "probe": {"key_file": str(paths.other_key)},
@@ -1055,9 +1124,12 @@ def sandbox(notices: Notices, bed: Bed, archive: FakeArchive, paths: Files) -> b
     items, refusals, grants = FOLDS["sandbox"]
     passed = notices.check(items, "connector run lands items in C10", lambda: lands(bed, archive))
     passed &= notices.check(items, "connector MCP run", lambda: mcp_run(bed, archive))
-    passed &= notices.check(items, "connector MCP example", lambda: example(bed, archive))
+    passed &= notices.check(items, "custom connector wrapping MCP", lambda: example(bed, archive))
     passed &= notices.check(items, "connector MCP linger", lambda: lingers(bed, archive))
     passed &= notices.check(refusals, "connector sockets refused", lambda: probes(bed, archive))
+    passed &= notices.check(
+        refusals, "custom cli connector isolation", lambda: cli_probes(bed, archive, paths),
+    )
     try:
         landlocked, granted = files(bed, archive, paths)
     except (Failure, OSError, subprocess.SubprocessError, KeyError) as e:

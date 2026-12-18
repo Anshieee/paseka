@@ -12,8 +12,8 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | C1 | `paseka-contracts`, `paseka-stash`, `paseka-toml-subset` | hmac, rusqlite, rustix, serde_json, sha2 |
 | `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-civil`, `paseka-contracts`, `paseka-stash` | rustix, rustls, serde, serde_json, signal-hook, ureq |
 | `paseka-civil` | `crates/civil` | lib (users: `paseka-api`, `paseka-channels`, `paseka-connector-google`, `paseka-core`, `paseka-engine`) | Civil calendar: proleptic Gregorian day counts and the TZif reader (RFC 8536) with its POSIX TZ rule. | — | — | — |
+| `paseka-connector-custom` | `crates/connector-custom` | 2 | Source connector: the custom connector wrapper of C11, the user's MCP server or CLI program served as read-only paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
 | `paseka-connector-google` | `crates/connector-google` | 2 | Source connectors: the Google ones of C11, Gmail and Calendar through the run's broker, which holds the owner's Google grant (ADR-0191). | C11 | `paseka-civil`, `paseka-contracts`, `paseka-stash` | listenfd, rustix, serde_json |
-| `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
 | `paseka-connector-test` | `crates/connector-test` | 2 | Source connector: the stdio test connector of C11, the conformance subject of the runner's tests. | C11 | `paseka-contracts` | listenfd, rustix, serde_json |
 | `paseka-contracts` | `crates/contracts` | contracts | Leaf crate: generated wire types for every contract and the two decoders of C9. | — | — | serde, serde_json |
 | `paseka-core` | `crates/core` | 2 | Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11), product plugins' host `paseka-plugins` (C12). | C1, C2, C4G, C6, C7, C9, C10, C11, C12 | `paseka-civil`, `paseka-contracts`, `paseka-https`, `paseka-stash`, `paseka-toml-subset` | hmac, landlock, rusqlite, rustix, serde, serde_json, sha2, signal-hook |
@@ -45,8 +45,8 @@ graph LR
   paseka_backup["paseka-backup"]
   paseka_channels["paseka-channels"]
   paseka_civil["paseka-civil"]
+  paseka_connector_custom["paseka-connector-custom"]
   paseka_connector_google["paseka-connector-google"]
-  paseka_connector_mcp_example["paseka-connector-mcp-example"]
   paseka_connector_test["paseka-connector-test"]
   paseka_contracts["paseka-contracts"]
   paseka_core["paseka-core"]
@@ -77,10 +77,10 @@ graph LR
   paseka_channels --> paseka_civil
   paseka_channels --> paseka_contracts
   paseka_channels --> paseka_stash
+  paseka_connector_custom --> paseka_contracts
   paseka_connector_google --> paseka_civil
   paseka_connector_google --> paseka_contracts
   paseka_connector_google --> paseka_stash
-  paseka_connector_mcp_example --> paseka_contracts
   paseka_connector_test --> paseka_contracts
   paseka_core --> paseka_civil
   paseka_core --> paseka_contracts
@@ -134,7 +134,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C8 | 0.13.0 | draft | json-schema | `contracts/c8-session-journal.schema.json` | Session journal | `paseka-engine` |
 | C9 | 0.36.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-feedback`, `paseka-garden`, `paseka-hive-mcp` |
 | C10 | 0.8.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
-| C11 | 0.4.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-google`, `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core`, `paseka-engine`, `paseka-plugin-garmin` |
+| C11 | 0.4.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-custom`, `paseka-connector-google`, `paseka-connector-test`, `paseka-core`, `paseka-engine`, `paseka-plugin-garmin` |
 | C12 | 1.2.0 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-api`, `paseka-core`, `paseka-engine`, `paseka-plugin-activity`, `paseka-plugin-finances`, `paseka-plugin-garmin`, `paseka-plugin-nutrition` |
 | C13 | 0.1.0 | draft | json-schema | `contracts/c13-feedback-batch.schema.json` | Feedback batch | `paseka-feedback`, `paseka-intake` |
 | C14 | 0.2.0 | draft | json-schema | `contracts/c14-bug-report.schema.json` | Bug report | `paseka-feedback`, `paseka-intake` |

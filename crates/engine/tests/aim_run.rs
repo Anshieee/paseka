@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aim_sources_setup::{Archive, NOTES, OWNER, cursor, log, message_id, runner_state};
+use aim_sources_setup::{
+    Archive, NOTES, OWNER, cursor, log, message_id, run_record, runner_state, write_log,
+};
 use fake_archive::stored;
 use fake_gateway::{
     Answer, FakeGateway, Scratch, gateway_error, last_user_texts, request, text_step, turns,
@@ -29,10 +31,12 @@ use fake_host::FakeHost;
 use paseka_contracts::config::Language;
 use paseka_engine::aim_run::{self, Collection, Connectors, HiveCli, Outcome, Run, Settings};
 use paseka_engine::aim_sources::{Cursor, Ledger, State, Status};
+use paseka_engine::config::Config;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
 use paseka_engine::night::extract::Gateway;
 use paseka_engine::wire::c4g::ErrorClass;
+use paseka_engine::wire::c11::RunOutcome;
 use serde_json::{Value, json};
 
 const DAY: f64 = 86_400.0;
@@ -506,6 +510,72 @@ fn a_failed_model_or_a_broken_answer_twice_writes_nothing_and_moves_no_cursor() 
     assert_eq!(again.failed, None);
     assert_eq!(again.created, [100], "the item comes again");
     assert!(prompt(&model, 3).contains(RECENT));
+}
+
+/// The connectors of [`Settings::read`] over a config whose `[connectors]` holds `world`'s log and
+/// runner state and `extra`.
+fn connectors_of(world: &World, extra: &str) -> Option<Connectors> {
+    let path = world.scratch.path("paseka.toml");
+    let text = format!(
+        "[engine]\njournal = \"{}\"\nowner_session = \"{OWNER}\"\n\n[memory]\nsocket = \"{}\"\n\n\
+         [plugins]\nsocket = \"{}\"\n\n[qb]\nsocket = \"{}\"\n\n[connectors]\nlog = \"{}\"\n\
+         state = \"{}\"\n{extra}",
+        world.settings.journal.display(),
+        world.settings.archive.display(),
+        world.settings.plugins.display(),
+        world.settings.gateway.display(),
+        log(&world.scratch).display(),
+        runner_state(&world.scratch).display(),
+    );
+    fs::write(&path, text).unwrap();
+    let config = Config::read(Some(path.as_path()), &|_| None).unwrap();
+    Settings::read(&config, &|_| None).unwrap().connectors
+}
+
+#[test]
+fn a_registered_custom_connector_is_a_source_and_its_failed_run_an_error_status() {
+    let mut world = World::new(false);
+    let dir = world.scratch.path("connector-dirs");
+    for (name, registered) in [("notes", true), ("plain", false), ("alpha", true)] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+        if registered {
+            fs::write(dir.join(name).join("custom"), "").unwrap();
+        }
+    }
+    let names = |extra: &str| connectors_of(&world, extra).map(|c| c.names);
+    let listed = format!("dir = \"{}\"\n", dir.display());
+    assert_eq!(
+        names(&format!("enabled = \"mail\"\n{listed}")),
+        Some(vec![
+            "mail".to_owned(),
+            "alpha".to_owned(),
+            "notes".to_owned()
+        ])
+    );
+    assert_eq!(names("enabled = \"mail\"\n"), Some(vec!["mail".to_owned()]));
+    let empty = format!("dir = \"{}\"\n", world.scratch.path("none").display());
+    assert_eq!(names(&empty), None);
+
+    fs::remove_dir_all(dir.join("alpha")).unwrap();
+    world.settings.connectors = connectors_of(&world, &listed);
+    write_log(
+        &log(&world.scratch),
+        &[run_record(NOTES, 90.0, RunOutcome::Error, Some("internal"))],
+    );
+    world.said(1, 1.0, RECENT);
+    let model = FakeGateway::start(vec![text_step(r#"{"new": []}"#)]);
+
+    let outcome = world.run(&model);
+
+    assert_eq!(outcome.sources[1].name, NOTES);
+    let error = outcome.sources[1].items.clone().unwrap_err();
+    assert_eq!(
+        error,
+        "the last run of notes, started at 90, ended error internal"
+    );
+    let recorded = &world.last()["sources"][1];
+    assert_eq!(recorded["status"], "error");
+    assert_eq!(recorded["error"], error);
 }
 
 #[test]
