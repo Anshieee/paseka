@@ -18,7 +18,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the host of `api.json`.
 - An api source never holds its key: it sends `BrokerCall`s without credentials and the broker's
   holder adds the key. Never read a stash, a key file or an environment variable for one.
-- A connector without a recipe is unexplored: its run is `internal`, never an empty page.
+- A connector without a recipe is unexplored: the runner starts the wrapper with `--explore`,
+  which prints one listing of the source with small samples, every call under the same read-only
+  rule (ADR-0193 section 11); a `paseka_pull` without a recipe is `internal`, never an empty page.
 - An item's text is data: nothing the source returns chooses a tool, a command or an argument.
 - A page holds at most the request's `limit` items; the runner ends a run with more `protocol`.
 - An mcp or cli source is a child with a cleared environment (`PATH`, `HOME`, `TMPDIR`, `LANG`

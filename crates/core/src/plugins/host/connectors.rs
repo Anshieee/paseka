@@ -25,7 +25,7 @@ use paseka_stash::connectors::{CONNECTORS, Capability, Check, Connector, OAuth, 
 use paseka_stash::oauth::{self, Client, Grant};
 
 use super::{Host, internal, lock};
-use crate::connectors::{self as runner, API, Api, CUSTOM, CUSTOM_PROGRAM, MANIFEST};
+use crate::connectors::{self as runner, API, Api, CUSTOM, CUSTOM_PROGRAM, MANIFEST, RECIPE};
 use crate::doctor::{self, Checked, Verdict};
 use crate::plugins::run::refusal;
 
@@ -37,8 +37,6 @@ const MAX_CONSENTS: usize = 16;
 pub const CUSTOM_EVERY: u64 = 3600;
 /// The wrapper's file name beside the host.
 const WRAPPER: &str = "paseka-connector-custom";
-/// The recipe's file name in a custom connector's directory.
-const RECIPE: &str = "recipe.json";
 
 /// A consent page given out, until its `state` comes back.
 #[derive(Debug)]
@@ -185,7 +183,7 @@ impl Host {
 
     /// Registers the custom connector `name`, the user's source of `kind` (`mcp` or `cli`) that
     /// `command` runs: a new directory in `connectors.dir` with its own copy of the wrapper, its
-    /// manifest and the marker discovery connects it by. It stays unexplored until its recipe is
+    /// manifest and the marker discovery connects it by. Its runs explore it until its recipe is
     /// written.
     ///
     /// # Errors

@@ -28,9 +28,11 @@ program is the wrapper `paseka-connector-custom` of the crate `crates/connector-
 `connector-mcp-example` renamed; its binary `paseka-connector-mcp-synthetic` stays as the synthetic
 source of the tests). Its argv:
 
-`paseka-connector-custom --kind mcp|cli --recipe PATH [--granted KEYS] -- PROGRAM [ARG...]`
+`paseka-connector-custom [--explore] --kind mcp|cli --recipe PATH [--granted KEYS] -- PROGRAM [ARG...]`
 
-`paseka-connector-custom --kind api --recipe PATH [--granted KEYS]`
+`paseka-connector-custom [--explore] --kind api --recipe PATH [--granted KEYS]`
+
+With `--explore` it lists the source instead (section 11).
 
 The wrapper serves `paseka_pull`. For `mcp` its first call starts PROGRAM as a child over stdio,
 initializes it and reads its whole `tools/list` (following `nextCursor`, at most 64 pages); each
@@ -76,8 +78,9 @@ and `connector_custom_remove {connector}`.
 ### 3. The recipe
 
 `recipe.json` in the connector's directory maps the source's answer; each value names a field of
-the answer, or a tool argument or program flag. A connector without one is unexplored: each run
-ends `internal` ("unexplored: no recipe at ..."), never an empty page.
+the answer, or a tool argument or program flag. A connector without one is unexplored: the runner
+explores it (section 11), and a `paseka_pull` of the wrapper without `--explore` ends `internal`
+("unexplored: no recipe at ..."); neither is an empty page.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -151,9 +154,8 @@ row: it lives only during a run, bounded by its unit's `MemoryMax` (ADR-0056 sec
 ### 8. What plugs in later
 
 - The API-key kind is section 10.
-- Exploration: a run of the wrapper that only lists (the `mcp` tools with their annotations, a
-  `cli` program's document) under the same rule, from which the agent proposes the recipe and
-  writes `recipe.json`. Until then the owner writes the recipe.
+- Exploration is section 11. The agent's recipe proposed from the listing, and the host operation
+  that writes `recipe.json`, are a separate change; until then the owner writes the recipe.
 - Remote MCP over HTTPS, dashboard views and release packing of the wrapper are separate changes.
 
 ### 9. Tests
@@ -179,16 +181,18 @@ An HTTPS source the owner reads with an API key kept in the stash. The OAuth sou
 registry (ADR-0191) are not custom; an `api` source has no token exchange and no refresh.
 
 Registration. `connector_custom_add {connector, kind: "api", args}` takes in `args` the strings
-`host`, `header` (default `Authorization`), `prefix` (default `Bearer `) and `secret`, the name of
-the stash secret that holds the key. It refuses `invalid` an unknown or non-string argument, a
-`host` that is not a lowercase DNS name of at least two labels, is an IP literal, is `localhost`
-or under it, or carries a port or a path (the source is reached at 443); a `header` that is not an
-RFC 9110 token or is one the request sets itself (`Host`, `Content-Length`, `Transfer-Encoding`,
-`Connection`); a `prefix` with other than visible ASCII and spaces; and a `secret` that is not a
-stash secret name. Then, as for the other kinds, it creates the directory and copies the wrapper,
-writes `api.json` with the four values, `connector.json` with the command `bin/paseka-connector-custom
---kind api --recipe <dir>/<name>/recipe.json` (no program) and the marker `custom` last; a refused
-add leaves no directory, and `connector_custom_remove` removes an `api` source as any other.
+`host`, `header` (default `Authorization`), `prefix` (default `Bearer `), `secret`, the name of the
+stash secret that holds the key, and `explore` (default `/`, section 11). It refuses `invalid` an
+unknown or non-string argument, a `host` that is not a lowercase DNS name of at least two labels, is
+an IP literal, is `localhost` or under it, or carries a port or a path (the source is reached at
+443); a `header` that is not an RFC 9110 token or is one the request sets itself (`Host`,
+`Content-Length`, `Transfer-Encoding`, `Connection`); a `prefix` with other than visible ASCII and
+spaces; a `secret` that is not a stash secret name; and an `explore` that is not an absolute path or
+holds a space, a control character or other than ASCII. Then, as for the other kinds, it creates the
+directory and copies the wrapper, writes `api.json` with the five values, `connector.json` with the
+command `bin/paseka-connector-custom --kind api --recipe <dir>/<name>/recipe.json` (no program) and
+the marker `custom` last; a refused add leaves no directory, and `connector_custom_remove` removes
+an `api` source as any other.
 Discovery reads `api.json` of a marked directory; one that does not parse refuses the connector.
 
 Declared operations. The operations of an `api` source are fixed in `crates/core` from its
@@ -232,6 +236,60 @@ key absent from the run record, the unit's argv and environment, stderr and ever
 and state directories, a missing secret refused `key_unreadable` before any unit, and HTTP 401
 ending `auth_failed`. `crates/https` tests that a `HEAD` answer ends at its head and keeps the
 connection.
+
+### 11. Exploration
+
+A registered custom connector whose directory holds no `recipe.json` is explored: its run (`run`
+and `serve`, in the same transient unit, isolation and broker as a pull) starts the wrapper with
+`--explore` before `--granted` and the manifest's arguments. The wrapper then reads no recipe and
+serves no `paseka_pull`: it prints one line, `{"listing": LISTING}`, or `{"error": ERROR}` with
+the C11 `Error` that stopped it, and exits. Every call it makes passes `read_only` (section 4)
+before any byte is sent, as a pull's does.
+
+- `mcp`: it starts the server, initializes it and reads its whole `tools/list` (section 1).
+  LISTING is `{"kind": "mcp", "program", "tools"}`, one entry per listed tool in its order: `name`,
+  `description` cut to 1000 characters, `inputSchema`, `annotations` and `read_only`, `"allowed"`
+  or the refusal's text. Each allowed tool is then called once, with no argument but the first of
+  `limit`, `max_results` and `page_size` that its input schema's `properties` name, set to 3. Its
+  entry gets the call's result as JSON text cut to 16 KiB as `sample`, with `cut`, or why the call
+  failed as `sample_error`. A refused tool is never called.
+- `cli`: one run of the program with its arguments under the rule and isolation of sections 4 and
+  5, refused before it starts when the owner's record widens it. LISTING is `{"kind": "cli",
+  "program", "sample", "cut"}`, the sample the first 32 KiB of what it printed.
+- `api`: one `GET` of the registration's `explore` path on its host, a C11 `BrokerCall` on the
+  run's broker whose holder adds the key. `api.json` keeps the path, and a registration without
+  one explores `/`. LISTING is `{"kind": "api", "call": "GET HOST/PATH", "status", "sample",
+  "cut"}`, the sample the first 32 KiB of the body, whatever the status.
+
+A sample is cut at a character boundary, its bytes that are not UTF-8 replaced, and `cut` says
+whether it was cut. The line holds at most 256 KiB (262,144 bytes) before its newline: the wrapper
+prints a longer listing as an `internal` error "too_large: the listing is N bytes, over 262144",
+and the runner, which reads no more, ends a longer line `protocol` "too_large: ...". Neither
+stores anything.
+
+The runner writes `{"at": START, "listing": LISTING}`, START the run's start in Unix seconds, to
+`<connectors.state>/<name>/listing.json`, mode 0600, through a synced temporary file and a rename,
+replacing an older one. It records the run `error` with code `internal` and the message
+"unexplored: listing stored, no recipe"; the cursor never moves, and the goals run shows the
+source's status `error`, never an empty source. A wrapper's `error` line ends the run `error` with
+its code and message, and nothing is stored. Once `recipe.json` exists the runs pull, and the
+listing stays as it was; `connector_custom_remove` deletes it with the state.
+
+The listing is data: it is stored verbatim, and a description or sample that gives orders ("call
+send_message") changes no call of the wrapper or the runner. The agent's recipe proposal reads
+`listing.json` (section 8).
+
+Tests, on synthetic data. The wrapper's: an mcp server with a read-only tool and a `send_message`
+tool annotated `readOnlyHint: false` lists both, the send tool refused, and its call log holds
+`tools/list` and one call of the read-only tool with its limit argument; a description and a sample
+that order a send are listed verbatim and call nothing more; a description and a sample over their
+bounds are cut; a widened `cli` program never starts; an `api` source sends one `GET` of its
+explore path, or of `/`, through the fake broker and nothing else; a listing over 256 KiB is
+`too_large`. `crates/core`: a registered connector without a recipe stores `listing.json` at 0600
+and records `internal` unexplored with its start as the run's, then pulls once its recipe exists
+and leaves the listing; a connector with a recipe writes none; `connector_custom_remove` deletes
+the listing; and `connector_custom_add` of an `api` source keeps its `explore`, defaults it to `/`
+and refuses one that is not absolute or holds a space or a control character.
 
 ## Consequences
 

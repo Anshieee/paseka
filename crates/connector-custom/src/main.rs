@@ -9,6 +9,8 @@
 //!
 //! - `--recipe` is the connector's `recipe.json` ([`recipe::Recipe`]); a connector without one is
 //!   unexplored.
+//! - `--explore`, anywhere before `--`, reads no recipe and serves nothing: it prints one listing
+//!   of the source, or the C11 `Error` that stopped it, as one JSON line ([`explore::run`]).
 //! - `--granted` lists the widenings of the owner's `[connectors.<name>]` record, comma-separated,
 //!   or `none`; the runner passes it to a registered custom connector.
 //! - `mcp`: the first call starts PROGRAM as a child over stdio and lists its tools, and each call
@@ -31,6 +33,7 @@
 
 mod api;
 mod cli;
+mod explore;
 mod mcp;
 mod read_only;
 mod recipe;
@@ -60,9 +63,15 @@ const MAX_MESSAGE: u64 = 64 * 1024 * 1024;
 const MAX_CURSOR: usize = 4096;
 
 fn main() -> ExitCode {
+    let started = take_broker()
+        .and_then(|broker| Args::parse(std::env::args().skip(1)).map(|args| (args, broker)));
+    let source = match started {
+        Ok((args, broker)) if args.explore => return explore::run(&args, broker),
+        Ok((args, broker)) => Source::read(args, broker),
+        Err(e) => Err(e),
+    };
     let mut server = Server {
-        source: take_broker()
-            .and_then(|broker| Source::read(Args::parse(std::env::args().skip(1))?, broker)),
+        source,
         wrapped: None,
     };
     let mut out = io::stdout().lock();
@@ -107,15 +116,25 @@ struct Args {
     /// PROGRAM of an `mcp` or `cli` source; an `api` source names none.
     program: Option<String>,
     argv: Vec<String>,
+    /// Whether argv names `--explore`.
+    explore: bool,
 }
 
 impl Args {
     fn parse(mut argv: impl Iterator<Item = String>) -> Result<Self, String> {
         let (mut kind, mut recipe, mut granted, mut program) = (None, None, None, None);
+        let mut explore = false;
         while let Some(flag) = argv.next() {
             if flag == "--" {
                 program = Some(argv.next().ok_or("argv names no PROGRAM after --")?);
                 break;
+            }
+            if flag == "--explore" {
+                if explore {
+                    return Err("repeated argument --explore".to_owned());
+                }
+                explore = true;
+                continue;
             }
             let value = argv.next().ok_or_else(|| format!("{flag} needs a value"))?;
             let slot = match flag.as_str() {
@@ -157,7 +176,15 @@ impl Args {
             granted,
             program,
             argv: argv.collect(),
+            explore,
         })
+    }
+
+    /// PROGRAM of an `mcp` or `cli` source.
+    fn program(&self) -> Result<&str, Error> {
+        self.program
+            .as_deref()
+            .ok_or_else(|| internal("argv has no -- PROGRAM".to_owned()))
     }
 }
 
@@ -182,14 +209,6 @@ impl Source {
             Kind::Mcp | Kind::Cli => None,
         };
         Ok(Self { args, recipe, api })
-    }
-
-    /// PROGRAM of an `mcp` or `cli` source.
-    fn program(&self) -> Result<&str, Error> {
-        self.args
-            .program
-            .as_deref()
-            .ok_or_else(|| internal("argv has no -- PROGRAM".to_owned()))
     }
 }
 
@@ -270,7 +289,7 @@ impl Server {
                 api.list(&source.recipe, &request)?
             }
             Kind::Cli => {
-                let program = source.program()?;
+                let program = source.args.program()?;
                 let content = cli::list(program, &source.args, &source.recipe, &request)?;
                 (program.to_owned(), content)
             }
@@ -278,7 +297,7 @@ impl Server {
                 let wrapped = if let Some(wrapped) = &mut self.wrapped {
                     wrapped
                 } else {
-                    let started = mcp::Wrapped::start(source.program()?, &source.args)?;
+                    let started = mcp::Wrapped::start(source.args.program()?, &source.args)?;
                     self.wrapped.insert(started)
                 };
                 let listed = wrapped.list(&source.recipe, &request);
@@ -286,7 +305,7 @@ impl Server {
                     // A server that failed once is started afresh by the next call.
                     self.wrapped = None;
                 }
-                (source.program()?.to_owned(), listed?)
+                (source.args.program()?.to_owned(), listed?)
             }
         };
         let from = source.recipe.tool.as_ref().unwrap_or(&from);
