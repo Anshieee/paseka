@@ -38,7 +38,7 @@ impl Wrapped {
     /// # Errors
     /// `internal` when it does not start, `source_unavailable` when it answers amiss.
     pub(crate) fn start(args: &Args) -> Result<Self, Error> {
-        let mut child = crate::child(&args.program, &args.args)
+        let mut child = crate::child(&args.program, &args.program_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
