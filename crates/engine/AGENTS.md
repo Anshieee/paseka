@@ -120,14 +120,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `engine.c6_socket` and never changes the night's exit status. Tests: `tests/day_summary.rs`
   (`serve` with the fake gateway as model and archive, and `night --stage f`) and the unit tests
   of `day_summary`.
-- The goals' run (`src/aim_run.rs`, `src/aim_sources.rs`, the binary `src/bin/paseka-aims.rs`,
-  ADR-0189 sections 10 and 11) is an owner-designed addition, not a port. `paseka-engine` never
-  links it, so it stays out of `serve`'s size and RSS. One run cleans the goals' journals, pulls
-  the dialogue, collects every source from its cursor, asks one model request with no tools whose
-  answer only the schema of `aim_run::SYSTEM` admits, writes what passes the checks through the
-  host's `aim_*` ops and only then commits the cursors; `register` and `unregister` make and stop
-  its Hive series through the hive's CLI. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs` and
-  the unit tests of `aim_run`.
+- The goals' run (`src/aim_run.rs`, `src/aim_sources.rs`, `src/aim_explore.rs`, the binary
+  `src/bin/paseka-aims.rs`, ADR-0189 sections 10 and 11, ADR-0193 section 12) is an
+  owner-designed addition, not a port. `paseka-engine` never links it, so it stays out of
+  `serve`'s size and RSS. One run cleans the goals' journals, proposes the recipes of at most 3
+  explored custom connectors (one request each with no tools, the listing as data, the proposal
+  checked against it and written only through `connector_custom_recipe`), pulls the dialogue,
+  collects every source from its cursor, asks one model request with no tools whose answer only
+  the schema of `aim_run::SYSTEM` admits, writes what passes the checks through the host's `aim_*`
+  ops and only then commits the cursors; `register` and `unregister` make and stop its Hive
+  series through the hive's CLI. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs`,
+  `tests/aim_explore.rs` and the unit tests of `aim_run`.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,

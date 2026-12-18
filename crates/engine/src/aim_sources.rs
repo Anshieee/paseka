@@ -29,7 +29,7 @@ pub const CONNECTOR_ITEM: &str = "item";
 const RUNNER_STATE: &str = "runner.json";
 /// The marker the plugin host's `connector_custom_add` writes into the directory of a custom
 /// connector it registered (ADR-0193 section 2).
-const CUSTOM: &str = "custom";
+pub(crate) const CUSTOM: &str = "custom";
 /// Seconds before the run's start that a source with no cursor yet reads back: 14 days.
 pub const FIRST_WINDOW: f64 = 14.0 * 86_400.0;
 

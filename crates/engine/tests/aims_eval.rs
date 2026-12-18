@@ -108,6 +108,7 @@ impl Eval {
                 names: CONNECTORS.into_iter().map(str::to_owned).collect(),
                 log: log(&scratch),
                 state: runner_state(&scratch),
+                dir: None,
             }),
         };
         Self {

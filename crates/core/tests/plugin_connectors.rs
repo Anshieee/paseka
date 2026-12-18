@@ -4,12 +4,13 @@
 //! switch, against a loopback fake of the services; each state, its todo, the guide and Google's
 //! services in the request's language, the consent page and its single-use state, and no secret
 //! in any answer. Then `connector_custom_add`, with an api source's registration through the
-//! client's answer, and `connector_custom_remove` (ADR-0193 sections 2 and 10) on an in-process
-//! host.
+//! client's answer, `connector_custom_remove` and `connector_custom_recipe`, which the copied
+//! wrapper checks (ADR-0193 sections 2, 10 and 12), on an in-process host.
 
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -886,6 +887,85 @@ fn removing_a_directory_that_add_did_not_create_is_refused_and_keeps_it() {
     }
     assert!(own.join("connector.json").is_file());
     assert!(state.join("notes").is_dir());
+}
+
+/// The recipe of the synthetic server's `list_records`.
+fn records_recipe() -> serde_json::Map<String, serde_json::Value> {
+    let recipe = serde_json::json!({"tool": "list_records", "entries": "records", "id": "id",
+        "text": "body", "cursor": "seq", "after": "after", "limit": "limit"});
+    recipe.as_object().expect("an object").clone()
+}
+
+#[test]
+fn a_recipe_through_the_client_is_written_at_0644_and_never_replaces_one() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    host.connector_custom_add("notes", "mcp", &program())
+        .expect("added");
+    let mut request = client_request(ClientOp::ConnectorCustomRecipe, None);
+    request.connector = Some("notes".to_owned());
+    request.args = Some(records_recipe());
+
+    let answer = client::handle(&host, &request);
+
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(answer.result, Some(serde_json::json!("notes")));
+    let path = dir.join("notes/recipe.json");
+    let mode = fs::metadata(&path)
+        .expect("recipe.json")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
+    let written = fs::read(&path).expect("recipe.json");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&written).expect("JSON"),
+        serde_json::Value::Object(records_recipe())
+    );
+    assert!(!dir.join("notes/recipe.json.tmp").exists());
+
+    let mut other = records_recipe();
+    other.insert("text".to_owned(), serde_json::json!("title"));
+    let refused = host
+        .connector_custom_recipe("notes", &other)
+        .expect_err("a recipe exists");
+    assert_eq!(refused.code, RefusalCode::Duplicate);
+    assert_eq!(fs::read(&path).expect("recipe.json"), written, "kept");
+}
+
+#[test]
+fn a_recipe_for_an_unmarked_directory_or_one_the_wrapper_rejects_is_refused_and_not_written() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let own = dir.join("own");
+    fs::create_dir_all(&own).expect("the owner's connector");
+    fs::write(own.join("connector.json"), "{}").expect("its manifest");
+    let refused = host
+        .connector_custom_recipe("own", &records_recipe())
+        .expect_err("unmarked");
+    assert_eq!(refused.code, RefusalCode::NotAllowed);
+    assert!(!own.join("recipe.json").exists());
+
+    host.connector_custom_add("notes", "cli", &program())
+        .expect("added");
+    let temp = dir.join("notes/recipe.json.tmp");
+    let mut unstrung = records_recipe();
+    unstrung.remove("tool");
+    unstrung.insert("limit".to_owned(), serde_json::json!(10));
+    for (recipe, why) in [
+        (
+            records_recipe(),
+            "the recipe names a tool, which only an mcp source has",
+        ),
+        (unstrung, "limit is not a non-empty string"),
+    ] {
+        let refused = host
+            .connector_custom_recipe("notes", &recipe)
+            .expect_err(why);
+        assert_eq!(refused.code, RefusalCode::Invalid, "{why}");
+        assert_eq!(refused.message, format!("{}: {why}", temp.display()));
+        assert!(!dir.join("notes/recipe.json").exists(), "{why}");
+        assert!(!temp.exists(), "{why}");
+    }
 }
 
 /// The registration of the api source of `api.example.test` whose key is `NOTES_KEY`.

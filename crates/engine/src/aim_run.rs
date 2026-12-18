@@ -1,8 +1,9 @@
 //! The goals' run (ADR-0189 section 11), an owner-designed addition, not a port: `paseka-aims`,
-//! which a hive series starts, trims the goals' journals, collects every source of
-//! [`crate::aim_sources`], asks the model once for JSON in the shape [`SYSTEM`] gives, with no
-//! tools, checks each proposed write against what it collected and the goals, writes it through
-//! the plugin host's `aim_*` ops and only then moves the cursors. [`register`] makes its series.
+//! which a hive series starts, trims the goals' journals, has [`crate::aim_explore`] propose the
+//! recipes of explored custom connectors, collects every source of [`crate::aim_sources`], asks
+//! the model once for JSON in the shape [`SYSTEM`] gives, with no tools, checks each proposed write
+//! against what it collected and the goals, writes it through the plugin host's `aim_*` ops and
+//! only then moves the cursors. [`register`] makes its series.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -20,6 +21,7 @@ use paseka_contracts::plugin_client::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::aim_explore::{self, Custom, Explored, Proposal};
 use crate::aim_sources::{self, Chat, Connector, FIRST_WINDOW, Item, Ledger, Source};
 use crate::config::{self, Config, Setting};
 use crate::goals::one_line;
@@ -140,6 +142,8 @@ pub struct Connectors {
     pub log: PathBuf,
     /// `connectors.state`.
     pub state: PathBuf,
+    /// `connectors.dir`, none when unset.
+    pub dir: Option<PathBuf>,
 }
 
 /// What a run reads from `paseka.toml`.
@@ -180,18 +184,19 @@ impl Settings {
             .text(night::ROUTE, env(night::ROUTE.env))?
             .unwrap_or_else(|| night::DEFAULT_ROUTE.to_owned());
         let mut names = config.names(CONNECTORS_ENABLED, env(CONNECTORS_ENABLED.env));
-        match config.path(CONNECTORS_DIR, env(CONNECTORS_DIR.env)) {
-            Ok(dir) => {
-                let custom = aim_sources::registered(&dir)
-                    .map_err(|e| config::Error::Unreadable(CONNECTORS_DIR, dir.clone(), e))?;
-                for name in custom {
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
+        let dir = match config.path(CONNECTORS_DIR, env(CONNECTORS_DIR.env)) {
+            Ok(dir) => Some(dir),
+            Err(config::Error::Missing(_)) => None,
+            Err(e) => return Err(e),
+        };
+        if let Some(dir) = &dir {
+            let custom = aim_sources::registered(dir)
+                .map_err(|e| config::Error::Unreadable(CONNECTORS_DIR, dir.clone(), e))?;
+            for name in custom {
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
-            Err(config::Error::Missing(_)) => {}
-            Err(e) => return Err(e),
         }
         let connectors = if names.is_empty() {
             None
@@ -200,6 +205,7 @@ impl Settings {
                 names,
                 log: path(CONNECTORS_LOG)?,
                 state: path(CONNECTORS_STATE)?,
+                dir,
             })
         };
         Ok(Self {
@@ -314,6 +320,8 @@ pub struct Outcome {
     /// The writes the host refused, each its op with the refusal's code and message; each is
     /// dropped and the run goes on.
     pub refusals: Vec<String>,
+    /// The recipe proposals of the custom connectors, in name order.
+    pub recipes: Vec<Explored>,
 }
 
 impl Outcome {
@@ -327,6 +335,24 @@ impl Outcome {
                 Err(e) => json!({"name": s.name, "status": "error", "error": e}),
             })
             .collect();
+        let recipes: Vec<Value> = self
+            .recipes
+            .iter()
+            .map(|r| match &r.proposal {
+                Proposal::Written => json!({"connector": r.connector, "status": "written"}),
+                Proposal::Dropped(why) => {
+                    json!({"connector": r.connector, "status": "dropped", "reason": why})
+                }
+                Proposal::Failed(why) => {
+                    json!({"connector": r.connector, "status": "failed", "reason": why})
+                }
+            })
+            .collect();
+        let recipes_dropped = self
+            .recipes
+            .iter()
+            .filter(|r| matches!(r.proposal, Proposal::Dropped(_)))
+            .count();
         let d = self.dropped;
         json!({
             "started_at": self.started_at,
@@ -342,8 +368,9 @@ impl Outcome {
             "moved": self.moved,
             "dropped": {"uncited": d.uncited, "repeated": d.repeated, "unknown": d.unknown,
                         "unchanged": d.unchanged, "ruled_out": d.ruled_out,
-                        "refused": self.refusals.len()},
+                        "refused": self.refusals.len(), "recipe": recipes_dropped},
             "refusals": self.refusals,
+            "recipes": recipes,
         })
     }
 
@@ -379,6 +406,14 @@ impl Outcome {
         for refusal in &self.refusals {
             let _ = write!(line, "; refused {refusal}");
         }
+        for recipe in &self.recipes {
+            let name = &recipe.connector;
+            let _ = match &recipe.proposal {
+                Proposal::Written => write!(line, "; recipe of {name} written"),
+                Proposal::Dropped(why) => write!(line, "; recipe of {name} dropped: {why}"),
+                Proposal::Failed(why) => write!(line, "; recipe of {name} failed: {why}"),
+            };
+        }
         line
     }
 }
@@ -396,6 +431,8 @@ pub struct Run {
     pub chat: Chat,
     /// The enabled and the registered custom connectors.
     pub connectors: Vec<Connector>,
+    /// The connectors whose recipes the run may propose, none without `connectors.dir`.
+    pub custom: Option<Custom>,
     /// Most bytes of the items the model reads, [`INPUT_BYTES`] unless set.
     pub input_bytes: usize,
 }
@@ -422,12 +459,20 @@ impl Run {
                 })
                 .collect()
         });
+        let custom = settings.connectors.as_ref().and_then(|c| {
+            c.dir.as_ref().map(|dir| Custom {
+                dir: dir.clone(),
+                state: c.state.clone(),
+                names: c.names.clone(),
+            })
+        });
         Self {
             dir: settings.dir(),
             plugins: settings.plugins.clone(),
             language: settings.language,
             chat,
             connectors,
+            custom,
             input_bytes: INPUT_BYTES,
         }
     }
@@ -447,14 +492,16 @@ impl Run {
         outcome
     }
 
-    /// The run's steps in their order: cleanup, the dialogue's pull, the start time, the
-    /// collections, the model and the writes when anything is new, then the cursors.
+    /// The run's steps in their order: cleanup, the recipe proposals, the dialogue's pull, the
+    /// start time, the collections, the model and the writes when anything is new, then the
+    /// cursors.
     fn steps(&mut self, model: &mut dyn Model, outcome: &mut Outcome) -> Result<(), String> {
         outcome.removed = self
             .host(&json!({"op": "aims_cleanup"}), "aims_cleanup")?
             .as_array()
             .map(Vec::len)
             .ok_or_else(|| "aims_cleanup: the answer is not a list".to_owned())?;
+        outcome.recipes = aim_explore::propose(self, model, &mut outcome.calls)?;
         self.chat.sync();
         let start = crate::trace::now();
         outcome.started_at = start;
@@ -507,7 +554,13 @@ impl Run {
         let done = self.list(AimState::Done)?.aims;
         let rejected = self.list(AimState::Rejected)?.aims;
         let prompt = prompt(shown, &goals, &done, &rejected, first);
-        let answer = ask(model, &system(self.language), &prompt, &mut outcome.calls)?;
+        let answer = ask(
+            model,
+            &system(self.language),
+            &prompt,
+            &mut outcome.calls,
+            parse,
+        )?;
         let taken = goals
             .iter()
             .chain(&rejected)
@@ -525,7 +578,7 @@ impl Run {
     }
 
     /// The plugin host's answer to `request`.
-    fn call(&self, request: &Value) -> Result<Value, plugin_host::Error> {
+    pub(crate) fn call(&self, request: &Value) -> Result<Value, plugin_host::Error> {
         let line = request.to_string().into_bytes();
         plugin_host::call(&self.plugins, line, HOST_DEADLINE, HOST_ANSWER)
     }
@@ -616,7 +669,7 @@ fn system(language: Language) -> String {
 }
 
 /// `value` as one line of data: JSON with every `<` escaped, so no text closes its block.
-fn data(value: &Value) -> String {
+pub(crate) fn data(value: &Value) -> String {
     let mut line = value.to_string().replace('<', "\\u003c");
     line.push('\n');
     line
@@ -687,14 +740,15 @@ fn prompt(
     text
 }
 
-/// The model's answer to `prompt`, asked once more naming the broken rule when it breaks the
-/// schema; `calls` counts the requests.
-fn ask(
+/// The model's answer to `prompt` as `parse` reads it, asked once more naming the broken rule
+/// when it breaks the schema; `calls` counts the requests.
+pub(crate) fn ask<T>(
     model: &mut dyn Model,
     system: &str,
     prompt: &str,
     calls: &mut u32,
-) -> Result<Answer, String> {
+    parse: impl Fn(&str) -> Result<T, Malformed>,
+) -> Result<T, String> {
     let mut asked = prompt.to_owned();
     let mut broken = "";
     for _ in 0..2 {

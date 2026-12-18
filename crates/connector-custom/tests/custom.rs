@@ -1,7 +1,7 @@
 //! The wrapper over its MCP seam, wrapping `paseka-connector-mcp-synthetic` as a ready MCP server
 //! or as a CLI program, or reading an api source through a fake broker: C11 `paseka_pull` calls
-//! in, `Page`s or `Error`s out, and the calls the synthetic source or the broker got; and its
-//! `--explore` line of the same sources.
+//! in, `Page`s or `Error`s out, and the calls the synthetic source or the broker got; its
+//! `--explore` line of the same sources; and its `--check-recipe` verdict on a recipe file.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::OwnedFd;
@@ -965,6 +965,84 @@ fn only_an_api_recipe_names_a_path_and_an_api_source_names_no_program() {
             "{argv:?}"
         );
     }
+}
+
+/// Whether `--check-recipe` accepts the recipe file `recipe` for `kind`, and its stderr; it
+/// prints nothing on stdout.
+fn check_recipe(recipe: &str, kind: &str) -> (bool, String) {
+    let out = Command::new(WRAPPER)
+        .args(["--check-recipe", recipe, "--kind", kind])
+        .env_clear()
+        .output()
+        .expect("the wrapper runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{recipe} {kind}");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn check_recipe_accepts_each_kinds_recipe_and_prints_the_parse_error_of_any_other() {
+    let scratch = Scratch::new();
+    let mcp = scratch.file("mcp.json", &numbered_recipe());
+    let cli = scratch.file("cli.json", &cli_recipe());
+    let api = scratch.file("api.json", &api_recipe("https://api.example.test/v1/notes"));
+    for (recipe, kind) in [(&mcp, "mcp"), (&cli, "cli"), (&api, "api")] {
+        assert_eq!(check_recipe(recipe, kind), (true, String::new()), "{kind}");
+    }
+    let mut unstrung = numbered_recipe();
+    unstrung["limit"] = json!(10);
+    let unstrung = scratch.file("unstrung.json", &unstrung);
+    let relative = scratch.file("relative.json", &api_recipe("v1/notes"));
+    let cases = [
+        (
+            &mcp,
+            "cli",
+            format!("{mcp}: the recipe names a tool, which only an mcp source has"),
+        ),
+        (
+            &cli,
+            "mcp",
+            format!("{cli}: the recipe names no tool to call"),
+        ),
+        (
+            &mcp,
+            "api",
+            format!("{mcp}: the recipe names no path to read"),
+        ),
+        (
+            &relative,
+            "api",
+            format!("{relative}: path \"v1/notes\" is neither /PATH nor an https:// URL"),
+        ),
+        (
+            &unstrung,
+            "mcp",
+            format!("{unstrung}: limit is not a non-empty string"),
+        ),
+        (
+            &mcp,
+            "sql",
+            "--kind sql is neither mcp, cli nor api".to_owned(),
+        ),
+    ];
+    for (recipe, kind, message) in cases {
+        assert_eq!(
+            check_recipe(recipe, kind),
+            (false, format!("{message}\n")),
+            "{recipe} {kind}"
+        );
+    }
+    let usage = Command::new(WRAPPER)
+        .args(["--check-recipe", &mcp])
+        .output()
+        .expect("the wrapper runs");
+    assert!(!usage.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&usage.stderr),
+        "usage: paseka-connector-custom --check-recipe PATH --kind mcp|cli|api\n"
+    );
 }
 
 /// The line the wrapper prints with `--explore` before `argv`, parsed.

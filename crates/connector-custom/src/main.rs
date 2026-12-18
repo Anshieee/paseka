@@ -6,11 +6,14 @@
 //!
 //! `paseka-connector-custom --kind mcp|cli --recipe PATH [--granted KEYS] -- PROGRAM [ARG...]`
 //! `paseka-connector-custom --kind api --recipe PATH [--granted KEYS]`
+//! `paseka-connector-custom --check-recipe PATH --kind mcp|cli|api`
 //!
 //! - `--recipe` is the connector's `recipe.json` ([`recipe::Recipe`]); a connector without one is
 //!   unexplored.
 //! - `--explore`, anywhere before `--`, reads no recipe and serves nothing: it prints one listing
 //!   of the source, or the C11 `Error` that stopped it, as one JSON line ([`explore::run`]).
+//! - `--check-recipe` starts nothing: it exits 0 when PATH holds a recipe of the kind, or prints
+//!   why not on stderr and exits 1. The plugin host runs it before it writes a recipe.
 //! - `--granted` lists the widenings of the owner's `[connectors.<name>]` record, comma-separated,
 //!   or `none`; the runner passes it to a registered custom connector.
 //! - `mcp`: the first call starts PROGRAM as a child over stdio and lists its tools, and each call
@@ -41,7 +44,7 @@ mod recipe;
 use std::io::{self, BufRead, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use listenfd::ListenFd;
@@ -63,8 +66,14 @@ const MAX_MESSAGE: u64 = 64 * 1024 * 1024;
 const MAX_CURSOR: usize = 4096;
 
 fn main() -> ExitCode {
-    let started = take_broker()
-        .and_then(|broker| Args::parse(std::env::args().skip(1)).map(|args| (args, broker)));
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    if let Some((flag, rest)) = given.split_first()
+        && flag == "--check-recipe"
+    {
+        return check_recipe(rest);
+    }
+    let started =
+        take_broker().and_then(|broker| Args::parse(given.into_iter()).map(|args| (args, broker)));
     let source = match started {
         Ok((args, broker)) if args.explore => return explore::run(&args, broker),
         Ok((args, broker)) => Source::read(args, broker),
@@ -107,6 +116,18 @@ enum Kind {
     Api,
 }
 
+impl Kind {
+    /// The kind `name` names.
+    fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "mcp" => Ok(Self::Mcp),
+            "cli" => Ok(Self::Cli),
+            "api" => Ok(Self::Api),
+            other => Err(format!("--kind {other} is neither mcp, cli nor api")),
+        }
+    }
+}
+
 /// What argv names.
 struct Args {
     kind: Kind,
@@ -147,13 +168,7 @@ impl Args {
                 return Err(format!("repeated argument {flag}"));
             }
         }
-        let kind = match kind.as_deref() {
-            Some("mcp") => Kind::Mcp,
-            Some("cli") => Kind::Cli,
-            Some("api") => Kind::Api,
-            Some(other) => return Err(format!("--kind {other} is neither mcp, cli nor api")),
-            None => return Err("argv lacks --kind".to_owned()),
-        };
+        let kind = Kind::parse(kind.as_deref().ok_or("argv lacks --kind")?)?;
         match (kind, &program) {
             (Kind::Api, Some(program)) => {
                 return Err(format!(
@@ -310,6 +325,26 @@ impl Server {
         };
         let from = source.recipe.tool.as_ref().unwrap_or(&from);
         source.recipe.page(from, &request, &content)
+    }
+}
+
+/// `--check-recipe PATH --kind KIND`, `argv` after its flag: success when PATH holds a recipe of
+/// KIND, else failure with why on stderr.
+fn check_recipe(argv: &[String]) -> ExitCode {
+    let checked = match argv {
+        [path, flag, kind] if flag == "--kind" => {
+            Kind::parse(kind).and_then(|kind| Recipe::read(Path::new(path), kind))
+        }
+        _ => Err(format!(
+            "usage: {NAME} --check-recipe PATH --kind mcp|cli|api"
+        )),
+    };
+    match checked {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

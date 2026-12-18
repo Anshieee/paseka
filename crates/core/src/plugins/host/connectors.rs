@@ -4,12 +4,13 @@
 //! single-use `state` bound to the asking session, and the exchange of the code that comes back,
 //! run by `paseka-tg connector-grant NAME`, which stores the grant; and the registration of a
 //! custom connector, the user's MCP server, CLI program or HTTPS source read with a key from the
-//! stash (ADR-0193 sections 2 and 10).
+//! stash, and the writing of its recipe (ADR-0193 sections 2, 10 and 12).
 
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 use std::thread;
 
@@ -23,6 +24,7 @@ use paseka_contracts::plugin_client::{
 use paseka_stash::Store;
 use paseka_stash::connectors::{CONNECTORS, Capability, Check, Connector, OAuth, find};
 use paseka_stash::oauth::{self, Client, Grant};
+use serde_json::{Map, Value};
 
 use super::{Host, internal, lock};
 use crate::connectors::{self as runner, API, Api, CUSTOM, CUSTOM_PROGRAM, MANIFEST, RECIPE};
@@ -232,6 +234,62 @@ impl Host {
     /// `invalid` for a name that is no connector name; `not_allowed` for a directory without
     /// the marker of a registration; `internal` when the config or a removal fails.
     pub fn connector_custom_remove(&self, name: &str) -> Result<String, Refusal> {
+        let (target, kept) = self.marked(name)?;
+        fs::remove_dir_all(&target).map_err(|e| internal(format!("{}: {e}", target.display())))?;
+        match fs::remove_dir_all(&kept) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                Err(internal(format!("{}: {e}", kept.display())))
+            }
+            _ => Ok(name.to_owned()),
+        }
+    }
+
+    /// Writes `recipe` as the `recipe.json` of the custom connector `name` that
+    /// [`Host::connector_custom_add`] registered (ADR-0193 section 12): at 0644, through a synced
+    /// temporary file that the connector's own wrapper parses with `--check-recipe` before the
+    /// rename; answers its name.
+    ///
+    /// # Errors
+    /// `invalid` for a name that is no connector name or a recipe the wrapper rejects, with the
+    /// wrapper's message; `not_allowed` for a directory without the marker; `duplicate` when its
+    /// `recipe.json` exists; `internal` when the config, the manifest, the wrapper or a write
+    /// fails, and then no recipe is written.
+    pub fn connector_custom_recipe(
+        &self,
+        name: &str,
+        recipe: &Map<String, Value>,
+    ) -> Result<String, Refusal> {
+        let (target, _) = self.marked(name)?;
+        let path = target.join(RECIPE);
+        let failed = |e: io::Error| internal(format!("{}: {e}", path.display()));
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                return Err(refusal(
+                    RefusalCode::Duplicate,
+                    format!("{} exists and is never replaced", path.display()),
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(failed(e)),
+        }
+        let kind = custom_kind(&target)?;
+        let bytes = serde_json::to_vec_pretty(recipe).map_err(|e| internal(e.to_string()))?;
+        let temp = runner::stage(&target, RECIPE, &bytes, 0o644).map_err(failed)?;
+        let placed = check_recipe(&target, &temp, &kind)
+            .and_then(|()| fs::rename(&temp, &path).map_err(failed));
+        if placed.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        placed.map(|()| name.to_owned())
+    }
+
+    /// The directory of the custom connector `name` that [`Host::connector_custom_add`]
+    /// registered, and its state in `connectors.state`.
+    ///
+    /// # Errors
+    /// `invalid` for a name that is no connector name; `not_allowed` for a directory without the
+    /// marker; `internal` when the config fails.
+    fn marked(&self, name: &str) -> Result<(PathBuf, PathBuf), Refusal> {
         if !runner::is_name(name) {
             return Err(refusal(
                 RefusalCode::Invalid,
@@ -249,14 +307,7 @@ impl Host {
                 ),
             ));
         }
-        fs::remove_dir_all(&target).map_err(|e| internal(format!("{}: {e}", target.display())))?;
-        let kept = state.join(name);
-        match fs::remove_dir_all(&kept) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                Err(internal(format!("{}: {e}", kept.display())))
-            }
-            _ => Ok(name.to_owned()),
-        }
+        Ok((target, state.join(name)))
     }
 
     /// Creates the directory of the custom connector `name` in `connectors.dir` and has `write`
@@ -402,6 +453,50 @@ impl Host {
         let value = Store::new(dir).get(oauth.grant).ok()??;
         Grant::parse(&value).ok()
     }
+}
+
+/// The kind the manifest of the custom connector in `target` gives its wrapper with `--kind`.
+fn custom_kind(target: &Path) -> Result<String, Refusal> {
+    let path = target.join(MANIFEST);
+    let fault = |what: String| internal(format!("{}: {what}", path.display()));
+    let bytes = fs::read(&path).map_err(|e| fault(e.to_string()))?;
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| fault(e.to_string()))?;
+    let at = manifest.command.iter().position(|arg| arg == "--kind");
+    at.and_then(|at| manifest.command.get(at + 1))
+        .cloned()
+        .ok_or_else(|| fault("the command names no --kind".to_owned()))
+}
+
+/// Has the wrapper of the custom connector in `target` parse the recipe at `temp` for `kind`
+/// (`--check-recipe`).
+///
+/// # Errors
+/// `invalid` with the wrapper's message when it rejects the recipe; `internal` when it does not
+/// start.
+fn check_recipe(target: &Path, temp: &Path, kind: &str) -> Result<(), Refusal> {
+    let wrapper = target.join(CUSTOM_PROGRAM);
+    let output = Command::new(&wrapper)
+        .arg("--check-recipe")
+        .arg(temp)
+        .args(["--kind", kind])
+        .env_clear()
+        .output()
+        .map_err(|e| internal(format!("{}: {e}", wrapper.display())))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let said = stderr.trim();
+    let message = if said.is_empty() {
+        format!(
+            "{} rejected the recipe: {}",
+            wrapper.display(),
+            output.status
+        )
+    } else {
+        said.to_owned()
+    };
+    Err(refusal(RefusalCode::Invalid, message))
 }
 
 /// The OAuth connector named `name`.

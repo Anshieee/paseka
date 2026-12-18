@@ -132,7 +132,13 @@ connector is unexplored: each run explores it read-only and writes what the sour
 their descriptions, input schemas, annotations and whether the read-only rule allows them, and one
 small sample of each allowed tool's answer, a `cli` program's first 32 KiB, or an `api` source's
 status and first 32 KiB of one `GET` of its explore path. The run then ends `error` with code
-`internal` and "unexplored: listing stored, no recipe", and stores no item. The wrapper runs nothing
+`internal` and "unexplored: listing stored, no recipe", and stores no item. The next goals run
+(`paseka-aims`) writes the recipe: for at most three such connectors a run, it asks the model once
+each, with no tools and the listing as data, drops a recipe whose MCP tool the listing does not
+show allowed or whose `api` path leaves the registered host, and has the plugin host write it with
+`connector_custom_recipe {connector, args}`, which the connector's wrapper checks first. That
+operation refuses a connector `connector_custom_add` did not register and never replaces an
+existing `recipe.json`, so a recipe the owner wrote stays. The wrapper runs nothing
 that may change the source: an MCP tool runs only while the server's live `tools/list` annotates it
 `readOnlyHint: true` and not `destructiveHint: true`, checked on every run, and a `cli` connector
 runs only while the owner's `[connectors.<name>]` grants no `network`, `write`, `allow` or

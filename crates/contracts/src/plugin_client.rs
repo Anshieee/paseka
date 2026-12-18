@@ -47,6 +47,9 @@ pub enum ClientOp {
     ConnectorCustomAdd,
     /// Removes the `connector` that `connector_custom_add` registered and its state, its name.
     ConnectorCustomRemove,
+    /// Writes `args` as the `recipe.json` of the `connector` that `connector_custom_add`
+    /// registered and that has none, its name.
+    ConnectorCustomRecipe,
     /// What removing `plugin` would remove; with `confirm`, removes it. A `PluginRemoval`.
     PluginRemove,
     /// The days `from` to `to` of every enabled plugin with `[days]`, a `DaysAnswer`.
@@ -103,6 +106,7 @@ pub struct ClientRequest {
     pub tool: Option<ToolName>,
     /// `call`: the tool's arguments, `$day` and `$today` already replaced. `connector_custom_add`
     /// of kind `api`: its `host`, `header`, `prefix` and `secret`, each a string.
+    /// `connector_custom_recipe`: the recipe's fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<serde_json::Map<String, serde_json::Value>>,
     /// `settings_set`, `core_settings_set`: the setting's key.
@@ -121,7 +125,7 @@ pub struct ClientRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<bool>,
     /// `connector_authorize`, `connector_grant`: the connector's registry name;
-    /// `connector_custom_add`, `connector_custom_remove`: its own.
+    /// `connector_custom_add`, `connector_custom_remove`, `connector_custom_recipe`: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector: Option<String>,
     /// `connector_custom_add`: `mcp`, `cli` or `api`.
