@@ -98,6 +98,11 @@ id, so it arrives once. A notify of a call another plugin relays (`[[uses]]`) is
 every notify while paseka has no inbox configured (`inbox.root` and `inbox.socket`) or once its
 plugin is turned off; each drop is a line of the plugin's audit.
 
+When the owner answers a waiting item, the plugin's answer write tool may emit one
+`notify` to wake the agent. Emit it only when the answer is newly recorded, not
+when the same answer is already present: each write is a separate run with a
+new outbox ID, so the host does not deduplicate those two writes.
+
 ## A plugin's tab: sub-tabs and cards
 
 A package's `views/web.json` lists the components of its tab in order (C12 `View`). Since C12 1.1.0
@@ -106,6 +111,10 @@ a tab may have sub-tabs: `tabs` names 2 to 6 of them (`id` and `title`), and a c
 or the open questions, shows above the sub-tabs on each. The first sub-tab is open until you pick
 another; the dashboard remembers your pick in this browser and draws a sub-tab only when it is
 first opened.
+
+An item in a list or ledger, or a waiting item, may carry `url` and `copy`.
+The dashboard opens an `https://` URL in a new tab and shows a separate button
+to copy the text in `copy`. Either key can appear on its own.
 
 The component `cards` draws its tool's `items` as a grid of compact cards in the order the tool
 gives (C12 `CardItem`): a letter logo (`mark`, else the title's first letter), the title, a
