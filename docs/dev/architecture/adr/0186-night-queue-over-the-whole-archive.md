@@ -64,8 +64,15 @@ install sets `"*"` (section 9).
 6. **The rest is a queue.** The run writes `queue.json` (every group by rank with its counts,
    label, score, quota and spend), `queue-units.tsv` (every unit left, in the order a later night
    takes it), `entries.tsv` (what became of every entry: sent, partial, pending, failed or its
-   screen) and appends each unit done to `queue-done.txt`, which the next night reads; a group is
-   found again by its key, so new entries join their group without cutting the old ones anew.
+   screen) and appends each unit done to `queue-done.txt` as `source<TAB>unit<TAB>seq`, the
+   highest entry `seq` the unit covered, which the next night reads. A group is found again by its
+   key and its units are cut again in the same order, so the entries a done unit covered stay
+   done without cutting the old ones anew, and the entries it gained since (a session's later
+   messages, a source's new mail, a file's new slices) open a new part of it (`family#2`) that the
+   next night queues. A line of two fields `source<TAB>unit` covers the unit's entries the archive
+   stored by the time `queue-done.txt` was last written; the night that reads one writes the file
+   anew in three fields, each such line with the last `seq` its source held by then (0 for a
+   source the archive no longer names).
 
 7. **Parallel calls and packs (v1.1).** Stage c keeps up to `night.concurrency` extraction calls
    in flight (C9 0.34.0, default 4, 1 to 16), each on a group no other call in flight holds, so
