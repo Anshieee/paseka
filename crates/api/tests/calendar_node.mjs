@@ -377,8 +377,8 @@ function tones(row) {
   check(met && met.classList.contains('cal-met'), 'a deadline met is green in the month too');
   await go('#/day/2026-12-16');
   const rec = main.querySelectorAll('li.cal-rec').find(function (r) { return r.querySelector('.cal-rec-n').textContent === 'Important days'; });
-  check(rec && rec.textContent.indexOf('Team dinner') >= 0, 'the day page lists the day\'s important days, got ' + (rec && rec.textContent));
-  check(rec && rec.querySelector('a.cal-rec-p') === null, 'the core\'s entry links into no plugin tab');
+  check(!rec && main.textContent.indexOf('Team dinner') < 0, 'the day page does not list the important days, got ' + (rec && rec.textContent));
+  check(main.querySelectorAll('li.cal-rec').length > 0, 'the day page still lists the other layers');
   garden = false;
 }
 

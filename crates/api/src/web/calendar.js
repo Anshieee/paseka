@@ -21,6 +21,8 @@ window.PasekaCalendar = (function () {
   const PLACES = ['goals', 'important'];
   // Rows of marks (deadlines, dates), drawn as words in the month grid rather than as a dot.
   const MARKS = ['goals', 'important'];
+  // Layers the day page does not list: the important days are kept off it until their own retrospective tab.
+  const DAY_PAGE_OFF = ['important'];
   // The four tiles of Today, in their order.
   const TILES = ['food', 'steps', 'sleep', 'weight'];
   // A layer id as C12 bounds it; only such an id goes into a class name or an element id (the host refuses others).
@@ -271,7 +273,7 @@ window.PasekaCalendar = (function () {
 
   // Each answered layer of `day`: its value, its lines and the link into its plugin.
   function dayRecords(day, rows, today) {
-    const own = rows.filter(function (row) { return !row.place; });
+    const own = rows.filter(function (row) { return !row.place && DAY_PAGE_OFF.indexOf(row.id) < 0; });
     if (!own.length) return h('p.empty', { text: t('cal_no_layers') });
     return h('ul.cal-recs', null, own.map(function (row) {
       const cell = row.cells[day];
