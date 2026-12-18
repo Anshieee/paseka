@@ -21,8 +21,9 @@
 //! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over the
 //! whole archive with parallel calls on groups of their own under one budget, packs of a
 //! group's small units, two parallel callers stating one fact in different words leaving
-//! one fact once the judge merged them, and caller threads the OS refuses; and a garden answer
-//! over the client's body limit ending its stage alone.
+//! one fact once the judge merged them, and caller threads the OS refuses, and a unit an earlier
+//! night did sending only the entries it gained since, also from a two-field done line; and a
+//! garden answer over the client's body limit ending its stage alone.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -439,10 +440,14 @@ fn health_responder(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
 /// `dialogue` once a `sync` pulled them, whose forest keeps every `forest_put` and replaces a
 /// current record of the same session sharing a link, as the archive does.
 fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGateway {
+    archive_over(&fake_archive::entries("old-runtime", listed), pending)
+}
+
+/// [`fake_archive`] serving `entries`, which a test may add to between runs.
+fn archive_over(entries: &fake_archive::Entries, pending: Vec<c10::Listed>) -> FakeGateway {
     let fake = FakeGateway::start(vec![]);
-    let entries = fake_archive::entries("old-runtime", listed);
     let pending = Mutex::new(pending);
-    let pulled = Arc::clone(&entries);
+    let pulled = Arc::clone(entries);
     fake.respond(
         "POST /v1/sync",
         Box::new(move |_| {
@@ -481,7 +486,7 @@ fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGate
             json_bytes(200, &serde_json::to_vec(&answer).unwrap())
         }),
     );
-    fake_archive::serve(&fake, &entries);
+    fake_archive::serve(&fake, entries);
     fake
 }
 
@@ -3782,4 +3787,237 @@ fn a_pull_busy_on_every_try_is_named_with_its_tries_and_the_history_goes_on() {
             night::TRIES
         ))
     );
+}
+
+/// A rig of stage c over the whole archive `entries`, its model stating one fact a call.
+fn queue_rig(entries: &fake_archive::Entries) -> (Rig, Settings) {
+    let rig = Rig::with_archive(Vec::new(), archive_over(entries, Vec::new()));
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    (rig, settings)
+}
+
+/// The owner's entry `seq` of `id` saying `text`, stored at `put_at`.
+fn said(seq: u64, id: &str, put_at: f64, text: &str) -> c10::Listed {
+    fake_archive::stored(seq, id, "user", put_at, text)
+}
+
+/// Adds `listed` of `source` to `entries`.
+fn grow(entries: &fake_archive::Entries, source: &str, listed: Vec<c10::Listed>) {
+    let mut entries = entries.lock().unwrap();
+    entries.extend(listed.into_iter().map(|e| (source.to_owned(), e)));
+}
+
+#[test]
+fn a_done_session_that_gains_messages_sends_only_them_and_a_session_without_new_ones_nothing() {
+    let entries = fake_archive::of_sources(
+        [
+            (1, "family/1", "family 1: Ada Example lives in Town 1."),
+            (2, "family/2", "family 2: Ada Example likes tea."),
+            (3, "family/3", "family 3: Ada Example has a cat."),
+            (4, "work/1", "work 1: Ada Example works in Town 2."),
+            (5, "work/2", "work 2: Ada Example starts at nine."),
+        ]
+        .into_iter()
+        .map(|(seq, id, text)| ("chats", said(seq, id, 1_700_000_000.0, text)))
+        .collect(),
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((prompts(&rig).len(), totals.sessions), (2, 2));
+    grow(
+        &entries,
+        "chats",
+        vec![
+            said(
+                6,
+                "family/4",
+                1_700_100_000.0,
+                "family 4: Ada Example moved to Town 3.",
+            ),
+            said(
+                7,
+                "family/5",
+                1_700_100_001.0,
+                "family 5: Ada Example bought a bike.",
+            ),
+        ],
+    );
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts = prompts(&rig);
+    assert_eq!(
+        prompts.len(),
+        3,
+        "one call, and none for the session without new messages"
+    );
+    let prompt = &prompts[2];
+    assert!(prompt.contains("Unit: family#2"), "{prompt}");
+    assert!(
+        prompt.contains("[1] ") && prompt.contains("family 4:"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("[2] ") && prompt.contains("family 5:"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("[3] "), "{prompt}");
+    for old in ["family 1:", "family 2:", "family 3:", "work "] {
+        assert!(!prompt.contains(old), "{old} sent again: {prompt}");
+    }
+    assert_eq!((totals.sessions, totals.messages), (1, 2));
+    let put = forest_puts(&rig.archive).pop().unwrap();
+    let seqs: Vec<u64> = put.links.iter().map(|l| l.seq).collect();
+    assert_eq!((put.session.as_str(), seqs), ("family#2", vec![6, 7]));
+    let stock = report(path.as_ref().unwrap())
+        .into_iter()
+        .find(|l| l["type"] == "stock")
+        .unwrap();
+    assert_eq!(stock["done_before"], 2);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (rig.turns(), totals.sessions),
+        (3, 0),
+        "the new part is done too"
+    );
+}
+
+#[test]
+fn a_done_source_of_ids_without_a_separator_sends_only_its_new_entry() {
+    let entries = fake_archive::entries(
+        "mail",
+        vec![
+            said(
+                1,
+                "msg-a1",
+                1_700_000_000.0,
+                "mail 1: Ada Example booked a flight.",
+            ),
+            said(
+                2,
+                "msg-b2",
+                1_700_000_001.0,
+                "mail 2: Ada Example renewed a passport.",
+            ),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 1, "the source's mail is one unit");
+    grow(
+        &entries,
+        "mail",
+        vec![said(
+            3,
+            "msg-c3",
+            1_700_100_000.0,
+            "mail 3: Ada Example joined a club.",
+        )],
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts = prompts(&rig);
+    assert_eq!(prompts.len(), 2);
+    let prompt = &prompts[1];
+    assert!(prompt.contains("Unit: mail#2"), "{prompt}");
+    assert!(
+        prompt.contains("[1] ") && prompt.contains("mail 3:"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("mail 1:") && !prompt.contains("mail 2:"),
+        "{prompt}"
+    );
+    assert_eq!((totals.sessions, totals.messages), (1, 1));
+}
+
+/// A two-field line of `queue-done.txt` covers its unit's entries stored by the time the file
+/// was last written; the night after rewrites it with each unit's last `seq`, so a later entry is
+/// sent whenever it was stored.
+#[test]
+fn a_two_field_done_line_covers_what_was_stored_before_the_file_was_written() {
+    let written = 1_700_000_100.0;
+    let entries = fake_archive::entries(
+        "chats",
+        vec![
+            said(
+                1,
+                "family/1",
+                written - 50.0,
+                "family 1: Ada Example lives in Town 1.",
+            ),
+            said(
+                2,
+                "family/2",
+                written - 40.0,
+                "family 2: Ada Example likes tea.",
+            ),
+            said(
+                3,
+                "family/3",
+                written + 10.0,
+                "family 3: Ada Example moved to Town 3.",
+            ),
+            said(
+                4,
+                "family/4",
+                written + 20.0,
+                "family 4: Ada Example bought a bike.",
+            ),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let dir = rig.dir.path("night");
+    std::fs::create_dir_all(&dir).unwrap();
+    let done = dir.join("queue-done.txt");
+    std::fs::write(&done, "chats\tfamily\n").unwrap();
+    let at = std::time::UNIX_EPOCH + Duration::from_secs_f64(written);
+    std::fs::File::options()
+        .write(true)
+        .open(&done)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts_now = prompts(&rig);
+    assert_eq!(prompts_now.len(), 1);
+    let prompt = &prompts_now[0];
+    assert!(prompt.contains("Unit: family#2"), "{prompt}");
+    assert!(
+        prompt.contains("family 3:") && prompt.contains("family 4:"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("family 1:") && !prompt.contains("family 2:"),
+        "{prompt}"
+    );
+    assert_eq!((totals.sessions, totals.messages), (1, 2));
+    let lines = std::fs::read_to_string(&done).unwrap();
+    assert_eq!(lines, "chats\tfamily\t2\nchats\tfamily#2\t4\n");
+    grow(
+        &entries,
+        "chats",
+        vec![said(
+            5,
+            "family/5",
+            written + 30.0,
+            "family 5: Ada Example joined a club.",
+        )],
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts = prompts(&rig);
+    assert_eq!(
+        prompts.len(),
+        2,
+        "stored before the file's new time, and still sent"
+    );
+    assert!(prompts[1].contains("family 5:"), "{}", prompts[1]);
+    assert!(!prompts[1].contains("family 4:"), "{}", prompts[1]);
+    assert_eq!(totals.messages, 1);
 }

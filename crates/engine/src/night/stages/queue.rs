@@ -44,7 +44,8 @@ use crate::zone;
 
 /// Entries per stock page.
 const STOCK_PAGE: u64 = 500;
-/// The file of the units done, one `source<TAB>unit` per line.
+/// The file of the units done, one `source<TAB>unit<TAB>seq` per line: a unit and the highest
+/// entry `seq` it covered.
 const DONE: &str = "queue-done.txt";
 /// Most share of the extraction budget the units that ask to remember take before the rest.
 const REMEMBER_SHARE: f64 = 0.15;
@@ -127,12 +128,14 @@ impl Stock {
         (self.units.len() - 1) as u32
     }
 
-    /// Adds `seq` of `tokens` to the open unit of `session`, or to a new one when it would pass
-    /// [`UNIT_TOKENS`]; the unit's index.
-    fn message(&mut self, open: &str, base: Unit, seq: u64, tokens: u64) -> u32 {
+    /// Adds `seq` of `tokens` to the open unit of `session`, or to a new part when it would pass
+    /// [`UNIT_TOKENS`] or when the open unit is done and `cover` does not cover `seq`; the unit's
+    /// index. A new part is done when `cover` covers `seq` for its key.
+    fn message(&mut self, open: &str, base: Unit, seq: u64, tokens: u64, cover: &Cover) -> u32 {
         if let Some(&at) = self.open.get(open) {
             let unit = &mut self.units[at as usize];
-            if unit.tokens + tokens <= UNIT_TOKENS || unit.seqs.is_empty() {
+            let fits = unit.tokens + tokens <= UNIT_TOKENS || unit.seqs.is_empty();
+            if fits && (unit.state != State::Done || cover.covers(&unit.key, seq)) {
                 unit.seqs.push(seq);
                 unit.tokens += tokens;
                 unit.remember |= base.remember;
@@ -148,11 +151,13 @@ impl Stock {
         } else {
             format!("{}#{n}", base.key)
         };
+        let state = cover.state(&key, seq);
         let at = self.unit(Unit {
             key,
             part: n,
             seqs: vec![seq],
             tokens,
+            state,
             ..base
         });
         self.open.insert(open.to_owned(), at);
@@ -167,10 +172,15 @@ impl Night<'_> {
         let archive = self.archive()?;
         let dir = need(self.state.as_ref(), STATE)?;
         self.pull(&archive);
-        let done = read_done(&dir).map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
+        let done_error = |e: std::io::Error| format!("{}: {e}", dir.join(DONE).display());
+        let mut done = read_done(&dir).map_err(done_error)?;
         self.people = people::Ledger::read(&dir)
             .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))?;
-        let mut stock = self.stock(&archive, &done)?;
+        let mut stock = self.stock(&archive, &mut done)?;
+        if done.written.is_some() {
+            done.settle_rest();
+            write_done(&dir, &done).map_err(done_error)?;
+        }
         self.totals.stock_entries = stock.rows.len() as u64;
         self.totals.stock_groups = stock.groups.list.len() as u64;
         self.label(&mut stock)?;
@@ -199,8 +209,9 @@ impl Night<'_> {
         }
     }
 
-    /// Takes stock of every source the archive names, page by page with the head of each text.
-    fn stock(&mut self, archive: &Archive, done: &HashSet<String>) -> Result<Stock, Fail> {
+    /// Takes stock of every source the archive names, page by page with the head of each text,
+    /// each unit `done` covers already done; settles the two-field lines of every source listed.
+    fn stock(&mut self, archive: &Archive, done: &mut Done) -> Result<Stock, Fail> {
         let sources = self.send(Repeat::Always, || archive.sources())?;
         let mut stock = Stock::default();
         let mut seen = Seen::default();
@@ -209,6 +220,7 @@ impl Night<'_> {
             let s = s as u16;
             stock.sources.push(source.source.clone());
             let mut after = 0;
+            let mut legacy = 0;
             loop {
                 let page = self.send(Repeat::Always, || {
                     archive.list(&ListRequest {
@@ -221,6 +233,14 @@ impl Night<'_> {
                 })?;
                 for entry in &page.entries {
                     after = entry.seq;
+                    if done.written.is_some_and(|at| entry.put_at <= at) {
+                        legacy = entry.seq;
+                    }
+                    let cover = Cover {
+                        done,
+                        source: &source.source,
+                        legacy,
+                    };
                     take(
                         &mut stock,
                         &mut seen,
@@ -228,19 +248,16 @@ impl Night<'_> {
                         &source.source,
                         entry,
                         message_chars,
+                        &cover,
                     );
                 }
                 if !page.more || page.entries.is_empty() {
                     break;
                 }
             }
+            done.settle(&source.source, legacy);
         }
-        resolve_slices(&mut stock);
-        for unit in &mut stock.units {
-            if done.contains(&done_key(&stock.sources[unit.source as usize], &unit.key)) {
-                unit.state = State::Done;
-            }
-        }
+        resolve_slices(&mut stock, done);
         let line = json!({
             "type": "stock",
             "sources": stock.sources,
@@ -847,7 +864,7 @@ impl Night<'_> {
             forest.get_or_insert(put.id);
             stock.units[u].state = State::Done;
             whole += 1;
-            append_done(dir, &done_key(&job.source, &unit.key))
+            append_done(dir, &job.source, &unit)
                 .map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
             start = end;
         }
@@ -1196,6 +1213,7 @@ fn take(
     source: &str,
     entry: &Listed,
     message_chars: u64,
+    cover: &Cover,
 ) {
     let key = inventory::key(source, &entry.external_id);
     let len = entry
@@ -1262,7 +1280,7 @@ fn take(
                 ..base
             };
             let open = format!("{s}\u{1f}{}", base.key);
-            let u = stock.message(&open, base, entry.seq, unit_tokens);
+            let u = stock.message(&open, base, entry.seq, unit_tokens, cover);
             stock.rows[row].unit = u;
         }
         Shape::Document => {
@@ -1277,12 +1295,15 @@ fn take(
                 let parts = bytes.div_ceil(PART_BYTES).max(1) as u32;
                 let first = stock.units.len() as u32;
                 for part in 1..=parts {
+                    let name = format!("{}#p{part}", key.unit);
+                    let state = cover.state(&name, entry.seq);
                     stock.unit(Unit {
-                        key: format!("{}#p{part}", key.unit),
+                        key: name,
                         seqs: vec![entry.seq],
                         id: entry.id.clone(),
                         part,
                         tokens: tokens / u64::from(parts),
+                        state,
                         ..base.clone()
                     });
                 }
@@ -1292,6 +1313,7 @@ fn take(
                 let u = stock.unit(Unit {
                     seqs: vec![entry.seq],
                     tokens: inventory::tokens_of(&entry.text, len.min(DOC_CHARS)),
+                    state: cover.state(&key.unit, entry.seq),
                     ..base
                 });
                 stock.rows[row].unit = u;
@@ -1317,8 +1339,8 @@ fn take(
 }
 
 /// Screens the slices of a file whose whole text the stock holds with the same head as the
-/// file's first slice; puts the others into units of slices.
-fn resolve_slices(stock: &mut Stock) {
+/// file's first slice; puts the others into units of slices, each unit `done` covers done.
+fn resolve_slices(stock: &mut Stock, done: &Done) {
     let mut first: HashMap<String, (u64, u64)> = HashMap::new();
     for slice in &stock.slices {
         let entry = first.entry(slice.file.clone()).or_insert((u64::MAX, 0));
@@ -1354,7 +1376,13 @@ fn resolve_slices(stock: &mut Stock) {
             state: State::Pending,
         };
         let open = format!("{}\u{1f}{}", row.source, slice.file);
-        let u = stock.message(&open, base, row.seq, slice.tokens);
+        let source = stock.sources[row.source as usize].clone();
+        let cover = Cover {
+            done,
+            source: &source,
+            legacy: 0,
+        };
+        let u = stock.message(&open, base, row.seq, slice.tokens, &cover);
         stock.rows[slice.row].unit = u;
     }
     for unit in &mut stock.units {
@@ -1684,24 +1712,139 @@ fn lines_of(text: &str, seq: u64, id: &str, at: Option<f64>, name: &str) -> Vec<
     out
 }
 
-fn done_key(source: &str, unit: &str) -> String {
-    format!("{source}\t{unit}")
+/// The units earlier nights marked done, from [`DONE`].
+#[derive(Default)]
+struct Done {
+    /// The highest entry `seq` each unit covered, by [`done_key`].
+    seqs: HashMap<String, u64>,
+    /// The units of two-field lines not yet settled, by [`done_key`].
+    legacy: HashSet<String>,
+    /// When [`DONE`] was last written, in seconds since the epoch; `Some` only when it holds a
+    /// two-field line.
+    written: Option<f64>,
 }
 
-fn read_done(dir: &Path) -> std::io::Result<HashSet<String>> {
-    match std::fs::read_to_string(dir.join(DONE)) {
-        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
-        Err(e) => Err(e),
+impl Done {
+    fn mark(&mut self, key: String, seq: u64) {
+        let at = self.seqs.entry(key).or_insert(seq);
+        *at = (*at).max(seq);
+    }
+
+    /// Gives each two-field line of `source` the `seq` of `legacy`.
+    fn settle(&mut self, source: &str, legacy: u64) {
+        let prefix = format!("{source}\t");
+        let keys: Vec<String> = self
+            .legacy
+            .iter()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.legacy.remove(&key);
+            self.mark(key, legacy);
+        }
+    }
+
+    /// Gives each two-field line of a source the archive no longer names the `seq` 0: it covers
+    /// no entry.
+    fn settle_rest(&mut self) {
+        for key in std::mem::take(&mut self.legacy) {
+            self.mark(key, 0);
+        }
     }
 }
 
-fn append_done(dir: &Path, key: &str) -> std::io::Result<()> {
+/// What earlier nights did of the entries of one source.
+struct Cover<'a> {
+    done: &'a Done,
+    source: &'a str,
+    /// The last `seq` of the source the archive stored by the time [`Done::written`].
+    legacy: u64,
+}
+
+impl Cover<'_> {
+    /// Whether the unit `unit` was done with the entry `seq`: a line of the unit covers every
+    /// `seq` up to its own, a two-field line every `seq` up to [`Cover::legacy`].
+    fn covers(&self, unit: &str, seq: u64) -> bool {
+        let key = done_key(self.source, unit);
+        self.done.seqs.get(&key).is_some_and(|&at| seq <= at)
+            || (seq <= self.legacy && self.done.legacy.contains(&key))
+    }
+
+    fn state(&self, unit: &str, seq: u64) -> State {
+        if self.covers(unit, seq) {
+            State::Done
+        } else {
+            State::Pending
+        }
+    }
+}
+
+/// `source<TAB>unit`, the unit's tabs and line ends made spaces so that a line parses back.
+fn done_key(source: &str, unit: &str) -> String {
+    format!("{source}\t{}", unit.replace(['\t', '\n'], " "))
+}
+
+/// Reads [`DONE`]: `source<TAB>unit<TAB>seq` lines and two-field `source<TAB>unit` lines, the
+/// latter covering what the archive stored until the file was last written.
+fn read_done(dir: &Path) -> std::io::Result<Done> {
+    let path = dir.join(DONE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Done::default()),
+        Err(e) => return Err(e),
+    };
+    let mut done = Done::default();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let Some((source, rest)) = line.split_once('\t') else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("a line without a unit: {line:?}"),
+            ));
+        };
+        let marked = rest
+            .rsplit_once('\t')
+            .and_then(|(unit, seq)| seq.parse::<u64>().ok().map(|seq| (unit, seq)));
+        if let Some((unit, seq)) = marked {
+            done.mark(done_key(source, unit), seq);
+        } else {
+            done.legacy.insert(done_key(source, rest));
+        }
+    }
+    if !done.legacy.is_empty() {
+        let written = std::fs::metadata(&path)?
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(std::io::Error::other)?;
+        done.written = Some(written.as_secs_f64());
+    }
+    Ok(done)
+}
+
+/// Appends `unit` of `source` to [`DONE`] with the highest `seq` it covers.
+fn append_done(dir: &Path, source: &str, unit: &Unit) -> std::io::Result<()> {
+    let Some(last) = unit.seqs.iter().max() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unit {} holds no entry", unit.key),
+        ));
+    };
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(dir.join(DONE))?;
-    writeln!(file, "{}", key.replace('\n', " "))
+    writeln!(file, "{}\t{last}", done_key(source, &unit.key))
+}
+
+/// Writes [`DONE`] anew from `done`'s settled lines.
+fn write_done(dir: &Path, done: &Done) -> std::io::Result<()> {
+    let mut lines: Vec<(&String, &u64)> = done.seqs.iter().collect();
+    crate::sort::sort_by(&mut lines, |a, b| a.0.cmp(b.0));
+    let mut text = String::new();
+    for (key, seq) in lines {
+        let _ = writeln!(text, "{key}\t{seq}");
+    }
+    write_file(dir, DONE, text.as_bytes())
 }
 
 fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
@@ -1734,6 +1877,17 @@ mod tests {
         let mut stock = Stock::default();
         let mut seen = Seen::default();
         stock.sources = vec!["dialogue".to_owned(), "notes".to_owned()];
+        let done = Done::default();
+        let dialogue = Cover {
+            done: &done,
+            source: "dialogue",
+            legacy: 0,
+        };
+        let notes_cover = Cover {
+            done: &done,
+            source: "notes",
+            legacy: 0,
+        };
         let entries = [
             listed(
                 1,
@@ -1752,7 +1906,7 @@ mod tests {
             ),
         ];
         for e in &entries {
-            take(&mut stock, &mut seen, 0, "dialogue", e, 3000);
+            take(&mut stock, &mut seen, 0, "dialogue", e, 3000, &dialogue);
         }
         let notes = [
             listed(
@@ -1778,9 +1932,9 @@ mod tests {
             ),
         ];
         for e in &notes {
-            take(&mut stock, &mut seen, 1, "notes", e, 3000);
+            take(&mut stock, &mut seen, 1, "notes", e, 3000, &notes_cover);
         }
-        resolve_slices(&mut stock);
+        resolve_slices(&mut stock, &done);
         let verdicts: Vec<Verdict> = stock.rows.iter().map(|r| r.verdict).collect();
         assert_eq!(
             verdicts,
@@ -1812,6 +1966,12 @@ mod tests {
         let mut stock = Stock::default();
         let mut seen = Seen::default();
         stock.sources = vec!["d".to_owned()];
+        let done = Done::default();
+        let cover = Cover {
+            done: &done,
+            source: "d",
+            legacy: 0,
+        };
         let text = "a".repeat(3000);
         for seq in 1..=60 {
             let e = listed(
@@ -1821,7 +1981,7 @@ mod tests {
                 "application/json",
                 &text,
             );
-            take(&mut stock, &mut seen, 0, "d", &e, 3000);
+            take(&mut stock, &mut seen, 0, "d", &e, 3000, &cover);
         }
         let keys: Vec<&str> = stock.units.iter().map(|u| u.key.as_str()).collect();
         assert!(keys.len() >= 5, "{keys:?}");
