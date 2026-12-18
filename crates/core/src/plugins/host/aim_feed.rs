@@ -4,14 +4,14 @@
 //! the step's next reminder from the reminders' rules ([`goals::days_to`], [`goals::step_due_at`]).
 
 use paseka_contracts::generated::c12::{DayCell, DayLayer, DayState, Days, Refusal, RefusalCode};
-use paseka_contracts::plugin_client::{AimFact, AimToday, AimsToday, DaysEntry};
+use paseka_contracts::plugin_client::{AimToday, DaysEntry};
 
-use super::aim_ops::{fitting, next_step};
+use super::aim_ops::{fitting, next_step, wire_entry};
 use super::days::{MAX_LINE, MAX_LINES, check_days};
 use super::goals::{self, AimView, Cadence, view_of};
 use super::important::{cell_text, clip};
 use super::{Host, date_of_days, lock, refusal};
-use crate::plugins::aims::{Entry, State, Who};
+use crate::plugins::aims::{State, Who};
 use crate::plugins::layer::date_days;
 use crate::plugins::registry::AimMark;
 
@@ -175,16 +175,6 @@ fn link_of(source: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The fact of journal entry `entry`.
-fn fact(entry: &Entry) -> AimFact {
-    AimFact {
-        text: entry.text.clone(),
-        at: entry.at,
-        link: link_of(&entry.source),
-        source: entry.source.clone(),
-    }
-}
-
 /// The entry `goals` refused with `message`, for a run that never read the store.
 pub fn failed(lang: &str, message: &str) -> DaysEntry {
     DaysEntry {
@@ -254,7 +244,7 @@ impl Host {
     ///
     /// # Errors
     /// `internal` when the store or the registry fails.
-    pub fn aims_today(&self, now: i64) -> Result<AimsToday, Refusal> {
+    pub fn aims_today(&self, now: i64) -> Result<Vec<AimToday>, Refusal> {
         let today = self.day_of(now);
         let (views, _) = self
             .feed_views()
@@ -279,20 +269,19 @@ impl Host {
             })
             .collect();
         shown.sort_by_key(|(due, v)| (due.is_none(), *due, v.step_set, v.aim.id));
-        let counted = shown.len() > MAX_TODAY;
-        let items = shown.into_iter().take(MAX_TODAY).map(|(_, v)| AimToday {
-            id: v.aim.id,
-            gist: v.aim.gist.clone(),
-            draft: v.aim.state == State::Draft,
-            next_step: v.aim.next_step.as_ref().map(next_step),
-            due: v.aim.due.clone(),
-            last: v.aim.journal.last().map(fact),
+        let items = shown.into_iter().take(MAX_TODAY).map(|(_, v)| {
+            let last = v.aim.journal.last();
+            AimToday {
+                id: v.aim.id,
+                gist: v.aim.gist.clone(),
+                draft: v.aim.state == State::Draft,
+                next_step: v.aim.next_step.as_ref().map(next_step),
+                due: v.aim.due.clone(),
+                link: last.and_then(|e| link_of(&e.source)),
+                last: last.cloned().map(wire_entry),
+            }
         });
-        let (aims, sized) = fitting(items, MAX_TODAY_BYTES)?;
-        Ok(AimsToday {
-            aims,
-            cut: counted || sized,
-        })
+        Ok(fitting(items, MAX_TODAY_BYTES)?.0)
     }
 }
 

@@ -75,13 +75,13 @@ const asked = [];
 // assistant, and one with the owner's step and no due day or fact.
 const GOALS = [
   { id: 3, gist: 'The papers are signed', draft: true, due: TODAY, next_step: { text: 'Sign at the bank', owner: 'owner' },
-    last: { text: 'The bank sent the papers', at: 1797400000, source: 'site:page:https://example.invalid/papers', link: 'https://example.invalid/papers' } },
+    last: { id: 11, aim: 3, text: 'The bank sent the papers', at: 1797400000, source: 'site:page:https://example.invalid/papers' }, link: 'https://example.invalid/papers' },
   { id: 5, gist: 'The loan is repaid', draft: false, due: next(TODAY), next_step: { text: 'Draft the transfer', owner: 'agent' },
-    last: { text: 'The amount is agreed', at: 1797300000, source: 'mail:message:<9@example.test>' } },
-  { id: 8, gist: 'A cardiologist is booked', draft: false, next_step: { text: 'Pick a clinic', owner: 'owner' } },
+    last: { id: 12, aim: 5, text: 'The amount is agreed', at: 1797300000, source: 'mail:message:<9@example.test>' }, link: null },
+  { id: 8, gist: 'A cardiologist is booked', draft: false, next_step: { text: 'Pick a clinic', owner: 'owner' }, due: null, last: null, link: null },
 ];
 const HOME = { today: TODAY, waiting: [{ plugin: 'nutrition', id: 1, question: 'One piece or two?', options: ['one', 'two'] }], prompt_proposals: [],
-  goals: GOALS, goals_cut: false,
+  goals: GOALS,
   done: [{ at_local: TODAY + ' 09:10', text: 'Reconciled the statement' }], next: [{ text: 'Book a cardiologist' }] };
 let home = HOME;
 const store = { 'paseka.lang': 'en' };

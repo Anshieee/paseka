@@ -4,8 +4,8 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 use paseka_contracts::plugin_client::{
-    AimAppended, AimChange, AimEdit, AimEntry, AimRevision, AimState, AimStepOwner, AimWhy,
-    AimsList, AimsToday, ClientRequest, GoalNudgedAim, GoalNudgedItem, GoalOffer, GoalOfferEntry,
+    AimAppended, AimChange, AimEdit, AimEntry, AimRevision, AimState, AimStepOwner, AimToday,
+    AimWhy, AimsList, ClientRequest, GoalNudgedAim, GoalNudgedItem, GoalOffer, GoalOfferEntry,
     GoalsNudged, GoalsNudgedOutcome,
 };
 use serde_json::{Value, json};
@@ -162,23 +162,22 @@ fn goal_op_answers_read_and_written_back_the_same() {
 
 #[test]
 fn todays_goals_read_and_written_back_the_same() {
-    let fact = json!({"text": "the synthetic office opened a case", "at": 1_900_000_060,
-                      "source": "site:page:https://example.test/case/3",
-                      "link": "https://example.test/case/3"});
+    let last = json!({"id": 4, "aim": 3, "at": 1_900_000_060,
+                      "text": "the synthetic office opened a case",
+                      "source": "site:page:https://example.test/case/3"});
     let linked = json!({"id": 3, "gist": "a synthetic permit is issued", "draft": true,
                         "next_step": {"text": "call the synthetic office", "owner": "owner"},
-                        "due": "2030-03-18", "last": fact});
-    let bare = json!({"id": 5, "gist": "a synthetic flat is let", "draft": false});
-    let today = json!({"aims": [linked, bare], "cut": false});
-    let read: AimsToday = serde_json::from_value(today.clone()).unwrap();
-    assert!(read.aims[0].draft);
-    assert_eq!(
-        read.aims[0].last.as_ref().and_then(|f| f.link.as_deref()),
-        Some("https://example.test/case/3")
-    );
-    assert_eq!(
-        (read.aims[1].next_step.as_ref(), read.aims[1].last.as_ref()),
-        (None, None)
-    );
+                        "due": "2030-03-18", "last": last,
+                        "link": "https://example.test/case/3"});
+    let bare = json!({"id": 5, "gist": "a synthetic flat is let", "draft": false,
+                      "next_step": null, "due": null, "last": null, "link": null});
+    let today = json!([linked, bare]);
+    let read: Vec<AimToday> = serde_json::from_value(today.clone()).unwrap();
+    assert!(read[0].draft);
+    assert_eq!(read[0].last.as_ref().map(|e| e.aim), Some(3));
+    assert_eq!(read[1].next_step, None);
     assert_eq!(serde_json::to_value(&read).unwrap(), today);
+    let missing = json!({"id": 5, "gist": "a synthetic flat is let", "draft": false});
+    let read: AimToday = serde_json::from_value(missing).unwrap();
+    assert_eq!((read.last, read.link), (None, None));
 }

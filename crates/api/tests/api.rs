@@ -90,12 +90,12 @@ fn answers(request: &Value) -> Value {
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
             "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000,
             "url": "https://example.invalid/questions/w1", "copy": "w1: one piece"}]}),
-        "aims_today" => json!({"ok": true, "result": {"aims": [{"id": 4,
+        "aims_today" => json!({"ok": true, "result": [{"id": 4,
             "gist": "a synthetic permit is issued", "draft": true,
             "next_step": {"text": "call the synthetic office", "owner": "owner"},
-            "due": "2027-01-16", "last": {"text": "the synthetic office wrote", "at": 1_799_990_000,
-            "source": "site:page:https://example.invalid/case/4",
-            "link": "https://example.invalid/case/4"}}], "cut": false}}),
+            "due": "2027-01-16", "last": {"id": 9, "aim": 4, "at": 1_799_990_000,
+            "text": "the synthetic office wrote", "source": "site:page:https://example.invalid/case/4"},
+            "link": "https://example.invalid/case/4"}]}),
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "unexpected op"}}),
     }
 }
@@ -666,9 +666,10 @@ fn home_shows_waiting_and_says_what_is_not_available() {
     assert!(home["done"].is_null() && home["done_reason"] == "not_available");
     assert!(home["next"].is_null() && home["next_reason"] == "not_available");
     // The goals of Today pass through as the host answers them.
-    let goals = &answers(&json!({"op": "aims_today"}))["result"];
-    assert_eq!(home["goals"], goals["aims"]);
-    assert_eq!(home["goals_cut"], false);
+    assert_eq!(
+        home["goals"],
+        answers(&json!({"op": "aims_today"}))["result"]
+    );
     assert!(home["goals_refusal"].is_null());
 }
 

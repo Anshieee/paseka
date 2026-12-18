@@ -322,20 +322,20 @@ the step's cadence reminds next after the reminder last used.
   cell's `value` is the count of its lines and its `text` the first line with ` +N` for the rest.
   The entry passes `check_days` like a plugin's. A store or registry that cannot be read is the
   entry's `internal` refusal, never an empty layer, and the other entries answer as they would.
-- The Today list. The client op `aims_today` answers `AimsToday`: the live goals (`open`, `draft`,
-  `looks_done`) whose next step the user owns or that are due today or tomorrow, the due ones
-  first by due day, then the oldest next step first (when it was set, else the goal's creation),
-  then id; at most 20 and at most 64 KiB of whole goals, with `cut` when either bound left one
-  out. Each `AimToday` is the id, the gist, `draft`, the next step with its owner, the due day and
-  the journal's newest entry as `AimFact`: its text, time and source, and `link`, the source's
-  native id when that is an `https://` address, which the dashboard opens; a source without one is
-  shown unlinked. `paseka-api`'s `GET /api/home` asks it in the same `thread::scope` as the
-  waiting questions, the board and the proposals and answers `goals` (the list), `goals_cut` and,
-  when the host refused or did not answer, `goals_refusal` with `goals` null, never an empty list.
-- `plugin_client` gains the op `aims_today` and the types `AimsToday`, `AimToday` and `AimFact`:
-  the selection needs the reminders' due rules, which live in the host and which `paseka-api`
-  cannot link (a module reaches another only over the wire), and `aims_list` would carry every
-  goal with its whole journal, up to 1 MiB, for a list of 20 lines. C12 is unchanged.
+- The Today list. The client op `aims_today` answers a list of `AimToday`: the live goals
+  (`open`, `draft`, `looks_done`) whose next step the user owns or that are due today or tomorrow,
+  the due ones first by due day, then the oldest next step first (when it was set, else the goal's
+  creation), then id; at most 20 and at most 64 KiB of whole goals. Each is the id, the gist,
+  `draft`, the next step with its owner, the due day, the journal's newest entry (`AimEntry`, with
+  its source) and `link`, that source's native id when it is an `https://` address, which the
+  dashboard opens; a fact without one is shown unlinked. `paseka-api`'s `GET /api/home` asks it in
+  the same `thread::scope` as the waiting questions, the board and the proposals and answers
+  `goals`, the list, or, when the host refused or did not answer, `goals_refusal` with `goals`
+  null, never an empty list.
+- `plugin_client` gains the op `aims_today` and the type `AimToday`: the selection needs the
+  reminders' due rules, which live in the host and which `paseka-api` cannot link (a module
+  reaches another only over the wire), and `aims_list` would carry every goal with its whole
+  journal, up to 1 MiB, for a list of 20 lines. C12 is unchanged.
 
 ## Consequences
 

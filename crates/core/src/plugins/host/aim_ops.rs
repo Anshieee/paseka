@@ -114,7 +114,8 @@ fn wire_state(state: State) -> AimState {
     }
 }
 
-fn wire_entry(entry: Entry) -> AimEntry {
+/// The wire form of journal entry `entry`.
+pub fn wire_entry(entry: Entry) -> AimEntry {
     AimEntry {
         id: entry.id,
         aim: entry.aim,

@@ -9,7 +9,7 @@ mod common;
 
 use common::{AIM_AT, DAY, Scratch, aim, aim_host, cause, entry, mail};
 use paseka_contracts::generated::c12::{DayState, Days, RefusalCode};
-use paseka_contracts::plugin_client::{AimStepOwner, AimsToday};
+use paseka_contracts::plugin_client::{AimStepOwner, AimToday};
 use paseka_core::plugins::Host;
 use paseka_core::plugins::aims::{Actor, Aims, By, NewAim, State, Step, Who};
 use paseka_core::plugins::host::aim_feed::{MAX_TODAY, MAX_TODAY_BYTES};
@@ -224,11 +224,10 @@ fn today_lists_the_live_goals_due_soon_or_waiting_on_the_user_due_first_then_the
     let wrote = entry("the synthetic office wrote", Some(&letter), 1);
     store.append(tomorrow, &wrote).unwrap();
 
-    let today: AimsToday = host.aims_today(t).unwrap();
-    assert!(!today.cut);
-    let shown: Vec<i64> = today.aims.iter().map(|a| a.id).collect();
+    let today: Vec<AimToday> = host.aims_today(t).unwrap();
+    let shown: Vec<i64> = today.iter().map(|a| a.id).collect();
     assert_eq!(shown, [draft, tomorrow, ids[0], ids[1]]);
-    let first = &today.aims[0];
+    let first = &today[0];
     assert!(first.draft);
     assert_eq!(first.due.as_deref(), Some(day(0).as_str()));
     let step = first.next_step.as_ref().unwrap();
@@ -241,17 +240,17 @@ fn today_lists_the_live_goals_due_soon_or_waiting_on_the_user_due_first_then_the
         (fact.text.as_str(), fact.source.as_str()),
         ("the synthetic office opened a case", site)
     );
-    assert_eq!(fact.link.as_deref(), Some("https://example.test/case/5"));
-    let second = &today.aims[1];
+    assert_eq!(first.link.as_deref(), Some("https://example.test/case/5"));
+    let second = &today[1];
     assert!(!second.draft);
     let owner = second.next_step.as_ref().map(|s| s.owner);
     assert_eq!(owner, Some(AimStepOwner::ThirdParty));
     let fact = second.last.as_ref().unwrap();
     assert_eq!(
-        (fact.source.as_str(), fact.link.as_deref()),
+        (fact.source.as_str(), second.link.as_deref()),
         (letter.as_str(), None)
     );
-    assert_eq!(today.aims[2].last, None);
+    assert_eq!((&today[2].last, &today[2].link), (&None, &None));
 }
 
 #[test]
@@ -267,8 +266,7 @@ fn today_answers_at_most_twenty_goals_and_whole_goals_within_its_byte_bound() {
         created.push(goal(&mut store, &gist, State::Open, None, step, minute));
     }
     let today = host.aims_today(t).unwrap();
-    assert!(today.cut);
-    let ids: Vec<i64> = today.aims.iter().map(|a| a.id).collect();
+    let ids: Vec<i64> = today.iter().map(|a| a.id).collect();
     assert_eq!(ids, created[..MAX_TODAY]);
 
     let scratch = Scratch::new();
@@ -281,8 +279,7 @@ fn today_answers_at_most_twenty_goals_and_whole_goals_within_its_byte_bound() {
         store.append(id, &entry(&wide, Some(&mail(1)), 1)).unwrap();
     }
     let today = host.aims_today(t).unwrap();
-    assert!(today.cut);
-    assert!(!today.aims.is_empty() && today.aims.len() < MAX_TODAY);
+    assert!(!today.is_empty() && today.len() < MAX_TODAY);
     assert!(serde_json::to_vec(&today).unwrap().len() <= MAX_TODAY_BYTES);
 }
 

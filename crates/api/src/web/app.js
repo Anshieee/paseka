@@ -741,7 +741,7 @@
     const goalItem = function (g) {
       const due = g.due === today ? 'today' : g.due === tomorrow ? 'tomorrow' : null;
       const last = g.last;
-      const link = last && typeof last.link === 'string' && last.link.indexOf('https://') === 0 ? last.link : null;
+      const link = last && typeof g.link === 'string' && g.link.indexOf('https://') === 0 ? g.link : null;
       return h('li.today-goal', null,
         due ? [h('span.due.due-' + due, { text: t('today_due_' + due) }), ' '] : null,
         g.draft ? [h('span.due', { text: t('today_goal_draft') }), ' '] : null,

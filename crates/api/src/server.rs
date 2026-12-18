@@ -771,9 +771,9 @@ impl Server {
             Ok(list) => (self.with_local_times(list), Value::Null),
             Err(refused) => (Value::Null, refused.body()["refusal"].clone()),
         };
-        let (goals, goals_cut, goals_refusal) = match goals {
-            Ok(today) => (today["aims"].clone(), today["cut"].clone(), Value::Null),
-            Err(refused) => (Value::Null, Value::Null, refused.body()["refusal"].clone()),
+        let (goals, goals_refusal) = match goals {
+            Ok(list) => (list, Value::Null),
+            Err(refused) => (Value::Null, refused.body()["refusal"].clone()),
         };
         let (done, next, why) = match snapshot {
             None => (Value::Null, Value::Null, "not_available"),
@@ -804,7 +804,6 @@ impl Server {
             "waiting": waiting,
             "waiting_refusal": waiting_refusal,
             "goals": goals,
-            "goals_cut": goals_cut,
             "goals_refusal": goals_refusal,
             "done_reason": reason(&done),
             "next_reason": reason(&next),
