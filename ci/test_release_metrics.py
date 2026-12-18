@@ -14,7 +14,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from ci.release_metrics import ASSET, MARKER, ApiError, main
+from ci.release_metrics import ASSET, MARKER, RECORDS_ASSET, ApiError, main
 
 ROOT = Path(__file__).resolve().parent.parent
 SHA = "c" * 40
@@ -37,9 +37,16 @@ def run_of(rid, head, created, event="push", conclusion="success"):
             "conclusion": conclusion}
 
 
-def artifact(aid, name, run_id, files, expired=False):
-    return {"id": aid, "name": name, "expired": expired, "workflow_run": {"id": run_id},
-            "files": files}
+def artifact(aid, name, run_id, files, expired=False, head=SHA, created="2026-01-01T00:00:00Z"):
+    return {"id": aid, "name": name, "expired": expired, "created_at": created,
+            "workflow_run": {"id": run_id, "head_sha": head}, "files": files}
+
+
+def record(metric, value, commit=None):
+    """One ``paseka-metric`` version 1 record as a snapshot eval job writes it."""
+    return json.dumps({"kind": "paseka-metric", "version": 1, "metric": metric, "value": value,
+                       "unit": "share", "n": 10, "subject": {"release": "unreleased",
+                                                             "commit": commit}})
 
 
 class FakeGitHub:
@@ -334,6 +341,91 @@ class Notes(Case):
         code, out = drive(gh, "v0.1.0", fake_evals(self.root), self.work, dry_run=True)
         self.assertEqual(code, 0, out)
         self.assertIn(f"Notes.\n\n{MARKER}\n## Eval metrics\n\nEval metrics of fake.\n", out)
+        self.assertEqual((gh.uploads, gh.notes), ([], []))
+
+
+class Records(Case):
+    RELEASES = [release("v0.1.0", 5)]
+
+    def drive_records(self, artifacts, ancestors=(), dry_run=False):
+        gh = FakeGitHub(self.RELEASES, artifacts=artifacts, ancestors=ancestors)
+        code, out = drive(gh, "v0.1.0", fake_evals(self.root), self.work, dry_run=dry_run)
+        return gh, code, out
+
+    def uploaded_records(self, gh):
+        found = [data for _, name, data in gh.uploads if name == RECORDS_ASSET]
+        return [json.loads(line) for line in found[0].decode().splitlines()] if found else None
+
+    def test_the_records_of_both_jobs_become_one_asset(self):
+        artifacts = [
+            artifact(11, "metrics-evals-snapshot", 1, {"records.jsonl": record("retrieval.mrr", 0.5)
+                                                       + "\n" + record("retrieval.hit@1", 0.4)
+                                                       + "\n\n"}),
+            artifact(12, "metrics-night-replay", 2,
+                     {"records.jsonl": record("gardener.accepted_facts", 7, commit=OTHER)}),
+        ]
+        gh, code, out = self.drive_records(artifacts)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([u[1] for u in gh.uploads], [ASSET, RECORDS_ASSET])
+        got = self.uploaded_records(gh)
+        self.assertEqual([r["metric"] for r in got],
+                         ["retrieval.mrr", "retrieval.hit@1", "gardener.accepted_facts"])
+        # A record without a commit gets its run's head; a record with one keeps it.
+        self.assertEqual([r["subject"]["commit"] for r in got], [SHA, SHA, OTHER])
+        self.assertIn("3 records in paseka-metrics.jsonl", out)
+
+    def test_the_newest_live_artifact_of_the_commit_or_an_ancestor_is_taken(self):
+        name = "metrics-evals-snapshot"
+        artifacts = [
+            artifact(11, name, 1, {"records.jsonl": record("retrieval.mrr", 0.1)},
+                     head=PARENT, created="2026-01-01T00:00:00Z"),
+            artifact(12, name, 2, {"records.jsonl": record("retrieval.mrr", 0.2)},
+                     head=PARENT, created="2026-01-02T00:00:00Z"),
+            artifact(13, name, 3, {"records.jsonl": record("retrieval.mrr", 0.3)},
+                     head=OTHER, created="2026-01-03T00:00:00Z"),
+            artifact(14, name, 4, {"records.jsonl": record("retrieval.mrr", 0.4)},
+                     head=SHA, created="2026-01-04T00:00:00Z", expired=True),
+        ]
+        gh, code, out = self.drive_records(artifacts, ancestors={(PARENT, SHA)})
+        self.assertEqual(code, 0, out)
+        got = self.uploaded_records(gh)
+        self.assertEqual([(r["value"], r["subject"]["commit"]) for r in got], [(0.2, PARENT)])
+
+    def test_no_artifact_means_no_asset_and_the_table_still_goes_out(self):
+        artifacts = [artifact(11, "metrics-evals-snapshot", 1,
+                              {"records.jsonl": record("retrieval.mrr", 0.1)}, head=OTHER)]
+        gh, code, out = self.drive_records(artifacts)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([u[1] for u in gh.uploads], [ASSET])
+        self.assertEqual(len(gh.notes), 1)
+        self.assertIn("records: no metrics-night-replay artifact", out)
+
+    def test_a_line_that_is_no_metric_record_fails_before_any_write(self):
+        for text in ('{"kind": "paseka-evals-profile-report", "version": 1}', "not json"):
+            with self.subTest(text=text):
+                root = self.root / str(len(text))
+                root.mkdir()
+                gh = FakeGitHub(self.RELEASES, artifacts=[artifact(
+                    11, "metrics-evals-snapshot", 1,
+                    {"records.jsonl": record("retrieval.mrr", 0.1) + "\n" + text})])
+                code, out = drive(gh, "v0.1.0", fake_evals(root), root / "work")
+                self.assertEqual(code, 1)
+                self.assertIn("::error title=release metrics records::records: records.jsonl of "
+                              "metrics-evals-snapshot of run 1: line 2", out)
+                self.assertEqual((gh.uploads, gh.notes), ([], []))
+
+    def test_an_artifact_without_records_fails(self):
+        gh, code, out = self.drive_records(
+            [artifact(11, "metrics-night-replay", 1, {"other.json": "{}"})])
+        self.assertEqual(code, 1)
+        self.assertIn("artifact metrics-night-replay of run 1 holds no records.jsonl", out)
+
+    def test_a_dry_run_names_the_records_asset_and_writes_nothing(self):
+        gh, code, out = self.drive_records(
+            [artifact(11, "metrics-evals-snapshot", 1,
+                      {"records.jsonl": record("retrieval.mrr", 0.1)})], dry_run=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn("paseka-metrics.jsonl and set the notes", out)
         self.assertEqual((gh.uploads, gh.notes), ([], []))
 
 
