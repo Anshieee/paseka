@@ -95,7 +95,7 @@ struct Args {
     /// The owner's widenings `--granted` lists; none when argv names no `--granted`.
     granted: Option<Vec<String>>,
     program: String,
-    program_args: Vec<String>,
+    argv: Vec<String>,
 }
 
 impl Args {
@@ -135,7 +135,7 @@ impl Args {
             recipe: PathBuf::from(recipe.ok_or("argv lacks --recipe")?),
             granted,
             program,
-            program_args: argv.collect(),
+            argv: argv.collect(),
         })
     }
 }

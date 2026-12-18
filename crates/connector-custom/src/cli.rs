@@ -22,7 +22,7 @@ pub(crate) fn list(args: &Args, recipe: &Recipe, request: &Request) -> Result<Va
         program,
         granted: args.granted.as_deref(),
     })?;
-    let mut command = crate::child(program, &args.program_args);
+    let mut command = crate::child(program, &args.argv);
     if let Some(cursor) = &request.cursor {
         command.arg(&recipe.after).arg(cursor);
     }
