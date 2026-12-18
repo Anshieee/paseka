@@ -1,0 +1,334 @@
+//! `paseka-connector-custom`, the C11 MCP connector that serves the user's own source, a ready MCP
+//! server or a CLI program that prints JSON (ADR-0193). It serves `paseka_pull` over stdio: each
+//! call asks the source for the entries after the cursor and answers them mapped by the
+//! connector's recipe as one `Page`, or an `Error` with `isError`.
+//!
+//! `paseka-connector-custom --kind mcp|cli --recipe PATH [--granted KEYS] -- PROGRAM [ARG...]`
+//!
+//! - `--recipe` is the connector's `recipe.json` ([`recipe::Recipe`]); a connector without one is
+//!   unexplored.
+//! - `--granted` lists the widenings of the owner's `[connectors.<name>]` record, comma-separated,
+//!   or `none`; the runner passes it to a registered custom connector.
+//! - `mcp`: the first call starts PROGRAM as a child over stdio and lists its tools, and each call
+//!   calls the recipe's tool. `cli`: each call runs PROGRAM with its ARGs, the recipe's `after`
+//!   flag with the cursor when there is one and its `limit` flag with the request's limit, and
+//!   reads the one JSON document it prints.
+//! - [`read_only::read_only`] decides before every call; a refused call never starts.
+//!
+//! Errors: a `Request` that is not a C11 `Request` is `bad_request`; an argv that does not parse,
+//! a missing recipe (unexplored), a recipe that does not parse, a refused tool or program (named),
+//! a program that does not start, a result without the entries array, or an entry that maps to no
+//! C11 `Item`, `internal`; the wrapped server ending or answering anything but its JSON-RPC 2.0
+//! result, or a cli program that exits unsuccessfully, `source_unavailable`; an `isError` result
+//! passes on its `structuredContent` when that is a C11 `Error` and is `source_unavailable` with
+//! its text otherwise.
+
+mod cli;
+mod mcp;
+mod read_only;
+mod recipe;
+
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+
+use listenfd::ListenFd;
+use paseka_contracts::generated::c11::{Error, ErrorCode, Page, Request};
+use serde_json::{Value, json};
+
+use recipe::Recipe;
+
+const PROTOCOL: &str = "2025-11-25";
+const TOOL: &str = "paseka_pull";
+const NAME: &str = env!("CARGO_PKG_NAME");
+/// The build identity, as every paseka binary reports it (ADR-0109).
+const VERSION: &str = paseka_contracts::BUILD_VERSION;
+/// The variables of this process the wrapped program gets: the ones the run's launcher sets.
+const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "TMPDIR", "LANG"];
+/// Most bytes of one message of the wrapped server or of a cli program's output.
+const MAX_MESSAGE: u64 = 64 * 1024 * 1024;
+/// Most UTF-8 bytes of a C11 `Cursor`.
+const MAX_CURSOR: usize = 4096;
+
+fn main() -> ExitCode {
+    let mut server = Server {
+        source: close_broker()
+            .and_then(|()| Args::parse(std::env::args().skip(1)))
+            .and_then(Source::read),
+        wrapped: None,
+    };
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(e) => {
+                eprintln!("{NAME}: stdin: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(reply) = server.answer(&line)
+            && let Err(e) = send(&mut out, &reply)
+        {
+            eprintln!("{NAME}: stdout: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// The kind of the user's source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A ready MCP server over stdio.
+    Mcp,
+    /// A program run once per page that prints one JSON document.
+    Cli,
+}
+
+/// What argv names.
+struct Args {
+    kind: Kind,
+    recipe: PathBuf,
+    /// The owner's widenings `--granted` lists; none when argv names no `--granted`.
+    granted: Option<Vec<String>>,
+    program: String,
+    args: Vec<String>,
+}
+
+impl Args {
+    fn parse(mut argv: impl Iterator<Item = String>) -> Result<Self, String> {
+        let (mut kind, mut recipe, mut granted) = (None, None, None);
+        let program = loop {
+            let flag = argv.next().ok_or("argv has no -- PROGRAM")?;
+            if flag == "--" {
+                break argv.next().ok_or("argv names no PROGRAM after --")?;
+            }
+            let value = argv.next().ok_or_else(|| format!("{flag} needs a value"))?;
+            let slot = match flag.as_str() {
+                "--kind" => &mut kind,
+                "--recipe" => &mut recipe,
+                "--granted" => &mut granted,
+                _ => return Err(format!("unknown argument {flag}")),
+            };
+            if slot.replace(value).is_some() {
+                return Err(format!("repeated argument {flag}"));
+            }
+        };
+        let kind = match kind.as_deref() {
+            Some("mcp") => Kind::Mcp,
+            Some("cli") => Kind::Cli,
+            Some(other) => return Err(format!("--kind {other} is neither mcp nor cli")),
+            None => return Err("argv lacks --kind".to_owned()),
+        };
+        let granted = granted.map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|key| !key.is_empty() && *key != "none")
+                .map(str::to_owned)
+                .collect()
+        });
+        Ok(Self {
+            kind,
+            recipe: PathBuf::from(recipe.ok_or("argv lacks --recipe")?),
+            granted,
+            program,
+            args: argv.collect(),
+        })
+    }
+}
+
+/// The user's source: argv and the recipe it names.
+struct Source {
+    args: Args,
+    recipe: Recipe,
+}
+
+impl Source {
+    fn read(args: Args) -> Result<Self, String> {
+        Ok(Self {
+            recipe: Recipe::read(&args.recipe, args.kind)?,
+            args,
+        })
+    }
+}
+
+/// The connector's side of the session with the runner.
+struct Server {
+    /// The source, or why there is none.
+    source: Result<Source, String>,
+    /// The wrapped MCP server once a call started it.
+    wrapped: Option<mcp::Wrapped>,
+}
+
+impl Server {
+    /// The answer to one message of the runner; none for a notification or a response.
+    fn answer(&mut self, line: &str) -> Option<Value> {
+        let message: Value = match serde_json::from_str(line) {
+            Ok(message) => message,
+            Err(e) => {
+                return Some(rpc_error(
+                    &Value::Null,
+                    -32700,
+                    &format!("Parse error: {e}"),
+                ));
+            }
+        };
+        let (Some(method), Some(id)) = (message["method"].as_str(), message.get("id")) else {
+            return None;
+        };
+        let params = &message["params"];
+        Some(match method {
+            "initialize" => reply(
+                id,
+                &json!({
+                    "protocolVersion": PROTOCOL,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": NAME, "version": VERSION},
+                }),
+            ),
+            "ping" => reply(id, &json!({})),
+            "tools/list" => reply(
+                id,
+                &json!({"tools": [{
+                    "name": TOOL,
+                    "description": "The user's source's entries after the cursor as a C11 Page.",
+                    "inputSchema": {"type": "object"},
+                    "annotations": {"readOnlyHint": true},
+                }]}),
+            ),
+            "tools/call" if params["name"] == TOOL => reply(id, &self.pull(&params["arguments"])),
+            "tools/call" => rpc_error(id, -32602, &format!("Unknown tool: {}", params["name"])),
+            _ => rpc_error(id, -32601, "Method not found"),
+        })
+    }
+
+    /// The `tools/call` result of `paseka_pull` with `arguments`.
+    fn pull(&mut self, arguments: &Value) -> Value {
+        match self.page(arguments) {
+            Ok(page) => json!({
+                "content": [{"type": "text", "text": format!("{} items", page.items.len())}],
+                "structuredContent": page,
+            }),
+            Err(error) => json!({
+                "content": [{"type": "text", "text": error.message}],
+                "structuredContent": error,
+                "isError": true,
+            }),
+        }
+    }
+
+    fn page(&mut self, arguments: &Value) -> Result<Page, Error> {
+        let request = request(arguments).map_err(|m| error(ErrorCode::BadRequest, m))?;
+        let source = self.source.as_ref().map_err(|m| internal(m.clone()))?;
+        let content = match source.args.kind {
+            Kind::Cli => cli::list(&source.args, &source.recipe, &request)?,
+            Kind::Mcp => {
+                let wrapped = match &mut self.wrapped {
+                    Some(wrapped) => wrapped,
+                    None => self.wrapped.insert(mcp::Wrapped::start(&source.args)?),
+                };
+                let listed = wrapped.list(&source.recipe, &request);
+                if listed.is_err() {
+                    // A server that failed once is started afresh by the next call.
+                    self.wrapped = None;
+                }
+                listed?
+            }
+        };
+        let from = source.recipe.tool.as_ref().unwrap_or(&source.args.program);
+        source.recipe.page(from, &request, &content)
+    }
+}
+
+/// The C11 `Request` in `arguments`, with the bounds its Rust type does not carry.
+fn request(arguments: &Value) -> Result<Request, String> {
+    let fields = ["contract", "cursor", "limit", "key_file", "data_dir"];
+    if let Some(missing) = fields.iter().find(|field| arguments.get(field).is_none()) {
+        return Err(format!("the request lacks {missing}"));
+    }
+    let request: Request = serde_json::from_value(arguments.clone())
+        .map_err(|e| format!("the request is not a C11 Request: {e}"))?;
+    if request.limit == 0 {
+        return Err("the request's limit is 0".to_owned());
+    }
+    if request
+        .cursor
+        .as_ref()
+        .is_some_and(|c| c.len() > MAX_CURSOR)
+    {
+        return Err(format!("the request's cursor is over {MAX_CURSOR} bytes"));
+    }
+    if request.data_dir.is_empty() || request.key_file.as_deref() == Some("") {
+        return Err("the request has an empty data_dir or key_file".to_owned());
+    }
+    Ok(request)
+}
+
+/// `program` with `args` under a cleared environment that holds only [`KEPT_ENV`].
+fn child(program: &str, args: &[String]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).env_clear();
+    for name in KEPT_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+/// Closes the run's broker socket, the fd named `broker` systemd passed to this process
+/// (`sd_listen_fds(3)`), so the wrapped program does not inherit it.
+fn close_broker() -> Result<(), String> {
+    let Ok(names) = std::env::var("LISTEN_FDNAMES") else {
+        return Ok(());
+    };
+    let pid = std::env::var("LISTEN_PID")
+        .ok()
+        .and_then(|p| p.parse::<u32>().ok());
+    let Some(index) = names
+        .split(':')
+        .position(|name| name == "broker")
+        .filter(|_| pid == Some(std::process::id()))
+    else {
+        return Ok(());
+    };
+    // `listenfd` checks the fd is an AF_UNIX stream socket and owns it; the drop closes it.
+    ListenFd::from_env()
+        .take_unix_listener(index)
+        .map(drop)
+        .map_err(|e| format!("broker fd {index}: {e}"))
+}
+
+fn error(code: ErrorCode, message: String) -> Error {
+    Error {
+        code,
+        message,
+        retry_after: None,
+    }
+}
+
+fn internal(message: String) -> Error {
+    error(ErrorCode::Internal, message)
+}
+
+fn unavailable(message: String) -> Error {
+    error(ErrorCode::SourceUnavailable, message)
+}
+
+fn reply(id: &Value, result: &Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// Writes `message` as one line and flushes it.
+fn send(out: &mut impl Write, message: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, message)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}

@@ -70,7 +70,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   config of `doctor` goes through the library `paseka-toml-subset`, ADR-0121, with
   `parse_lenient`, which reads every TOML form qb accepts, ADR-0136).
 - `paseka-connectors` (module `connectors`, ADR-0056) reads `paseka.toml` only through
-  `paseka_contracts::config`, runs only the names of `connectors.enabled` whose `connector.json`
+  `paseka_contracts::config`, runs only the names of `connectors.enabled` and the custom
+  connectors the plugin host registered (the `custom` marker, ADR-0193) whose `connector.json`
   is a valid C11 manifest, never runs git, and is the only party that puts connector items into
   C10. It never reads a key file. For the owner's `secrets` it reads those stash secrets with
   `paseka-stash` from `config::stash_dir` (the plugin host's stash too) and writes them into a

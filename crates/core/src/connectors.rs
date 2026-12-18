@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use paseka_contracts::config::{Config, Value};
+use paseka_contracts::config::Config;
 use paseka_contracts::generated::c10::PutRequest;
 use paseka_contracts::generated::c11::{
     ErrorCode, Grants, GrantsLandlock, GrantsNetwork, Item, Request, RunOutcome, RunRecord,
@@ -40,10 +40,12 @@ use paseka_contracts::generated::c11::{
 
 pub use cursor::reset;
 pub use daemon::{Wake, say, serve, stop_on_signals, sync_every};
+pub(crate) use manifest::{CUSTOM, CUSTOM_PROGRAM, MANIFEST, c11_version};
 pub use manifest::{Connector, Discovery, discover, enabled, is_name};
 pub(crate) use sandbox::confine;
 pub use unit::{Launch, REFUSED_EXIT, exec, refusal_line};
 
+use crate::config::optional;
 use crate::serve::now;
 use broker::{Broker, Grant, Policy};
 use cursor::{STATE, State};
@@ -483,7 +485,7 @@ fn prepare(
         code: "contract",
         reason,
     })?;
-    let (program, args) = match manifest.command.split_first() {
+    let (program, mut args): (_, Vec<OsString>) = match manifest.command.split_first() {
         Some((program, args)) => (program, args.iter().map(OsString::from).collect()),
         None => {
             return Err(Refusal {
@@ -492,6 +494,11 @@ fn prepare(
             });
         }
     };
+    if connector.custom {
+        // The wrapper's read-only rule refuses a cli source that the owner's record widens.
+        let granted = [OsString::from("--granted"), widenings(grants).into()];
+        args = granted.into_iter().chain(args).collect();
+    }
     let program = if program.starts_with('/') {
         PathBuf::from(program)
     } else {
@@ -803,6 +810,26 @@ fn grants(config: &Config, name: &str) -> Result<Grants, Refusal> {
     })
 }
 
+/// The keys of the owner's widenings in `grants`, comma-separated, or `none`.
+fn widenings(grants: &Grants) -> String {
+    let set = |list: Option<&Vec<String>>| list.is_some_and(|l| !l.is_empty());
+    let keys: Vec<&str> = [
+        ("allow", set(grants.allow.as_ref())),
+        ("read", set(grants.read.as_ref())),
+        ("write", set(grants.write.as_ref())),
+        ("network", grants.network.is_some()),
+        ("landlock", grants.landlock.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(key, on)| on.then_some(key))
+    .collect();
+    if keys.is_empty() {
+        "none".to_owned()
+    } else {
+        keys.join(",")
+    }
+}
+
 fn no_grants() -> Grants {
     Grants {
         allow: None,
@@ -810,15 +837,6 @@ fn no_grants() -> Grants {
         write: None,
         network: None,
         landlock: None,
-    }
-}
-
-/// The string of `key`, none when unset; an error names a key of another kind.
-fn optional(config: &Config, key: &str) -> Result<Option<String>, String> {
-    match config.get(key).map(|e| &e.value) {
-        None => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(format!("{key} must be a string")),
     }
 }
 

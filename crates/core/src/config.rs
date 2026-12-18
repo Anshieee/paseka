@@ -19,6 +19,18 @@ pub fn string(config: &Config, key: &str) -> Result<String, String> {
     }
 }
 
+/// The string of `key`, none when unset; an error names a key of another kind.
+///
+/// # Errors
+/// `key` is set to a value that is not a string.
+pub fn optional(config: &Config, key: &str) -> Result<Option<String>, String> {
+    match config.get(key).map(|e| &e.value) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("{key} must be a string")),
+    }
+}
+
 /// `stash.dir`, else the stash's default under the state home of `env`; none when the
 /// environment gives no home. Every reader of the owner's secrets in this crate finds it here.
 ///

@@ -42,6 +42,10 @@ pub enum ClientOp {
     ConnectorAuthorize,
     /// Spends the consent's `state` and stores the grant of `code`, a `ConnectorGrant`.
     ConnectorGrant,
+    /// Registers `connector`, the user's source of `kind` that `command` runs, its C11 `Manifest`.
+    ConnectorCustomAdd,
+    /// Removes the `connector` that `connector_custom_add` registered and its state, its name.
+    ConnectorCustomRemove,
     /// What removing `plugin` would remove; with `confirm`, removes it. A `PluginRemoval`.
     PluginRemove,
     /// The days `from` to `to` of every enabled plugin with `[days]`, a `DaysAnswer`.
@@ -112,9 +116,16 @@ pub struct ClientRequest {
     /// `goals_nudged`: whether the final reply held the nudge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<bool>,
-    /// `connector_authorize`, `connector_grant`: the connector's registry name.
+    /// `connector_authorize`, `connector_grant`: the connector's registry name;
+    /// `connector_custom_add`, `connector_custom_remove`: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector: Option<String>,
+    /// `connector_custom_add`: `mcp` or `cli`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// `connector_custom_add`: the user's program and its arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
     /// `connectors`, `connector_authorize`: the dashboard's address, the base of a redirect URI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dashboard: Option<String>,

@@ -197,6 +197,7 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             let code = need(request.code.as_deref(), "code")?;
             to_value(&host.connector_grant(name, session, state, code, now())?)
         }
+        ClientOp::ConnectorCustomAdd | ClientOp::ConnectorCustomRemove => custom(host, request),
         ClientOp::CoreSettingsSet => {
             let key = need(request.key.as_deref(), "key")?;
             let value = need(request.value.as_deref(), "value")?;
@@ -239,6 +240,17 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         }
         ClientOp::AimsCleanup => to_value(&host.aims_cleanup()?),
     }
+}
+
+/// The answer of `connector_custom_add` or `connector_custom_remove`.
+fn custom(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
+    let name = need(request.connector.as_deref(), "connector")?;
+    if request.op == ClientOp::ConnectorCustomRemove {
+        return to_value(&host.connector_custom_remove(name)?);
+    }
+    let kind = need(request.kind.as_deref(), "kind")?;
+    let command = need(request.command.as_deref(), "command")?;
+    to_value(&host.connector_custom_add(name, kind, command)?)
 }
 
 /// Sends `request` to the host at `socket` and reads its answer.

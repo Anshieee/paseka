@@ -2,11 +2,18 @@
 //! verdict of its check, `paseka-tg connector NAME` run with the host's config as `paseka doctor`
 //! runs it, every check of one request at once; and an OAuth connector's consent: its page with a
 //! single-use `state` bound to the asking session, and the exchange of the code that comes back,
-//! run by `paseka-tg connector-grant NAME`, which stores the grant.
+//! run by `paseka-tg connector-grant NAME`, which stores the grant; and the registration of a
+//! custom connector, the user's MCP server or CLI program (ADR-0193 section 2).
 
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 
+use paseka_contracts::config::Config;
+use paseka_contracts::generated::c11::{Manifest, Schedule, SourceAddresses, Transport};
 use paseka_contracts::generated::c12::{Refusal, RefusalCode};
 use paseka_contracts::plugin_client::{
     ConnectorAuthorization, ConnectorCapability, ConnectorEntry, ConnectorGrant,
@@ -16,7 +23,8 @@ use paseka_stash::Store;
 use paseka_stash::connectors::{CONNECTORS, Capability, Check, Connector, OAuth, find};
 use paseka_stash::oauth::{self, Client, Grant};
 
-use super::{Host, lock};
+use super::{Host, internal, lock};
+use crate::connectors::{self as runner, CUSTOM, CUSTOM_PROGRAM, MANIFEST};
 use crate::doctor::{self, Checked, Verdict};
 use crate::plugins::run::refusal;
 
@@ -24,6 +32,12 @@ use crate::plugins::run::refusal;
 pub const CONSENT_SECONDS: i64 = 600;
 /// Most consents waiting at once; a further one drops the oldest.
 const MAX_CONSENTS: usize = 16;
+/// Seconds between the runs of a registered custom connector.
+pub const CUSTOM_EVERY: u64 = 3600;
+/// The wrapper's file name beside the host.
+const WRAPPER: &str = "paseka-connector-custom";
+/// The recipe's file name in a custom connector's directory.
+const RECIPE: &str = "recipe.json";
 
 /// A consent page given out, until its `state` comes back.
 #[derive(Debug)]
@@ -166,6 +180,170 @@ impl Host {
             Checked::NotConnected(_) => refused(ConnectorGrantReason::Client),
             _ => refused(ConnectorGrantReason::Exchange),
         }
+    }
+
+    /// Registers the custom connector `name`, the user's source of `kind` (`mcp` or `cli`) that
+    /// `command` runs: a new directory in `connectors.dir` with its own copy of the wrapper, its
+    /// manifest and the marker discovery connects it by. It stays unexplored until its recipe is
+    /// written.
+    ///
+    /// # Errors
+    /// `invalid` for a name that is no connector name, an unknown kind or an empty program or
+    /// argument; `duplicate` for a name of the registry or of an existing directory; `internal`
+    /// when the config, the wrapper or a write fails, and then nothing stays behind.
+    pub fn connector_custom_add(
+        &self,
+        name: &str,
+        kind: &str,
+        command: &[String],
+    ) -> Result<Manifest, Refusal> {
+        let invalid = |message: String| refusal(RefusalCode::Invalid, message);
+        if !runner::is_name(name) {
+            return Err(invalid(format!(
+                "{name:?} is not a connector name (^[a-z][a-z0-9_-]{{0,63}}$, not dialogue)"
+            )));
+        }
+        if find(name).is_some() {
+            return Err(refusal(
+                RefusalCode::Duplicate,
+                format!("{name} is a connector of the registry"),
+            ));
+        }
+        if !matches!(kind, "mcp" | "cli") {
+            return Err(invalid(format!("kind {kind:?} is neither mcp nor cli")));
+        }
+        if command.is_empty() || command.iter().any(String::is_empty) {
+            return Err(invalid(
+                "command needs a program and no empty argument".to_owned(),
+            ));
+        }
+        let (dir, _) = self.connector_dirs()?;
+        let target = dir.join(name);
+        let failed = |path: &Path, e: io::Error| internal(format!("{}: {e}", path.display()));
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| failed(&dir, e))?;
+        match DirBuilder::new().mode(0o755).create(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(refusal(
+                    RefusalCode::Duplicate,
+                    format!("{} exists", target.display()),
+                ));
+            }
+            Err(e) => return Err(failed(&target, e)),
+        }
+        let written = self.write_custom(&target, name, kind, command);
+        if written.is_err() {
+            // This call created the directory, so removing it loses nothing of the owner's.
+            let _ = fs::remove_dir_all(&target);
+        }
+        written
+    }
+
+    /// Removes the custom connector `name` that [`Host::connector_custom_add`] registered: its
+    /// directory and its state in `connectors.state`; answers its name.
+    ///
+    /// # Errors
+    /// `invalid` for a name that is no connector name; `not_allowed` for a directory without
+    /// the marker of a registration; `internal` when the config or a removal fails.
+    pub fn connector_custom_remove(&self, name: &str) -> Result<String, Refusal> {
+        if !runner::is_name(name) {
+            return Err(refusal(
+                RefusalCode::Invalid,
+                format!("{name:?} is not a connector name"),
+            ));
+        }
+        let (dir, state) = self.connector_dirs()?;
+        let target = dir.join(name);
+        if !target.join(CUSTOM).is_file() {
+            return Err(refusal(
+                RefusalCode::NotAllowed,
+                format!(
+                    "{} is no custom connector that connector_custom_add registered",
+                    target.display()
+                ),
+            ));
+        }
+        fs::remove_dir_all(&target).map_err(|e| internal(format!("{}: {e}", target.display())))?;
+        let kept = state.join(name);
+        match fs::remove_dir_all(&kept) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                Err(internal(format!("{}: {e}", kept.display())))
+            }
+            _ => Ok(name.to_owned()),
+        }
+    }
+
+    /// Writes the custom connector `name` into its new directory `target`, the marker last, so
+    /// discovery never finds it half written.
+    fn write_custom(
+        &self,
+        target: &Path,
+        name: &str,
+        kind: &str,
+        command: &[String],
+    ) -> Result<Manifest, Refusal> {
+        let failed = |path: &Path, e: io::Error| internal(format!("{}: {e}", path.display()));
+        let recipe = target.join(RECIPE);
+        let recipe = recipe
+            .to_str()
+            .ok_or_else(|| internal(format!("{} is not UTF-8", recipe.display())))?
+            .to_owned();
+        let mut argv = vec![
+            CUSTOM_PROGRAM.to_owned(),
+            "--kind".to_owned(),
+            kind.to_owned(),
+            "--recipe".to_owned(),
+            recipe,
+            "--".to_owned(),
+        ];
+        argv.extend_from_slice(command);
+        let manifest = Manifest {
+            name: name.to_owned(),
+            version: "0.1.0".to_owned(),
+            contract: runner::c11_version().map_err(internal)?.to_owned(),
+            transport: Transport::Mcp,
+            command: argv,
+            schedule: Schedule {
+                every: CUSTOM_EVERY,
+            },
+            timeout: None,
+            source: SourceAddresses {
+                addresses: Vec::new(),
+            },
+            key: None,
+        };
+        let bin = target.join("bin");
+        DirBuilder::new()
+            .mode(0o755)
+            .create(&bin)
+            .map_err(|e| failed(&bin, e))?;
+        let wrapper = self.settings().bin_dir.join(WRAPPER);
+        fs::copy(&wrapper, target.join(CUSTOM_PROGRAM)).map_err(|e| failed(&wrapper, e))?;
+        let text = serde_json::to_vec_pretty(&manifest).map_err(|e| internal(e.to_string()))?;
+        let path = target.join(MANIFEST);
+        fs::write(&path, text).map_err(|e| failed(&path, e))?;
+        let marker = target.join(CUSTOM);
+        fs::write(&marker, b"").map_err(|e| failed(&marker, e))?;
+        Ok(manifest)
+    }
+
+    /// `connectors.dir` and `connectors.state` of the host's config, both absolute.
+    fn connector_dirs(&self) -> Result<(PathBuf, PathBuf), Refusal> {
+        let config = Config::read(Some(self.settings().config.as_path()))
+            .map_err(|e| internal(e.to_string()))?;
+        let path = |key: &str| {
+            let path = PathBuf::from(crate::config::string(&config, key).map_err(internal)?);
+            if path.is_absolute() {
+                Ok(path)
+            } else {
+                Err(internal(format!("{key} must be an absolute path")))
+            }
+        };
+        Ok((path("connectors.dir")?, path("connectors.state")?))
     }
 
     /// The usable client of `found` in the stash, or none when it is absent or not a client.

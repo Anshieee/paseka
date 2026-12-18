@@ -163,6 +163,9 @@
 #   PASEKA_CONNECTOR_CALENDAR_MAX_BINARY_BYTES static release binary size   (default 3145728 B)
 #   PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES static release binary size     (default 3145728 B,
 #                                          aws-lc-rs)
+# The `paseka-connector-custom` section follows ADR-0193 section 7 (size only; the wrapper runs as
+# a connector, bounded by its unit's MemoryMax):
+#   PASEKA_CONNECTOR_CUSTOM_MAX_BINARY_BYTES static release binary size     (default 1048576 B)
 # The plugins' sections follow ADR-0133 and ADR-0133 (sizes only in phase 1; no plugin process
 # exists between calls):
 #   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 10 MiB)
@@ -181,10 +184,11 @@
 # Usage: ci/budgets.sh [paseka [paseka-inbox [paseka-engine [paseka-web [paseka-web-loopback [paseka-tg
 #   [paseka-garden [paseka-garden-embed [paseka-memory [paseka-connectors [paseka-hive-mcp [paseka-priv
 #   [paseka-garden-embed-native [paseka-backup [paseka-feedback [paseka-plugins [paseka-plugin-nutrition [paseka-api [paseka-intake
-#   [paseka-aims [paseka-connector-gmail]]]]]]]]]]]]]]]]]]]]]
+#   [paseka-aims [paseka-connector-gmail [paseka-connector-custom]]]]]]]]]]]]]]]]]]]]]]
 #   (paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-memory, paseka-connectors,
 #   paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins,
-#   paseka-plugin-nutrition, paseka-api, paseka-intake, paseka-aims and paseka-connector-gmail
+#   paseka-plugin-nutrition, paseka-api, paseka-intake, paseka-aims, paseka-connector-gmail and
+#   paseka-connector-custom
 #   default to siblings of paseka; paseka-plugin-finances, paseka-plugin-activity and paseka-plugin-garmin are
 #   always siblings of paseka-plugin-nutrition;
 #   paseka-web-loopback to target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web;
@@ -196,14 +200,15 @@
 # paseka-web (both builds), paseka-tg, paseka-garden, paseka-garden-embed, paseka-memory,
 # paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-garden-embed-native, paseka-backup,
 # paseka-feedback (with its uploader), paseka-plugins (the host and the four plugin programs),
-# paseka-api, paseka-intake, paseka-aims, paseka-connector-gmail; names are separated by spaces. A skipped section reads none of its
+# paseka-api, paseka-intake, paseka-aims, paseka-connector-gmail, paseka-connector-custom; names are
+# separated by spaces. A skipped section reads none of its
 # arguments, so its binaries need not exist. CI splits the sections over the parallel jobs
 # `budgets-1` and `budgets-2` of .github/workflows/ci.yml, each within the 10 notices of a step.
 set -euo pipefail
 
 sections=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-garden paseka-garden-embed paseka-memory
   paseka-connectors paseka-hive-mcp paseka-priv paseka-garden-embed-native paseka-backup paseka-feedback
-  paseka-plugins paseka-api paseka-intake paseka-aims paseka-connector-gmail)
+  paseka-plugins paseka-api paseka-intake paseka-aims paseka-connector-gmail paseka-connector-custom)
 read -ra only <<<"${PASEKA_BUDGETS_ONLY:-}"
 read -ra skip <<<"${PASEKA_BUDGETS_SKIP:-}"
 if [ "${#only[@]}" -gt 0 ] && [ "${#skip[@]}" -gt 0 ]; then
@@ -870,6 +875,15 @@ if selected paseka-connector-gmail; then
   connectors="$(dirname "$holder")/paseka-connectors"
   if grep -aq rustls "$connectors"; then echo "::error::paseka-connectors contains rustls code"; fail=1; else echo "paseka-connectors contains no rustls code"; fi
   notice paseka-connector-gmail "binary $size B (budget $gmail_max_bytes B); paseka-connector-calendar binary $calendar_size B (budget $calendar_max_bytes B); paseka-connectors-https binary $holder_size B (budget $holder_max_bytes B)"
+fi
+if selected paseka-connector-custom; then
+  custom="${22:-$(dirname "$bin")/paseka-connector-custom}"
+  custom_max_bytes="${PASEKA_CONNECTOR_CUSTOM_MAX_BINARY_BYTES:-1048576}"
+  size=$(stat -c %s "$custom")
+  echo "binary: $custom $size bytes (budget $custom_max_bytes)"
+  if [ "$size" -gt "$custom_max_bytes" ]; then echo "::error::paseka-connector-custom binary size $size > $custom_max_bytes"; fail=1; fi
+  static_or_fail "$custom" "paseka-connector-custom"
+  notice paseka-connector-custom "binary $size B (budget $custom_max_bytes B)"
 fi
 if [ -s "$work/missing" ]; then
   while read -r key; do echo "::error::a driver did not report $key"; done <"$work/missing"
