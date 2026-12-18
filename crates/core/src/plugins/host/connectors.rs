@@ -485,14 +485,16 @@ fn check_recipe(target: &Path, temp: &Path, kind: &str) -> Result<(), Refusal> {
     if output.status.success() {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&output.stderr);
-    let message = match said.trim() {
-        "" => format!(
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let said = stderr.trim();
+    let message = if said.is_empty() {
+        format!(
             "{} rejected the recipe: {}",
             wrapper.display(),
             output.status
-        ),
-        text => text.to_owned(),
+        )
+    } else {
+        said.to_owned()
     };
     Err(refusal(RefusalCode::Invalid, message))
 }

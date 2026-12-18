@@ -460,8 +460,8 @@ impl Run {
                 .collect()
         });
         let custom = settings.connectors.as_ref().and_then(|c| {
-            Some(Custom {
-                dir: c.dir.clone()?,
+            c.dir.as_ref().map(|dir| Custom {
+                dir: dir.clone(),
                 state: c.state.clone(),
                 names: c.names.clone(),
             })

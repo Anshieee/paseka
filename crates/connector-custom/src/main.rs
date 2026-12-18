@@ -66,14 +66,14 @@ const MAX_MESSAGE: u64 = 64 * 1024 * 1024;
 const MAX_CURSOR: usize = 4096;
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    if let Some((flag, rest)) = argv.split_first()
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    if let Some((flag, rest)) = given.split_first()
         && flag == "--check-recipe"
     {
         return check_recipe(rest);
     }
     let started =
-        take_broker().and_then(|broker| Args::parse(argv.into_iter()).map(|args| (args, broker)));
+        take_broker().and_then(|broker| Args::parse(given.into_iter()).map(|args| (args, broker)));
     let source = match started {
         Ok((args, broker)) if args.explore => return explore::run(&args, broker),
         Ok((args, broker)) => Source::read(args, broker),
