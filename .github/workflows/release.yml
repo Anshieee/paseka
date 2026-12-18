@@ -301,8 +301,9 @@ jobs:
 
   # ADR-0125 (eval profiles in CI): the eval metrics table against the previous release appended to
   # the notes, and the release metrics file as one more asset, by ci/release_metrics.py with the
-  # paseka-evals runner at ci/paseka-evals.pin. After `publish`, so a failure leaves the release
-  # and its notes as they are.
+  # paseka-evals runner at ci/paseka-evals.pin; ADR-0180 section 5 item 4: the records of the
+  # snapshot evals as the asset paseka-metrics.jsonl. After `publish`, so a failure leaves the
+  # release and its notes as they are.
   metrics:
     needs: publish
     runs-on: ubuntu-24.04
