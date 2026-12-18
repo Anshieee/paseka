@@ -3,8 +3,9 @@
 //! and `paseka-tg connector-grant google` beside it, built with the `connector-loopback-http` test
 //! switch, against a loopback fake of the services; each state, its todo, the guide and Google's
 //! services in the request's language, the consent page and its single-use state, and no secret
-//! in any answer. Then `connector_custom_add` and `connector_custom_remove` (ADR-0193 section 2)
-//! on an in-process host.
+//! in any answer. Then `connector_custom_add`, with an api source's registration through the
+//! client's answer, and `connector_custom_remove` (ADR-0193 sections 2 and 10) on an in-process
+//! host.
 
 mod common;
 
@@ -26,7 +27,7 @@ use paseka_contracts::plugin_client::{
     ConnectorEntry, ConnectorGrant, ConnectorGrantReason, ConnectorGuideStep, ConnectorService,
     ConnectorState, Lang,
 };
-use paseka_core::connectors::discover;
+use paseka_core::connectors::{Api, discover};
 use paseka_core::plugins::client;
 use paseka_core::plugins::{Host, Settings};
 
@@ -885,4 +886,159 @@ fn removing_a_directory_that_add_did_not_create_is_refused_and_keeps_it() {
     }
     assert!(own.join("connector.json").is_file());
     assert!(state.join("notes").is_dir());
+}
+
+/// The registration of the api source of `api.example.test` whose key is `NOTES_KEY`.
+fn notes_api() -> Api {
+    Api {
+        host: "api.example.test".to_owned(),
+        header: "X-Api-Key".to_owned(),
+        prefix: "Key ".to_owned(),
+        secret: "NOTES_KEY".to_owned(),
+    }
+}
+
+#[test]
+fn an_api_source_is_registered_with_its_api_json_and_a_wrapper_naming_no_program() {
+    let scratch = Scratch::new();
+    let (host, dir, state) = custom_host(&scratch);
+
+    let manifest = host
+        .connector_custom_add_api("notes", &notes_api())
+        .expect("added");
+    let recipe = dir.join("notes/recipe.json");
+    assert_eq!(
+        manifest.command,
+        [
+            "bin/paseka-connector-custom",
+            "--kind",
+            "api",
+            "--recipe",
+            recipe.to_str().expect("UTF-8 path"),
+        ]
+    );
+    let written = fs::read(dir.join("notes/api.json")).expect("api.json");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&written).expect("JSON"),
+        serde_json::json!({"host": "api.example.test", "header": "X-Api-Key", "prefix": "Key ",
+            "secret": "NOTES_KEY"})
+    );
+    assert!(dir.join("notes/custom").is_file());
+    let found = discover(&dir, &[]).expect("discovery");
+    assert_eq!(found.refused, Vec::<(String, String)>::new());
+    assert_eq!(found.connectors[0].api, Some(notes_api()));
+    assert_eq!(found.connectors[0].manifest, manifest);
+
+    fs::create_dir_all(state.join("notes")).expect("state dir");
+    assert_eq!(
+        host.connector_custom_remove("notes"),
+        Ok("notes".to_owned())
+    );
+    assert!(!dir.join("notes").exists());
+    assert!(!state.join("notes").exists());
+}
+
+#[test]
+fn an_api_source_through_the_client_reads_its_key_as_a_bearer_authorization_by_default() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let add = |args: serde_json::Value| {
+        let mut request = client_request(ClientOp::ConnectorCustomAdd, None);
+        request.connector = Some("notes".to_owned());
+        request.kind = Some("api".to_owned());
+        request.args = args.as_object().cloned();
+        client::handle(&host, &request)
+    };
+
+    for args in [
+        serde_json::json!({"host": "api.example.test"}),
+        serde_json::json!({"host": "api.example.test", "secret": "NOTES_KEY", "method": "POST"}),
+        serde_json::json!({"host": "api.example.test", "secret": 7}),
+    ] {
+        let refusal = add(args.clone()).refusal.expect("refused");
+        assert_eq!(refusal.code, RefusalCode::Invalid, "{args}");
+        assert!(!dir.join("notes").exists(), "{args}");
+    }
+    let answer = add(serde_json::json!({"host": "api.example.test", "secret": "NOTES_KEY"}));
+    assert!(answer.ok, "{answer:?}");
+    let written = fs::read(dir.join("notes/api.json")).expect("api.json");
+    assert_eq!(
+        serde_json::from_slice::<Api>(&written).expect("a registration"),
+        Api {
+            header: "Authorization".to_owned(),
+            prefix: "Bearer ".to_owned(),
+            ..notes_api()
+        }
+    );
+}
+
+#[test]
+fn an_api_registration_that_could_reach_elsewhere_or_hold_no_key_is_invalid_and_leaves_nothing() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let at = |host: &str| Api {
+        host: host.to_owned(),
+        ..notes_api()
+    };
+    let cases = [
+        (at("192.0.2.7"), r#"host "192.0.2.7" is an IP literal"#),
+        (
+            at("[2001:db8::7]"),
+            r#"host "[2001:db8::7]" is an IP literal"#,
+        ),
+        (at("2001:db8::7"), r#"host "2001:db8::7" is an IP literal"#),
+        (at("localhost"), r#"host "localhost" is localhost"#),
+        (
+            at("notes.localhost"),
+            r#"host "notes.localhost" is localhost"#,
+        ),
+        (
+            at("api.example.test:8443"),
+            r#"host "api.example.test:8443" has a port; an api source is reached at 443"#,
+        ),
+        (
+            at("api.example.test/v1"),
+            r#"host "api.example.test/v1" has a path"#,
+        ),
+        (
+            at("API.example.test"),
+            r#"host "API.example.test" is not a lowercase DNS name"#,
+        ),
+        (
+            Api {
+                header: "X Api Key".to_owned(),
+                ..notes_api()
+            },
+            r#"header "X Api Key" is not an RFC 9110 token"#,
+        ),
+        (
+            Api {
+                header: "X-Api-Key:".to_owned(),
+                ..notes_api()
+            },
+            r#"header "X-Api-Key:" is not an RFC 9110 token"#,
+        ),
+        (
+            Api {
+                header: "Host".to_owned(),
+                ..notes_api()
+            },
+            "header Host is one the request sets itself",
+        ),
+        (
+            Api {
+                secret: String::new(),
+                ..notes_api()
+            },
+            r#"secret "" is not a stash secret name"#,
+        ),
+    ];
+    for (api, message) in cases {
+        let refused = host
+            .connector_custom_add_api("notes", &api)
+            .expect_err(message);
+        assert_eq!(refused.code, RefusalCode::Invalid, "{message}");
+        assert_eq!(refused.message, message);
+        assert!(!dir.join("notes").exists(), "{message}");
+    }
 }

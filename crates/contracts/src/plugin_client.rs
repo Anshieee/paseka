@@ -42,7 +42,8 @@ pub enum ClientOp {
     ConnectorAuthorize,
     /// Spends the consent's `state` and stores the grant of `code`, a `ConnectorGrant`.
     ConnectorGrant,
-    /// Registers `connector`, the user's source of `kind` that `command` runs, its C11 `Manifest`.
+    /// Registers `connector`, the user's source of `kind` that `command` runs, or of kind `api`
+    /// that `args` registers, its C11 `Manifest`.
     ConnectorCustomAdd,
     /// Removes the `connector` that `connector_custom_add` registered and its state, its name.
     ConnectorCustomRemove,
@@ -100,7 +101,8 @@ pub struct ClientRequest {
     /// `call`: the tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolName>,
-    /// `call`: the tool's arguments, `$day` and `$today` already replaced.
+    /// `call`: the tool's arguments, `$day` and `$today` already replaced. `connector_custom_add`
+    /// of kind `api`: its `host`, `header`, `prefix` and `secret`, each a string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<serde_json::Map<String, serde_json::Value>>,
     /// `settings_set`, `core_settings_set`: the setting's key.
@@ -122,10 +124,10 @@ pub struct ClientRequest {
     /// `connector_custom_add`, `connector_custom_remove`: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector: Option<String>,
-    /// `connector_custom_add`: `mcp` or `cli`.
+    /// `connector_custom_add`: `mcp`, `cli` or `api`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    /// `connector_custom_add`: the user's program and its arguments.
+    /// `connector_custom_add` of kind `mcp` or `cli`: the user's program and its arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
     /// `connectors`, `connector_authorize`: the dashboard's address, the base of a redirect URI.

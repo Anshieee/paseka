@@ -1,7 +1,8 @@
 //! The holder of a run's grant (ADR-0191): the process `paseka-connectors-https`, which the broker
-//! starts for a run whose key is a grant of the registry. It reads the grant's secrets once,
-//! refreshes the access token and sends each call the broker passed with it over TLS; the token
-//! never leaves this process.
+//! starts for a run whose key is a grant of the registry or a registered api source (ADR-0193
+//! section 10). It reads the grant's secrets once, refreshes an OAuth grant's access token and
+//! sends each call the broker passed with it over TLS; the token and the key never leave this
+//! process.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
@@ -17,7 +18,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::broker::{class, failed};
+use super::api::Api;
+use super::broker::{class, failed, route};
 
 /// The holder's program, beside `paseka-connectors`.
 pub const PROGRAM: &str = "paseka-connectors-https";
@@ -31,12 +33,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bytes of a line from the broker, newline included.
 const MAX_LINE: u64 = 64 * 1024;
 
-/// The holder's first line: the registry entry of the grant and its stash secrets by name.
+/// The holder's first line: the registry entry of the grant, or the custom connector of an api
+/// source with its registration, and the stash secrets by name.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Credential {
     pub(crate) entry: String,
     pub(crate) secrets: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) api: Option<Api>,
 }
 
 /// One call the broker passes on: the service of the operation it matched, and the request.
@@ -75,6 +80,42 @@ struct Key {
 struct Access {
     token: String,
     scope: Option<String>,
+}
+
+/// An api source's registration and the value of its secret.
+struct ApiKey {
+    api: Api,
+    value: String,
+}
+
+/// What the holder sends a run's calls with.
+enum Sender {
+    /// A grant of the registry, with its access token once the first call refreshed it.
+    Grant {
+        key: Result<Key, Failure>,
+        access: Option<Result<Access, Failure>>,
+    },
+    /// An api source's key.
+    Api(Result<ApiKey, Failure>),
+}
+
+impl Sender {
+    fn of(credential: &Credential) -> Self {
+        match &credential.api {
+            Some(api) => Self::Api(api_key(api, &credential.secrets)),
+            None => Self::Grant {
+                key: key(credential),
+                access: None,
+            },
+        }
+    }
+
+    fn send(&mut self, https: &mut dyn Https, held: &Held) -> Result<Reply, Failure> {
+        match self {
+            Self::Grant { key, access } => send(key.as_ref(), access, https, held),
+            Self::Api(key) => send_api(key.as_ref().map_err(Failure::clone)?, https, held),
+        }
+    }
 }
 
 /// One run of the holder on stdin and stdout, sending through TLS, or under the test switch
@@ -118,10 +159,9 @@ pub fn serve(
 ) -> io::Result<()> {
     let credential: Credential =
         read(input)?.ok_or_else(|| io::Error::other("no credential line"))?;
-    let key = key(&credential);
-    let mut access = None;
+    let mut sender = Sender::of(&credential);
     while let Some(held) = read::<Held>(input)? {
-        let (reply, body) = match send(key.as_ref(), &mut access, https, &held) {
+        let (reply, body) = match sender.send(https, &held) {
             Ok(reply) => (
                 BrokerCallReply {
                     status: Some(u64::from(reply.status)),
@@ -219,15 +259,49 @@ fn send(
         return Err(ungranted(key.connector, service));
     }
     let bearer = format!("Bearer {}", access.token);
-    let headers = [
-        ("Accept", "application/json"),
-        ("Authorization", bearer.as_str()),
-    ];
-    let route = held
-        .path
-        .split_once('?')
-        .map_or(held.path.as_str(), |(route, _)| route);
-    let call = format!("{} {}{route}", held.method, held.host);
+    request(https, held, ("Authorization", &bearer))
+}
+
+/// The key of the api source `api`: the value of its secret in `secrets`.
+fn api_key(api: &Api, secrets: &BTreeMap<String, String>) -> Result<ApiKey, Failure> {
+    let value = secrets.get(&api.secret).ok_or_else(|| {
+        fail(
+            BrokerCallError::KeyUnreadable,
+            format!("the registration has no secret {}", api.secret),
+        )
+    })?;
+    Ok(ApiKey {
+        api: api.clone(),
+        value: value.clone(),
+    })
+}
+
+/// The response to `held`, sent with the key in the registered header after its prefix; only a
+/// call the registration declares goes out.
+fn send_api(key: &ApiKey, https: &mut dyn Https, held: &Held) -> Result<Reply, Failure> {
+    let api = &key.api;
+    if api
+        .operation(&held.method, &held.host, route(&held.path))
+        .is_none()
+    {
+        return Err(fail(
+            BrokerCallError::NotDeclared,
+            format!(
+                "the registration declares no {} {}{}",
+                held.method,
+                held.host,
+                route(&held.path)
+            ),
+        ));
+    }
+    let keyed = format!("{}{}", api.prefix, key.value);
+    request(https, held, (&api.header, &keyed))
+}
+
+/// The response to `held` with the credential header `credential`.
+fn request(https: &mut dyn Https, held: &Held, credential: (&str, &str)) -> Result<Reply, Failure> {
+    let headers = [("Accept", "application/json"), credential];
+    let call = format!("{} {}{}", held.method, held.host, route(&held.path));
     https
         .request(&held.method, &held.host, &held.path, &headers, b"")
         .map_err(|e| {
@@ -591,5 +665,48 @@ mod tests {
             );
             assert_eq!(google.take_lines(), ["POST /token"]);
         }
+    }
+
+    #[test]
+    fn an_api_key_goes_only_with_a_declared_read_of_its_host() {
+        let google = FakeGoogle::start();
+        let registration = serde_json::json!({"host": "api.example.test", "header": "X-Api-Key",
+            "prefix": "", "secret": "NOTES_KEY"});
+        let credential = |secrets: Value| {
+            serde_json::json!({"entry": "notes", "secrets": secrets, "api": registration})
+                .to_string()
+        };
+        let held = |method: &str, host: &str| Held {
+            service: "api".to_owned(),
+            method: method.to_owned(),
+            host: host.to_owned(),
+            path: MESSAGE.to_owned(),
+        };
+        let keyed = credential(serde_json::json!({"NOTES_KEY": "synthetic-key-one"}));
+        let got = answers(
+            &google,
+            &keyed,
+            &[
+                held("POST", "api.example.test"),
+                held("GET", "other.example.test"),
+                held("GET", "api.example.test"),
+            ],
+        );
+        let codes: Vec<Option<&str>> = got
+            .iter()
+            .map(|(reply, _)| reply["error"].as_str())
+            .collect();
+        assert_eq!(codes, [Some("not_declared"), Some("not_declared"), None]);
+        assert_eq!(got[2].0["status"], 200);
+        assert_eq!(google.take_lines(), [format!("GET {MESSAGE}")]);
+
+        let unkeyed = credential(serde_json::json!({}));
+        let got = answers(&google, &unkeyed, &[held("GET", "api.example.test")]);
+        assert_eq!(
+            got[0].0,
+            serde_json::json!({"error": "key_unreadable",
+                "message": "the registration has no secret NOTES_KEY"})
+        );
+        assert_eq!(google.take_lines(), [] as [String; 0]);
     }
 }

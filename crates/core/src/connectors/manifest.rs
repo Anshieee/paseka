@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use paseka_contracts::CONTRACTS;
 use paseka_contracts::generated::c11::Manifest;
 
+use super::api::Api;
 use crate::c6::is_route_alias;
 
 /// The manifest's file name in a connector's directory.
@@ -32,6 +33,8 @@ pub struct Connector {
     pub manifest: Manifest,
     /// Whether it is a registered custom connector, whose wrapper gets the owner's widenings.
     pub custom: bool,
+    /// A registered custom connector's api source, whose key its holder adds to the calls.
+    pub api: Option<Api>,
 }
 
 /// What discovery found, each name once: the enabled names in `connectors.enabled` order, then
@@ -110,11 +113,13 @@ fn load(dir: &Path, name: &str, present: &[String]) -> Result<Connector, String>
             "a registered custom connector runs only {CUSTOM_PROGRAM}, the wrapper of the read-only rule"
         ));
     }
+    let api = if custom { Api::read(&path)? } else { None };
     Ok(Connector {
         name: name.to_owned(),
         dir: path,
         manifest,
         custom,
+        api,
     })
 }
 

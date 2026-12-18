@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use paseka_stash::connectors::{Operation, Tag};
+use paseka_stash::connectors::Tag;
 
 /// Who asks the broker for a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,14 +37,12 @@ pub enum Decision {
     Gate,
 }
 
-/// What `caller` may do with `operation`: a background caller reads only; the assistant reads and
-/// writes the owner's own data, and acts outside only through the gate; a plugin makes only the
-/// operations the owner approved for it.
-pub fn decide(caller: &Caller, operation: &Operation) -> Decision {
-    match (caller, operation.tag) {
-        (Caller::Plugin(approved), _) if approved.iter().any(|name| name == operation.name) => {
-            Decision::Allow
-        }
+/// What `caller` may do with the operation `name` of `tag`: a background caller reads only; the
+/// assistant reads and writes the owner's own data, and acts outside only through the gate; a
+/// plugin makes only the operations the owner approved for it.
+pub fn decide(caller: &Caller, name: &str, tag: Tag) -> Decision {
+    match (caller, tag) {
+        (Caller::Plugin(approved), _) if approved.iter().any(|n| n == name) => Decision::Allow,
         (Caller::Plugin(_), _) | (Caller::Background, Tag::WriteSelf | Tag::ActExternal) => {
             Decision::Refuse
         }
@@ -56,7 +54,7 @@ pub fn decide(caller: &Caller, operation: &Operation) -> Decision {
 
 #[cfg(test)]
 mod tests {
-    use paseka_stash::connectors::{Check, find};
+    use paseka_stash::connectors::{Check, Operation, find};
 
     use super::*;
 
@@ -100,7 +98,7 @@ mod tests {
         ];
         for (caller, operation, want) in cases {
             assert_eq!(
-                decide(&caller, operation),
+                decide(&caller, operation.name, operation.tag),
                 want,
                 "{caller} {}",
                 operation.name

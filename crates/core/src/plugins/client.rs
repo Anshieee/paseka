@@ -18,6 +18,7 @@ use serde_json::Value;
 use super::Host;
 use super::host::now;
 use super::run::refusal;
+use crate::connectors::Api;
 
 /// The most bytes of a request or an answer.
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -250,6 +251,11 @@ fn custom(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         return to_value(&host.connector_custom_remove(name)?);
     }
     let kind = need(request.kind.as_deref(), "kind")?;
+    if kind == "api" {
+        let args = need(request.args.as_ref(), "args")?;
+        let api = Api::from_args(args).map_err(|message| refusal(RefusalCode::Invalid, message))?;
+        return to_value(&host.connector_custom_add_api(name, &api)?);
+    }
     let command = need(request.command.as_deref(), "command")?;
     to_value(&host.connector_custom_add(name, kind, command)?)
 }

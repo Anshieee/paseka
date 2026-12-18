@@ -23,12 +23,13 @@ use paseka_contracts::generated::c11::{
     BrokerCall, BrokerCallError, BrokerCallReply, BrokerErrorCode, BrokerReply, BrokerRequest,
     OperationTag,
 };
-use paseka_stash::connectors::{Check, Connector, Operation, Service, Tag};
+use paseka_stash::connectors::{Check, Connector, Tag};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::net::{
     AddressFamily, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
 };
 
+use super::api::{self, Api};
 use super::holder::{Credential, Held};
 use super::policy::{self, Caller, Decision};
 
@@ -162,12 +163,13 @@ fn class_v6(ip: Ipv6Addr) -> Option<&'static str> {
     }
 }
 
-/// The grant of a run whose key names one of the registry (ADR-0191): the operations its entry
-/// declares go out with it, as far as the caller's policy allows, through its holder.
+/// The grant of a run whose key names one of the registry (ADR-0191), or of a registered api
+/// source (ADR-0193 section 10): the operations its entry declares go out with it, as far as the
+/// caller's policy allows, through its holder.
 #[derive(Clone)]
 pub(crate) struct Grant {
-    /// The registry entry.
-    pub entry: &'static Connector,
+    /// Whose credential it is.
+    pub entry: Entry,
     /// Who the run calls as.
     pub caller: Caller,
     /// The entry's stash secrets by name, which only the holder reads.
@@ -176,27 +178,54 @@ pub(crate) struct Grant {
     pub holder: PathBuf,
 }
 
-/// The operation of `entry` that `call` makes, with its service: the same method and host and
-/// a path, its query aside, that matches the operation's pattern segment by segment.
-fn declared(
-    entry: &'static Connector,
-    call: &BrokerCall,
-) -> Option<(&'static Service, &'static Operation)> {
-    let Check::OAuth(oauth) = &entry.check else {
-        return None;
-    };
+/// Whose credential a grant holds.
+#[derive(Clone)]
+pub(crate) enum Entry {
+    /// An OAuth connector of the registry.
+    Registry(&'static Connector),
+    /// The api source of the custom connector `name`, registered as `api`.
+    Api { name: String, api: Api },
+}
+
+impl Entry {
+    /// The registry entry's name, or the custom connector's.
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Self::Registry(connector) => connector.name,
+            Self::Api { name, .. } => name,
+        }
+    }
+}
+
+/// The operation of `entry` that `call` makes, as its service, name and tag: for a registry
+/// entry the same method and host and a path, its query aside, that matches the operation's
+/// pattern segment by segment; for an api source `GET` or `HEAD` of a path on its host.
+fn declared(entry: &Entry, call: &BrokerCall) -> Option<(&'static str, &'static str, Tag)> {
     if !call.path.bytes().all(|b| b.is_ascii_graphic()) {
         return None;
     }
-    let route = call
-        .path
-        .split_once('?')
-        .map_or(call.path.as_str(), |(route, _)| route);
-    oauth.services.iter().find_map(|service| {
-        (service.operations.iter())
-            .find(|op| op.method == call.method && op.host == call.host && matches(op.path, route))
-            .map(|op| (service, op))
-    })
+    let route = route(&call.path);
+    match entry {
+        Entry::Api { api, .. } => (api.operation(&call.method, &call.host, route))
+            .map(|name| (api::SERVICE, name, api::TAG)),
+        Entry::Registry(connector) => {
+            let Check::OAuth(oauth) = &connector.check else {
+                return None;
+            };
+            oauth.services.iter().find_map(|service| {
+                (service.operations.iter())
+                    .find(|op| {
+                        op.method == call.method && op.host == call.host && matches(op.path, route)
+                    })
+                    .map(|op| (service.name, op.name, op.tag))
+            })
+        }
+    }
+}
+
+/// `path` without its query.
+pub(super) fn route(path: &str) -> &str {
+    path.split_once('?').map_or(path, |(route, _)| route)
 }
 
 /// Whether `route` matches `pattern`: each segment the same, a `{id}` segment one of ASCII
@@ -264,8 +293,12 @@ impl Holder {
         output: Box<dyn Read>,
     ) -> io::Result<Self> {
         let credential = Credential {
-            entry: grant.entry.name.to_owned(),
+            entry: grant.entry.name().to_owned(),
             secrets: grant.secrets.clone(),
+            api: match &grant.entry {
+                Entry::Registry(_) => None,
+                Entry::Api { api, .. } => Some(api.clone()),
+            },
         };
         let mut line = serde_json::to_vec(&credential)?;
         line.push(b'\n');
@@ -330,19 +363,18 @@ impl<'a> Calls<'a> {
     /// # Errors
     /// `stream` fails, or the holder failed, which `stream` is told as `internal`.
     fn answer(&mut self, call: &BrokerCall, stream: &UnixStream) -> io::Result<()> {
-        let Some((service, operation)) = declared(self.grant.entry, call) else {
-            let route = call
-                .path
-                .split_once('?')
-                .map_or(call.path.as_str(), |(route, _)| route);
+        let Some((service, name, stash_tag)) = declared(&self.grant.entry, call) else {
             let why = format!(
-                "{} declares no {} {}{route}",
-                self.grant.entry.name, call.method, call.host
+                "{} declares no {} {}{}",
+                self.grant.entry.name(),
+                call.method,
+                call.host,
+                route(&call.path)
             );
             return answer_line(stream, &failed(BrokerCallError::NotDeclared, why));
         };
-        let (caller, name, tag) = (&self.grant.caller, operation.name, wire(operation.tag));
-        let refusal = match policy::decide(caller, operation) {
+        let (caller, tag) = (&self.grant.caller, wire(stash_tag));
+        let refusal = match policy::decide(caller, name, stash_tag) {
             Decision::Allow => None,
             Decision::Refuse => Some((
                 BrokerCallError::Refused,
@@ -363,7 +395,7 @@ impl<'a> Calls<'a> {
             return answer_line(stream, &refused);
         }
         let held = Held {
-            service: service.name.to_owned(),
+            service: service.to_owned(),
             method: call.method.clone(),
             host: call.host.clone(),
             path: call.path.clone(),
@@ -1152,7 +1184,7 @@ mod tests {
     /// The grant of the synthetic Google client and grant of `scope`, calling as `caller`.
     fn grant(caller: Caller, scope: Option<&str>) -> Grant {
         Grant {
-            entry: paseka_stash::connectors::find("google").expect("google"),
+            entry: Entry::Registry(paseka_stash::connectors::find("google").expect("google")),
             caller,
             secrets: fake_google::secrets(scope),
             holder: PathBuf::from("/nonexistent/holder"),
@@ -1479,5 +1511,92 @@ mod tests {
             "the refresh token reached the connector"
         );
         assert_eq!(google.take_lines(), ["POST /token"]);
+    }
+
+    /// The host and the synthetic key of the api source `notes`.
+    const NOTES: &str = "api.example.test";
+    const NOTES_KEY: &str = "synthetic-key-one";
+
+    /// The grant of the api source `notes` registered for [`NOTES`], its key in `Authorization`
+    /// after `Token `, calling as `caller`.
+    fn api_grant(caller: Caller) -> Grant {
+        Grant {
+            entry: Entry::Api {
+                name: "notes".to_owned(),
+                api: Api {
+                    host: NOTES.to_owned(),
+                    header: "Authorization".to_owned(),
+                    prefix: "Token ".to_owned(),
+                    secret: "NOTES_KEY".to_owned(),
+                },
+            },
+            caller,
+            secrets: BTreeMap::from([("NOTES_KEY".to_owned(), NOTES_KEY.to_owned())]),
+            holder: PathBuf::from("/nonexistent/holder"),
+        }
+    }
+
+    #[test]
+    fn a_background_read_of_an_api_source_carries_its_key_in_its_header_and_never_to_the_connector()
+    {
+        let google = FakeGoogle::start();
+        let list = format!("{MESSAGE}?order=asc");
+        let (got, received, starts) = exchange(
+            &google,
+            Some(api_grant(Caller::Background)),
+            &[("GET", NOTES, list.as_str())],
+        );
+        assert_eq!(got[0].0["status"], 200);
+        assert_eq!(starts, 1);
+        let seen = google.take_seen();
+        assert_eq!(
+            seen.iter().map(fake_google::Seen::line).collect::<Vec<_>>(),
+            [format!("GET {list}")]
+        );
+        let keyed = format!("Token {NOTES_KEY}");
+        assert!(
+            seen[0].authorization.as_deref() == Some(keyed.as_str()),
+            "the key goes in the registered header after its prefix"
+        );
+        assert!(
+            !String::from_utf8_lossy(&received).contains(NOTES_KEY),
+            "the key reached the connector"
+        );
+    }
+
+    #[test]
+    fn a_write_or_another_host_of_an_api_source_is_not_declared_before_a_byte_is_sent() {
+        let calls: [Call<'_>; 7] = [
+            ("POST", NOTES, MESSAGE),
+            ("PUT", NOTES, MESSAGE),
+            ("PATCH", NOTES, MESSAGE),
+            ("DELETE", NOTES, MESSAGE),
+            ("GET", "other.example.test", MESSAGE),
+            ("GET", "api.example.test.other.example", MESSAGE),
+            ("GET", NOTES, "gmail/v1"),
+        ];
+        let google = FakeGoogle::start();
+        for caller in [Caller::Background, Caller::Assistant] {
+            let (got, _, starts) = exchange(&google, Some(api_grant(caller.clone())), &calls);
+            let codes: Vec<&str> = got
+                .iter()
+                .filter_map(|(a, _)| a["error"].as_str())
+                .collect();
+            assert_eq!(codes, ["not_declared"; 7], "{caller}");
+            assert_eq!(starts, 0, "{caller}");
+        }
+        let (got, _, _) = exchange(
+            &google,
+            Some(api_grant(Caller::Background)),
+            &[("POST", NOTES, "/v1/notes?send=1")],
+        );
+        assert_eq!(
+            got[0].0,
+            json!({
+                "error": "not_declared",
+                "message": "notes declares no POST api.example.test/v1/notes",
+            })
+        );
+        assert_eq!(google.take_lines(), [] as [String; 0]);
     }
 }

@@ -10,27 +10,35 @@ use serde_json::Value;
 
 use crate::{Kind, MAX_CURSOR, internal};
 
+/// The scheme of a recipe's path that names its own host.
+pub(crate) const HTTPS: &str = "https://";
+
 /// Most UTF-8 bytes of a C11 `ExternalId`.
 const MAX_EXTERNAL_ID: usize = 512;
 /// The fields a recipe may hold.
-const FIELDS: [&str; 11] = [
-    "tool", "entries", "id", "text", "cursor", "after", "limit", "who", "at", "kind", "bytes",
+const FIELDS: [&str; 12] = [
+    "tool", "path", "entries", "id", "text", "cursor", "after", "limit", "who", "at", "kind",
+    "bytes",
 ];
 
 /// The field mapping of a recipe; each value names a field of the source's answer or argv.
 #[derive(Debug)]
 pub(crate) struct Recipe {
-    /// `mcp`: the listing tool; a `cli` recipe names none.
+    /// `mcp`: the listing tool; another recipe names none.
     pub(crate) tool: Option<String>,
+    /// `api`: the listing path with its fixed query, or an `https://` URL; another recipe names
+    /// none.
+    pub(crate) path: Option<String>,
     /// The array of entries in the answer.
     pub(crate) entries: String,
     pub(crate) id: String,
     pub(crate) text: String,
     /// The entry field whose value on the page's last entry is the page's cursor.
     pub(crate) cursor: String,
-    /// The tool argument, or the program's flag, that carries the cursor.
+    /// The tool argument, the program's flag or the query parameter that carries the cursor.
     pub(crate) after: String,
-    /// The tool argument, or the program's flag, that carries the request's limit.
+    /// The tool argument, the program's flag or the query parameter that carries the request's
+    /// limit.
     pub(crate) limit: Option<String>,
     pub(crate) who: Option<String>,
     pub(crate) at: Option<String>,
@@ -71,16 +79,26 @@ impl Recipe {
             Some(_) => Err(format!("{field} is not a non-empty string")),
         };
         let need = |field: &str| take(field)?.ok_or_else(|| format!("the recipe lacks {field}"));
-        let tool = take("tool")?;
-        match (kind, &tool) {
-            (Kind::Mcp, None) => return Err("the recipe names no tool to call".to_owned()),
-            (Kind::Cli, Some(_)) => {
-                return Err("the recipe names a tool, which a cli source has none of".to_owned());
+        let (tool, path) = (take("tool")?, take("path")?);
+        match (kind, &tool, &path) {
+            (Kind::Mcp, None, _) => return Err("the recipe names no tool to call".to_owned()),
+            (Kind::Api, _, None) => return Err("the recipe names no path to read".to_owned()),
+            (Kind::Cli | Kind::Api, Some(_), _) => {
+                return Err("the recipe names a tool, which only an mcp source has".to_owned());
+            }
+            (Kind::Mcp | Kind::Cli, _, Some(_)) => {
+                return Err("the recipe names a path, which only an api source has".to_owned());
+            }
+            (Kind::Api, None, Some(path))
+                if !(path.starts_with('/') || path.starts_with(HTTPS)) =>
+            {
+                return Err(format!("path {path:?} is neither /PATH nor an {HTTPS} URL"));
             }
             _ => {}
         }
         Ok(Self {
             tool,
+            path,
             entries: need("entries")?,
             id: need("id")?,
             text: need("text")?,
