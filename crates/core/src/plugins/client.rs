@@ -198,7 +198,9 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             let code = need(request.code.as_deref(), "code")?;
             to_value(&host.connector_grant(name, session, state, code, now())?)
         }
-        ClientOp::ConnectorCustomAdd | ClientOp::ConnectorCustomRemove => custom(host, request),
+        ClientOp::ConnectorCustomAdd
+        | ClientOp::ConnectorCustomRemove
+        | ClientOp::ConnectorCustomRecipe => custom(host, request),
         ClientOp::CoreSettingsSet => {
             let key = need(request.key.as_deref(), "key")?;
             let value = need(request.value.as_deref(), "value")?;
@@ -244,11 +246,15 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
     }
 }
 
-/// The answer of `connector_custom_add` or `connector_custom_remove`.
+/// The answer of `connector_custom_add`, `connector_custom_remove` or `connector_custom_recipe`.
 fn custom(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
     let name = need(request.connector.as_deref(), "connector")?;
     if request.op == ClientOp::ConnectorCustomRemove {
         return to_value(&host.connector_custom_remove(name)?);
+    }
+    if request.op == ClientOp::ConnectorCustomRecipe {
+        let recipe = need(request.args.as_ref(), "args")?;
+        return to_value(&host.connector_custom_recipe(name, recipe)?);
     }
     let kind = need(request.kind.as_deref(), "kind")?;
     if kind == "api" {

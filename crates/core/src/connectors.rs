@@ -44,6 +44,7 @@ use paseka_contracts::generated::c11::{
 pub(crate) use api::API;
 pub use api::Api;
 pub use cursor::reset;
+pub(crate) use cursor::stage;
 pub use daemon::{Wake, say, serve, stop_on_signals, sync_every};
 pub(crate) use manifest::{CUSTOM, CUSTOM_PROGRAM, MANIFEST, RECIPE, c11_version};
 pub use manifest::{Connector, Discovery, discover, enabled, is_name};

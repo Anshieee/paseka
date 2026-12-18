@@ -8,6 +8,7 @@ layer, the pattern of this store), ADR-0160 (the `source_ref` form), ADR-0118 (t
 SQLite files), ADR-0187 (plugin days and the shared calendar's `goals` layer), ADR-0159 and
 ADR-0177 (connectors and the plugin host's client socket), ADR-0056 (the connectors' runner and
 `connectors.log`), ADR-0186 (the night's walk of the archive)
+Amended by: ADR-0193 (section 12: the run proposes the recipes of explored custom connectors)
 
 ## Context
 
@@ -214,7 +215,7 @@ second place goals are written.
 - The steps, in order; a failed step fails the run, skips the later ones and moves no cursor. A
   host's refusal of one proposed write is not a failed step (below); a transport failure of the
   host's socket is:
-  1. `aims_cleanup`.
+  1. `aims_cleanup`, then the recipe proposals of the custom connectors (ADR-0193 section 12).
   2. The dialogue's pull (C10 `sync`), then the run takes its start time.
   3. Each source is collected (section 10): the dialogue, then each connector of
      `connectors.enabled`. A failed source is skipped with its cursor kept and its error in the

@@ -80,6 +80,7 @@ impl World {
             names: vec![NOTES.to_owned()],
             log: log(&scratch),
             state: runner_state(&scratch),
+            dir: None,
         });
         let settings = Settings {
             journal,

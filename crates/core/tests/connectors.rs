@@ -2279,9 +2279,12 @@ fn an_unexplored_custom_connector_stores_its_listing_and_ends_internal_until_its
 
     let recipe = json!({"tool": "list_records", "entries": "records", "id": "id",
         "text": "body", "cursor": "seq", "after": "after", "limit": "limit"});
-    fs::write(bed.dir().join("notes/recipe.json"), recipe.to_string()).expect("recipe");
+    let written =
+        host(&bed).connector_custom_recipe("notes", recipe.as_object().expect("an object"));
+    assert_eq!(written, Ok("notes".to_owned()));
     let out = bed.run("notes");
     assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(bed.last().outcome, RunOutcome::Ok);
     assert_eq!(archive.ids(), items(1, 3));
     assert_eq!(bed.cursor("notes").as_deref(), Some("3"));
     assert_eq!(fs::read(&path).expect("listing.json"), stored, "left alone");

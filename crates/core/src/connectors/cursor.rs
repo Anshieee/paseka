@@ -2,10 +2,10 @@
 //! cursor, last start and `not_before`, replaced through a rename like every file there, and the
 //! lock a run holds.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -58,17 +58,29 @@ pub(super) fn write(dir: &Path, state: &State) -> io::Result<()> {
 /// # Errors
 /// Creating, writing, syncing or renaming failed.
 pub(super) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let temp = stage(dir, name, bytes, 0o600)?;
+    fs::rename(&temp, dir.join(name))
+}
+
+/// Writes `bytes` to the temporary file of `name` in `dir`, created 0700, at `mode` and synced,
+/// and answers its path; a rename to `name` puts it in place.
+///
+/// # Errors
+/// Creating, writing or syncing failed.
+pub(crate) fn stage(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> io::Result<PathBuf> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let temp = dir.join(format!("{name}.tmp"));
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
+        .mode(mode)
         .open(&temp)?;
+    // The creation mode is cut by the umask and kept by a file left from a crash.
+    file.set_permissions(Permissions::from_mode(mode))?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    fs::rename(&temp, dir.join(name))
+    Ok(temp)
 }
 
 /// The run lock of the connector whose state is `dir`, created 0700; none while another run
