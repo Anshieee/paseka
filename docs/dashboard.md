@@ -124,13 +124,22 @@ that writes one of those types, with the same state words as Connectors, or "Off
 off. "Connect" opens the connector's page; "Disconnect" asks first, then turns the package off and
 keeps its key in the stash.
 
-General → "Time" shows the zone and the day start (read-only, from `paseka.toml`), the quiet window
-and the evening summary's time. The block "Goal nudges" (ADR-0143 section 4) says how the assistant
-blends what is still missing for the owner's goals into its replies: on or off, how often, which
-plugins with goals it never nudges about (one checkbox per plugin that is on), the lone evening
-message, and under "More" the limits N a day and M hours apart (empty means by how often). The
-nudge line has no tone setting: it speaks in the assistant's usual voice. Every value is saved as soon as it is changed; the plugin host checks
-it and refuses what is out of range. Goals themselves stay in each plugin's settings.
+General → "Time" shows the zone and the day start (read-only, from `paseka.toml`), the quiet window,
+the evening summary's time and the morning summary's time. The morning summary is one message a
+day, at 09:00 unless changed, with the reminders of the owner's own goals that are due then; a line
+already given in a reply that day is left out, and a line it gave is not offered in a reply again
+that day. Nothing due sends nothing, and an empty time turns it off.
+
+The block "Goal nudges" (ADR-0143 section 4) says how the assistant blends what is still missing
+for the owner's goals into its replies: on or off, how often, which plugins with goals it never
+nudges about (one checkbox per plugin that is on), the lone evening message, whether it reminds of
+the next steps and due days of the owner's own goals, and under "More" the limits N a day and M
+hours apart (empty means by how often) and when the owner's goals remind: days after the owner's
+next step was set or moved, then every so many days, days before a due day, after how many silent
+days a step of someone else reminds, and after how many days a draft goal asks whether it is still
+needed. The nudge line has no tone setting: it speaks in the assistant's usual voice. Every value
+is saved as soon as it is changed; the plugin host checks it and refuses what is out of range.
+Plugin goals stay in each plugin's settings.
 
 ## Models and subscriptions
 

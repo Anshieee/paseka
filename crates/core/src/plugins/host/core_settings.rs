@@ -1,7 +1,7 @@
 //! The core's own settings (ADR-0139, ADR-0143 section 4, ADR-0167 section 4.1), kept in the
-//! registry's `core_state` as `setting.<key>`: the evening summary's time, the quiet window, the
-//! goal nudges', the core goals' reminders and the data layer's primary source. A stored empty
-//! text, or none, is the default.
+//! registry's `core_state` as `setting.<key>`: the evening and the morning summary's time, the
+//! quiet window, the goal nudges', the core goals' reminders and the data layer's primary source.
+//! A stored empty text, or none, is the default; a stored empty [`MORNING_TIME`] is off.
 
 use paseka_contracts::generated::c12::{Refusal, RefusalCode, SettingType};
 use paseka_contracts::plugin_client::SettingEntry;
@@ -54,6 +54,9 @@ pub const AIM_SILENCE_DAYS: &str = "aim_reminders_silence_days";
 /// Days before each ask whether a draft goal is still needed, from its creation or its last ask, a
 /// day list; the last repeats.
 pub const AIM_STILL_NEEDED: &str = "aim_reminders_still_needed_days";
+/// The morning summary's time, `HH:MM` in `engine.timezone`: one goal message of the day's due
+/// goal lines (ADR-0143, "Core goals in the channel"); a stored empty text turns it off.
+pub const MORNING_TIME: &str = "morning_summary_time";
 /// The data layer's primary source of the stored types, a connector's name; unset by default and
 /// not in the core Settings list.
 pub const PRIMARY_SOURCE: &str = "primary_source";
@@ -65,6 +68,17 @@ const SPECS: &[Spec] = &[
         default: super::evening::DEFAULT_SUMMARY_TIME,
         en: "Evening summary at (off when empty)",
         ru: "Вечерняя сводка в (пусто — не присылать)",
+        options: &[],
+        options_en: &[],
+        options_ru: &[],
+        bounds: None,
+    },
+    Spec {
+        key: MORNING_TIME,
+        ty: SettingType::Time,
+        default: "09:00",
+        en: "Morning summary of my goals at (off when empty)",
+        ru: "",
         options: &[],
         options_en: &[],
         options_ru: &[],
@@ -282,14 +296,15 @@ pub fn day_list(text: &str, (lo, hi): (i64, i64)) -> Option<Vec<i64>> {
 
 impl Host {
     /// The value of the core setting `key` in force: what the owner stored, or its default when
-    /// the stored text is empty or missing; empty for an unknown key.
+    /// the stored text is missing, or empty for any key but [`MORNING_TIME`]; empty for an
+    /// unknown key.
     pub fn core_value(&self, key: &str) -> String {
         let default = spec(key).map_or("", |s| s.default);
         lock(&self.registry)
             .state(&state_key(key))
             .ok()
             .flatten()
-            .filter(|v| !v.is_empty())
+            .filter(|v| !v.is_empty() || key == MORNING_TIME)
             .unwrap_or_else(|| default.to_owned())
     }
 
@@ -312,8 +327,8 @@ impl Host {
             .collect()
     }
 
-    /// The core's own settings in `lang`: the evening summary's time, the quiet window and the
-    /// goal nudges' (ADR-0143 section 4).
+    /// The core's own settings in `lang`: the evening and the morning summary's time, the quiet
+    /// window and the goal nudges' (ADR-0143 section 4).
     pub fn core_settings(&self, lang: &str) -> Vec<SettingEntry> {
         let ru = lang == "ru";
         let mut out = Vec::new();

@@ -222,9 +222,9 @@ fn serve(flag: Option<&Path>) -> ExitCode {
 
 /// Closes ended days, runs due deliveries, brings the hive series in line, sends the evening
 /// summary when its time has come (ADR-0139), runs the plugins' due jobs (ADR-0151), sends the
-/// core goals' due-day message and the lone goal nudge when they are due (ADR-0143) and sleeps
-/// until the next boundary, the next due delivery, a retry, the summary's time, the next job, the
-/// messages' time or a wake-up, for ever.
+/// core goals' morning summary, their due-day message and the lone goal nudge when they are due
+/// (ADR-0143) and sleeps until the next boundary, the next due delivery, a retry, the summary's
+/// time, the next job, the messages' time or a wake-up, for ever.
 fn run_loop(host: &Host) {
     loop {
         let now = now();
@@ -243,8 +243,10 @@ fn run_loop(host: &Host) {
         let evening = host.evening(now);
         // The source plugins' periodic jobs (ADR-0151): a sync, never a message to the owner.
         let job = host.run_jobs(now);
-        // The due-day message, then the lone evening goal nudge (ADR-0143), after the summary of
-        // the same pass: a due-day message counts as the day's used nudge, so no lone one follows.
+        // The morning summary, the due-day message, then the lone evening goal nudge (ADR-0143),
+        // after the summary of the same pass: a published one counts as the day's used nudge and
+        // spends the lines it carried, so a later one of the same pass does not repeat them.
+        let morning = host.morning_summary(now);
         let due = host.due_message(now);
         let lone = host.lone_message(now);
         // The fold events of the plugins' notifies over their hourly limit (ADR-0177 section 14).
@@ -261,6 +263,9 @@ fn run_loop(host: &Host) {
             next = next.min(at.max(now));
         }
         if let Some(at) = job {
+            next = next.min(at.max(now));
+        }
+        if let Some(at) = morning {
             next = next.min(at.max(now));
         }
         if let Some(at) = due {
