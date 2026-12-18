@@ -10,6 +10,12 @@ line on stdin, and prints one answer on stdout:
 - ``candidate --branch release/0.M``: the next release candidate tag of that branch,
   ``v0.M.P-rc.N``.
 - ``branch``: the current release branch, the ``release/0.M`` of the highest ``M``.
+- ``recent-cut``: reads the JSON list of ``gh pr list --json url,title,headRefName`` of the pull
+  requests into a release branch instead, and prints the url of the first that is a cut, or
+  nothing. A cut is a pull request titled ``release: cut 0.M.P`` whose head is ``cut/0.M.P`` (the
+  branch ``cut.yml`` makes) or ``main`` (the cuts before it); a backport whose title only contains
+  the words, such as ``backport: ci(release): cut ...``, is none (issue #999: GitHub's search
+  drops the punctuation of a quoted phrase, so it matched those).
 - ``ref-failure --repo O/R --failed token|git/tags|git/refs --ref REF --sha SHA [--error TEXT]``:
   reads nothing; prints the ``::error`` line of a release ref the workflow could not create and
   the exact ``gh api`` commands that create it by hand.
@@ -37,12 +43,14 @@ Exit 1 with one line on stderr when there is no answer (no tag at all, a malform
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 
 TAG = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
 RC = re.compile(r"^rc\.([1-9]\d*)$")
 BRANCH = re.compile(r"^release/(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+CUT_TITLE = re.compile(r"^release: cut ((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$")
 DATE = re.compile(r"^\d{8}$")
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -173,6 +181,21 @@ def branch(names: list[str]) -> str:
     return f"release/{major}.{minor}"
 
 
+def recent_cut(pulls: list[dict]) -> str:
+    """The url of the first cut among ``pulls`` (``gh pr list --json url,title,headRefName``).
+
+    An empty string when none of them is a cut.
+    """
+    for pull in pulls:
+        if not isinstance(pull, dict):
+            raise CycleError("not a pull request object in the input")
+        title = pull.get("title")
+        found = CUT_TITLE.match(title) if isinstance(title, str) else None
+        if found and pull.get("headRefName") in (f"cut/{found.group(1)}", "main"):
+            return str(pull.get("url", ""))
+    return ""
+
+
 def ref_failure(repo: str, failed: str, ref: str, sha: str, error: str = "") -> list[str]:
     """The ``::error`` line naming the failed call, ref and sha, then the commands to run by hand.
 
@@ -230,6 +253,7 @@ def main(argv: list[str]) -> int:
     sub.add_parser("cut").add_argument("--minor", action="store_true")
     sub.add_parser("candidate").add_argument("--branch", required=True)
     sub.add_parser("branch")
+    sub.add_parser("recent-cut")
     failure = sub.add_parser("ref-failure")
     failure.add_argument("--repo", required=True)
     failure.add_argument("--failed", required=True)
@@ -241,6 +265,15 @@ def main(argv: list[str]) -> int:
         if args.command == "ref-failure":
             lines = ref_failure(args.repo, args.failed, args.ref, args.sha, args.error)
             print("\n".join(lines))
+            return 0
+        if args.command == "recent-cut":
+            try:
+                pulls = json.load(sys.stdin)
+            except json.JSONDecodeError as e:
+                raise CycleError(f"the input is no JSON list of pull requests: {e}") from None
+            if not isinstance(pulls, list):
+                raise CycleError("the input is no JSON list of pull requests")
+            print(recent_cut(pulls))
             return 0
         names = [line.strip() for line in sys.stdin if line.strip()]
         if args.command == "nightly":
