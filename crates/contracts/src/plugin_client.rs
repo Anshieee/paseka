@@ -65,7 +65,7 @@ pub enum ClientOp {
     AimAppend,
     /// Trims every journal to the store's limit, the removed `AimEntry` list, oldest first.
     AimsCleanup,
-    /// The goals the dashboard's Today lists, an `AimToday` list.
+    /// The goals the dashboard's Today lists (ADR-0189 section 12).
     AimsToday,
 }
 
@@ -848,26 +848,6 @@ pub struct AimsList {
     pub aims: Vec<AimGoal>,
     /// True when older goals were left out to keep the count or the byte bound.
     pub cut: bool,
-}
-
-/// One goal of `aims_today`: a live goal whose next step is the user's or that is due soon.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AimToday {
-    /// Its id in the store.
-    pub id: i64,
-    /// The state of the world to reach.
-    pub gist: String,
-    /// True for a draft: created automatically, waiting for the user's check.
-    pub draft: bool,
-    /// The next step and who owns it.
-    pub next_step: Option<AimNextStep>,
-    /// The due day.
-    pub due: Option<Day>,
-    /// The journal's newest entry.
-    pub last: Option<AimEntry>,
-    /// The address the source of `last` opens at, when it has one.
-    pub link: Option<String>,
 }
 
 /// The answer of `aim_append`.

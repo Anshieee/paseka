@@ -9,10 +9,10 @@ mod common;
 
 use common::{AIM_AT, DAY, Scratch, aim, aim_host, cause, entry, mail};
 use paseka_contracts::generated::c12::{DayState, Days, RefusalCode};
-use paseka_contracts::plugin_client::{AimStepOwner, AimToday};
+use paseka_contracts::plugin_client::AimStepOwner;
 use paseka_core::plugins::Host;
 use paseka_core::plugins::aims::{Actor, Aims, By, NewAim, State, Step, Who};
-use paseka_core::plugins::host::aim_feed::{MAX_TODAY, MAX_TODAY_BYTES};
+use paseka_core::plugins::host::aim_feed::{AimToday, MAX_TODAY, MAX_TODAY_BYTES};
 use paseka_core::plugins::host::days::check_days;
 
 /// A goal `gist` created `minute` minutes after [`AIM_AT`], due `due`, with the step `step`, then
@@ -251,6 +251,18 @@ fn today_lists_the_live_goals_due_soon_or_waiting_on_the_user_due_first_then_the
         (letter.as_str(), None)
     );
     assert_eq!((&today[2].last, &today[2].link), (&None, &None));
+    // The dashboard reads these keys as JSON; a goal without a fact or a link has them null.
+    let wire = serde_json::to_value(&today[2]).unwrap();
+    let mut keys: Vec<&str> = wire
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    let read = ["draft", "due", "gist", "id", "last", "link", "next_step"];
+    assert_eq!(keys, read);
+    assert!(wire["last"].is_null() && wire["link"].is_null());
 }
 
 #[test]

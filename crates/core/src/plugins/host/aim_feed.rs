@@ -3,8 +3,11 @@
 //! op `aims_today`, the goals Today lists. Both read the store in-process and take the due day and
 //! the step's next reminder from the reminders' rules ([`goals::days_to`], [`goals::step_due_at`]).
 
-use paseka_contracts::generated::c12::{DayCell, DayLayer, DayState, Days, Refusal, RefusalCode};
-use paseka_contracts::plugin_client::{AimToday, DaysEntry};
+use paseka_contracts::generated::c12::{
+    Day, DayCell, DayLayer, DayState, Days, Refusal, RefusalCode,
+};
+use paseka_contracts::plugin_client::{AimEntry, AimNextStep, DaysEntry};
+use serde::Serialize;
 
 use super::aim_ops::{fitting, next_step, wire_entry};
 use super::days::{MAX_LINE, MAX_LINES, check_days};
@@ -28,6 +31,25 @@ const TODAY_DUE: std::ops::RangeInclusive<i64> = 0..=1;
 /// The layer's label, also the entry's title, and the word of the "+N more" line in Russian, one
 /// per line.
 const RU: &str = include_str!("aim_feed.ru.txt");
+
+/// One goal of `aims_today`: a live goal whose next step is the user's or that is due soon.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AimToday {
+    /// Its id in the store.
+    pub id: i64,
+    /// The state of the world to reach.
+    pub gist: String,
+    /// True for a draft: created automatically, waiting for the user's check.
+    pub draft: bool,
+    /// The next step and who owns it.
+    pub next_step: Option<AimNextStep>,
+    /// The due day.
+    pub due: Option<Day>,
+    /// The journal's newest entry.
+    pub last: Option<AimEntry>,
+    /// The address the source of `last` opens at, when it has one.
+    pub link: Option<String>,
+}
 
 /// The layer's label and the word of its "+N more" line in `lang`.
 fn words(lang: &str) -> (&'static str, &'static str) {

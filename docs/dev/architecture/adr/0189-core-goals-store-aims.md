@@ -322,7 +322,7 @@ the step's cadence reminds next after the reminder last used.
   cell's `value` is the count of its lines and its `text` the first line with ` +N` for the rest.
   The entry passes `check_days` like a plugin's. A store or registry that cannot be read is the
   entry's `internal` refusal, never an empty layer, and the other entries answer as they would.
-- The Today list. The client op `aims_today` answers a list of `AimToday`: the live goals
+- The Today list. The client op `aims_today` answers a list of goals: the live goals
   (`open`, `draft`, `looks_done`) whose next step the user owns or that are due today or tomorrow,
   the due ones first by due day, then the oldest next step first (when it was set, else the goal's
   creation), then id; at most 20 and at most 64 KiB of whole goals. Each is the id, the gist,
@@ -332,10 +332,11 @@ the step's cadence reminds next after the reminder last used.
   the same `thread::scope` as the waiting questions, the board and the proposals and answers
   `goals`, the list, or, when the host refused or did not answer, `goals_refusal` with `goals`
   null, never an empty list.
-- `plugin_client` gains the op `aims_today` and the type `AimToday`: the selection needs the
-  reminders' due rules, which live in the host and which `paseka-api` cannot link (a module
-  reaches another only over the wire), and `aims_list` would carry every goal with its whole
-  journal, up to 1 MiB, for a list of 20 lines. C12 is unchanged.
+- `plugin_client` gains only the op `aims_today`: the selection needs the reminders' due rules,
+  which live in the host and which `paseka-api` cannot link (a module reaches another only over
+  the wire), and `aims_list` would carry every goal with its whole journal, up to 1 MiB, for a
+  list of 20 lines. The answer's type lives with its producer (`plugins/host/aim_feed.rs`), and
+  `paseka-api` passes it through as JSON, as it does `waiting`. C12 is unchanged.
 
 ## Consequences
 
