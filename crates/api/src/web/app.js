@@ -1211,19 +1211,22 @@
         h('p.small.muted', { text: t('set_week_note') }))]);
     main.appendChild(look);
 
-    // Time: the zone and the day's start from paseka.toml, read-only; the quiet window and the time of
-    // the one evening summary, core settings kept by the plugin host (ADR-0139, ADR-0143), editable here.
+    // Time: the zone and the day's start from paseka.toml, read-only; the quiet window and the times of
+    // the one evening summary and the goals' morning summary, core settings kept by the plugin host
+    // (ADR-0139, ADR-0143), editable here.
     const s = state.settings || {};
     const time = block(t('set_core'), '.blk-time');
     const quiet = h('dd.quiet-window', null, h('span.muted', { text: t('loading') }));
     const evening = h('dd.summary-time');
+    const morning = h('dd.summary-time');
     const summary = h('div.core-settings');
     V.append(time, [
       h('dl.kvs', null,
         h('dt', { text: t('set_timezone') }), h('dd', { text: s.timezone || t('set_unset_tz') }),
         h('dt', { text: t('set_day_start') }), h('dd', null, s.day_start || t('set_unset_day'), h('span.small.muted', { text: ' ' + t('set_day_start_note') })),
         h('dt', { text: t('set_quiet') }), quiet,
-        h('dt', { text: t('set_summary_time') }), evening),
+        h('dt', { text: t('set_summary_time') }), evening,
+        h('dt', { text: t('set_morning_time') }), morning),
       h('p.small.muted', { text: t('set_readonly') }),
       summary,
     ]);
@@ -1238,7 +1241,8 @@
       list.forEach(function (e) { byKey[e.key] = e; });
       V.clear(quiet);
       quietWindow(quiet, byKey);
-      summaryTime(evening, byKey.summary_time);
+      summaryTime(evening, byKey.summary_time, 'set_summary_time', 'set_summary_note');
+      summaryTime(morning, byKey.morning_summary_time, 'set_morning_time', 'set_morning_note');
       // A core setting no block draws yet still has its generic form.
       const rest = list.filter(function (e) { return OWN_KEYS.indexOf(e.key) < 0; });
       if (rest.length) summary.appendChild(V.settingsForm('core', rest, { api: api, today: logicalToday(), path: '/api/core-settings' }));
@@ -1275,7 +1279,7 @@
     'goal_nudges_lone_message', 'goal_nudges_max_per_day', 'goal_nudges_min_gap_hours',
     'aim_reminders', 'aim_reminders_step_days', 'aim_reminders_step_every_days',
     'aim_reminders_due_days', 'aim_reminders_silence_days', 'aim_reminders_still_needed_days'];
-  const OWN_KEYS = ['summary_time', 'quiet_start', 'quiet_end'].concat(GOAL_KEYS);
+  const OWN_KEYS = ['summary_time', 'morning_summary_time', 'quiet_start', 'quiet_end'].concat(GOAL_KEYS);
 
   // One core setting saved by the host, which checks and refuses it; the note says how it went.
   function coreSave(key, value, note) {
@@ -1320,15 +1324,16 @@
     ]);
   }
 
-  // The time of the one evening summary (ADR-0139): empty sends none.
-  function summaryTime(dd, entry) {
+  // The time of the one evening summary (ADR-0139) or of the goals' morning summary (ADR-0143):
+  // empty sends none. `label` and `about` are the locale keys of its name and of what it holds.
+  function summaryTime(dd, entry, label, about) {
     if (!entry) { dd.appendChild(h('span.muted', { text: '—' })); return; }
-    const input = h('input', { type: 'time', id: 'summary-time', value: entry.value, 'aria-label': I.text(entry.label) });
+    const input = h('input', { type: 'time', id: entry.key.replace(/_/g, '-'), value: entry.value, 'aria-label': t(label) });
     const note = h('span.form-status', { role: 'status' });
     V.append(dd, [
       h('span.setting-row', null, input,
         h('button.btn.btn-small', { type: 'button', text: t('settings_save'), onclick: function () { coreSave(entry.key, input.value, note).catch(function () { /* the note says why */ }); } }),
-        h('span.small.muted', { text: t('set_summary_off'), title: t('set_summary_note') }), note),
+        h('span.small.muted', { text: t('set_summary_off'), title: t(about) }), note),
     ]);
   }
 
@@ -1474,6 +1479,7 @@
       { section: t('set_core'), title: t('set_timezone'), words: s.timezone || t('set_unset_tz'), href: '#/settings' },
       { section: t('set_core'), title: t('set_day_start'), words: (s.day_start || '') + ' ' + t('set_day_start_note'), href: '#/settings' },
       { section: t('set_core'), title: t('set_summary_time'), words: t('set_summary_words') + ' ' + t('set_summary_note'), href: '#/settings' },
+      { section: t('set_core'), title: t('set_morning_time'), words: t('set_morning_words') + ' ' + t('set_morning_note'), href: '#/settings' },
       { section: t('set_core'), title: t('set_quiet'), words: t('set_quiet_words') + ' ' + t('set_quiet_note'), href: '#/settings' },
       { section: goals, title: t('goals_on'), words: t('goals_words') + ' goal_nudges', href: '#/settings' },
       { section: goals, title: t('goals_often'), words: t('goals_words') + ' ' + t('goals_often_words'), href: '#/settings' },

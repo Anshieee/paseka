@@ -27,7 +27,7 @@ const LATE: i64 = 3 * 3_600;
 /// Seconds before a failed publish is tried again.
 const RETRY: i64 = 60;
 /// The most bytes of the event's payload: C1's 65536 with room to spare.
-const MAX_PAYLOAD: usize = 60_000;
+pub(super) const MAX_PAYLOAD: usize = 60_000;
 /// The prefix of the event's id, before the logical day.
 pub const EVENT_PREFIX: &str = "core:evening:";
 
@@ -39,7 +39,13 @@ impl Host {
 
     /// The Unix time of `summary_time` in the logical day of `now`; none when it is off.
     pub fn summary_at(&self, now: i64) -> Option<i64> {
-        let minutes = i64::from(parse_hhmm(&self.summary_time())?);
+        self.time_at(&self.summary_time(), now)
+    }
+
+    /// The Unix time of the local time `hhmm` in the logical day of `now`; none when `hhmm` is
+    /// not `HH:MM`.
+    pub(super) fn time_at(&self, hhmm: &str, now: i64) -> Option<i64> {
+        let minutes = i64::from(parse_hhmm(hhmm)?);
         let begin = self.next_boundary(now) - 86_400;
         let start = i64::from(self.settings.day_start);
         Some(begin + (minutes - start).rem_euclid(1_440) * 60)

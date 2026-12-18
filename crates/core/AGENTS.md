@@ -259,7 +259,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `aim_reminder` with each offer's items in `goal_offer_item` (`plugins/host/goals.rs`, ADR-0143,
   "Core goals in the channel"). On a goal's due day, at the lone message's check time, a due-day
   reminder not used in a reply goes as one `goal_nudge` event `core:goals:<day>:due` under the
-  quiet window, the last call, the pause and N (`plugins/host/lone.rs`, the pure `lone::due_day`). Other processes reach it only
+  quiet window, the last call, the pause and N (`plugins/host/lone.rs`, the pure `lone::due_day`).
+  Once a logical day at the core setting `morning_summary_time` (default `09:00`, a stored empty
+  value off) the morning summary goes the same way as one `goal_nudge` event
+  `core:goals:<day>:morning` with every due goal line no used offer of the day carried, and
+  `goals_context` leaves out the goals it carried for the rest of the day. A `done` goal the
+  reminders will not report is marked reported, so `goals_context` does not read its history
+  again. Other processes reach it only
   through the client ops `aims_list`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`,
   ADR-0189 section 3), one store call each. `tests/aims.rs` drives the store,
   `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock, and
