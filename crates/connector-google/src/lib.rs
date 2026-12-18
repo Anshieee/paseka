@@ -4,6 +4,7 @@
 //! through the runner.
 //!
 //! - [`gmail`]: `paseka-connector-gmail`, the owner's Gmail messages.
+//! - [`calendar`]: `paseka-connector-calendar`, the events of the owner's primary calendar.
 //! - [`broker`]: the run's calls through the runner's broker.
 //! - [`stdio`]: the C11 `Request` line and the `Line`s of a run.
 //! - [`mime`]: the header fields and the plain text of a message.
@@ -12,6 +13,7 @@
 
 mod b64;
 pub mod broker;
+pub mod calendar;
 pub mod gmail;
 pub mod mime;
 pub mod stdio;

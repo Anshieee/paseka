@@ -11,8 +11,8 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings, the plugins through the plugin host's client socket (ADR-0130), the core's prompts through the engine's C6 socket (ADR-0138) and qb's models and subscriptions over C4G and C4 (ADR-0130). | C4, C4G, C6, C9, C12 | `paseka-civil`, `paseka-contracts` | miniz_oxide, rustix, serde_json, sha2 |
 | `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | C1 | `paseka-contracts`, `paseka-stash`, `paseka-toml-subset` | hmac, rusqlite, rustix, serde_json, sha2 |
 | `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-civil`, `paseka-contracts`, `paseka-stash` | rustix, rustls, serde, serde_json, signal-hook, ureq |
-| `paseka-civil` | `crates/civil` | lib (users: `paseka-api`, `paseka-core`, `paseka-channels`, `paseka-engine`) | Civil calendar: proleptic Gregorian day counts and the TZif reader (RFC 8536) with its POSIX TZ rule. | — | — | — |
-| `paseka-connector-google` | `crates/connector-google` | 2 | Source connectors: the Google ones of C11, Gmail through the run's broker, which holds the owner's Google grant (ADR-0191). | C11 | `paseka-contracts`, `paseka-stash` | listenfd, rustix, serde_json |
+| `paseka-civil` | `crates/civil` | lib (users: `paseka-api`, `paseka-channels`, `paseka-connector-google`, `paseka-core`, `paseka-engine`) | Civil calendar: proleptic Gregorian day counts and the TZif reader (RFC 8536) with its POSIX TZ rule. | — | — | — |
+| `paseka-connector-google` | `crates/connector-google` | 2 | Source connectors: the Google ones of C11, Gmail and Calendar through the run's broker, which holds the owner's Google grant (ADR-0191). | C11 | `paseka-civil`, `paseka-contracts`, `paseka-stash` | listenfd, rustix, serde_json |
 | `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
 | `paseka-connector-test` | `crates/connector-test` | 2 | Source connector: the stdio test connector of C11, the conformance subject of the runner's tests. | C11 | `paseka-contracts` | listenfd, rustix, serde_json |
 | `paseka-contracts` | `crates/contracts` | contracts | Leaf crate: generated wire types for every contract and the two decoders of C9. | — | — | serde, serde_json |
@@ -77,6 +77,7 @@ graph LR
   paseka_channels --> paseka_civil
   paseka_channels --> paseka_contracts
   paseka_channels --> paseka_stash
+  paseka_connector_google --> paseka_civil
   paseka_connector_google --> paseka_contracts
   paseka_connector_google --> paseka_stash
   paseka_connector_mcp_example --> paseka_contracts

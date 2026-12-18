@@ -1,6 +1,6 @@
-//! Every builder of the connector's tests: the synthetic messages and requests, a fake Gmail
-//! behind a fake broker on fd 3 that answers each C11 `BrokerCall`, and a run of
-//! `paseka-connector-gmail` over its stdio seam.
+//! Every builder of the connectors' tests: the synthetic messages, events and requests, a fake
+//! Gmail and a fake Calendar behind a fake broker on fd 3 that answers each C11 `BrokerCall`, and
+//! a run of `paseka-connector-gmail` or `paseka-connector-calendar` over its stdio seam.
 
 // Each test crate compiles this module and uses only a subset of it.
 #![allow(dead_code)]
@@ -20,6 +20,13 @@ use serde_json::{Value, json};
 
 /// The start of every message list call, as the calls show it.
 pub(crate) const LIST: &str = "GET /gmail/v1/users/me/messages?maxResults=500";
+/// The start of every event list call, as the calls show it.
+pub(crate) const EVENT_LIST: &str =
+    "GET /calendar/v3/calendars/primary/events?maxResults=250&showDeleted=true";
+/// The path of the owner's events.
+const EVENTS: &str = "/calendar/v3/calendars/primary/events";
+/// The update time of event 0, 2026-12-01T09:00:00Z, in seconds.
+const EVENT_BASE: u32 = 1_796_115_600;
 /// The path of the owner's messages.
 const MESSAGES: &str = "/gmail/v1/users/me/messages";
 /// The internal date of message 0, in milliseconds and in seconds.
@@ -194,41 +201,6 @@ impl Gmail {
         self
     }
 
-    /// The broker's answer to `call` and the body that follows it.
-    fn answer(&self, call: &BrokerCall) -> (BrokerCallReply, Vec<u8>) {
-        if let Some((code, message)) = &self.refusal {
-            return (refusal(*code, message), Vec::new());
-        }
-        let (route, query) = call
-            .path
-            .split_once('?')
-            .unwrap_or((call.path.as_str(), ""));
-        let id = route
-            .strip_prefix(MESSAGES)
-            .and_then(|rest| rest.strip_prefix('/'));
-        let (status, body) = match (call.method.as_str(), id) {
-            ("GET", _) if route == MESSAGES => {
-                self.list.clone().unwrap_or_else(|| self.page_of(query))
-            }
-            ("GET", Some(id)) if self.oversize.as_deref() == Some(id) && query == "format=raw" => {
-                let over = format!("GET {}{route}: the response is over 16 MiB", call.host);
-                return (refusal(BrokerCallError::TooLarge, &over), Vec::new());
-            }
-            ("GET", Some(id)) => self.message(id, query),
-            _ => (404, "{}".to_owned()),
-        };
-        let length = u64::try_from(body.len()).expect("length");
-        let answer = BrokerCallReply {
-            status: Some(u64::from(status)),
-            length: Some(length),
-            error: None,
-            message: None,
-            operation: None,
-            tag: None,
-        };
-        (answer, body.into_bytes())
-    }
-
     /// The list page of `query`'s `pageToken`, newest first.
     fn page_of(&self, query: &str) -> (u16, String) {
         let offset = query
@@ -276,6 +248,60 @@ impl Gmail {
     }
 }
 
+impl Api for Gmail {
+    const HOST: &'static str = "gmail.googleapis.com";
+    const PROGRAM: &'static str = env!("CARGO_BIN_EXE_paseka-connector-gmail");
+
+    fn answer(&self, call: &BrokerCall) -> (BrokerCallReply, Vec<u8>) {
+        if let Some((code, message)) = &self.refusal {
+            return (refusal(*code, message), Vec::new());
+        }
+        let (route, query) = call
+            .path
+            .split_once('?')
+            .unwrap_or((call.path.as_str(), ""));
+        let id = route
+            .strip_prefix(MESSAGES)
+            .and_then(|rest| rest.strip_prefix('/'));
+        let (status, body) = match (call.method.as_str(), id) {
+            ("GET", _) if route == MESSAGES => {
+                self.list.clone().unwrap_or_else(|| self.page_of(query))
+            }
+            ("GET", Some(id)) if self.oversize.as_deref() == Some(id) && query == "format=raw" => {
+                let over = format!("GET {}{route}: the response is over 16 MiB", call.host);
+                return (refusal(BrokerCallError::TooLarge, &over), Vec::new());
+            }
+            ("GET", Some(id)) => self.message(id, query),
+            _ => (404, "{}".to_owned()),
+        };
+        reply(status, body)
+    }
+}
+
+/// A fake Google API behind the fake broker.
+pub(crate) trait Api: Clone + Send + 'static {
+    /// The host of its calls.
+    const HOST: &'static str;
+    /// The connector that reads it.
+    const PROGRAM: &'static str;
+
+    /// The broker's answer to `call` and the body that follows it.
+    fn answer(&self, call: &BrokerCall) -> (BrokerCallReply, Vec<u8>);
+}
+
+/// The broker's relay of a response of `status` with `body`.
+fn reply(status: u16, body: String) -> (BrokerCallReply, Vec<u8>) {
+    let answer = BrokerCallReply {
+        status: Some(u64::from(status)),
+        length: Some(u64::try_from(body.len()).expect("length")),
+        error: None,
+        message: None,
+        operation: None,
+        tag: None,
+    };
+    (answer, body.into_bytes())
+}
+
 /// The broker's refusal with `code` and `message`.
 fn refusal(code: BrokerCallError, message: &str) -> BrokerCallReply {
     BrokerCallReply {
@@ -288,9 +314,9 @@ fn refusal(code: BrokerCallError, message: &str) -> BrokerCallReply {
     }
 }
 
-/// A fake broker on `runner` answering each call from `gmail`; once the connector closed its
-/// end it answers the calls as `METHOD path`.
-fn fake_broker(runner: UnixStream, gmail: Gmail) -> JoinHandle<Vec<String>> {
+/// A fake broker on `runner` answering each call from `api`; once the connector closed its end
+/// it answers the calls as `METHOD path`.
+fn fake_broker<A: Api>(runner: UnixStream, api: A) -> JoinHandle<Vec<String>> {
     thread::spawn(move || {
         let mut writer = runner.try_clone().expect("broker writer");
         let mut calls = Vec::new();
@@ -298,8 +324,8 @@ fn fake_broker(runner: UnixStream, gmail: Gmail) -> JoinHandle<Vec<String>> {
             let line = line.expect("call line");
             let call: BrokerCall = serde_json::from_str(&line).expect("a C11 BrokerCall");
             calls.push(format!("{} {}", call.method, call.path));
-            assert_eq!(call.host, "gmail.googleapis.com", "{line}");
-            let (answer, body) = gmail.answer(&call);
+            assert_eq!(call.host, A::HOST, "{line}");
+            let (answer, body) = api.answer(&call);
             let mut out = serde_json::to_vec(&answer).expect("answer");
             out.push(b'\n');
             out.extend_from_slice(&body);
@@ -309,6 +335,215 @@ fn fake_broker(runner: UnixStream, gmail: Gmail) -> JoinHandle<Vec<String>> {
         }
         calls
     })
+}
+
+/// One synthetic event of the fake Calendar.
+#[derive(Debug, Clone)]
+pub(crate) struct Event {
+    /// Its event id.
+    pub(crate) id: String,
+    /// Its title, which no error may hold.
+    pub(crate) title: String,
+    /// Its update time in seconds, as the item's `at`.
+    pub(crate) at: f64,
+    /// The event as Calendar answers it.
+    pub(crate) json: Value,
+}
+
+/// The confirmed event `n`, `Meeting n` in `Room n` organized by `Organizer n`, updated `n`
+/// minutes after 2026-12-01T09:00:00Z, from 09:00 to 10:00 on day `n` of December 2026.
+pub(crate) fn event(n: u32) -> Event {
+    let title = format!("Meeting {n}");
+    let id = format!("evt{n:04}");
+    let json = json!({
+        "kind": "calendar#event",
+        "id": id,
+        "status": "confirmed",
+        "summary": title,
+        "description": format!("Agenda of meeting {n}"),
+        "location": format!("Room {n}"),
+        "updated": format!("2026-12-01T09:{n:02}:00.000Z"),
+        "organizer": {
+            "email": format!("organizer-{n}@example.test"),
+            "displayName": format!("Organizer {n}"),
+        },
+        "start": {"dateTime": format!("2026-12-{n:02}T09:00:00Z")},
+        "end": {"dateTime": format!("2026-12-{n:02}T10:00:00Z")},
+    });
+    Event {
+        id,
+        title,
+        at: f64::from(EVENT_BASE + n * 60),
+        json,
+    }
+}
+
+/// The events `1..=n`, in the order they changed.
+pub(crate) fn events(n: u32) -> Vec<Event> {
+    (1..=n).map(event).collect()
+}
+
+/// The event `n` cancelled an hour after its update, every other field kept.
+pub(crate) fn cancelled(n: u32) -> Event {
+    let mut cancelled = event(n);
+    cancelled.json["status"] = json!("cancelled");
+    cancelled.json["updated"] = json!(format!("2026-12-01T10:{n:02}:00.000Z"));
+    cancelled.at += 3600.0;
+    cancelled
+}
+
+/// The event `n` deleted, as an incremental sync answers it: its id and status only.
+pub(crate) fn deleted(n: u32) -> Event {
+    let mut deleted = event(n);
+    deleted.json = json!({"kind": "calendar#event", "id": deleted.id, "status": "cancelled"});
+    deleted
+}
+
+/// The event `n` with a description of 800,000 bytes, whose item is over C11's line cap.
+pub(crate) fn big_event(n: u32) -> Event {
+    let mut big = event(n);
+    big.json["description"] = json!("x".repeat(800_000));
+    big
+}
+
+/// The fake Calendar the fake broker answers from: its events in the order they changed, the
+/// sync token `sync-<k>` having seen the first `k` changes.
+#[derive(Debug, Clone)]
+pub(crate) struct Calendar {
+    changes: Vec<Event>,
+    page: usize,
+    expired: Vec<String>,
+    gone: bool,
+    list: Option<(u16, String)>,
+    refusal: Option<(BrokerCallError, String)>,
+}
+
+impl Calendar {
+    /// The fake holding `changes`, listed in pages of two.
+    pub(crate) fn new(changes: Vec<Event>) -> Self {
+        Self {
+            changes,
+            page: 2,
+            expired: Vec::new(),
+            gone: false,
+            list: None,
+            refusal: None,
+        }
+    }
+
+    /// The calendar after one more change, `event`.
+    pub(crate) fn change(mut self, event: Event) -> Self {
+        self.changes.push(event);
+        self
+    }
+
+    /// The sync token `token` has expired: its listing answers HTTP 410.
+    pub(crate) fn expire(mut self, token: &str) -> Self {
+        self.expired.push(token.to_owned());
+        self
+    }
+
+    /// Every listing answers HTTP 410, a full one included.
+    pub(crate) fn gone(mut self) -> Self {
+        self.gone = true;
+        self
+    }
+
+    /// The event list answers `status` with `body`.
+    pub(crate) fn list_answer(mut self, status: u16, body: &Value) -> Self {
+        self.list = Some((status, body.to_string()));
+        self
+    }
+
+    /// The broker refuses every call with `code` and `message`.
+    pub(crate) fn refuse(mut self, code: BrokerCallError, message: &str) -> Self {
+        self.refusal = Some((code, message.to_owned()));
+        self
+    }
+
+    /// The page of the listing of `query`: the latest version of each event changed after its
+    /// `syncToken`, or of every event for a `timeMin`, from its `pageToken`'s offset; the last
+    /// page carries the sync token of every change.
+    fn listing(&self, query: &str) -> (u16, String) {
+        let value = |key: &str| {
+            (query.split('&')).find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+        };
+        assert_eq!(value("maxResults"), Some("250"), "{query}");
+        assert_eq!(value("showDeleted"), Some("true"), "{query}");
+        let seen = match (value("syncToken"), value("timeMin")) {
+            (Some(token), None) if self.gone || self.expired.iter().any(|t| t == token) => {
+                return (410, sync_required());
+            }
+            (Some(token), None) => token
+                .strip_prefix("sync-")
+                .and_then(|k| k.parse::<usize>().ok())
+                .expect("a sync token of the fake"),
+            (None, Some(_)) if self.gone => return (410, sync_required()),
+            (None, Some(_)) => 0,
+            _ => panic!("a listing with a sync token or a time: {query}"),
+        };
+        let mut latest: Vec<&Event> = Vec::new();
+        for changed in &self.changes[seen..] {
+            latest.retain(|e| e.id != changed.id);
+            latest.push(changed);
+        }
+        let offset = value("pageToken")
+            .and_then(|token| token.strip_prefix("page-"))
+            .map_or(0, |n| n.parse::<usize>().expect("page token"));
+        let page: Vec<Value> = (latest.iter().skip(offset).take(self.page))
+            .map(|e| e.json.clone())
+            .collect();
+        let mut answer = json!({"kind": "calendar#events", "items": page});
+        if offset + self.page < latest.len() {
+            answer["nextPageToken"] = json!(format!("page-{}", offset + self.page));
+        } else {
+            answer["nextSyncToken"] = json!(format!("sync-{}", self.changes.len()));
+        }
+        (200, answer.to_string())
+    }
+}
+
+/// Calendar's answer to an expired sync token.
+fn sync_required() -> String {
+    let message = "Sync token is no longer valid, a full sync is required.";
+    json!({"error": {
+        "code": 410,
+        "message": message,
+        "errors": [{"domain": "calendar", "reason": "fullSyncRequired", "message": message}],
+    }})
+    .to_string()
+}
+
+impl Api for Calendar {
+    const HOST: &'static str = "www.googleapis.com";
+    const PROGRAM: &'static str = env!("CARGO_BIN_EXE_paseka-connector-calendar");
+
+    fn answer(&self, call: &BrokerCall) -> (BrokerCallReply, Vec<u8>) {
+        if let Some((code, message)) = &self.refusal {
+            return (refusal(*code, message), Vec::new());
+        }
+        let (route, query) = call
+            .path
+            .split_once('?')
+            .unwrap_or((call.path.as_str(), ""));
+        let (status, body) = match (call.method.as_str(), route) {
+            ("GET", EVENTS) => self.list.clone().unwrap_or_else(|| self.listing(query)),
+            _ => (404, "{}".to_owned()),
+        };
+        reply(status, body)
+    }
+}
+
+/// The RFC 3339 UTC time of `epoch`, in seconds since 1970, as the connector writes it.
+pub(crate) fn rfc3339(epoch: i64) -> String {
+    let (year, month, day) = paseka_civil::civil_from_days(epoch.div_euclid(86_400));
+    let time = epoch.rem_euclid(86_400);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        time / 3600,
+        time % 3600 / 60,
+        time % 60
+    )
 }
 
 /// One run of the binary.
@@ -324,33 +559,56 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    /// The external ids of its items in order, `too_large <id>` for a `too_large` line, after
-    /// checking that each is followed by its checkpoint at the message's cursor and that `done`
-    /// ends the run at the last one.
-    pub(crate) fn ids(&self, mails: &[Mail]) -> Vec<String> {
+    /// Each item's external id, `too_large <id>` for a `too_large` line, with the cursor of the
+    /// checkpoint that follows it, after checking that the run succeeded and ended with `done`.
+    pub(crate) fn put(&self) -> Vec<(String, String)> {
         assert!(self.success, "stderr: {}", self.stderr);
         let (done, pages) = self.lines.split_last().expect("a done line");
         assert_eq!(done.r#type, LineType::Done, "{done:?}");
-        let mut ids = Vec::new();
+        let mut put = Vec::new();
         for pair in pages.chunks(2) {
             let [item, checkpoint] = pair else {
                 panic!("a line without its checkpoint")
             };
             assert_eq!(checkpoint.r#type, LineType::Checkpoint);
             let id = item.external_id.clone().expect("external_id");
-            let known = mails.iter().find(|m| m.id == id).expect("a known message");
-            assert_eq!(checkpoint.cursor.as_deref(), Some(known.cursor().as_str()));
-            ids.push(match item.r#type {
+            let id = match item.r#type {
                 LineType::Item => id,
                 LineType::TooLarge => format!("too_large {id}"),
                 other => panic!("a {other:?} line before a checkpoint"),
-            });
+            };
+            put.push((id, checkpoint.cursor.clone().expect("cursor")));
         }
-        let last = pages
-            .last()
-            .and_then(|checkpoint| checkpoint.cursor.as_ref());
-        assert_eq!(done.cursor.as_ref(), last);
-        ids
+        put
+    }
+
+    /// The cursor of the `done` line that ends the run.
+    pub(crate) fn done(&self) -> Option<&str> {
+        let done = self.lines.last().expect("a last line");
+        assert_eq!(done.r#type, LineType::Done, "{done:?}");
+        done.cursor.as_deref()
+    }
+
+    /// The external ids of its items in order, `too_large <id>` for a `too_large` line, after
+    /// checking that each is followed by its checkpoint at the message's cursor and that `done`
+    /// ends the run at the last one.
+    pub(crate) fn ids(&self, mails: &[Mail]) -> Vec<String> {
+        let put = self.put();
+        for (id, cursor) in &put {
+            let id = id.strip_prefix("too_large ").unwrap_or(id);
+            let known = mails.iter().find(|m| m.id == id).expect("a known message");
+            assert_eq!(cursor, &known.cursor());
+        }
+        assert_eq!(self.done(), put.last().map(|(_, cursor)| cursor.as_str()));
+        put.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// The `item` lines of the run as JSON.
+    pub(crate) fn items(&self) -> Vec<Value> {
+        (self.lines.iter())
+            .filter(|l| l.r#type == LineType::Item)
+            .map(|l| serde_json::to_value(l).expect("line"))
+            .collect()
     }
 
     /// The `error` line that ends the run, after checking that it failed.
@@ -372,29 +630,29 @@ impl Run {
         )
     }
 
-    /// Asserts that no line but an item and no stderr holds a subject of `mails`.
-    pub(crate) fn assert_holds_no_subject(&self, mails: &[Mail]) {
+    /// Asserts that no line but an item and no stderr holds one of `words`.
+    pub(crate) fn assert_holds_none_of<'a>(&self, words: impl IntoIterator<Item = &'a str>) {
         let mut texts = vec![self.stderr.clone()];
         for line in self.lines.iter().filter(|l| l.r#type != LineType::Item) {
             texts.push(serde_json::to_string(line).expect("line"));
         }
-        for text in texts {
-            for sent in mails {
-                assert!(!text.contains(&sent.subject), "a subject in {text}");
+        for word in words {
+            for text in &texts {
+                assert!(!text.contains(word), "{word} in {text}");
             }
         }
     }
 }
 
-/// Runs `paseka-connector-gmail` with `request` on stdin, `args` after the program and the fake
-/// broker of `gmail` on fd 3.
-pub(crate) fn run_with(gmail: &Gmail, request: &Value, args: &[&str]) -> Run {
+/// Runs the connector of `api` with `request` on stdin, `args` after the program and the fake
+/// broker of `api` on fd 3.
+pub(crate) fn run_with<A: Api>(api: &A, request: &Value, args: &[&str]) -> Run {
     let request_file = scratch().join("request.json");
     std::fs::write(&request_file, format!("{request}\n")).expect("request");
     let (runner, connector) = UnixStream::pair().expect("pair");
-    let broker = fake_broker(runner, gmail.clone());
+    let broker = fake_broker(runner, api.clone());
     let out = Command::new("/bin/sh")
-        .args(["-c", SHELL, env!("CARGO_BIN_EXE_paseka-connector-gmail")])
+        .args(["-c", SHELL, A::PROGRAM])
         .args(args)
         .env("REQUEST", &request_file)
         .stdin(Stdio::from(OwnedFd::from(connector)))
@@ -413,7 +671,7 @@ pub(crate) fn run_with(gmail: &Gmail, request: &Value, args: &[&str]) -> Run {
     }
 }
 
-/// Runs `paseka-connector-gmail` with `request` on stdin and the fake broker of `gmail` on fd 3.
-pub(crate) fn run(gmail: &Gmail, request: &Value) -> Run {
-    run_with(gmail, request, &[])
+/// Runs the connector of `api` with `request` on stdin and the fake broker of `api` on fd 3.
+pub(crate) fn run<A: Api>(api: &A, request: &Value) -> Run {
+    run_with(api, request, &[])
 }

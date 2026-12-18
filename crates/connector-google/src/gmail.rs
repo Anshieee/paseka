@@ -6,11 +6,11 @@
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
-use paseka_contracts::generated::c11::{BrokerCallError, Error, ErrorCode, Item};
+use paseka_contracts::generated::c11::{BrokerCallError, Error, ErrorCode, Item, Request};
 use paseka_stash::oauth::form;
 use serde_json::Value;
 
-use crate::broker::{self, Broker, Refused, Response};
+use crate::broker::{Broker, Refused, json, unusable};
 use crate::stdio::{self, Out, fail};
 use crate::{b64, mime};
 
@@ -39,37 +39,11 @@ pub fn is_message_id(id: &str) -> bool {
 /// One run on `input` and `output` with `args`, the arguments after the program: the run's last
 /// line is `done`, exit 0, or `error`, exit 1.
 pub fn main(args: &[String], input: &mut impl BufRead, output: impl Write) -> ExitCode {
-    let mut out = Out::new(output);
-    let written = match run(args, input, &mut out) {
-        Ok(cursor) => out.done(cursor).map(|()| ExitCode::SUCCESS),
-        Err(error) => {
-            eprintln!(
-                "paseka-connector-gmail: {}: {}",
-                error.code.as_str(),
-                error.message
-            );
-            out.error(error).map(|()| ExitCode::FAILURE)
-        }
-    };
-    written.unwrap_or_else(|e| {
-        eprintln!("paseka-connector-gmail: stdout: {e}");
-        ExitCode::FAILURE
-    })
+    stdio::main("paseka-connector-gmail", args, input, output, run)
 }
 
-/// The run of the request on `input`: the cursor it ends at when it put an item.
-fn run(
-    args: &[String],
-    input: &mut impl BufRead,
-    out: &mut Out<impl Write>,
-) -> Result<Option<String>, Error> {
-    let request = stdio::request(input)?;
-    if !args.is_empty() {
-        return Err(fail(
-            ErrorCode::BadRequest,
-            format!("unknown arguments {args:?}"),
-        ));
-    }
+/// The run of `request`: the cursor it ends at when it put an item.
+fn run(request: &Request, out: &mut Out<impl Write>) -> Result<Option<String>, Error> {
     let cursor = request.cursor.as_deref().map(Cursor::parse).transpose()?;
     let mut broker = Broker::take()?;
     let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
@@ -224,40 +198,4 @@ fn date(answer: &Value, what: &str) -> Result<(u64, f64), Error> {
         return Err(unusable(what, "the internal date is not a number"));
     };
     Ok((ms, at))
-}
-
-/// The JSON answer of a call to `what`: the broker's refusal as its C11 error, a non-2xx
-/// status as [`refused`].
-fn json(response: Result<Response, Refused>, what: &str) -> Result<Value, Error> {
-    let response = response.map_err(|refused| broker::error(what, &refused))?;
-    if !(200..300).contains(&response.status) {
-        return Err(refused(what, &response));
-    }
-    serde_json::from_slice(&response.body).map_err(|_| unusable(what, "the answer is not JSON"))
-}
-
-/// The error of a non-2xx `response` to `what`: `rate_limited` for HTTP 429 or Google's
-/// `RESOURCE_EXHAUSTED`, `auth_failed` for 401 and 403, `source_unavailable` otherwise; with
-/// Google's status word, never its message.
-fn refused(what: &str, response: &Response) -> Error {
-    let status: Option<Value> = serde_json::from_slice(&response.body).ok();
-    let word = status
-        .as_ref()
-        .and_then(|answer| answer["error"]["status"].as_str())
-        .filter(|w| w.len() <= 64 && w.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
-    let code = match (response.status, word) {
-        (429, _) | (_, Some("RESOURCE_EXHAUSTED")) => ErrorCode::RateLimited,
-        (401 | 403, _) => ErrorCode::AuthFailed,
-        _ => ErrorCode::SourceUnavailable,
-    };
-    let word = word.map_or_else(String::new, |w| format!(" {w}"));
-    fail(
-        code,
-        format!("{what} answered HTTP {}{word}", response.status),
-    )
-}
-
-/// The `source_unavailable` of an answer to `what` the connector cannot use, for `why`.
-fn unusable(what: &str, why: &str) -> Error {
-    fail(ErrorCode::SourceUnavailable, format!("{what}: {why}"))
 }

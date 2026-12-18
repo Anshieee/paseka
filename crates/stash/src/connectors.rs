@@ -239,6 +239,79 @@ const GMAIL_OPERATIONS: &[Operation] = &[
     },
 ];
 
+/// The Calendar API's host.
+const CALENDAR: &str = "www.googleapis.com";
+
+/// Calendar's operations on the owner's primary calendar: the reads of
+/// `paseka-connector-calendar` and the writes an adapter of it may need, none of which is
+/// implemented. A call matches the first operation of its route; ADR-0191 section 13 says how a
+/// write's attendees and notifications pick its tag.
+const CALENDAR_OPERATIONS: &[Operation] = &[
+    Operation {
+        name: "calendar.calendarList.list",
+        tag: Tag::Read,
+        method: "GET",
+        host: CALENDAR,
+        path: "/calendar/v3/users/me/calendarList",
+    },
+    Operation {
+        name: "calendar.events.list",
+        tag: Tag::Read,
+        method: "GET",
+        host: CALENDAR,
+        path: "/calendar/v3/calendars/primary/events",
+    },
+    Operation {
+        name: "calendar.events.get",
+        tag: Tag::Read,
+        method: "GET",
+        host: CALENDAR,
+        path: "/calendar/v3/calendars/primary/events/{id}",
+    },
+    Operation {
+        name: "calendar.events.insert",
+        tag: Tag::WriteSelf,
+        method: "POST",
+        host: CALENDAR,
+        path: "/calendar/v3/calendars/primary/events",
+    },
+    Operation {
+        name: "calendar.events.patch",
+        tag: Tag::WriteSelf,
+        method: "PATCH",
+        host: CALENDAR,
+        path: "/calendar/v3/calendars/primary/events/{id}",
+    },
+    Operation {
+        name: "calendar.events.invite",
+        tag: Tag::ActExternal,
+        method: "POST",
+        host: CALENDAR,
+        path: "/calendar/v3/calendars/primary/events",
+    },
+    Operation {
+        name: "calendar.events.notify",
+        tag: Tag::ActExternal,
+        method: "PATCH",
+        host: CALENDAR,
+        path: "/calendar/v3/calendars/primary/events/{id}",
+    },
+    Operation {
+        name: "calendar.events.move",
+        tag: Tag::ActExternal,
+        method: "POST",
+        host: CALENDAR,
+        path: "/calendar/v3/calendars/primary/events/{id}/move",
+    },
+    Operation {
+        name: "calendar.events.delete",
+        tag: Tag::ActExternal,
+        method: "DELETE",
+        host: CALENDAR,
+        path: "/calendar/v3/calendars/primary/events/{id}",
+    },
+];
+
 impl OAuth {
     /// The title of `service` in `lang`: its Russian title for `ru`, else its English one.
     pub fn title(&self, service: &Service, lang: &str) -> &'static str {
@@ -477,7 +550,7 @@ pub const CONNECTORS: &[Connector] = &[
                     name: "calendar",
                     title_en: "Calendar",
                     scope: "https://www.googleapis.com/auth/calendar",
-                    operations: &[],
+                    operations: CALENDAR_OPERATIONS,
                 },
                 Service {
                     name: "drive",

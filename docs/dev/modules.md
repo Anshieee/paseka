@@ -15,7 +15,7 @@ shells; the task hive that runs is the Python one in `hive-py/`.
 | `paseka-glue` | bridges to standalone products (quota balancer, A2A gate) |
 | `paseka-engine` | own agent loop: tools, sessions; models only through the qb gateway |
 | `paseka-connector-test` | source connector over a synthetic source, the test subject of the connector runner (C11) |
-| `paseka-connector-google` | Google source connectors (C11): `paseka-connector-gmail` puts the owner's Gmail messages into the archive through the runner's broker, which holds the owner's Google grant (ADR-0191) |
+| `paseka-connector-google` | Google source connectors (C11): `paseka-connector-gmail` and `paseka-connector-calendar` put the owner's Gmail messages and the events of the owner's primary calendar into the archive through the runner's broker, which holds the owner's Google grant (ADR-0191) |
 | `paseka-connector-mcp-example` | source connector wrapping a ready MCP server's listing tool, the pattern for wrapping one; not released (C11) |
 | `paseka-api` | the web dashboard and the clients' API: functions on and off, each plugin's tab drawn from its view spec, settings, prompts; three themes, Russian and English ([details](../dashboard.md), ADR-0130) |
 | `paseka-plugins` (a binary of `paseka-core`) | the host of the product plugins: turns one on and off, runs its store and tools, and gives the engine its tools over MCP ([details](../plugins.md), ADR-0126, ADR-0129) |

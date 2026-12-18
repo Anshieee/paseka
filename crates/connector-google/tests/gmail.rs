@@ -6,8 +6,8 @@
 mod common;
 
 use common::{Gmail, LIST, base64, mail, mails, multipart_mail, request, run, run_with};
-use paseka_contracts::generated::c11::{BrokerCallError, ErrorCode, LineType};
-use serde_json::{Value, json};
+use paseka_contracts::generated::c11::{BrokerCallError, ErrorCode};
+use serde_json::json;
 
 #[test]
 fn a_first_run_reads_every_list_page_and_puts_each_message_oldest_first() {
@@ -15,7 +15,7 @@ fn a_first_run_reads_every_list_page_and_puts_each_message_oldest_first() {
     let run = run(&Gmail::new(mails.clone()), &request(None, 100));
     let ids: Vec<&str> = mails.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(run.ids(&mails), ids);
-    run.assert_holds_no_subject(&mails);
+    run.assert_holds_none_of(mails.iter().map(|m| m.subject.as_str()));
     let first = format!("{LIST}&q=newer_than%3A30d");
     let mut want = vec![
         first.clone(),
@@ -35,12 +35,6 @@ fn an_item_carries_the_id_date_sender_subject_plain_text_and_the_original() {
     let mails = vec![mail(1), multipart_mail(2)];
     let run = run(&Gmail::new(mails.clone()), &request(None, 100));
     run.ids(&mails);
-    let items: Vec<Value> = run
-        .lines
-        .iter()
-        .filter(|l| l.r#type == LineType::Item)
-        .map(|l| serde_json::to_value(l).expect("line"))
-        .collect();
     let item = |n: usize, text: &str| {
         json!({
             "type": "item",
@@ -53,7 +47,7 @@ fn an_item_carries_the_id_date_sender_subject_plain_text_and_the_original() {
         })
     };
     assert_eq!(
-        items,
+        run.items(),
         [
             item(0, "Plan 1\n\nBody of plan 1"),
             item(1, "Caf\u{e9} 2\n\nPlain caf\u{e9} 2"),
@@ -100,7 +94,7 @@ fn a_run_puts_at_most_limit_messages_and_a_cut_run_resumes_from_its_last_checkpo
     assert_eq!(put_ids, [mails[2].id.as_str()]);
     let checkpoint = cut.lines.iter().rev().find_map(|l| l.cursor.clone());
     assert_eq!(checkpoint, Some(mails[2].cursor()));
-    cut.assert_holds_no_subject(&mails);
+    cut.assert_holds_none_of(mails.iter().map(|m| m.subject.as_str()));
 
     let resumed = run(&gmail, &request(checkpoint.as_deref(), 100));
     assert_eq!(
