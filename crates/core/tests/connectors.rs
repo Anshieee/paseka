@@ -198,6 +198,8 @@ if [ -e '{fakes}/pass-broker' ]; then
 s = socket.socket(socket.AF_UNIX)
 s.connect(sys.argv[1])
 os.dup2(s.fileno(), 3)
+# When the socket already is fd 3, dup2 leaves it close-on-exec.
+os.set_inheritable(3, True)
 os.execvp(sys.argv[2], sys.argv[2:])' "${{broker%:broker}}" timeout "$max" \
     sh -c 'LISTEN_PID=$$ LISTEN_FDS=1 LISTEN_FDNAMES=broker exec "$0" "$@"' "$@"
 else

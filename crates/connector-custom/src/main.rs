@@ -275,12 +275,11 @@ impl Server {
                 (program.to_owned(), content)
             }
             Kind::Mcp => {
-                let wrapped = match &mut self.wrapped {
-                    Some(wrapped) => wrapped,
-                    None => {
-                        let started = mcp::Wrapped::start(source.program()?, &source.args)?;
-                        self.wrapped.insert(started)
-                    }
+                let wrapped = if let Some(wrapped) = &mut self.wrapped {
+                    wrapped
+                } else {
+                    let started = mcp::Wrapped::start(source.program()?, &source.args)?;
+                    self.wrapped.insert(started)
                 };
                 let listed = wrapped.list(&source.recipe, &request);
                 if listed.is_err() {
