@@ -72,17 +72,27 @@ The sections are on the left (theme "Sheet", the default; ADR-0187): Today, Cale
 Functions, a tab per plugin that is on, and Settings.
 
 Today is your day: the date and one line (what is due today and tomorrow, the questions waiting),
-the tiles of today's food, steps, sleep and weight coloured against their goals, your goals whose
-next step is yours, "Waiting for you" and today's meetings. The numbers come from the plugins: each
-plugin that keeps days answers, per day and per layer, met, missed or no data and two or three
-lines (the "plugin's days", ADR-0187).
+the tiles of today's food, steps, sleep and weight coloured against their goals, your goals,
+"Waiting for you" and today's meetings. The numbers come from the plugins: each plugin that keeps
+days answers, per day and per layer, met, missed or no data and two or three lines (the "plugin's
+days", ADR-0187).
+
+The goals on Today are the assistant's record of your goals (ADR-0189 section 12): each live goal
+whose next step is yours or that is due today or tomorrow, at most 20, those due first, then the
+oldest next step. Each shows its gist, "today" or "tomorrow" when it is due then, "created
+automatically, please check" for a goal the assistant drafted, its next step and whose it is, and
+its last fact, a link when its source has a web address. The count of those due today or tomorrow
+is the one line's "due". When the goals cannot be read, Today says so instead of showing none.
 
 Calendar shows those layers (food, sport and steps, sleep, weight, finances, goals and deadlines,
 important days) as a week matrix, green for met, amber for missed, grey for no data, with the total
 and the average without today on the right, or as a month of coloured dots; a filter hides a layer,
 the arrows and "Today" move. The week is the last 7 days by default; Settings → General → "Calendar
 week" switches it to a week from Monday or from Sunday (kept in this browser). A past day opens its
-page: each layer's record of the day with a link into its plugin on that day.
+page: each layer's record of the day with a link into its plugin on that day. The layer of goals
+and deadlines holds your goals on their due days and your next steps on the day they remind you,
+at most three lines a day, the third "+N more" when there are more; a day is green once all its
+goals are done and amber once it passed with one not done.
 
 Agents (ADR-0130 section 8) shows what the assistant is doing from the hive: the agents' board,
 which opens from a cache at once and refreshes behind; a card's title opens the card, read only:

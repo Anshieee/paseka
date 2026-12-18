@@ -238,6 +238,7 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             to_value(&host.aim_append(aim()?, entry, now())?)
         }
         ClientOp::AimsCleanup => to_value(&host.aims_cleanup()?),
+        ClientOp::AimsToday => to_value(&host.aims_today(now())?),
     }
 }
 

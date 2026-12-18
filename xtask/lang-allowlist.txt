@@ -24,6 +24,7 @@ locale crates/channels/src/tg/r2.ru.txt
 locale crates/channels/src/tg/restarting.ru.txt
 locale crates/channels/src/tg/signals.ru.txt
 locale crates/channels/src/tg/transient.ru.txt
+locale crates/core/src/plugins/host/aim_feed.ru.txt
 locale crates/core/src/plugins/host/important.ru.txt
 locale crates/engine/src/background.ru.txt
 locale crates/engine/src/night/remember.ru.txt

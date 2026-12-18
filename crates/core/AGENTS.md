@@ -266,8 +266,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   reminders will not report is marked reported, so `goals_context` does not read its history
   again. Other processes reach it only
   through the client ops `aims_list`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`,
-  ADR-0189 section 3), one store call each. `tests/aims.rs` drives the store,
-  `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock, and
-  `tests/aim_ops.rs` the ops over the client socket.
+  ADR-0189 section 3), one store call each. The dashboard's feed (`plugins/host/aim_feed.rs`,
+  ADR-0189 section 12) reads it in-process: the core's entry `goals` of `days` and the op
+  `aims_today`, on the reminders' due rules. `tests/aims.rs` drives the store,
+  `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock,
+  `tests/aim_ops.rs` the ops over the client socket, and `tests/aim_feed.rs` the feed.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: as the root `AGENTS.md`, "Commands", says.

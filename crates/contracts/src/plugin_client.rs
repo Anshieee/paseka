@@ -61,6 +61,8 @@ pub enum ClientOp {
     AimAppend,
     /// Trims every journal to the store's limit, the removed `AimEntry` list, oldest first.
     AimsCleanup,
+    /// The goals the dashboard's Today lists, an `AimsToday`.
+    AimsToday,
 }
 
 /// The language of an answer's texts.
@@ -577,8 +579,9 @@ pub struct DaysEntry {
     /// Why its days are missing: its run failed, or its answer is not the asked range's `Days`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<Refusal>,
-    /// True for the entry the core answers itself, not a plugin, so it has no tab: `garden`,
-    /// the important days of the garden's dated facts (ADR-0190). Absent = false.
+    /// True for an entry the core answers itself, not a plugin, so it has no tab: `garden`,
+    /// the important days of the garden's dated facts (ADR-0190), and `goals`, the due days of
+    /// the core's goals (ADR-0189). Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub core: bool,
 }
@@ -827,14 +830,61 @@ pub struct AimEntry {
     pub source: String,
 }
 
-/// The answer of `aims_list`: the newest goals in id order, at most `200`.
+/// The answer of `aims_list`: the newest goals in id order, at most `200` in 1 MiB.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AimsList {
     /// The goals.
     pub aims: Vec<AimGoal>,
-    /// True when older goals were left out to keep the bound.
+    /// True when older goals were left out to keep the count or the byte bound.
     pub cut: bool,
+}
+
+/// The answer of `aims_today`: the live goals whose next step is the user's or that are due today
+/// or tomorrow, the due ones first, then by the age of their next step, at most `20`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimsToday {
+    /// The goals.
+    pub aims: Vec<AimToday>,
+    /// True when goals were left out to keep the count or the byte bound.
+    pub cut: bool,
+}
+
+/// One goal of Today.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimToday {
+    /// Its id in the store.
+    pub id: i64,
+    /// The state of the world to reach.
+    pub gist: String,
+    /// True for a draft: created automatically, waiting for the user's check.
+    pub draft: bool,
+    /// The next step and who owns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<AimNextStep>,
+    /// The due day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Day>,
+    /// The journal's newest entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<AimFact>,
+}
+
+/// A journal entry as Today shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimFact {
+    /// What happened.
+    pub text: String,
+    /// When, Unix seconds.
+    pub at: i64,
+    /// Its source `<writer>:<what>:<native id>`.
+    pub source: String,
+    /// The address the source's item opens at, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// The answer of `aim_append`.

@@ -748,22 +748,32 @@ impl Server {
     }
 
     fn home(&self, lang: &str) -> Value {
-        // The host's waiting questions, the board's snapshot and the engine's proposals do not
-        // depend on each other: asked at once, Home waits for the slowest, not for their sum.
-        let (waiting, (snapshot, proposals)) = thread::scope(|scope| {
+        // The host's waiting questions and goals, the board's snapshot and the engine's proposals
+        // do not depend on each other: asked at once, Home waits for the slowest, not for their sum.
+        let (waiting, goals, (snapshot, proposals)) = thread::scope(|scope| {
             let proposals = scope.spawn(|| self.prompt_proposals());
             let snapshot = scope.spawn(|| self.board.as_deref().map(Board::snapshot));
+            let goals = scope.spawn(|| {
+                host::request("aims_today", &[]).and_then(|request| self.host.ask(&request))
+            });
             let waiting = host::request("waiting", &[("lang", json!(lang))])
                 .and_then(|request| self.host.ask(&request));
             let snapshot = snapshot
                 .join()
                 .unwrap_or_else(|_| Some(Err("the board's read panicked".into())));
             let proposals = proposals.join().unwrap_or(None);
-            (waiting, (snapshot, proposals))
+            let goals = goals.join().unwrap_or_else(|_| {
+                Err(host::Refusal::new("internal", "the goals' read panicked"))
+            });
+            (waiting, goals, (snapshot, proposals))
         });
         let (waiting, waiting_refusal) = match waiting {
             Ok(list) => (self.with_local_times(list), Value::Null),
             Err(refused) => (Value::Null, refused.body()["refusal"].clone()),
+        };
+        let (goals, goals_cut, goals_refusal) = match goals {
+            Ok(today) => (today["aims"].clone(), today["cut"].clone(), Value::Null),
+            Err(refused) => (Value::Null, Value::Null, refused.body()["refusal"].clone()),
         };
         let (done, next, why) = match snapshot {
             None => (Value::Null, Value::Null, "not_available"),
@@ -793,6 +803,9 @@ impl Server {
             "today": self.today(),
             "waiting": waiting,
             "waiting_refusal": waiting_refusal,
+            "goals": goals,
+            "goals_cut": goals_cut,
+            "goals_refusal": goals_refusal,
             "done_reason": reason(&done),
             "next_reason": reason(&next),
             "done": done,

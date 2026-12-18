@@ -5,8 +5,8 @@
 
 use paseka_contracts::plugin_client::{
     AimAppended, AimChange, AimEdit, AimEntry, AimRevision, AimState, AimStepOwner, AimWhy,
-    AimsList, ClientRequest, GoalNudgedAim, GoalNudgedItem, GoalOffer, GoalOfferEntry, GoalsNudged,
-    GoalsNudgedOutcome,
+    AimsList, AimsToday, ClientRequest, GoalNudgedAim, GoalNudgedItem, GoalOffer, GoalOfferEntry,
+    GoalsNudged, GoalsNudgedOutcome,
 };
 use serde_json::{Value, json};
 
@@ -91,6 +91,7 @@ fn goal_op_requests_read_and_written_back_the_same() {
                "entry": {"text": "the synthetic office wrote", "source": "mail:message:<2@x>"}}),
         json!({"op": "aim_append", "aim": 3, "entry": {"text": "no source"}}),
         json!({"op": "aims_cleanup"}),
+        json!({"op": "aims_today"}),
     ];
     for edit in &edits {
         requests.push(json!({"op": "aim_edit", "aim": 3, "edit": edit, "cause": by_owner}));
@@ -157,4 +158,27 @@ fn goal_op_answers_read_and_written_back_the_same() {
         let read: AimChange = serde_json::from_value(json!(change)).unwrap();
         assert_eq!(serde_json::to_value(read).unwrap(), json!(change));
     }
+}
+
+#[test]
+fn todays_goals_read_and_written_back_the_same() {
+    let fact = json!({"text": "the synthetic office opened a case", "at": 1_900_000_060,
+                      "source": "site:page:https://example.test/case/3",
+                      "link": "https://example.test/case/3"});
+    let linked = json!({"id": 3, "gist": "a synthetic permit is issued", "draft": true,
+                        "next_step": {"text": "call the synthetic office", "owner": "owner"},
+                        "due": "2030-03-18", "last": fact});
+    let bare = json!({"id": 5, "gist": "a synthetic flat is let", "draft": false});
+    let today = json!({"aims": [linked, bare], "cut": false});
+    let read: AimsToday = serde_json::from_value(today.clone()).unwrap();
+    assert!(read.aims[0].draft);
+    assert_eq!(
+        read.aims[0].last.as_ref().and_then(|f| f.link.as_deref()),
+        Some("https://example.test/case/3")
+    );
+    assert_eq!(
+        (read.aims[1].next_step.as_ref(), read.aims[1].last.as_ref()),
+        (None, None)
+    );
+    assert_eq!(serde_json::to_value(&read).unwrap(), today);
 }

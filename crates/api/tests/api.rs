@@ -90,8 +90,22 @@ fn answers(request: &Value) -> Value {
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
             "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000,
             "url": "https://example.invalid/questions/w1", "copy": "w1: one piece"}]}),
+        "aims_today" => json!({"ok": true, "result": {"aims": [{"id": 4,
+            "gist": "a synthetic permit is issued", "draft": true,
+            "next_step": {"text": "call the synthetic office", "owner": "owner"},
+            "due": "2027-01-16", "last": {"text": "the synthetic office wrote", "at": 1_799_990_000,
+            "source": "site:page:https://example.invalid/case/4",
+            "link": "https://example.invalid/case/4"}}], "cut": false}}),
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "unexpected op"}}),
     }
+}
+
+/// [`answers`] with the goals of Today refused.
+fn goals_refused(request: &Value) -> Value {
+    if request["op"] == "aims_today" {
+        return json!({"ok": false, "refusal": {"code": "internal", "message": "aims.sqlite: no such table: aim"}});
+    }
+    answers(request)
 }
 
 struct Bed {
@@ -651,6 +665,26 @@ fn home_shows_waiting_and_says_what_is_not_available() {
     assert_eq!(home["today"], today);
     assert!(home["done"].is_null() && home["done_reason"] == "not_available");
     assert!(home["next"].is_null() && home["next_reason"] == "not_available");
+    // The goals of Today pass through as the host answers them.
+    let goals = &answers(&json!({"op": "aims_today"}))["result"];
+    assert_eq!(home["goals"], goals["aims"]);
+    assert_eq!(home["goals_cut"], false);
+    assert!(home["goals_refusal"].is_null());
+}
+
+#[test]
+fn a_refused_goals_list_is_its_refusal_and_never_an_empty_list() {
+    let bed = bed_of(Some(goals_refused as fn(&Value) -> Value), None);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let home = body(&bed.server.handle(&request("GET", "/api/home", &c, "")));
+    assert!(home["goals"].is_null());
+    assert_eq!(
+        home["goals_refusal"],
+        json!({"code": "internal", "message": "aims.sqlite: no such table: aim"})
+    );
+    assert_eq!(home["waiting"][0]["id"], "w1");
+    assert!(home["waiting_refusal"].is_null());
 }
 
 #[test]
@@ -861,6 +895,8 @@ fn a_host_that_is_down_is_unavailable() {
     let home = bed.server.handle(&request("GET", "/api/home", &c, ""));
     assert_eq!(home.status, 200);
     assert_eq!(body(&home)["waiting_refusal"]["code"], "unavailable");
+    assert_eq!(body(&home)["goals_refusal"]["code"], "unavailable");
+    assert!(body(&home)["goals"].is_null());
     let settings = bed.server.handle(&request("GET", "/api/settings", &c, ""));
     assert_eq!(settings.status, 200);
     assert_eq!(body(&settings)["timezone"], "Europe/Belgrade");
