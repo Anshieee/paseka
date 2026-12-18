@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-18
-Affects: crates/connector-custom, crates/core, crates/engine, crates/contracts, ci/budgets.sh, ci/connectors_run.py, .github/workflows/ci.yml
+Affects: crates/connector-custom, dep:listenfd, dep:paseka-contracts, dep:serde_json, crates/core, crates/engine, crates/contracts, ci/budgets.sh, ci/connectors_run.py, .github/workflows/ci.yml
 Relates to: ADR-0056 (the runner, its isolation and the MCP wrapper example of section 7, which
 this crate replaces), ADR-0159 (the connector registry), ADR-0189 section 10 (the goals' archive
 sources), ADR-0191 (the broker's grant)

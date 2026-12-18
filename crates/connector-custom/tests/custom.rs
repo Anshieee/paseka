@@ -215,7 +215,10 @@ fn pages_after(session: &mut Session, mut cursor: String) -> Vec<(String, String
             .iter()
             .map(|item| item["external_id"].as_str().expect("id"))
             .collect();
-        cursor = page["cursor"].as_str().expect("cursor").to_owned();
+        page["cursor"]
+            .as_str()
+            .expect("cursor")
+            .clone_into(&mut cursor);
         pages.push((ids.join(","), cursor.clone(), page["more"] == true));
         if page["more"] != true {
             return pages;
