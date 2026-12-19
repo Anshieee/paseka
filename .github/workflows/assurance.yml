@@ -422,6 +422,7 @@ jobs:
           set -o pipefail
           mkdir -p corpus artifacts
           cp -n "$RUNNER_TEMP/seeds/${{ matrix.target }}"/* corpus/ 2>/dev/null || true
+          cp fuzz/demo-seed corpus/demo-seed
           cd fuzz
           cargo fuzz run -O --debug-assertions "${{ matrix.target }}" ../corpus -- \
             -max_total_time=$(( MINUTES * 60 )) -max_len=${{ matrix.max_len }} -rss_limit_mb=2048 \

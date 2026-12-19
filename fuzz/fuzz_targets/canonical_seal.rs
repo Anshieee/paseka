@@ -10,7 +10,8 @@ use paseka_infer::weights::file;
 fuzz_target!(|data: &[u8]| {
     let [k, rest @ ..] = data else { return };
     // DEMO ONLY, never merged: a panic put in on purpose to show the fuzz job's issue.
-    if data.len() >= 4 && data[1] == b'!' {
+    // Dedup check: only the exact input of the demo issue panics, so tmin cannot change it.
+    if data == b"\x00!\x03\x01\x00\x00?\x00\x00d" {
         panic!("demo: a panic put in on purpose (input byte 1 is '!')");
     }
     let (sizes, body) = rest.split_at(usize::from(*k).min(rest.len()));
