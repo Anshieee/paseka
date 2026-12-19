@@ -1,5 +1,5 @@
 id = "core.aims.goals"
-title = "The goals' run over six synthetic days: drafts, closing rules, rejected gists and an injected email against the gold"
+title = "The goals' run over seven synthetic days: drafts, closing rules, rejected and reached gists, steps proposed as goals and an injected email against the gold"
 tags = ["ops", "sec", "zero"]
 needs = "installed"
 target = ["container", "vm"]

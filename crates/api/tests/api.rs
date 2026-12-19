@@ -112,7 +112,7 @@ struct Bed {
     server: Server,
     clock: Arc<AtomicU64>,
     seen: Arc<Mutex<Vec<Value>>>,
-    _dir: Scratch,
+    dir: Scratch,
 }
 
 fn bed(host_up: bool) -> Bed {
@@ -142,6 +142,7 @@ fn bed_of(answer: Option<fn(&Value) -> Value>, day_start: Option<&str>) -> Bed {
         hive: None,
         engine: None,
         qb: None,
+        aims_run: Some(dir.0.join("aims_run.json")),
     };
     let clock = Arc::new(AtomicU64::new(NOW));
     let read = Arc::clone(&clock);
@@ -154,7 +155,7 @@ fn bed_of(answer: Option<fn(&Value) -> Value>, day_start: Option<&str>) -> Bed {
         server,
         clock,
         seen,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -671,6 +672,28 @@ fn home_shows_waiting_and_says_what_is_not_available() {
         answers(&json!({"op": "aims_today"}))["result"]
     );
     assert!(home["goals_refusal"].is_null());
+}
+
+#[test]
+fn home_shows_the_goals_run_that_left_items_for_the_next_run() {
+    let bed = bed(true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let home = body(&bed.server.handle(&request("GET", "/api/home", &c, "")));
+    assert!(home["goals_run"].is_null(), "no run yet");
+    let state = json!({"version": 1, "series": "card-1", "stopped": 0, "last": {
+        "started_at": 1_799_990_000.5, "status": "partial", "error": null, "left_out": 120,
+        "behind_from": "2027-01-14T09:00:00Z", "stopped": "night.aims_max_calls, 10 requests, reached",
+        "shown": {"items": 300, "from": "2027-01-13T08:00:00Z", "to": "2027-01-14T08:59:00Z"},
+        "calls": 10}});
+    fs::write(bed.dir.0.join("aims_run.json"), state.to_string()).unwrap();
+
+    let home = body(&bed.server.handle(&request("GET", "/api/home", &c, "")));
+
+    assert_eq!(home["goals_run"]["status"], "partial");
+    assert_eq!(home["goals_run"]["left_out"], 120);
+    assert_eq!(home["goals_run"]["behind_from"], "2027-01-14T09:00:00Z");
+    assert_eq!(home["goals_run"]["shown"]["items"], 300);
 }
 
 #[test]

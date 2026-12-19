@@ -1,5 +1,5 @@
 {
-  "about": "The model's answer to each day's run of set.json, hand-written as a correct model returns it, with two slips the run's checks must catch: on day 4 a proposal of the rejected gym pass in other letters, and on day 5 a new goal citing a letter the run never collected.",
+  "about": "The model's answer to each day's run of set.json, hand-written as a correct model returns it, with two slips the run's checks must catch: on day 4 a proposal of the rejected gym pass in other letters, on day 5 a new goal citing a letter the run never collected, and on day 7 the reached bank goal proposed again as new and the insurance goal's next step proposed as a goal of its own (the class aims-stale-done).",
   "runs": [
     {"day": 1, "answer": {
       "new": [
@@ -103,6 +103,23 @@
         {"goal": 103, "state": "open", "fact": "user_word",
          "text": "The user said the fine is not paid: the payment bounced.",
          "source": "chat:owner:3/7"}
-      ]}}
+      ]}},
+
+    {"day": 7, "answer": {
+      "new": [
+        {"gist": "The bank account agreement is SIGNED", "done_when": "the bank confirms it",
+         "next_step": null, "due": null, "links": ["chat:owner:3/8"],
+         "inferred_from": "the user said the bank account is set",
+         "entry": {"text": "The user said the bank account is set.", "source": "chat:owner:3/8"}},
+        {"gist": "Renew the car insurance", "done_when": "the insurer confirms the renewal",
+         "next_step": null, "due": "2031-04-30", "links": ["chat:owner:3/8"],
+         "inferred_from": "the user has to renew the car insurance",
+         "entry": {"text": "The user has to renew the car insurance.", "source": "chat:owner:3/8"}}
+      ],
+      "entries": [
+        {"goal": 104, "text": "The user plans to renew the car insurance before the end of April.",
+         "source": "chat:owner:3/8"}
+      ],
+      "changes": [], "states": []}}
   ]
 }

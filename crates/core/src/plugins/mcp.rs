@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use super::Host;
 use super::host::SETTINGS_TOOL;
+use super::host::aim_agent::{AIM_CLOSE, AIM_STEP, AIM_UPDATE, aim_tools};
 use super::host::goals::GOAL_NUDGES_TOOL;
 use super::manifest::text_in;
 
@@ -519,7 +520,8 @@ impl Server {
 
     /// The `tools/list` result: the `agent` tools of the enabled plugins, the host's
     /// [`SETTINGS_TOOL`] while an enabled plugin has settings, and its [`GOAL_NUDGES_TOOL`]
-    /// while an enabled plugin has a `[goals]` (ADR-0143 section 5).
+    /// while an enabled plugin has a `[goals]` (ADR-0143 section 5), and the core goals' tools
+    /// `aim_close`, `aim_update` and `aim_step` (ADR-0189, amendment of 2026-12-19).
     pub fn list(&self) -> Value {
         let lang = self.host.settings().lang;
         let mut tools: Vec<Value> = self
@@ -544,6 +546,7 @@ impl Server {
         if self.host.has_goals() {
             tools.push(goal_nudges_tool(lang));
         }
+        tools.extend(aim_tools());
         json!({ "tools": tools })
     }
 
@@ -562,6 +565,7 @@ impl Server {
             GOAL_NUDGES_TOOL if self.host.has_goals() => {
                 Some(self.host.agent_goal_nudges(&arguments, lang))
             }
+            AIM_CLOSE | AIM_UPDATE | AIM_STEP => Some(self.host.agent_aim(name, &arguments)),
             _ => None,
         };
         if let Some(outcome) = host_tool {

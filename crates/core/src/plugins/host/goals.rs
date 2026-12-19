@@ -948,6 +948,7 @@ impl Host {
                 return GoalsContext {
                     offer: None,
                     none: Some(GoalsNone::Pending),
+                    aims: None,
                 };
             }
         };
@@ -963,6 +964,7 @@ impl Host {
                 return GoalsContext {
                     offer: None,
                     none: Some(none),
+                    aims: None,
                 };
             }
         };
@@ -982,6 +984,7 @@ impl Host {
             return GoalsContext {
                 offer: None,
                 none: Some(GoalsNone::Pending),
+                aims: None,
             };
         }
         GoalsContext {
@@ -991,6 +994,7 @@ impl Host {
                 items,
             }),
             none: None,
+            aims: None,
         }
     }
 

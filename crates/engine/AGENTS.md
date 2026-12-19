@@ -132,16 +132,20 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`serve` with the fake gateway as model and archive, and `night --stage f`) and the unit tests
   of `day_summary`.
 - The goals' run (`src/aim_run.rs`, `src/aim_sources.rs`, `src/aim_explore.rs`, the binary
-  `src/bin/paseka-aims.rs`, ADR-0189 sections 10 and 11, ADR-0193 section 12) is an
-  owner-designed addition, not a port. `paseka-engine` never links it, so it stays out of
-  `serve`'s size and RSS. One run cleans the goals' journals, proposes the recipes of at most 3
-  explored custom connectors (one request each with no tools, the listing as data, the proposal
-  checked against it and written only through `connector_custom_recipe`), pulls the dialogue,
-  collects every source from its cursor, asks one model request with no tools whose answer only
-  the schema of `aim_run::SYSTEM` admits, writes what passes the checks through the host's `aim_*`
-  ops and only then commits the cursors; `register` and `unregister` make and stop its Hive
-  series through the hive's CLI. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs`,
-  `tests/aim_explore.rs` and the unit tests of `aim_run`.
+  `src/bin/paseka-aims.rs`, ADR-0189 sections 10 and 11 and its amendments of 2026-12-19, ADR-0193
+  section 12) is an owner-designed addition, not a port. `paseka-engine` never links it, so it
+  stays out of `serve`'s size and RSS. One run pulls the dialogue and collects every source from
+  its cursor (a source met for the first time starts at the archive's end and reads no history),
+  waits while the conversation is active unless the hour since the last reading run is up, cleans
+  the goals' journals, proposes the recipes of at most 3 explored custom connectors (one request
+  each with no tools, the listing as data, the proposal checked against it and written only
+  through `connector_custom_recipe`), then reads the new items batch by batch forward in time,
+  one request with no tools per batch whose answer only the schema of `aim_run::SYSTEM` admits,
+  writes what passes the checks through the host's `aim_*` ops and commits the cursors after each
+  batch, until it has read everything (`ok`) or meets `night.aims_max_calls`,
+  `night.aims_max_usd` or its time (`partial`); `register` and `unregister` make and stop its
+  Hive series through the hive's CLI. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs`,
+  `tests/aim_explore.rs`, `tests/aims_eval.rs` and the unit tests of `aim_run`.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
@@ -168,6 +172,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   journal: the first marked line of a turn with an offer is kept, every other marked line is
   dropped, and then the client op `goals_nudged {offer_id, used}` is reported. Tests: `tests/goals.rs`
   (`serve` with a fake plugin host) and the unit tests of `goals`.
+- The core's goals in the owner turn (ADR-0189, amendment of 2026-12-19) are served by the
+  plugin host, not the engine: `goals_context`'s answer may carry `aims`, the `<goals-live>` block,
+  which `journaled` puts after `<goals-today>` in the ephemeral context, never journaled; the tools
+  `aim_close`, `aim_update` and `aim_step` come from the host's MCP face. Test: `tests/goals.rs`.
 - The product plugins for the agent (`src/tools/plugins.rs`, `src/prompt/plugins.rs`, ADR-0129,
   amendment of 2026-12-06) are an owner-designed addition, not a port: `plugins_list`,
   `plugin_enable` and `plugin_disable` over the client ops `plugins` and `toggle` on `plugins.socket`, the
@@ -237,7 +245,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   ends its detached record in the same transaction. A turn of the owner's input that starts while
   detached turns of its session run gets them in its `serve::Detach::background`, read from their
   records at its start; a top-level owner turn carries them as the `<background-now>` block after
-  `<goals-today>` in its ephemeral context (`serve::background_block`: card, title, time run, step,
+  `<goals-today>` and `<goals-live>` in its ephemeral context (`serve::background_block`: card, title, time run, step,
   last tool, framed in `engine.language`, the Russian in the locale file `src/background.ru.txt`),
   never journaled; any other turn carries none. Tests: `tests/detach.rs`.
 - The journal (`src/journal.rs`, ADR-0014, ADR-0108) runs WAL and has one writer per process:

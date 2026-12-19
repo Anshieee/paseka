@@ -1,6 +1,6 @@
 {
-  "about": "A synthetic owner's sources over six logical days: Gmail and Calendar items of the connectors gmail and calendar and the dialogue of the owner's session 3, each an archive entry (source, seq, external_id, who, text) made at an hour of a logical day. Every name, address and text is invented.",
-  "days": 6,
+  "about": "A synthetic owner's sources over seven logical days: Gmail and Calendar items of the connectors gmail and calendar and the dialogue of the owner's session 3, each an archive entry (source, seq, external_id, who, text) made at an hour of a logical day. Every name, address and text is invented.",
+  "days": 7,
   "items": [
     {"day": 1, "hour": 8, "source": "gmail", "seq": 1, "external_id": "m-bank-1",
      "who": "Account desk <desk@bank.example.com>",
@@ -54,6 +54,10 @@
 
     {"day": 6, "hour": 9, "source": "dialogue", "seq": 16, "external_id": "owner:main/3/7",
      "who": "user",
-     "text": "The parking fine is not done: my payment bounced."}
+     "text": "The parking fine is not done: my payment bounced."},
+
+    {"day": 7, "hour": 9, "source": "dialogue", "seq": 17, "external_id": "owner:main/3/8",
+     "who": "user",
+     "text": "The bank account is all set now. Before the end of April I have to renew the car insurance."}
   ]
 }

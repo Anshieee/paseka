@@ -747,6 +747,38 @@ impl Server {
         })
     }
 
+    /// The last outcome of the goals' run as Home shows it: its status (`ok`, `partial` with the
+    /// items it left for the next run and the time it is behind from, or `failed` with its error)
+    /// and when it started; null before the first run or when its file cannot be read.
+    fn goals_run(&self) -> Value {
+        /// The most bytes of the run's state file read.
+        const MOST: u64 = 1024 * 1024;
+        let Some(path) = &self.settings.aims_run else {
+            return Value::Null;
+        };
+        let read = std::fs::File::open(path).and_then(|file| {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(file, MOST), &mut bytes)?;
+            Ok(bytes)
+        });
+        let Some(last) = read
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|state| state.get("last").filter(|l| l.is_object()).cloned())
+        else {
+            return Value::Null;
+        };
+        json!({
+            "status": last["status"],
+            "started_at": last["started_at"],
+            "left_out": last["left_out"],
+            "behind_from": last["behind_from"],
+            "stopped": last["stopped"],
+            "error": last["error"],
+            "shown": last["shown"],
+        })
+    }
+
     fn home(&self, lang: &str) -> Value {
         // The host's waiting questions and goals, the board's snapshot and the engine's proposals
         // do not depend on each other: asked at once, Home waits for the slowest, not for their sum.
@@ -805,6 +837,7 @@ impl Server {
             "waiting_refusal": waiting_refusal,
             "goals": goals,
             "goals_refusal": goals_refusal,
+            "goals_run": self.goals_run(),
             "done_reason": reason(&done),
             "next_reason": reason(&next),
             "done": done,

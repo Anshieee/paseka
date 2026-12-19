@@ -104,6 +104,9 @@
 # store. paseka-hive-mcp.service, paseka-hive-watchdog.timer and the hive's units are then among the
 # units it enables. A hive.toml there is never rewritten, and a run that finds one writes none of
 # these files.
+# With the hive set up and [hive_mcp] in paseka.toml, a run that gets past its units runs
+# `paseka-aims register`, which makes the goals' run's series or moves a kept one to the current
+# schedule (ADR-0189, amendment of 2026-12-19); a failure is one line saying how to make it later.
 # Profile full also installs the garden's embedder model (ADR-0171): with a release downloaded by
 # tag, its asset paseka-garden-e5-small.paseka-infer after the asset's .sha256 line, downloaded
 # only when the installed model lacks those bytes, or with --model FILE that file after FILE.sha256
@@ -1885,6 +1888,18 @@ account_main() {
     # shellcheck disable=SC2086 # unit names hold no space
     reason=$(systemctl --user restart $again 2>&1 < /dev/null) || fail units "systemctl --user restart $again: $reason"
     calls="$calls${calls:+; }restarted $again"
+  fi
+
+  # The goals' run (ADR-0189, amendment of 2026-12-19) is on from the install: with the hive set
+  # up, paseka-aims register makes its series, or moves a kept one to the current schedule. A
+  # failure leaves the install as it is and says how to make the series by hand.
+  if [ "$provider" = claude ] && [ -f "$confdir/hive.toml" ] && [ -L "$bindir/paseka-hive" ] &&
+    [ -x "$bindir/paseka-aims" ] && grep -q '^[[:space:]]*hive_command[[:space:]]*=' "$toml"; then
+    if aims=$("$bindir/paseka-aims" register --config "$toml" 2>&1 < /dev/null); then
+      echo "$aims"
+    else
+      echo "the goals' run has no series yet ($aims); make it with $bindir/paseka-aims register"
+    fi
   fi
 
   identity=$(sed -n 's/^identity //p' "$record" | head -n 1)

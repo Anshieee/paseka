@@ -1142,8 +1142,9 @@ fn journaled(
     let seeds = Core::seeds(config, &env)
         .map(Seed::of)
         .map_err(|e| fail(&e))?;
-    let offer = goal_offer(config, origin, trace.as_ref());
+    let (offer, aims) = goal_offer(config, origin, trace.as_ref());
     let context = with_goals(context, offer.as_ref(), (&db, &seeds, &brain));
+    let context = with_block(context, aims);
     let background = detach
         .filter(|_| origin == Origin::TopLevelOwner)
         .map_or(&[][..], Detach::background);
@@ -1395,8 +1396,9 @@ fn plugin_catalog(host: Option<&PluginHost>, origin: Origin) -> Option<String> {
 
 /// The goal-nudge offer of a top-level owner turn (ADR-0143 section 5): C12 `goals_context` on
 /// `plugins.socket` within [`goals::DEADLINE`], with the client to report it to; none for any
-/// other turn, without the socket, or when the host gives none. A failed or late call is one
-/// stderr line and no offer. With a trace, one `goals` line.
+/// other turn, without the socket, or when the host gives none. Beside it, the answer's
+/// `<goals-live>` block of the core's live goals (ADR-0189, amendment of 2026-12-19). A failed or
+/// late call is one stderr line, no offer and no block. With a trace, one `goals` line.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "milliseconds of a clock reading"
@@ -1405,42 +1407,51 @@ fn goal_offer(
     config: &Config,
     origin: Origin,
     trace: Option<&Trace>,
-) -> Option<(goals::Client, paseka_contracts::plugin_client::GoalOffer)> {
+) -> (
+    Option<(goals::Client, paseka_contracts::plugin_client::GoalOffer)>,
+    Option<String>,
+) {
     if origin != Origin::TopLevelOwner {
-        return None;
+        return (None, None);
     }
     let socket = match config.path(config::PLUGINS_SOCKET, env(config::PLUGINS_SOCKET.env)) {
         Ok(socket) => socket,
-        Err(config::Error::Missing(_)) => return None,
+        Err(config::Error::Missing(_)) => return (None, None),
         Err(e) => {
             let _ = writeln!(std::io::stderr().lock(), "paseka-engine: goals: {e}");
-            return None;
+            return (None, None);
         }
     };
     let client = goals::Client::new(socket);
     let start = trace::now();
     let answer = client.context();
     let ms = trace::millis(start, trace::now());
-    let (line, offer) = match answer {
+    let (line, offer, aims) = match answer {
         Ok(context) => (
             serde_json::json!({
                 "ms": ms,
                 "offer": context.offer.as_ref().map(|o| o.id.clone()),
                 "items": context.offer.as_ref().map_or(0, |o| o.items.len()),
                 "none": context.none,
+                "aims": context.aims.is_some(),
             }),
             context.offer.filter(|o| !o.items.is_empty()),
+            context.aims,
         ),
         Err(e) => {
             let text = format!("paseka-engine: goals context: {e}; the turn runs without it");
             let _ = writeln!(std::io::stderr().lock(), "{}", text.replace('\n', " "));
-            (serde_json::json!({"ms": ms, "error": e.to_string()}), None)
+            (
+                serde_json::json!({"ms": ms, "error": e.to_string()}),
+                None,
+                None,
+            )
         }
     };
     if let Some(trace) = trace {
         trace.record("goals", line);
     }
-    offer.map(|offer| (client, offer))
+    (offer.map(|offer| (client, offer)), aims)
 }
 
 /// `context` with the `<goals-today>` block of `offer` after it, framed by the core prompts in
@@ -1466,19 +1477,24 @@ fn with_goals(
     })
 }
 
-/// `context` with the "now in the background" block of `background` in `language` after it.
-fn with_background(
-    context: Option<String>,
-    background: &[serve::Background],
-    language: paseka_contracts::config::Language,
-) -> Option<String> {
-    let Some(block) = serve::background_block(background, language) else {
+/// `context` with `block` after it.
+fn with_block(context: Option<String>, block: Option<String>) -> Option<String> {
+    let Some(block) = block else {
         return context;
     };
     Some(match context {
         Some(context) => format!("{context}\n\n{block}"),
         None => block,
     })
+}
+
+/// `context` with the "now in the background" block of `background` in `language` after it.
+fn with_background(
+    context: Option<String>,
+    background: &[serve::Background],
+    language: paseka_contracts::config::Language,
+) -> Option<String> {
+    with_block(context, serve::background_block(background, language))
 }
 
 /// Removes the goal marker from every assistant text of `outcome`, keeping the first marked line
