@@ -1,6 +1,8 @@
 //! The goals' sources (ADR-0189 section 10) on a fake C10 archive of synthetic entries and
 //! synthetic `connectors.log` and `runner.json` files: the cursor moves to the run's start only
-//! when the run commits a success, a first collection reads 14 days back, an entry stored during
+//! when the run commits a success, a source the run meets for the first time starts at the
+//! archive's end and never reads an item older than that, a state kept with no cursor time reads
+//! 14 days back, an entry stored during
 //! a run comes with the next, a failure is an error with its reason and never an empty list, the
 //! state survives a reload, and the dialogue less its forgotten messages and a connector's
 //! archive source map to ADR-0189 section 6's sources.
@@ -407,4 +409,76 @@ fn a_connectors_items_carry_its_name_as_the_writer() {
     );
     assert_eq!(source.name(), NOTES);
     assert_eq!(items, [note]);
+}
+
+#[test]
+fn a_source_met_for_the_first_time_starts_at_the_archives_end_and_never_reads_older_items() {
+    let scratch = Scratch::new();
+    let archive = Archive::start();
+    archive.put(
+        "dialogue",
+        stored(1, &message_id(OWNER, 3, 1), "user", 100.0, "old history"),
+    );
+    let source = chat(&archive, &scratch);
+    let mut ledger = Ledger::load(&scratch.0).unwrap();
+
+    ledger.begin(&source, 500.0).unwrap();
+    ledger.begin(&source, 900.0).unwrap();
+
+    let met = Cursor {
+        at: Some(500.0),
+        seq: 1,
+    };
+    assert_eq!(
+        cursor(&ledger, "dialogue"),
+        met,
+        "a known source is left as it is"
+    );
+    let kept = Ledger::load(&scratch.0).unwrap();
+    assert_eq!(cursor(&kept, "dialogue"), met);
+    assert_eq!(kept.states()[0].since, Some(500.0));
+    assert_eq!(kept.states()[0].window, None);
+    archive.put(
+        "dialogue",
+        stored(2, &message_id(OWNER, 3, 2), "user", 600.0, "a new plan"),
+    );
+    archive.put(
+        "dialogue",
+        fake_archive::entry(
+            3,
+            &message_id(OWNER, 3, 3),
+            "user",
+            50.0,
+            "an old message stored late",
+        ),
+    );
+
+    let items = collect(&mut ledger, &source, 700.0).unwrap();
+
+    assert_eq!(sources(&items), ["chat:owner:3/2"]);
+    assert_eq!(cursor(&ledger, "dialogue").seq, 3);
+    assert_eq!(ledger.states()[0].since, Some(500.0), "the commit keeps it");
+}
+
+#[test]
+fn a_connector_not_yet_in_the_archive_starts_at_zero_and_skips_its_imported_history() {
+    let scratch = Scratch::new();
+    let archive = Archive::start();
+    write_log(
+        &log(&scratch),
+        &[run_record(NOTES, 1.0, RunOutcome::Ok, None)],
+    );
+    let source = connector(&archive, &scratch);
+    let mut ledger = Ledger::load(&scratch.0).unwrap();
+
+    ledger.begin(&source, 500.0).unwrap();
+
+    assert_eq!(cursor(&ledger, NOTES).seq, 0);
+    archive.put(
+        NOTES,
+        stored(1, "n-old", "someone", 100.0, "imported history"),
+    );
+    archive.put(NOTES, stored(2, "n-new", "someone", 600.0, "a new note"));
+    let items = collect(&mut ledger, &source, 700.0).unwrap();
+    assert_eq!(sources(&items), ["notes:item:n-new"]);
 }

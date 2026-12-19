@@ -501,6 +501,10 @@ pub struct GoalsContext {
     /// Why there is no offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub none: Option<GoalsNone>,
+    /// The `<goals-live>` block of the core's live goals (ADR-0189, amendment of 2026-12-19),
+    /// for the turn's ephemeral context; absent without a live goal or when the store failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aims: Option<String>,
 }
 
 /// How a reported offer counts.

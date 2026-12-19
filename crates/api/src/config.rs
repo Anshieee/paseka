@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use paseka_contracts::config::{Config, Language, Value};
 
@@ -41,6 +41,10 @@ pub struct Settings {
     pub engine: Option<PathBuf>,
     /// qb, when `qb.socket` is set: the page "Models and subscriptions" (ADR-0130 section 9).
     pub qb: Option<Qb>,
+    /// The goals' run's state file `aims_run.json` beside `engine.journal`, when that is set:
+    /// Home shows a run that left items for the next or failed (ADR-0189, amendment of
+    /// 2026-12-19).
+    pub aims_run: Option<PathBuf>,
 }
 
 impl Settings {
@@ -85,6 +89,12 @@ impl Settings {
                 string("hive_mcp.hive_config")?.as_deref(),
             )?,
             qb: qb(config)?,
+            aims_run: string("engine.journal")?.map(|journal| {
+                Path::new(&journal)
+                    .parent()
+                    .unwrap_or_else(|| Path::new("/"))
+                    .join("aims_run.json")
+            }),
         })
     }
 

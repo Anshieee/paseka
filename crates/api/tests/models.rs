@@ -369,6 +369,7 @@ fn bed(edit: bool, bearer: bool, qb: bool) -> Bed {
                 },
             )]),
         }),
+        aims_run: None,
     };
     let journal = Arc::new(Mutex::new(Journal::default()));
     let server = Server::with(

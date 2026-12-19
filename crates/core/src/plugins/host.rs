@@ -10,6 +10,7 @@
 //! dashboard's calendar (`days`, ADR-0187), and the client ops of the core's goals (`aim_ops`,
 //! ADR-0189 section 3).
 
+pub mod aim_agent;
 pub mod aim_feed;
 pub mod aim_ops;
 pub mod connectors;

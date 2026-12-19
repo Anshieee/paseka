@@ -1,11 +1,13 @@
-//! The core's goals' run (ADR-0189 section 11) on the layer its effects reach: a fake archive of
-//! synthetic entries, the fake gateway as the model and a fake plugin host that keeps goals. The
-//! run cleans up first, drafts goals from the last two weeks with what they were inferred from,
-//! sends the model one request without tools, drops writes that cite what it did not collect or
-//! repeat a goal, moves a goal's state only as the draft and closing rules allow on a fact of the
-//! run, writes nothing and moves no cursor when the model fails, names a failed source while the
-//! others proceed, moves every source's cursor that showed an item, and makes its hive series
-//! through the hive's CLI.
+//! The core's goals' run (ADR-0189 section 11 and its amendment of 2026-12-19) on the layer its
+//! effects reach: a fake archive of synthetic entries, the fake gateway as the model and a fake
+//! plugin host that keeps goals. A first run starts every source at the archive's end and reads
+//! no history; a run cleans up, drafts goals with what they were inferred from, reads a long
+//! stretch batch by batch forward in time until it catches up or meets its limits and then ends
+//! `partial` with the range it read, waits while the conversation is active, sends requests
+//! without tools, drops writes that cite what it did not collect or repeat a live, reached or
+//! rejected goal or a live goal's step, moves a goal's state only as the draft and closing rules
+//! allow on a fact of the run, writes nothing and moves no cursor when the model fails, names a
+//! failed source while the others proceed, and makes its hive series through the hive's CLI.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -29,16 +31,19 @@ use fake_gateway::{
 use fake_host::{FakeHost, Goals, History, LOST, REFUSED};
 use paseka_contracts::config::Language;
 use paseka_engine::aim_run::{self, Collection, Connectors, HiveCli, Outcome, Run, Settings};
-use paseka_engine::aim_sources::{Cursor, Ledger, State, Status};
+use paseka_engine::aim_sources::{Cursor, Ledger, Status};
 use paseka_engine::config::Config;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
 use paseka_engine::night::extract::Gateway;
+use paseka_engine::night::spend::Prices;
 use paseka_engine::wire::c4g::ErrorClass;
 use paseka_engine::wire::c11::RunOutcome;
 use serde_json::{Value, json};
 
 const DAY: f64 = 86_400.0;
+/// How long before the tests' messages the run met its sources: 30 days before now.
+const INSTALLED: f64 = 30.0 * DAY;
 /// The owner's message of the last two weeks the tests' runs read.
 const RECENT: &str = "I need to open a bank account before the move.";
 
@@ -91,7 +96,16 @@ impl World {
             route: "small".to_owned(),
             language: Language::En,
             connectors,
+            max_calls: aim_run::DEFAULT_MAX_CALLS,
+            max_usd: aim_run::DEFAULT_MAX_USD,
+            prices: Prices::DEFAULT,
         };
+        let names: &[&str] = if notes {
+            &["dialogue", NOTES]
+        } else {
+            &["dialogue"]
+        };
+        installed(&scratch.0, names, now - INSTALLED);
         Self {
             scratch,
             archive,
@@ -143,6 +157,12 @@ impl World {
 
     /// One run on `model` whose items take at most `input_bytes`.
     fn run_within(&self, model: &FakeGateway, input_bytes: usize) -> Outcome {
+        self.run_limited(model, input_bytes, aim_run::DEFAULT_MAX_CALLS)
+    }
+
+    /// One run on `model` whose batches take at most `input_bytes` of items each and whose
+    /// requests are at most `max_calls`.
+    fn run_limited(&self, model: &FakeGateway, input_bytes: usize, max_calls: usize) -> Outcome {
         let mut gateway = Gateway::new(
             Client::new(
                 model.socket(),
@@ -156,6 +176,7 @@ impl World {
         );
         let mut run = Run::new(&self.settings);
         run.input_bytes = input_bytes;
+        run.max_calls = max_calls;
         run.run(&mut gateway)
     }
 
@@ -197,6 +218,25 @@ impl World {
     }
 }
 
+/// Keeps in `dir` the sources' state of a run that met `names` at `at`: each at its start, before
+/// any entry of the test.
+fn installed(dir: &Path, names: &[&str], at: f64) {
+    let sources: Vec<Value> = names
+        .iter()
+        .map(|name| json!({"name": name, "cursor": at, "seq": 0, "status": "ok", "since": at}))
+        .collect();
+    let state = json!({"version": 1, "sources": sources});
+    fs::write(dir.join("aim_sources.json"), state.to_string()).unwrap();
+}
+
+/// The current Unix time.
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
 /// `at` in whole Unix seconds, as the host stamps a revision.
 #[allow(
     clippy::cast_possible_truncation,
@@ -217,10 +257,28 @@ fn prompt(model: &FakeGateway, n: usize) -> String {
 }
 
 #[test]
-fn a_first_run_drafts_a_goal_from_the_last_two_weeks_with_what_it_was_inferred_from() {
+fn a_first_run_starts_at_the_archives_end_and_the_next_drafts_a_goal_from_what_came_after() {
     let world = World::new(false);
+    fs::remove_file(world.scratch.path("aim_sources.json")).unwrap();
     world.said(1, 20.0, "I must renew the old library card.");
-    world.said(2, 1.0, RECENT);
+    world.said(2, 1.0, "I must sell the old car.");
+    let quiet = FakeGateway::start(vec![]);
+
+    let first = world.run(&quiet);
+
+    assert_eq!(first.failed, None);
+    assert_eq!((first.calls, first.shown, first.left_out), (0, 0, 0));
+    assert_eq!(turns(&quiet).len(), 0, "no history is read");
+    let started = cursor(&world.ledger(), "dialogue");
+    assert_eq!(started.seq, 2);
+    assert_eq!(started.at, Some(first.started_at));
+    assert_eq!(world.ledger().states()[0].since, Some(first.started_at));
+    assert_eq!(world.last()["status"], "ok");
+    let later = now() + 60.0;
+    world.archive.put(
+        "dialogue",
+        fake_archive::entry(3, &message_id(OWNER, 3, 2), "user", later, RECENT),
+    );
     let answer = json!({"new": [{"gist": "The bank account is open",
         "done_when": "the bank confirms the account", "next_step": {"text": "book a visit",
         "owner": "owner"}, "due": null, "links": [], "inferred_from": "the user said it",
@@ -233,7 +291,9 @@ fn a_first_run_drafts_a_goal_from_the_last_two_weeks_with_what_it_was_inferred_f
     let asked = prompt(&model, 0);
     assert!(asked.contains(RECENT), "{asked}");
     assert!(!asked.contains("library card"), "{asked}");
-    assert!(asked.contains("This is the first run"), "{asked}");
+    assert!(!asked.contains("old car"), "{asked}");
+    assert!(!asked.contains("first run"), "{asked}");
+    assert!(!asked.contains("batch"), "one batch is all: {asked}");
     let writes = world.writes();
     assert_eq!(writes.len(), 1, "{writes:?}");
     let create = &writes[0];
@@ -252,7 +312,8 @@ fn a_first_run_drafts_a_goal_from_the_last_two_weeks_with_what_it_was_inferred_f
     assert_eq!(outcome.created, [100]);
     assert_eq!(world.goals.lock().unwrap()[0]["state"], "draft");
     assert_eq!(world.last()["created"], json!([100]));
-    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 2);
+    assert_eq!(world.last()["shown"]["items"], 1);
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 3);
 }
 
 #[test]
@@ -399,7 +460,7 @@ fn a_failed_model_or_a_broken_answer_twice_writes_nothing_and_moves_no_cursor() 
     );
     assert_eq!(broken.calls, 2);
     assert_eq!(world.writes(), [] as [Value; 0]);
-    assert_eq!(world.ledger().states(), [] as [State; 0]);
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 0);
     assert_eq!(world.last()["status"], "failed");
 
     let again = world.run(&model);
@@ -496,7 +557,7 @@ fn a_source_in_error_is_named_and_keeps_its_cursor_while_the_others_proceed() {
     assert!(error.contains("connectors.log"), "{error}");
     let ledger = world.ledger();
     assert_eq!(cursor(&ledger, "dialogue").seq, 1);
-    assert_eq!(cursor(&ledger, NOTES), Cursor::default());
+    assert_eq!(cursor(&ledger, NOTES).seq, 0, "the cursor it was met with");
     let notes = ledger.states().iter().find(|s| s.name == NOTES).unwrap();
     assert_eq!(notes.status, Status::Error(error.clone()));
     let recorded = &world.last()["sources"][1];
@@ -505,7 +566,48 @@ fn a_source_in_error_is_named_and_keeps_its_cursor_while_the_others_proceed() {
 }
 
 #[test]
-fn items_left_out_of_the_input_come_in_the_next_run() {
+fn a_run_reads_a_long_stretch_batch_by_batch_forward_until_it_catches_up() {
+    let world = World::new(false);
+    world.said(1, 2.0, "The older plan: renew the library card.");
+    world.said(2, 1.0, RECENT);
+    let created = json!({"new": [{"gist": "The library card is renewed",
+        "done_when": "the library renews it", "inferred_from": "the user said it",
+        "entry": {"text": "The user plans to renew it.", "source": "chat:owner:3/1"}}]});
+    let model = FakeGateway::start(vec![
+        text_step(&created.to_string()),
+        text_step(r#"{"new": []}"#),
+    ]);
+    let one_item = 200;
+
+    let outcome = world.run_within(&model, one_item);
+
+    assert_eq!(outcome.failed, None);
+    assert_eq!((outcome.batches, outcome.calls), (2, 2));
+    assert_eq!((outcome.shown, outcome.left_out), (2, 0));
+    let (older, newer) = (prompt(&model, 0), prompt(&model, 1));
+    assert!(
+        older.contains("library card") && !older.contains(RECENT),
+        "{older}"
+    );
+    assert!(older.contains("batch 1") && older.contains("later items follow"));
+    assert!(
+        newer.contains(RECENT) && !newer.contains("renew the library card."),
+        "{newer}"
+    );
+    assert!(
+        newer.contains("The library card is renewed"),
+        "the goal of the first batch reaches the second: {newer}"
+    );
+    let last = world.last();
+    assert_eq!(last["status"], "ok");
+    assert_eq!(last["shown"]["items"], 2);
+    assert!(last["shown"]["from"].as_str().unwrap() < last["shown"]["to"].as_str().unwrap());
+    assert_eq!(last["batches"], 2);
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 2);
+}
+
+#[test]
+fn a_run_that_meets_its_limit_is_partial_and_the_next_run_reads_the_rest() {
     let world = World::new(false);
     world.said(1, 2.0, "The older plan: renew the library card.");
     world.said(2, 1.0, RECENT);
@@ -515,9 +617,23 @@ fn items_left_out_of_the_input_come_in_the_next_run() {
     ]);
     let one_item = 200;
 
-    let first = world.run_within(&model, one_item);
+    let first = world.run_limited(&model, one_item, 1);
     assert_eq!(cursor(&world.ledger(), "dialogue").seq, 1);
-    let second = world.run_within(&model, one_item);
+    assert_eq!(first.status(), "partial");
+    assert!(first.line().contains("partial"), "{}", first.line());
+    let recorded = world.last();
+    assert_eq!(recorded["status"], "partial");
+    assert_eq!(recorded["left_out"], 1);
+    assert_eq!(recorded["shown"]["items"], 1);
+    assert!(recorded["behind_from"].is_string(), "{recorded}");
+    assert!(
+        recorded["stopped"]
+            .as_str()
+            .unwrap()
+            .contains("night.aims_max_calls"),
+        "{recorded}"
+    );
+    let second = world.run_limited(&model, one_item, 1);
 
     assert_eq!((first.left_out, second.left_out), (1, 0));
     let (shown, next) = (prompt(&model, 0), prompt(&model, 1));
@@ -530,6 +646,7 @@ fn items_left_out_of_the_input_come_in_the_next_run() {
         "{next}"
     );
     assert_eq!(world.last()["left_out"], 0);
+    assert_eq!(world.last()["status"], "ok");
     assert_eq!(cursor(&world.ledger(), "dialogue").seq, 2);
 }
 
@@ -868,7 +985,7 @@ fn a_goal_rejected_in_one_run_is_not_proposed_again_in_the_next() {
 }
 
 #[test]
-fn a_source_whose_times_run_against_its_seqs_moves_its_cursor_each_run() {
+fn a_source_whose_times_run_against_its_seqs_moves_its_cursor_each_batch() {
     let world = World::new(false);
     world.said(1, 1.0, "The first plan.");
     world.said(2, 2.0, "The second plan.");
@@ -877,9 +994,10 @@ fn a_source_whose_times_run_against_its_seqs_moves_its_cursor_each_run() {
     let one_item = 200;
 
     let mut seqs = Vec::new();
-    for _ in 0..3 {
-        assert_eq!(world.run_within(&model, one_item).failed, None);
+    for calls in 1..=3 {
+        assert_eq!(world.run_limited(&model, one_item, 1).failed, None);
         seqs.push(cursor(&world.ledger(), "dialogue").seq);
+        assert_eq!(turns(&model).len(), calls);
     }
 
     assert_eq!(seqs, [1, 2, 3]);
@@ -890,17 +1008,21 @@ fn a_source_whose_times_run_against_its_seqs_moves_its_cursor_each_run() {
 }
 
 #[test]
-fn a_first_run_that_commits_part_of_its_read_keeps_the_two_week_window() {
+fn a_source_kept_in_its_two_week_window_keeps_it_until_a_full_read() {
     let world = World::new(false);
+    let window = world.now - 14.0 * DAY;
+    let kept = json!({"version": 1, "sources": [{"name": "dialogue", "cursor": null, "seq": 0,
+        "status": "ok", "window": window}]});
+    fs::write(world.scratch.path("aim_sources.json"), kept.to_string()).unwrap();
     world.said(1, 2.0, "The older plan: renew the library card.");
     world.said(2, 1.0, RECENT);
     world.said(3, 20.0, "A plan from last month: sell the old car.");
     let model = FakeGateway::start((0..2).map(|_| text_step("{}")).collect());
     let one_item = 200;
 
-    world.run_within(&model, one_item);
+    world.run_limited(&model, one_item, 1);
     let partial = cursor(&world.ledger(), "dialogue");
-    world.run_within(&model, one_item);
+    world.run_limited(&model, one_item, 1);
 
     assert_eq!(partial, Cursor { at: None, seq: 1 });
     let next = prompt(&model, 1);
@@ -971,7 +1093,7 @@ fn register_makes_one_series_through_the_hive_cli_and_unregister_stops_it() {
     let register = |cron| aim_run::register(&cli, &scratch.0, &binary, cron).unwrap();
 
     let card = register(aim_run::DEFAULT_CRON);
-    let kept = register("0 9 * * *");
+    let kept = register(aim_run::DEFAULT_CRON);
     fs::remove_file(scratch.path(aim_run::FILE)).unwrap();
     let after_a_lost_store = register(aim_run::DEFAULT_CRON);
 
@@ -982,7 +1104,8 @@ fn register_makes_one_series_through_the_hive_cli_and_unregister_stops_it() {
     assert_eq!(args[0][0], "create");
     for wanted in [
         "--kind=series_run",
-        "--cron=0 7 * * *",
+        "--cron=*/10 * * * *",
+        "--script-timeout=1800",
         "--deliver=local",
         "--created-by=paseka-aims",
         "--idem=paseka-aims:run:0",
@@ -1010,4 +1133,117 @@ fn register_makes_one_series_through_the_hive_cli_and_unregister_stops_it() {
         args[3].iter().any(|a| a == "--idem=paseka-aims:run:1"),
         "{args:?}"
     );
+}
+
+#[test]
+fn register_replaces_a_series_kept_on_the_old_daily_schedule() {
+    let scratch = Scratch::new();
+    let (cli, calls) = scripted_hive(&scratch);
+    let kept = json!({"version": 1, "series": "card-old", "stopped": 0, "last": null});
+    fs::write(scratch.path(aim_run::FILE), kept.to_string()).unwrap();
+    let binary = scratch.path("paseka-aims");
+    let register = || aim_run::register(&cli, &scratch.0, &binary, aim_run::DEFAULT_CRON).unwrap();
+
+    let card = register();
+    let again = register();
+
+    assert_eq!([card, again], ["card-1"; 2]);
+    let (args, _) = recorded(&calls);
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(args[0], ["stop", "card-old", "--by=paseka-aims"]);
+    for wanted in ["--idem=paseka-aims:run:1", "--cron=*/10 * * * *"] {
+        assert!(args[1].iter().any(|a| a == wanted), "{wanted}: {args:?}");
+    }
+}
+
+#[test]
+fn a_run_waits_while_the_conversation_is_active_and_reads_once_the_hour_is_up() {
+    let world = World::new(false);
+    world.said(1, 1.0, RECENT);
+    let model = FakeGateway::start((0..2).map(|_| text_step("{}")).collect());
+    let read = world.run(&model);
+    assert_eq!((read.waiting.clone(), read.shown), (None, 1));
+    let kept = world.last();
+    let ops = world.host.ops().len();
+    world.archive.put(
+        "dialogue",
+        fake_archive::entry(
+            2,
+            &message_id(OWNER, 3, 2),
+            "user",
+            now() - 60.0,
+            "One more thing.",
+        ),
+    );
+
+    let waiting = world.run(&model);
+
+    let why = waiting.waiting.clone().unwrap();
+    assert!(why.starts_with("the conversation is active"), "{why}");
+    assert!(
+        waiting.line().starts_with("the goals' run waits: "),
+        "{}",
+        waiting.line()
+    );
+    assert_eq!((waiting.calls, turns(&model).len()), (0, 1));
+    assert_eq!(world.last(), kept, "a waiting run keeps the last outcome");
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 1);
+    assert_eq!(
+        world.host.ops().len(),
+        ops,
+        "a waiting run calls no host op"
+    );
+
+    let path = world.scratch.path(aim_run::FILE);
+    let mut state: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    state["asked_at"] = json!(now() - aim_run::EVERY - 1.0);
+    fs::write(&path, state.to_string()).unwrap();
+    let hourly = world.run(&model);
+
+    assert_eq!((hourly.waiting, hourly.shown), (None, 1));
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 2);
+}
+
+#[test]
+fn a_new_goal_with_the_words_of_a_reached_goal_or_of_a_live_goals_step_is_dropped() {
+    let world = World::new(false);
+    {
+        let mut goals = world.goals.lock().unwrap();
+        goals.push(goal(
+            1,
+            "The bank account is open",
+            "done",
+            &["chat:owner:3/9"],
+        ));
+        let mut visa = goal(2, "The visa is issued", "open", &["chat:owner:3/8"]);
+        visa["next_step"] = json!({"text": "Book the visa appointment", "owner": "owner"});
+        goals.push(visa);
+    }
+    world.said(
+        1,
+        1.0,
+        "The account is open, and I must book the visa appointment.",
+    );
+    let new = |gist: &str| {
+        json!({"gist": gist, "done_when": "it is so", "inferred_from": "the user said it",
+               "entry": {"text": "noted", "source": "chat:owner:3/1"}})
+    };
+    let answer = json!({"new": [new("The bank account is OPEN"),
+        new("Book the visa appointment."), new("The flat is rented")]});
+    let model = FakeGateway::start(vec![text_step(&answer.to_string())]);
+
+    let outcome = world.run(&model);
+
+    assert_eq!(outcome.failed, None);
+    assert_eq!(outcome.dropped.repeated, 2);
+    let created: Vec<Value> = world
+        .writes()
+        .into_iter()
+        .filter(|w| w["op"] == "aim_create")
+        .map(|w| w["goal"]["gist"].clone())
+        .collect();
+    assert_eq!(created, [json!("The flat is rented")]);
+    let asked = prompt(&model, 0);
+    assert!(asked.contains("<done "), "{asked}");
+    assert!(asked.contains("The bank account is open"), "{asked}");
 }

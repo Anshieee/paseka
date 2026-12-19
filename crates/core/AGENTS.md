@@ -269,7 +269,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   through the client ops `aims_list`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`,
   ADR-0189 section 3), one store call each. The dashboard's feed (`plugins/host/aim_feed.rs`,
   ADR-0189 section 12) reads it in-process: the core's entry `goals` of `days` and the op
-  `aims_today`, on the reminders' due rules. `tests/aims.rs` drives the store,
+  `aims_today`, on the reminders' due rules. The secretary's turn (`plugins/host/aim_agent.rs`,
+  ADR-0189, amendment of 2026-12-19) reads it in-process too: `goals_context`'s answer carries
+  `aims`, the `<goals-live>` block of the live goals (never a done or rejected one, at most 20 lines
+  and 6 KiB), and the MCP face lists `aim_close`, `aim_update` and `aim_step`, which write as the
+  actor `owner` with journal sources `chat:owner_tool:<unix seconds>`; `tests/aim_agent.rs` covers
+  both. `tests/aims.rs` drives the store,
   `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock,
   `tests/aim_ops.rs` the ops over the client socket, and `tests/aim_feed.rs` the feed.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.

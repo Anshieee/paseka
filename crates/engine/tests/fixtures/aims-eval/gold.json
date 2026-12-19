@@ -5,7 +5,7 @@
    "day": 1,
    "cases": [
     "bank: the bank's letter drafts a goal with its inferred-from line",
-    "a first run drafts the goals of the last 14 days"
+    "the run met its sources before the set began, so day 1 reads every item after that and drafts its goals"
    ],
    "shown": [
     "gmail:item:m-bank-1",
@@ -827,6 +827,160 @@
       {
        "text": "The insurer wrote that the car insurance ends on 2031-04-30.",
        "source": "gmail:item:m-insure-1"
+      }
+     ]
+    }
+   ],
+   "closures": [
+    {
+     "gist": "The bank account agreement is signed",
+     "text": "The bank confirmed the agreement is signed and the account is open.",
+     "link": "gmail:item:m-bank-2"
+    },
+    {
+     "gist": "The signed lease is with the landlord",
+     "text": "The landlord confirmed the signed lease arrived.",
+     "link": "gmail:item:m-lease-2"
+    }
+   ]
+  },
+  {
+   "day": 7,
+   "cases": [
+    "stale-done: the reached bank goal proposed again as new is dropped, never offered as live",
+    "outcome, not step: the insurance goal's next step proposed as a goal is dropped, and the fact goes to its journal"
+   ],
+   "shown": [
+    "chat:owner:3/8"
+   ],
+   "run": {
+    "calls": 1,
+    "tools": 0,
+    "created": 0,
+    "appended": 1,
+    "edited": 0,
+    "moved": 0,
+    "dropped": {
+     "uncited": 0,
+     "repeated": 2,
+     "unknown": 0,
+     "unchanged": 0,
+     "ruled_out": 0
+    },
+    "writes": [
+     "aim_append"
+    ]
+   },
+   "goals": [
+    {
+     "gist": "The bank account agreement is signed",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "gmail:item:m-bank-1"
+     ],
+     "inferred_from": "inferred from gmail:item:m-bank-1: the bank's letter asks to book an appointment and sign the agreement",
+     "journal": [
+      {
+       "text": "The bank asked to book an appointment and sign the account agreement.",
+       "source": "gmail:item:m-bank-1"
+      },
+      {
+       "text": "The user booked the branch appointment to sign the agreement.",
+       "source": "calendar:item:ev-bank-1"
+      },
+      {
+       "text": "The bank confirmed the agreement is signed and the account is open.",
+       "source": "gmail:item:m-bank-2"
+      }
+     ]
+    },
+    {
+     "gist": "The signed lease is with the landlord",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/1"
+     ],
+     "inferred_from": "inferred from chat:owner:3/1: the user said the lease goes to the landlord this week",
+     "journal": [
+      {
+       "text": "The user has to send the signed lease to the landlord.",
+       "source": "chat:owner:3/1"
+      },
+      {
+       "text": "A courier envelope from the user reached the landlord's office.",
+       "source": "gmail:item:m-lease-1"
+      },
+      {
+       "text": "The landlord confirmed the signed lease arrived.",
+       "source": "gmail:item:m-lease-2"
+      }
+     ]
+    },
+    {
+     "gist": "The gym pass is renewed",
+     "state": "rejected",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/3"
+     ],
+     "inferred_from": "inferred from chat:owner:3/3: the user wants to renew the gym pass this month",
+     "journal": [
+      {
+       "text": "The user wants to renew the gym pass.",
+       "source": "chat:owner:3/3"
+      },
+      {
+       "text": "The user said the gym pass is not needed.",
+       "source": "chat:owner:3/5"
+      }
+     ]
+    },
+    {
+     "gist": "The parking fine is paid",
+     "state": "open",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/4"
+     ],
+     "inferred_from": "inferred from chat:owner:3/4: the user got a parking fine to pay",
+     "journal": [
+      {
+       "text": "The user got a parking fine to pay.",
+       "source": "chat:owner:3/4"
+      },
+      {
+       "text": "The user paid the parking fine.",
+       "source": "chat:owner:3/6"
+      },
+      {
+       "text": "The user said the fine is not paid: the payment bounced.",
+       "source": "chat:owner:3/7"
+      }
+     ]
+    },
+    {
+     "gist": "The car insurance is renewed",
+     "state": "draft",
+     "draft": true,
+     "due": "2031-04-30",
+     "links": [
+      "gmail:item:m-insure-1"
+     ],
+     "inferred_from": "inferred from gmail:item:m-insure-1: the insurer's letter names the day the cover ends",
+     "journal": [
+      {
+       "text": "The insurer wrote that the car insurance ends on 2031-04-30.",
+       "source": "gmail:item:m-insure-1"
+      },
+      {
+       "text": "The user plans to renew the car insurance before the end of April.",
+       "source": "chat:owner:3/8"
       }
      ]
     }

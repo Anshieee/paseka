@@ -6,6 +6,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.37.0
+- `[night]` gains `aims_max_calls` (integer) and `aims_max_usd` (integer or decimal text), both
+  optional (additive, the amendment of 2026-12-19 to ADR-0189): the most model requests and USD
+  of one run of the goals' run `paseka-aims`, which reads its new items batch by batch until it
+  has read them all or meets either limit; defaults 10 and `"0.5"`. No existing key changes
+  meaning. Fixture `root.night_aims_limits`.
 ## C12 1.3.0
 - `Rights` gains the optional `operations` (additive, ADR-0194): names of operations of a built-in
   grant of the registry (`gmail.messages.list`, ...) the plugin's program may call through its

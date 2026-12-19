@@ -1,7 +1,10 @@
 //! The goals' eval (ADR-0189, "Eval"): the real run once per logical day of the synthetic set
 //! `fixtures/aims-eval/set.json`, the model replayed from `cassette.json`, and after each day the
 //! store's goals, states, journals and closing lines compared with `gold.json` exactly, with the
-//! items the model read and the run's counts and writes.
+//! items the model read and the run's counts and writes. Its day 7 holds the class aims-stale-done
+//! (a reached goal is never proposed as live, a goal is an outcome, not a step), and the whole set
+//! read in one run batch by batch shows the catch-up and the `partial` run of the amendment of
+//! 2026-12-19.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -16,13 +19,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aim_sources_setup::{Archive, OWNER, log, run_record, runner_state, write_log};
 use fake_archive::stored;
-use fake_gateway::{FakeGateway, Scratch, last_user_texts, request, text_step, turns};
+use fake_gateway::{Answer, FakeGateway, Scratch, last_user_texts, request, text_step, turns};
 use fake_host::{FakeHost, Goals, History};
 use paseka_contracts::config::Language;
 use paseka_engine::aim_run::{self, Connectors, Outcome, Run, Settings};
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
 use paseka_engine::night::extract::Gateway;
+use paseka_engine::night::spend::Prices;
 use paseka_engine::wire::c11::RunOutcome;
 use serde_json::{Value, json};
 
@@ -69,7 +73,7 @@ impl Clock {
 
 /// The run's surroundings: the archive filled day by day, the store and the settings.
 struct Eval {
-    _scratch: Scratch,
+    scratch: Scratch,
     archive: Archive,
     host: FakeHost,
     goals: Goals,
@@ -110,9 +114,13 @@ impl Eval {
                 state: runner_state(&scratch),
                 dir: None,
             }),
+            max_calls: aim_run::DEFAULT_MAX_CALLS,
+            max_usd: aim_run::DEFAULT_MAX_USD,
+            prices: Prices::DEFAULT,
         };
+        installed(&scratch.0, f64::from(clock.origin));
         Self {
-            _scratch: scratch,
+            scratch,
             archive,
             host,
             goals,
@@ -140,8 +148,33 @@ impl Eval {
 
     /// The run of `day` on a model that answers `answer`, with that model.
     fn run(&self, day: u32, answer: &Value) -> (Outcome, FakeGateway) {
+        let answers = vec![text_step(&answer.to_string())];
+        self.run_limited(
+            day,
+            answers,
+            aim_run::INPUT_BYTES,
+            aim_run::DEFAULT_MAX_CALLS,
+        )
+    }
+
+    /// The run of `day` on a model that answers `answers` in turn, its batches within
+    /// `input_bytes` and its requests at most `max_calls`, with that model. The days are a day
+    /// apart, so the run reads whether or not the hour since the last one is up.
+    fn run_limited(
+        &self,
+        day: u32,
+        answers: Vec<Answer>,
+        input_bytes: usize,
+        max_calls: usize,
+    ) -> (Outcome, FakeGateway) {
         self.history.lock().unwrap().now = i64::from(self.clock.at(day, RUN_HOUR));
-        let model = FakeGateway::start(vec![text_step(&answer.to_string())]);
+        let path = self.scratch.path(aim_run::FILE);
+        if let Ok(text) = fs::read_to_string(&path) {
+            let mut state: Value = serde_json::from_str(&text).unwrap();
+            state["asked_at"] = Value::Null;
+            fs::write(&path, state.to_string()).unwrap();
+        }
+        let model = FakeGateway::start(answers);
         let mut gateway = Gateway::new(
             Client::new(
                 model.socket(),
@@ -153,7 +186,10 @@ impl Eval {
             Duration::from_secs(10),
             "test".to_owned(),
         );
-        let outcome = Run::new(&self.settings).run(&mut gateway);
+        let mut run = Run::new(&self.settings);
+        run.input_bytes = input_bytes;
+        run.max_calls = max_calls;
+        let outcome = run.run(&mut gateway);
         (outcome, model)
     }
 
@@ -192,12 +228,28 @@ impl Eval {
     }
 }
 
+/// Keeps in `dir` the sources' state of a run that met the set's sources at `at`, before its
+/// first day: each at its start, so a day's run reads every item of the day.
+fn installed(dir: &Path, at: f64) {
+    let sources: Vec<Value> = std::iter::once("dialogue")
+        .chain(CONNECTORS)
+        .map(|name| json!({"name": name, "cursor": at, "seq": 0, "status": "ok", "since": at}))
+        .collect();
+    let state = json!({"version": 1, "sources": sources});
+    fs::write(dir.join("aim_sources.json"), state.to_string()).unwrap();
+}
+
 /// The sources of the items the model's first request showed, in order; none without a request.
 fn shown(model: &FakeGateway) -> Vec<Value> {
     if turns(model).is_empty() {
         return Vec::new();
     }
-    let prompt = last_user_texts(model, 0).concat();
+    shown_in(model, 0)
+}
+
+/// The sources of the items the model's `n`th request showed, in order.
+fn shown_in(model: &FakeGateway, n: usize) -> Vec<Value> {
+    let prompt = last_user_texts(model, n).concat();
     let start = prompt.find(ITEMS).unwrap() + ITEMS.len();
     let end = prompt.find("</items>").unwrap();
     prompt[start..end]
@@ -342,4 +394,74 @@ fn each_day_of_the_set_leaves_the_gold_goals_states_journals_and_closing_lines()
         let found = differences(&eval.observed(&outcome, &model, before), want);
         assert!(found.is_empty(), "{named}:\n{}", found.join("\n"));
     }
+}
+
+/// The source of the set's `item` as the run cites it.
+fn source_of(item: &Value) -> Value {
+    let id = string(&item["external_id"]);
+    match string(&item["source"]) {
+        "dialogue" => {
+            let what = if item["who"] == "user" {
+                "owner"
+            } else {
+                "assistant"
+            };
+            let message = id.strip_prefix("owner:main/").unwrap();
+            json!(format!("chat:{what}:{message}"))
+        }
+        connector => json!(format!("{connector}:item:{id}")),
+    }
+}
+
+#[test]
+fn the_whole_set_in_one_run_is_read_batch_by_batch_forward_and_a_limited_run_is_partial() {
+    let set = fixture("set.json");
+    let days = number(&set["days"]);
+    let items = set["items"].as_array().unwrap();
+    let all: Vec<Value> = items.iter().map(source_of).collect();
+    let one_item = 1;
+
+    let limited = Eval::new(days);
+    for day in 1..=days {
+        limited.put(&set, day);
+    }
+    let empty = || (0..3).map(|_| text_step("{}")).collect::<Vec<_>>();
+    let (partial, model) = limited.run_limited(days, empty(), one_item, 3);
+
+    assert_eq!(partial.failed, None);
+    assert_eq!(partial.status(), "partial");
+    assert_eq!((partial.batches, partial.shown), (3, 3));
+    assert_eq!(partial.left_out, items.len() - 3);
+    let read: Vec<Value> = (0..3).flat_map(|n| shown_in(&model, n)).collect();
+    assert_eq!(read, all[..3], "the oldest items first");
+    let (rest, model) = limited.run_limited(
+        days,
+        (0..items.len()).map(|_| text_step("{}")).collect(),
+        one_item,
+        100,
+    );
+    assert_eq!(rest.status(), "ok");
+    let read: Vec<Value> = (0..turns(&model).len())
+        .flat_map(|n| shown_in(&model, n))
+        .collect();
+    assert_eq!(
+        read,
+        all[3..],
+        "the next run resumes where the limit stopped the last"
+    );
+
+    let whole = Eval::new(days);
+    for day in 1..=days {
+        whole.put(&set, day);
+    }
+    let answers = (0..items.len()).map(|_| text_step("{}")).collect();
+    let (outcome, model) = whole.run_limited(days, answers, one_item, 100);
+
+    assert_eq!(outcome.failed, None);
+    assert_eq!(outcome.status(), "ok");
+    assert_eq!(usize::try_from(outcome.batches).unwrap(), items.len());
+    let read: Vec<Value> = (0..turns(&model).len())
+        .flat_map(|n| shown_in(&model, n))
+        .collect();
+    assert_eq!(read, all, "every item once, in time order");
 }

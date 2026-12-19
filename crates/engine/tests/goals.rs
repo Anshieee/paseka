@@ -305,6 +305,38 @@ fn a_drafts_ask_is_a_question_and_a_closure_is_its_closing_line_with_the_link() 
     );
 }
 
+/// The core's live goals (ADR-0189, amendment of 2026-12-19): the host's `goals_context` answer
+/// carries the `<goals-live>` block, which reaches the model in the turn's context without an
+/// offer and without another call of the host.
+#[test]
+fn the_hosts_live_goals_block_reaches_the_model_in_the_same_call() {
+    let fake = FakeGateway::start(vec![text_step("Noted.")]);
+    let dir = Scratch::new();
+    let block = "<goals-live>\nrules\n\n- goal 3 [open]: a synthetic visa is issued\n</goals-live>";
+    let host = FakeHost::start(
+        &dir.0,
+        Duration::ZERO,
+        Box::new(move |asked, _| {
+            Some(match asked["op"].as_str() {
+                Some("goals_context") => {
+                    json!({"ok": true, "result": {"none": "no_gaps", "aims": block}})
+                }
+                _ => nudged(asked),
+            })
+        }),
+    );
+    let engine = serve(&fake, &dir, Some(&host.socket));
+
+    let (_, reply) = owner_turn(&engine, "Note this down.", "telegram");
+    assert_eq!(reply.as_deref(), Some("Noted."));
+    let sent = last_user_texts(&fake, 0);
+    let [_, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert!(context.ends_with(block), "{context}");
+    assert_eq!(host.ops(), ["goals_context"]);
+}
+
 #[test]
 fn no_offer_from_the_host_means_no_block_no_line_and_no_report() {
     for reason in [
