@@ -38,6 +38,8 @@ from units_run import (
     start, systemctl,
 )
 
+# The runner's socket for the engine's mail and calendar tools (ADR-0194).
+ASSISTANT_SOCKET = "assistant.sock"
 SOURCE = "test"
 COPIES = ("test2", "test3", "test4", "test5")
 SYNC_EVERY = 5
@@ -243,7 +245,9 @@ def four(e2e: EndToEnd) -> str:
             raise Failure(f"{len(ran)} run records of the copies within {RUN_TIMEOUT} s")
         time.sleep(POLL_SECONDS)
     memory, tasks = peaks(cgroup)
-    left = sorted(p.name for p in e2e.bed.run_dir.iterdir())
+    # The assistant's socket lives as long as serve (ADR-0194); no run's broker socket outlives it.
+    found = sorted(p.name for p in e2e.bed.run_dir.iterdir())
+    left = [name for name in found if name != ASSISTANT_SOCKET]
     at_once = overlap(ran)
     memory_max, tasks_max = int(unit["MemoryMax"]), int(unit["TasksMax"])
     wrong = []
@@ -255,6 +259,8 @@ def four(e2e: EndToEnd) -> str:
         wrong.append(f"memory.peak {memory} of {memory_max}, pids.peak {tasks} of {tasks_max}")
     if left:
         wrong.append(f"left in run_dir: {left}")
+    if ASSISTANT_SOCKET not in found:
+        wrong.append(f"no {ASSISTANT_SOCKET} in run_dir while serve runs: {found}")
     if wrong:
         raise Failure("; ".join(wrong))
     return (
@@ -263,12 +269,13 @@ def four(e2e: EndToEnd) -> str:
         f"{[r['stored'] for r in ran]}; {cgroup.name}, serve and its systemd-run clients: "
         f"memory.peak {memory} B (MemoryMax {memory_max} B), pids.peak {tasks} "
         f"(TasksMax {tasks_max}); the connector processes are bounded by their run units' limits "
-        "(ADR-0056 section 5.1); run_dir empty"
+        "(ADR-0056 section 5.1); run_dir holds only the assistant's socket"
     )
 
 
 def stopped(e2e: EndToEnd) -> str:
-    """A stop of the unit leaves no run unit active and no broker socket in ``run_dir``."""
+    """A stop of the unit leaves no run unit active and no broker socket in ``run_dir``, the
+    assistant's socket included."""
     done = systemctl("stop", CONNECTORS)
     if done.returncode != 0:
         raise Failure(f"systemctl --user stop {CONNECTORS}: {done.stderr.strip()}")

@@ -1,17 +1,22 @@
 //! What a source plugin needs from the host (ADR-0151): its periodic jobs, the network broker of
-//! a run for the hosts of its `rights.network`, and the owner's secrets its `rights.secrets`
-//! names, read from the stash `/secret` fills (ADR-0128).
+//! a run for the hosts of its `rights.network` and the grant of its `rights.operations`
+//! (ADR-0194), and the owner's secrets its `rights.secrets` names, read from the stash `/secret`
+//! fills (ADR-0128).
 
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
 use paseka_contracts::generated::c12::{Op, Refusal, RequestFace};
+use paseka_stash::connectors::Connector;
 use serde_json::{Map, Value};
 
 use super::{DEADLINE, Host, internal, lock};
-use crate::connectors::broker::{Broker, Policy};
+use crate::connectors::broker::{Broker, Entry, Grant, Policy};
+use crate::connectors::policy::Caller;
+use crate::connectors::{assistant, holder};
 use crate::plugins::manifest::Package;
+use crate::plugins::rights;
 
 /// The broker socket's file name in the plugin's state directory, the one place its program
 /// can reach under Landlock.
@@ -108,18 +113,25 @@ impl Host {
     }
 
     /// The network broker of one run of `package` in its state directory `store`, listening for
-    /// its program under the hosts of `rights.network`; none when it lists none.
+    /// its program under the hosts of `rights.network`, and calling the operations of
+    /// `rights.operations` with the owner's grant as caller `plugin` (ADR-0194 section 5); none
+    /// when it lists neither.
     ///
     /// # Errors
-    /// The socket cannot be made.
+    /// The socket cannot be made, or the manifest's operations name no grant.
     pub(super) fn broker_of(
+        &self,
         package: &Package,
         store: &Path,
     ) -> Result<Option<(Broker, String)>, Refusal> {
-        let listed = package.network();
-        if listed.is_empty() {
+        let (listed, operations) = (package.network(), package.operations());
+        if listed.is_empty() && operations.is_empty() {
             return Ok(None);
         }
+        let grant = match rights::grant_of(operations).map_err(internal)? {
+            Some(entry) => Some(self.plugin_grant(entry, operations)?),
+            None => None,
+        };
         let path = store.join(BROKER_SOCKET);
         // A socket file left by a run that was killed.
         let _ = fs::remove_file(&path);
@@ -127,7 +139,28 @@ impl Host {
             listed: listed.to_vec(),
             allow: Vec::new(),
         };
-        let broker = Broker::listen(&path, policy, None).map_err(internal)?;
+        let broker = Broker::listen(&path, policy, grant).map_err(internal)?;
         Ok(Some((broker, path.display().to_string())))
+    }
+
+    /// The grant of `entry` for a plugin that may make `operations`, with the entry's secrets
+    /// from the stash, which only the holder beside this host reads.
+    ///
+    /// # Errors
+    /// The path of this host is unknown.
+    fn plugin_grant(
+        &self,
+        entry: &'static Connector,
+        operations: &[String],
+    ) -> Result<Grant, Refusal> {
+        let host =
+            std::env::current_exe().map_err(|e| internal(format!("the path of this host: {e}")))?;
+        let names = assistant::grant_secrets(entry).unwrap_or_default();
+        Ok(Grant {
+            entry: Entry::Registry(entry),
+            caller: Caller::Plugin(operations.to_vec()),
+            secrets: assistant::read_secrets(self.settings.stash.as_deref(), &names),
+            holder: host.with_file_name(holder::PROGRAM),
+        })
     }
 }

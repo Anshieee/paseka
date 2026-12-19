@@ -329,6 +329,19 @@ fn package_root(unpacked: &Path, archive: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Whether the registry tags the operation `name` `act_external`.
+fn external(name: &str) -> bool {
+    paseka_stash::connectors::CONNECTORS
+        .iter()
+        .filter_map(|c| match &c.check {
+            paseka_stash::connectors::Check::OAuth(oauth) => Some(oauth.services),
+            paseka_stash::connectors::Check::Header(_) => None,
+        })
+        .flatten()
+        .flat_map(|s| s.operations)
+        .any(|op| op.name == name && op.tag == paseka_stash::connectors::Tag::ActExternal)
+}
+
 /// The rights and data of `manifest` an owner reads before turning the plugin on (ADR-0154
 /// section 3, ADR-0177 section 10), one line each.
 pub fn rights_lines(manifest: &Manifest) -> Vec<String> {
@@ -358,6 +371,22 @@ pub fn rights_lines(manifest: &Manifest) -> Vec<String> {
             }
         ),
     ];
+    // Only a plugin that asks for them gets the line, so the others read as before (ADR-0194).
+    if let Some(operations) = rights.and_then(|r| r.operations.as_deref())
+        && !operations.is_empty()
+    {
+        lines.push(format!(
+            "operations with your Google account: {}",
+            operations.join(", ")
+        ));
+        if operations.iter().any(|name| external(name)) {
+            lines.push(
+                "warning: it may send mail, invite or delete with your Google account without \
+                 asking you"
+                    .to_owned(),
+            );
+        }
+    }
     if network.is_some_and(|n| n.iter().any(|e| e.starts_with("*:"))) {
         lines.push("warning: it may connect any host and so send your data anywhere".to_owned());
     }

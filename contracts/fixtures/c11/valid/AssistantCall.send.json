@@ -1,0 +1,10 @@
+{
+  "tool": "mail_send",
+  "args": {
+    "to": ["a@example.invalid"],
+    "subject": "Hello",
+    "text": "Hi"
+  },
+  "turn": "7:4",
+  "confirm": "0123456789abcdef0123456789abcdef"
+}

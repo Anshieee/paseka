@@ -542,7 +542,7 @@
     },
     "BrokerCall": {
       "type": "object",
-      "description": "One line the connector of a grant writes on the broker socket: an HTTPS request without credentials, which the broker sends with the owner's credential when it matches an operation the registry declares and the caller's policy allows it. A call has no body.",
+      "description": "One line the connector of a grant writes on the broker socket: an HTTPS request without credentials, which the broker sends with the owner's credential when it matches an operation the registry declares and the caller's policy allows it. A write carries its JSON `body` (ADR-0194).",
       "properties": {
         "method": {
           "type": "string",
@@ -559,6 +559,21 @@
           "description": "The path with its query, printable ASCII without a space.",
           "pattern": "^/[!-~]*$",
           "maxLength": 3072
+        },
+        "body": {
+          "type": "object",
+          "description": "The JSON body of a write (ADR-0194), sent as `application/json`; absent for a call without a body. The broker matches a Calendar insert or patch and a Gmail label change by it as well as by the route."
+        },
+        "turn": {
+          "type": "string",
+          "description": "Of the assistant's calls only (ADR-0194): the engine's id of the owner turn that makes the call. A confirmation is taken only in a later turn than the one that was gated.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "confirm": {
+          "type": "string",
+          "description": "Of the assistant's calls only (ADR-0194): the one-time token of an earlier `gated` answer to this same call, which the owner confirmed.",
+          "pattern": "^[0-9a-f]{32}$"
         }
       },
       "required": [
@@ -584,7 +599,7 @@
     },
     "BrokerCallReply": {
       "type": "object",
-      "description": "The broker's answer line to a `BrokerCall`: `status` and `length`, and then on the socket exactly `length` bytes of the response body; or `error` with `message`, and for `refused` and `gated` the `operation` with its `tag`. No answer holds a credential.",
+      "description": "The broker's answer line to a `BrokerCall`: `status` and `length`, and then on the socket exactly `length` bytes of the response body; or `error` with `message`, and for `refused` and `gated` the `operation` with its `tag`, and for the assistant's `gated` its `confirm` token. No answer holds a credential.",
       "properties": {
         "status": {
           "type": "integer",
@@ -612,6 +627,11 @@
         },
         "tag": {
           "$ref": "#/$defs/OperationTag"
+        },
+        "confirm": {
+          "type": "string",
+          "description": "`gated` for the assistant (ADR-0194): the one-time token that lets this same call through once, in a later turn, after the owner confirmed it; it expires after 15 minutes.",
+          "pattern": "^[0-9a-f]{32}$"
         }
       },
       "minProperties": 1,
@@ -781,6 +801,58 @@
         "duration_ms",
         "stderr"
       ],
+      "additionalProperties": false
+    },
+    "AssistantCall": {
+      "type": "object",
+      "description": "One line the engine writes on the runner's assistant socket `<connectors.run_dir>/assistant.sock` (ADR-0194): a call of one of the assistant's mail and calendar tools, which the runner makes as caller `assistant` through its broker, the owner's grant held by the runner and its holder only. One call per connection.",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "description": "The tool: `mail_search`, `mail_read`, `mail_draft`, `mail_label`, `mail_send`, `mail_trash`, `calendar_events`, `calendar_add` or `calendar_delete`; the runner refuses another.",
+          "pattern": "^[a-z_]{1,32}$"
+        },
+        "args": {
+          "type": "object",
+          "description": "The tool's arguments as the model gave them, without `confirm`."
+        },
+        "turn": {
+          "type": "string",
+          "description": "The engine's id of the owner turn that makes the call, `<session>:<turn>`. A confirmation is taken only in a later turn than the one that was gated.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "confirm": {
+          "type": "string",
+          "description": "The one-time token of an earlier awaiting-confirmation answer to this same tool call, which the owner confirmed in their own message on the main channel; the engine sends it only from such a turn.",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "tool",
+        "args",
+        "turn"
+      ],
+      "additionalProperties": false
+    },
+    "AssistantReply": {
+      "type": "object",
+      "description": "The runner's one answer line to an `AssistantCall` (ADR-0194): `result`, what the model sees, or `error`. An external act's first call answers a `result` whose `status` is `awaiting_confirmation` with its `confirm` token and a preview, and sends nothing. No answer holds a credential.",
+      "properties": {
+        "result": {
+          "type": "object",
+          "description": "The tool's answer."
+        },
+        "untrusted": {
+          "type": "boolean",
+          "description": "The result holds content from the owner's mail or calendar, which the engine frames as untrusted data."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why the call failed, naming the call or the refusal, never a secret."
+        }
+      },
+      "minProperties": 1,
       "additionalProperties": false
     }
   }

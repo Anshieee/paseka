@@ -298,6 +298,7 @@ fn reply(status: u16, body: String) -> (BrokerCallReply, Vec<u8>) {
         message: None,
         operation: None,
         tag: None,
+        confirm: None,
     };
     (answer, body.into_bytes())
 }
@@ -311,6 +312,7 @@ fn refusal(code: BrokerCallError, message: &str) -> BrokerCallReply {
         message: Some(message.to_owned()),
         operation: None,
         tag: None,
+        confirm: None,
     }
 }
 

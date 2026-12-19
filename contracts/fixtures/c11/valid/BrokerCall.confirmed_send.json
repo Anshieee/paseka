@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "host": "gmail.googleapis.com",
+  "path": "/gmail/v1/users/me/messages/send",
+  "body": {
+    "raw": "VG86IGFAZXhhbXBsZS5pbnZhbGlkDQpTdWJqZWN0OiBoaQ0KDQpoZWxsbw"
+  },
+  "turn": "7:4",
+  "confirm": "0123456789abcdef0123456789abcdef"
+}

@@ -92,18 +92,18 @@
   "C11": {
     "file": "c11-connector.schema.json",
     "kind": "json-schema",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "status": "draft",
     "title": "Source connector",
-    "source": "ADR-0056, ADR-0191"
+    "source": "ADR-0056, ADR-0191, ADR-0194"
   },
   "C12": {
     "file": "c12-plugin.schema.json",
     "kind": "json-schema",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "status": "draft",
     "title": "Product plugin",
-    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0150, ADR-0151, ADR-0159, ADR-0160, ADR-0165, ADR-0167, ADR-0175, ADR-0177, ADR-0181, ADR-0187"
+    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0150, ADR-0151, ADR-0159, ADR-0160, ADR-0165, ADR-0167, ADR-0175, ADR-0177, ADR-0181, ADR-0187, ADR-0194"
   },
   "C13": {
     "file": "c13-feedback-batch.schema.json",

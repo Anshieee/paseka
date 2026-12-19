@@ -560,7 +560,7 @@ impl Host {
         let one = self.plugin_lock(&name);
         let held = lock(&one);
         let broker = if may_call {
-            Self::broker_of(package, &store)?
+            self.broker_of(package, &store)?
         } else {
             None
         };

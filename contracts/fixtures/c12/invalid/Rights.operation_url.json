@@ -1,0 +1,5 @@
+{
+  "operations": [
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+  ]
+}

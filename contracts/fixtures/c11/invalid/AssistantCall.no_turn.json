@@ -1,0 +1,4 @@
+{
+  "tool": "mail_search",
+  "args": {"query": "from:bank"}
+}

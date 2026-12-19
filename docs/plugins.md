@@ -51,7 +51,10 @@ copies it into `plugins.dir/<name>` (files `0644`, those of `bin/` `0755`; a nam
 with a dot is left out, and a symlink refuses the package), records its sha256 in
 `plugins.state/own/<name>` and prints the version, the sha256 and the rights the manifest asks
 for: network, secrets, archive, garden, hive series, and the data types it reads, writes and
-introduces. The plugin stays off until you turn it on. Installing the same package again changes
+introduces. A plugin may also ask for operations of your Google account (`rights.operations`, such
+as `gmail.messages.list`); `install` then lists them and warns when one sends mail, invites or
+deletes. Turning the plugin on approves exactly those: its runs make them through the connector
+broker, which holds your Google grant, and the plugin never sees the grant (ADR-0194). The plugin stays off until you turn it on. Installing the same package again changes
 nothing; a changed package replaces the old one, keeps its data and, when the plugin is on, turns
 it on again, which runs its migrations. An archive is listed before it is unpacked with the
 system's `tar`. One whose member is not a plain file or directory, or whose path leaves the

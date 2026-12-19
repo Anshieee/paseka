@@ -2,7 +2,7 @@
 //! (section 5), checked when it loads.
 
 use paseka_contracts::generated::c12::Manifest;
-use paseka_stash::connectors::CONNECTORS;
+use paseka_stash::connectors::{CONNECTORS, Check, Connector};
 
 use crate::connectors::broker::labels;
 
@@ -22,6 +22,10 @@ pub(super) fn check(manifest: &Manifest, own: bool) -> Result<(), String> {
     network
         .iter()
         .try_for_each(|entry| network_entry(entry, own))?;
+    let operations = rights
+        .and_then(|r| r.operations.as_deref())
+        .unwrap_or_default();
+    grant_of(operations)?;
     let declared = manifest
         .connector
         .as_ref()
@@ -118,6 +122,38 @@ pub(super) fn check_connector(manifest: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
+/// The registry entry whose grant the operations `names` of a manifest's `rights.operations`
+/// are of (ADR-0194 section 5); none when it names none.
+///
+/// # Errors
+/// A name no OAuth entry of the registry declares, or names of two entries.
+pub(super) fn grant_of(names: &[String]) -> Result<Option<&'static Connector>, String> {
+    let mut entry: Option<&'static Connector> = None;
+    for name in names {
+        let Some(owner) = CONNECTORS.iter().find(|c| match &c.check {
+            Check::OAuth(oauth) => oauth
+                .services
+                .iter()
+                .any(|s| s.operations.iter().any(|op| op.name == name.as_str())),
+            Check::Header(_) => false,
+        }) else {
+            return Err(format!(
+                "operation {name} is declared by no built-in grant of the registry"
+            ));
+        };
+        match entry {
+            Some(first) if first.name != owner.name => {
+                return Err(format!(
+                    "operation {name} is of {}, another grant than {}'s; one plugin calls with one",
+                    owner.name, first.name
+                ));
+            }
+            _ => entry = Some(owner),
+        }
+    }
+    Ok(entry)
+}
+
 /// The name of the built-in connector whose credential `secret` is.
 fn built_in(secret: &str) -> Option<&'static str> {
     CONNECTORS
@@ -155,4 +191,31 @@ fn network_entry(entry: &str, own: bool) -> Result<(), String> {
         None => labels(host).is_some(),
     };
     if ok { Ok(()) } else { Err(refused()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn operations_name_one_grant_of_the_registry() {
+        assert_eq!(grant_of(&[]).map(|e| e.map(|c| c.name)), Ok(None));
+        let mail = names(&["gmail.messages.list", "calendar.events.insert"]);
+        assert_eq!(
+            grant_of(&mail).map(|e| e.map(|c| c.name)),
+            Ok(Some("google"))
+        );
+        assert_eq!(
+            grant_of(&names(&["gmail.messages.send", "gmail.messages.sendAll"]))
+                .map(|e| e.map(|c| c.name)),
+            Err(
+                "operation gmail.messages.sendAll is declared by no built-in grant of the registry"
+                    .to_owned()
+            )
+        );
+    }
 }
