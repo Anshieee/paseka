@@ -4,10 +4,10 @@
 //! `HIVE_CONFIG=hive_mcp.hive_config`, the keys `paseka-api` reads for the board). The hive
 //! sends each reminder to the owner (ADR-0082, ADR-0100); the plugins have no timer of their own.
 
-use std::io::Read as _;
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -138,6 +138,17 @@ pub fn create_args(wanted: &Wanted, tz: Option<&str>, now: i64) -> Vec<String> {
     args
 }
 
+/// Reads `pipe` to its end on a thread of its own, so that a full pipe never holds the child, and
+/// answers its first [`MAX_OUTPUT`] bytes.
+fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<String> {
+    thread::spawn(move || {
+        let mut kept = Vec::new();
+        let _ = pipe.by_ref().take(MAX_OUTPUT).read_to_end(&mut kept);
+        let _ = io::copy(&mut pipe, &mut io::sink());
+        String::from_utf8_lossy(&kept).into_owned()
+    })
+}
+
 /// Runs the CLI with `args` (argv, never a shell, a cleared environment, [`TIMEOUT`]) and answers
 /// its stdout.
 ///
@@ -166,6 +177,11 @@ pub fn run(cli: &HiveCli, args: &[String]) -> Result<String, String> {
     let mut child = command
         .spawn()
         .map_err(|e| format!("the hive's CLI {verb}: {e}"))?;
+    let out = child.stdout.take().map(drain);
+    let err = child.stderr.take().map(drain);
+    let text = |pipe: Option<JoinHandle<String>>| {
+        pipe.and_then(|read| read.join().ok()).unwrap_or_default()
+    };
     let deadline = Instant::now() + TIMEOUT;
     let status = loop {
         match child.try_wait() {
@@ -182,18 +198,15 @@ pub fn run(cli: &HiveCli, args: &[String]) -> Result<String, String> {
             Err(e) => return Err(format!("the hive's CLI {verb}: {e}")),
         }
     };
-    let mut out = String::new();
-    let mut err = String::new();
-    if let Some(stdout) = child.stdout.take() {
-        let _ = stdout.take(MAX_OUTPUT).read_to_string(&mut out);
-    }
-    if let Some(stderr) = child.stderr.take() {
-        let _ = stderr.take(MAX_OUTPUT).read_to_string(&mut err);
-    }
     if status.success() {
-        Ok(out)
+        Ok(text(out))
     } else {
-        let why = err.lines().last().unwrap_or("no stderr").trim().to_owned();
+        let why = text(err)
+            .lines()
+            .last()
+            .unwrap_or("no stderr")
+            .trim()
+            .to_owned();
         Err(format!("the hive's CLI {verb} failed ({status}): {why}"))
     }
 }
@@ -236,6 +249,21 @@ pub fn stop(cli: &HiveCli, card: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_over_the_pipes_size_does_not_hold_the_cli() {
+        let cli = |script: &str| HiveCli {
+            argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            config: "/dev/null".into(),
+        };
+        let long = "yes out | head -c 300000; yes err | head -c 300000 >&2";
+        let started = Instant::now();
+        let out = run(&cli(long), &[]).unwrap();
+        assert_eq!(out.len() as u64, MAX_OUTPUT);
+        let failed = run(&cli(&format!("{long}; exit 3")), &[]).unwrap_err();
+        assert!(failed.contains("failed"), "{failed}");
+        assert!(started.elapsed() < TIMEOUT / 2);
+    }
 
     #[test]
     fn the_hives_cli_and_the_series_arguments() {

@@ -13,10 +13,13 @@
 //! miss outbox ([`crate::miss`]); a pointers miss is not. The pinned core profile (tier a) is
 //! a file, rendered by [`crate::profile`].
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, MutexGuard};
 
+use crate::dated;
 use crate::edge::{Edge, EdgeConfig, EdgeError, proof_count, seed_ref, wire_kind};
 use crate::embed::Embedder;
 use crate::embed::supervisor::Supervisor;
@@ -295,6 +298,10 @@ const RECONCILE_TAKE: usize = 50;
 /// Most pairs of one `merge_take` page and of one `merge_done` call.
 pub const MAX_MERGE_BATCH: usize = 100;
 const MERGE_TAKE: usize = 20;
+/// Bytes of one `merge_take` answer at most, under the night client's body limit of 1 MiB.
+pub const MAX_MERGE_TAKE_BYTES: usize = 768 * 1024;
+/// Bytes of one pair of a `merge_take` answer at most, so that a page holds six pairs or more.
+pub const MAX_MERGE_ITEM_BYTES: usize = 128 * 1024;
 /// Bytes of a `forget` provenance at most.
 const MAX_PROVENANCE: usize = 64;
 /// Places of a `places_write` batch at most.
@@ -1177,7 +1184,10 @@ impl<R: Retriever> Garden<R> {
     /// Night stage: the first `limit` (default 20, at most 100) pairs of entities that may be
     /// one at `now` and have no verdict ([`merge::candidates`] outside
     /// [`Store::judged_pairs`]), with the dense signal of the model of the ready helper, each
-    /// side with its [`merge::side_facts`]. Reads only.
+    /// side with its [`merge::side_facts`]. A pair over [`MAX_MERGE_ITEM_BYTES`] of JSON loses
+    /// the oldest facts of its larger side until it fits, and is left out when it does not fit
+    /// without facts; the page ends before the pair that would take it over
+    /// [`MAX_MERGE_TAKE_BYTES`]. Reads only.
     ///
     /// # Errors
     ///
@@ -1198,21 +1208,32 @@ impl<R: Retriever> Garden<R> {
         let store = self.conn.read();
         opts.exclude = store.judged_pairs()?;
         let conflicts = judge::any_open_conflict(store)?;
-        let mut items = Vec::new();
+        let mut entities = HashMap::new();
+        let mut page = c7::MergeTakeResponse { items: Vec::new() };
+        let mut bytes = json_len(serde_json::to_vec(&page))?;
         for c in merge::candidates(store, &opts)? {
             let cosine = c.signals.iter().find_map(|s| match s {
                 Signal::Dense { cosine } => Some(f64::from(*cosine)),
                 _ => None,
             });
-            items.push(c7::MergeItem {
-                a: self.merge_side(&c.a, now, conflicts)?,
-                b: self.merge_side(&c.b, now, conflicts)?,
+            let mut item = c7::MergeItem {
+                a: self.cached_side(&mut entities, &c.a, now, conflicts)?,
+                b: self.cached_side(&mut entities, &c.b, now, conflicts)?,
                 kind: wire_kind(c.kind),
                 signals: c.signals.iter().map(|s| wire_signal(*s)).collect(),
                 cosine,
-            });
+            };
+            let Some(fitted) = fit(&mut item, MAX_MERGE_ITEM_BYTES)? else {
+                continue;
+            };
+            let added = fitted + usize::from(!page.items.is_empty());
+            if bytes + added > MAX_MERGE_TAKE_BYTES {
+                break;
+            }
+            bytes += added;
+            page.items.push(item);
         }
-        Ok(c7::MergeTakeResponse { items })
+        Ok(page)
     }
 
     /// Night stage: applies the judge's verdict on each pair at `now` ([`merge::apply`]), each
@@ -1267,6 +1288,40 @@ impl<R: Retriever> Garden<R> {
         req: &c7::MergeReviewRequest,
     ) -> Result<c7::MergeReviewResponse, ApiError> {
         Ok(merge::review(self.conn.read(), req)?)
+    }
+
+    /// The dated facts of the days `from` to `to` at `now` ([`dated::dated`], ADR-0190).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Invalid`] for a day that is no `YYYY-MM-DD`, `to` before `from` or more than
+    /// [`dated::MAX_DAYS`] days; failures of the store.
+    pub fn garden_dated(
+        &self,
+        req: &c7::DatedRequest,
+        now: UnixTime,
+    ) -> Result<c7::DatedResponse, ApiError> {
+        let day = |name: &str, text: &str| {
+            dated::parse_day(text).ok_or_else(|| {
+                ApiError::Invalid(format!("`{name}` is not a day YYYY-MM-DD: {text:?}"))
+            })
+        };
+        let (first, last) = (day("from", &req.from)?, day("to", &req.to)?);
+        if last < first {
+            return Err(ApiError::Invalid(format!(
+                "`to` {} is before `from` {}",
+                req.to, req.from
+            )));
+        }
+        if last - first + 1 > dated::MAX_DAYS {
+            return Err(ApiError::Invalid(format!(
+                "{} to {} is more than {} days",
+                req.from,
+                req.to,
+                dated::MAX_DAYS
+            )));
+        }
+        Ok(dated::dated(self.conn.read(), first, last, now)?)
     }
 
     /// Reverses one entity merge at `now` for the owner ([`merge::undo`]).
@@ -1458,6 +1513,20 @@ impl<R: Retriever> Garden<R> {
         })
     }
 
+    /// [`Garden::merge_side`] of `id`, read once per entity into `sides`.
+    fn cached_side(
+        &self,
+        sides: &mut HashMap<EntityId, c7::MergeSide>,
+        id: &EntityId,
+        now: UnixTime,
+        conflicts: bool,
+    ) -> Result<c7::MergeSide, ApiError> {
+        Ok(match sides.entry(id.clone()) {
+            Entry::Occupied(found) => found.get().clone(),
+            Entry::Vacant(slot) => slot.insert(self.merge_side(id, now, conflicts)?).clone(),
+        })
+    }
+
     /// One side of a merge candidate: the entity `id` with its [`merge::side_facts`] at `now`.
     fn merge_side(
         &self,
@@ -1526,6 +1595,43 @@ impl<R: Retriever> Garden<R> {
             lexical_only: found.lexical_only,
         })
     }
+}
+
+/// The length of a serialized answer or part of one.
+fn json_len(json: serde_json::Result<Vec<u8>>) -> Result<usize, ApiError> {
+    let json = json.map_err(|e| {
+        ApiError::Store(StoreError::Corrupt(format!(
+            "answer does not serialize: {e}"
+        )))
+    })?;
+    Ok(json.len())
+}
+
+/// Drops the oldest facts of `item`, each from the side whose facts take more bytes, until its
+/// JSON takes at most `max` bytes; the bytes it takes then, `None` when it takes more without
+/// facts.
+fn fit(item: &mut c7::MergeItem, max: usize) -> Result<Option<usize>, ApiError> {
+    let measure = |facts: &[c7::Fact]| -> Result<Vec<usize>, ApiError> {
+        facts
+            .iter()
+            .map(|f| json_len(serde_json::to_vec(f)))
+            .collect()
+    };
+    let mut total = json_len(serde_json::to_vec(item))?;
+    let (mut a, mut b) = (measure(&item.a.facts)?, measure(&item.b.facts)?);
+    while total > max {
+        let (side, bytes) = if a.iter().sum::<usize>() >= b.iter().sum::<usize>() {
+            (&mut item.a, &mut a)
+        } else {
+            (&mut item.b, &mut b)
+        };
+        let Some(last) = bytes.pop() else {
+            return Ok(None);
+        };
+        side.facts.pop();
+        total -= last + usize::from(!side.facts.is_empty());
+    }
+    Ok(Some(total))
 }
 
 /// A garden fact as C7 answers it with the score `relevance`: its stored quote, proof count, pin,

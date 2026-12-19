@@ -55,7 +55,7 @@ by C6 (ADR-0008). This record fixes how the reference loop runs across them.
   `is_idle` or `status` is not a failed step (section 2).
 - The loop's C6 client is a copy of the framing and checks of `ulei_runtime_adapters::client`
   (ADR-0008) inside `crates/core`, with the same error classes, its `Io` telling a failed
-  connect from a later failure for PLUGIN.md section 6: a module crate may depend only on
+  connect from a later failure for the table of section 2: a module crate may depend only on
   `ulei-contracts` (ADR-0001), as ADR-0033 section 1 found for `ulei-tg`. `crates/core` declares
   `C6`. Its call timeout is 10 s, above the engine's 5 s request timeout, and its connect timeout
   2 s, the values of `ulei-tg` (ADR-0033 section 2); every call it makes answers without waiting
@@ -77,9 +77,9 @@ The order of `Bridge.tick`: no claim unless the engine is reachable and the owne
    a new one.
 6. `accepted: true`: C1 `start(id, lease, session_id)`; the turn is in flight. `accepted: false`
    (the session became busy after the check, or the engine lost its channel): `retry(id, lease,
-   now, RETRY_DELAY)`, 15 s, then go on at once from step 1. A failed `inject` follows the error
-   table of `crates/runtime-adapters/PLUGIN.md` section 6, whose `retry` is the same 15 s; a
-   replay runs 2 s later, after a `renew`, whether or not `ENABLED` is still there.
+   now, RETRY_DELAY)`, 15 s, then go on at once from step 1. A failed `inject` follows the table
+   below, whose `retry` is the same 15 s; a replay runs 2 s later, after a `renew`, whether or not
+   `ENABLED` is still there.
 7. In flight, every 2 s: while the turn has not been seen ended, `renew(id, lease, now,
    LEASE_TTL)`; then `status` with the session and turn of the accept.
    - `queued` or `running`, or a failed call: next tick.
@@ -89,6 +89,19 @@ The order of `Bridge.tick`: no claim unless the engine is reachable and the owne
      loop drops the turn and the store's `recover` marks the row `uncertain`
      (`expired-processing`).
    - `dropped` or `unknown`: `ack` `uncertain`.
+
+When `inject` fails before `start`, the event is still `leased`, and the class of the client's error
+(ADR-0008 section 3) says what the engine may have done:
+
+| Error | What reached the engine | The loop |
+|---|---|---|
+| `PeerUid`, `RequestTooLarge`, `Io` of a failed `connect` | Nothing | `retry` |
+| `Remote`, whatever its code | Refused; no turn started | `retry` |
+| `Io` after `connect`, `Timeout`, `Malformed`, `Invalid` | Unknown; a turn may have started | `renew`, then `inject` again with the same `attempt` |
+
+The engine answers a replay with the recorded turn, so it starts no second one. When the lease is
+lost before an answer, the next claim has a higher `attempt` and gets the recorded turn too, unless
+its delivery was `silent` (ADR-0037 section 3).
 
 The results of `renew` and `ack` are not checked, as in the reference. A restart of
 `ulei-inbox` forgets the turn in flight; its `processing` row expires the same way, at its
@@ -223,7 +236,7 @@ The ack, as `Receipt.invoke` and `Receipt.complete`, with `kind` from the claime
 
 | C6 facts | C1 call |
 |---|---|
-| `inject` not accepted, or failed before an accept (PLUGIN.md section 6) | `retry`, 15 s |
+| `inject` not accepted, or failed before an accept (the table of section 2) | `retry`, 15 s |
 | `status` turn `dropped` or `unknown` | `ack` `uncertain` |
 | `ended`, `delivery` `no_answer`, `outcome` `quota_exhausted`, `tools_ran` false | `ack` `deferred`, re-offered at `resets_at`, else after 3,600 s (`deferred-exhausted` after 3 offers) |
 | `ended`, `delivery` `no_answer` or `send_failed`, any other report | `ack` `uncertain` |
@@ -309,7 +322,7 @@ port them.
 | `--lease-ttl-ms` (4 to 120 s) and `--retry-delay-ms` (0.1 to 15 s) set the ttl the loop passes to `claim` and `renew` and the delay it passes to `retry`; only the kill test passes them, at 5 s and 1 s | `Bridge.tick` passes the store defaults, 120 s and 15 s | Six forced kills of the kill test each wait out one lease or retry delay, 510 s at the defaults (ADR-0037 section 5). |
 | `ENABLED` is checked at every wake, so a restored file takes effect at the next publish or due time | `pump_once` checks it every 2 s | The same idle rule. |
 | The lease is renewed every 2 s only until the turn has ended; the delivery must be reported within the lease left | `Bridge.tick` renews on every tick until `Receipt.complete` ran, the send included | The loop's timer runs only while a turn runs. The lease left is at least 118 s, and one quiet send can outlast it: a part makes up to three `sendMessage` attempts, and after a markup refusal three more as plain text, each bounded by `telegram.connect_timeout` twice (resolve, connect with TLS), `telegram.write_timeout` per write and `telegram.read_timeout` twice (answer head, body), 80 s at the defaults; between attempts come 1 s and 2 s back-offs, a flood-control `retry_after` the code does not cap, and the 1 s per-chat pace; the parts of an answer are not capped. Without `retry_after` one part takes at most 6 x 80 + 6 + 6 = 492 s at the defaults. A delivery reported after the lease ran out leaves the row to `recover` (`uncertain`, `expired-processing`). |
-| Consumer, agent and Telegram send are three processes: the facts of `Receipt` travel as C6 `TurnReport` outcome and `delivery`, and a lost `inject` answer is replayed with the same `attempt` (PLUGIN.md section 6) | `Bridge.tick` hands the event to `adapter._start_session_processing` and the receipt is called back in the same process | The process model of ADR-0008, ADR-0028 and ADR-0031. |
+| Consumer, agent and Telegram send are three processes: the facts of `Receipt` travel as C6 `TurnReport` outcome and `delivery`, and a lost `inject` answer is replayed with the same `attempt` (section 2) | `Bridge.tick` hands the event to `adapter._start_session_processing` and the receipt is called back in the same process | The process model of ADR-0008, ADR-0028 and ADR-0031. |
 | The turn starts at the `inject` accept and C1 `start` follows; a row whose `start` never ran (a failed `start`, a consumer killed after the accept) is offered again after its lease, and the engine answers that later claim with the turn it recorded for the event, so the turn runs once (ADR-0037 section 3) | `Receipt.begin` marks the row `processing` before the agent runs and stops the turn when the lease is no longer owned; a crash kills consumer and agent together, so a row back in `pending` never had a turn | `inject` names the session only in its answer, and consumer and agent die separately. With one consumer and a 120 s lease, `start` fails only on a store failure. |
 | Identity checks: the owner session is `engine.owner_session`; `ulei-tg` holds `inbox_turns` only for the direct chats of `telegram.owner_ids` and the engine refuses other keys; no multi-profile refusal, thread or profile check | `Bridge.tick` checks `multiplex_profiles`, the entry's origin (telegram, owner chat and user, direct chat, no thread, profile), the session key and `_is_user_authorized` | One engine serves one owner session from its configuration; `ulei-tg` has no topics or profiles, and its owner ids are its authorization (ADR-0033). |
 | Owner input that `ulei-tg` still holds (the turn coalescer's window, up to `telegram.coalesce_max`; an owner turn's final reply being sent) does not block a claim | `Bridge.blocked` checks `_text_debounce_buffers` and `_active_sessions` | The engine does not see the channel's buffers. Such input reaches the engine as a prompt queued behind the inbox turn and runs as its own turn right after it. |
@@ -323,8 +336,7 @@ port them.
 Each card merges alone with the workspace green.
 
 1. C6 0.5.0 (section 8): schema, fixtures, changelog, generated types; `inject` of the engine
-   runs `prompt`, `ulei_runtime_adapters::client` and its tests follow the rename;
-   `crates/runtime-adapters/PLUGIN.md` sections 1, 4, 5 and 7 for the new fields and methods.
+   runs `prompt`, `ulei_runtime_adapters::client` and its tests follow the rename.
    The engine answers `inbox_turns` and `report_delivery` `404 not_found` until card 2.
 2. Engine (section 5): inbox turns, `inbox_turns`, `report_delivery`, `TurnReport.delivery`, the
    free condition of `is_idle` and `inject`, `RETRY_AFTER_S` 15; `ci/engine_idle.py` holds an

@@ -4,17 +4,26 @@
 //! window ended, no nudge was used and none is paused, a gap passes the filters of section 3 and
 //! the evening summary is not within 90 minutes. Signed and sent as the evening summary is.
 //!
-//! The decision is the pure [`lone`] over a [`Moment`], so it is tested with a fake clock.
-
-use std::path::Path;
+//! The due-day message (ADR-0143, "Core goals in the channel") goes at the same time in the same
+//! way, whatever the option: one `goal_nudge` event of the core goals due that day whose due-day
+//! reminder was not used, under the quiet window, the last call, the pause and N.
+//!
+//! The morning summary goes the same way once per logical day at the core setting
+//! `morning_summary_time`: one `goal_nudge` event of every core goal line due then that no reply
+//! of the day carried, under the same filters and N. The due-day message and the morning summary
+//! write no audit line while the goal nudges or the goals' reminders are off.
+//!
+//! The decisions are the pure [`lone`] and [`due_day`] over a [`Moment`], so they are tested
+//! with a fake clock.
 
 use paseka_contracts::generated::c1::Kind;
 use paseka_contracts::generated::c12::GoalState;
-use paseka_contracts::plugin_client::GoalOfferItem;
+use paseka_contracts::plugin_client::{AimOfferItem, AimWhy, GoalOfferEntry, GoalOfferItem};
 use serde_json::json;
 
-use super::core_settings::LONE_MESSAGE;
-use super::goals::{LAST_CALL_MINUTES, LAST_TURN, Moment, Nudging, gaps};
+use super::core_settings::{LONE_MESSAGE, MORNING_TIME};
+use super::evening::MAX_PAYLOAD;
+use super::goals::{LAST_CALL_MINUTES, LAST_TURN, MAX_ITEMS, Moment, Nudging, gaps};
 use super::{Host, lock};
 use crate::plugins::registry::OfferLedger;
 
@@ -26,13 +35,17 @@ pub const SUMMARY_NEAR: i64 = 90 * 60;
 pub const EVENT_PREFIX: &str = "core:goals:";
 /// The `core_state` key of the last logical day the lone message was decided for.
 const LAST_LONE: &str = "goal_nudges.last_lone_day";
+/// The `core_state` key of the last logical day the due-day message was decided for.
+const LAST_DUE: &str = "goal_nudges.last_due_day";
+/// The `core_state` key of the last logical day the morning summary was decided for.
+const LAST_MORNING: &str = "goal_nudges.last_morning_day";
 /// Seconds before a failed publish is tried again.
 const RETRY: i64 = 60;
 
-/// Why no lone message is sent on a day.
+/// Why no lone or due-day message or morning summary is sent on a day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoneSkip {
-    /// Goal nudges are off.
+    /// Goal nudges are off, or for a message of the core goals their reminders are.
     Off,
     /// The owner paused the nudges for the day.
     Paused,
@@ -47,6 +60,8 @@ pub enum LoneSkip {
     Nudged,
     /// The evening summary is within 90 minutes of the check.
     Summary,
+    /// N nudges were used that day.
+    MaxPerDay,
     /// No item passes the filters.
     NoGaps,
 }
@@ -62,9 +77,28 @@ impl LoneSkip {
             Self::Unknown => "unknown_turns",
             Self::Nudged => "nudged",
             Self::Summary => "summary",
+            Self::MaxPerDay => "max_per_day",
             Self::NoGaps => "no_gaps",
         }
     }
+}
+
+/// The filters a separate goal message shares at `at`: the nudges on and not `paused`, and `at`
+/// before the last call.
+///
+/// # Errors
+/// The reason of no message.
+fn shared_filters(n: &Nudging, at: &Moment, paused: bool) -> Result<(), LoneSkip> {
+    if !n.on {
+        return Err(LoneSkip::Off);
+    }
+    if paused {
+        return Err(LoneSkip::Paused);
+    }
+    if n.elapsed(at.minute) >= n.waking() - LAST_CALL_MINUTES {
+        return Err(LoneSkip::Missed);
+    }
+    Ok(())
 }
 
 /// The decision of ADR-0143 section 8 at `at`: the gaps of the lone message, or why there is
@@ -82,16 +116,8 @@ pub fn lone(
     summary: Option<i64>,
     states: &[(String, GoalState)],
 ) -> Result<Vec<GoalOfferItem>, LoneSkip> {
-    if !n.on {
-        return Err(LoneSkip::Off);
-    }
-    if paused {
-        return Err(LoneSkip::Paused);
-    }
+    shared_filters(n, at, paused)?;
     let elapsed = n.elapsed(at.minute);
-    if elapsed >= n.waking() - LAST_CALL_MINUTES {
-        return Err(LoneSkip::Missed);
-    }
     // The quiet window ended `elapsed` minutes ago, at the start of the current minute.
     let woke = at.now - at.now.rem_euclid(60) - elapsed * 60;
     match last_turn {
@@ -110,6 +136,73 @@ pub fn lone(
         return Err(LoneSkip::NoGaps);
     }
     Ok(items)
+}
+
+/// The decision of the due-day message or the morning summary at `at`: the goal lines of `due`,
+/// or why there is none.
+///
+/// # Errors
+/// The reason of no message.
+pub fn due_day(
+    n: &Nudging,
+    at: &Moment,
+    ledger: &OfferLedger,
+    paused: bool,
+    due: Vec<AimOfferItem>,
+) -> Result<Vec<AimOfferItem>, LoneSkip> {
+    shared_filters(n, at, paused)?;
+    if ledger.used_today >= n.max_per_day {
+        return Err(LoneSkip::MaxPerDay);
+    }
+    if due.is_empty() {
+        return Err(LoneSkip::NoGaps);
+    }
+    Ok(due)
+}
+
+/// The event id of the morning summary of the logical day `day`.
+pub fn morning_id(day: &str) -> String {
+    format!("{EVENT_PREFIX}{day}:morning")
+}
+
+/// One of the separate goal messages of a logical day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Message {
+    /// The lone evening message.
+    Lone,
+    /// The due-day message.
+    DueDay,
+    /// The morning summary.
+    Morning,
+}
+
+impl Message {
+    /// The `core_state` key of the last logical day it was decided for.
+    const fn last_key(self) -> &'static str {
+        match self {
+            Self::Lone => LAST_LONE,
+            Self::DueDay => LAST_DUE,
+            Self::Morning => LAST_MORNING,
+        }
+    }
+
+    /// Its name in the audit line.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Lone => "goal nudge",
+            Self::DueDay => "due-day message",
+            Self::Morning => "morning summary",
+        }
+    }
+
+    /// Its event's id on the logical day `day`.
+    fn id(self, day: &str) -> String {
+        match self {
+            Self::Lone => format!("{EVENT_PREFIX}{day}"),
+            Self::DueDay => format!("{EVENT_PREFIX}{day}:due"),
+            Self::Morning => morning_id(day),
+        }
+    }
 }
 
 impl Host {
@@ -133,20 +226,48 @@ impl Host {
     /// the option is off or no inbox is configured. Each day's decision is one audit line; a
     /// failed publish is tried again a minute later.
     pub fn lone_message(&self, now: i64) -> Option<i64> {
-        let (root, socket) = self.settings.inbox.clone()?;
         if !self.lone_message_on() {
             return None;
         }
-        let at = self.lone_at(now);
-        let day = self.day_of(now);
-        let tomorrow = self.lone_at(self.next_boundary(now) + 60);
-        let last = lock(&self.registry).state(LAST_LONE).ok().flatten();
-        if last.as_deref().is_some_and(|l| l >= day.as_str()) {
-            return Some(tomorrow);
+        self.separate(now, Message::Lone)
+    }
+
+    /// Decides and sends the due-day message of the logical day of `now` as
+    /// [`Host::lone_message`] does the lone one, at the same time; none without an inbox.
+    pub fn due_message(&self, now: i64) -> Option<i64> {
+        self.separate(now, Message::DueDay)
+    }
+
+    /// The Unix time of the morning summary in the logical day of `now`; none when it is off.
+    pub fn morning_at(&self, now: i64) -> Option<i64> {
+        self.time_at(&self.core_value(MORNING_TIME), now)
+    }
+
+    /// Decides and sends the morning summary of the logical day of `now` as
+    /// [`Host::lone_message`] does the lone one, at [`Host::morning_at`]: every core goal line
+    /// due then that no used offer of the day carried. A time missed while the host was down is
+    /// decided at its first pass of that day. None while it is off or without an inbox.
+    pub fn morning_summary(&self, now: i64) -> Option<i64> {
+        self.separate(now, Message::Morning)
+    }
+
+    /// The time of `message`'s decision in the logical day of `now`; none while it is off.
+    fn message_at(&self, message: Message, now: i64) -> Option<i64> {
+        match message {
+            Message::Lone | Message::DueDay => Some(self.lone_at(now)),
+            Message::Morning => self.morning_at(now),
         }
-        if now < at {
-            return Some(at);
-        }
+    }
+
+    /// The items of `message` at `now` in the logical day `day`, or why there are none; `told`
+    /// holds the core goals a used offer of the day carried.
+    fn decide(
+        &self,
+        now: i64,
+        day: &str,
+        message: Message,
+        told: &[i64],
+    ) -> Result<Vec<GoalOfferEntry>, LoneSkip> {
         let (last_turn, ledger) = {
             let registry = lock(&self.registry);
             let turn = registry
@@ -154,60 +275,128 @@ impl Host {
                 .ok()
                 .flatten()
                 .and_then(|t| t.parse().ok());
-            (turn, registry.offer_ledger(&day).unwrap_or_default())
+            (turn, registry.offer_ledger(day).unwrap_or_default())
         };
-        let decided = lone(
-            &self.nudging(),
-            &self.moment(now),
-            last_turn,
-            &ledger,
-            self.paused(&day),
-            self.summary_at(now),
-            &self.nudgeable_states(&day),
-        );
-        let items = match decided {
+        let (n, at, paused) = (self.nudging(), self.moment(now), self.paused(day));
+        match message {
+            Message::Lone => lone(
+                &n,
+                &at,
+                last_turn,
+                &ledger,
+                paused,
+                self.summary_at(now),
+                &self.nudgeable_states(day),
+            )
+            .map(|gaps| gaps.into_iter().map(GoalOfferEntry::Plugin).collect()),
+            Message::DueDay | Message::Morning => {
+                if !self.cadence().on {
+                    return Err(LoneSkip::Off);
+                }
+                let due = self.due_aims(now).into_iter();
+                let due = if message == Message::Morning {
+                    due.filter(|aim| !told.contains(&aim.id)).collect()
+                } else {
+                    due.filter(|aim| aim.why == AimWhy::Due && aim.due.as_deref() == Some(day))
+                        .take(MAX_ITEMS)
+                        .collect()
+                };
+                due_day(&n, &at, &ledger, paused, due)
+                    .map(|aims| aims.into_iter().map(GoalOfferEntry::Aim).collect())
+            }
+        }
+    }
+
+    /// Decides and sends `message` of the logical day of `now`, once a day at the check time.
+    fn separate(&self, now: i64, message: Message) -> Option<i64> {
+        let (root, socket) = self.settings.inbox.clone()?;
+        let at = self.message_at(message, now)?;
+        let day = self.day_of(now);
+        let tomorrow = self.message_at(message, self.next_boundary(now) + 60)?;
+        let key = message.last_key();
+        let name = message.name();
+        let last = lock(&self.registry).state(key).ok().flatten();
+        if last.as_deref().is_some_and(|l| l >= day.as_str()) {
+            return Some(tomorrow);
+        }
+        if now < at {
+            return Some(at);
+        }
+        let told = match message {
+            Message::Morning => self.used_aims(&day, None),
+            Message::Lone | Message::DueDay => Ok(Vec::new()),
+        };
+        let told = match told {
+            Ok(told) => told,
+            Err(e) => {
+                eprintln!("paseka-plugins: {name} of {day}: {e}");
+                return Some(now + RETRY);
+            }
+        };
+        let mut items = match self.decide(now, &day, message, &told) {
             Ok(items) => items,
             Err(skip) => {
-                self.audit(
-                    "core",
-                    &format!("goal nudge of {day}: none ({})", skip.as_str()),
-                );
-                self.lone_done(&day);
+                if message == Message::Lone || skip != LoneSkip::Off {
+                    self.audit(
+                        "core",
+                        &format!("{name} of {day}: none ({})", skip.as_str()),
+                    );
+                }
+                self.decided(key, &day);
                 return Some(tomorrow);
             }
         };
-        match self.publish_lone(&root, &socket, &day, &items) {
-            Ok(id) => {
-                self.audit("core", &format!("goal nudge of {day} published as {id}"));
-                // It counts toward N and M as a used nudge, so a reply before the last call
-                // gets no second one.
-                {
-                    let registry = lock(&self.registry);
-                    let counted = registry
-                        .add_offer(&id, &day, now)
-                        .and_then(|()| registry.report_offer(&id, true, now));
-                    if let Err(e) = counted {
-                        eprintln!("paseka-plugins: {e}");
-                    }
-                }
-                self.lone_done(&day);
+        let id = message.id(&day);
+        // An id the inbox already holds (a retry after a lost answer) counts as published.
+        let payload = if message == Message::Morning {
+            self.morning_payload(&day, &mut items)
+        } else {
+            self.lone_payload(&day, &items)
+        };
+        match crate::inbox::publish_event(&root, &socket, Kind::GoalNudge, &id, &payload) {
+            Ok(()) => {
+                self.audit("core", &format!("{name} of {day} published as {id}"));
+                self.count_used(&id, &day, &items, now);
+                self.decided(key, &day);
                 Some(tomorrow)
             }
             Err(e) => {
-                eprintln!("paseka-plugins: goal nudge of {day}: {e}");
+                eprintln!("paseka-plugins: {name} of {day}: {e}");
                 Some(now + RETRY)
             }
         }
     }
 
-    fn lone_done(&self, day: &str) {
-        if let Err(e) = lock(&self.registry).set_state(LAST_LONE, day) {
+    /// Records the published message `id` of `day` with `items` as an offer used at `now`: it
+    /// counts toward N and M, so a reply before the last call gets no second one, and moves each
+    /// goal it carried to its next reminder.
+    fn count_used(&self, id: &str, day: &str, items: &[GoalOfferEntry], now: i64) {
+        let kept = serde_json::to_string(items)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                let registry = lock(&self.registry);
+                registry
+                    .add_offer(id, day, now)
+                    .and_then(|()| registry.set_offer_items(id, &text))
+            });
+        let counted = kept.and_then(|()| {
+            self.goals_nudged(id, true, now)
+                .map(|_| ())
+                .map_err(|refused| refused.message)
+        });
+        if let Err(e) = counted {
             eprintln!("paseka-plugins: {e}");
         }
     }
 
-    /// The payload of the lone message of `day` with `items`.
-    pub fn lone_payload(&self, day: &str, items: &[GoalOfferItem]) -> String {
+    fn decided(&self, key: &str, day: &str) {
+        if let Err(e) = lock(&self.registry).set_state(key, day) {
+            eprintln!("paseka-plugins: {e}");
+        }
+    }
+
+    /// The payload of a separate goal message of `day` with `items`.
+    pub fn lone_payload(&self, day: &str, items: &[GoalOfferEntry]) -> String {
         json!({
             "source": "core",
             "day": day,
@@ -217,25 +406,24 @@ impl Host {
         .to_string()
     }
 
-    /// Publishes the lone message of `day` to the inbox at `socket`, signed with the key of
-    /// `root`, and answers its event id. An id the inbox already holds (a retry after a lost
-    /// answer) counts as published.
-    fn publish_lone(
-        &self,
-        root: &Path,
-        socket: &Path,
-        day: &str,
-        items: &[GoalOfferItem],
-    ) -> Result<String, String> {
-        let id = format!("{EVENT_PREFIX}{day}");
-        crate::inbox::publish_event(
-            root,
-            socket,
-            Kind::GoalNudge,
-            &id,
-            &self.lone_payload(day, items),
-        )?;
-        Ok(id)
+    /// The payload of the morning summary of `day`: that of [`Host::lone_payload`] with
+    /// `summary` `morning`, its last items dropped while it is over `MAX_PAYLOAD`. A dropped
+    /// line stays due.
+    fn morning_payload(&self, day: &str, items: &mut Vec<GoalOfferEntry>) -> String {
+        loop {
+            let payload = json!({
+                "source": "core",
+                "summary": "morning",
+                "day": day,
+                "lang": self.lang(),
+                "items": items,
+            })
+            .to_string();
+            if payload.len() <= MAX_PAYLOAD || items.len() <= 1 {
+                return payload;
+            }
+            items.pop();
+        }
     }
 }
 

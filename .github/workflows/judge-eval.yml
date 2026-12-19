@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       model:
-        description: Model alias or id for the CLI (haiku, sonnet, opus, ...)
+        description: Model alias or id for the CLI (sonnet, opus, ...)
         type: string
-        default: haiku
+        default: sonnet
       limit:
         description: Only the first N cases (empty for all 419; e.g. 25 for a smoke run)
         type: string
@@ -68,7 +68,7 @@ jobs:
         env:
           OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          MODEL: ${{ inputs.model || 'haiku' }}
+          MODEL: ${{ inputs.model || 'sonnet' }}
           LIMIT: ${{ inputs.limit }}
           DISABLE_AUTOUPDATER: "1"
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"

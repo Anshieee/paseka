@@ -525,6 +525,58 @@ fn the_view_pages_the_layer_and_picks_last_night_by_time_not_by_id() {
     assert_eq!(wide.refused().0, RefusalCode::Invalid);
 }
 
+/// A watch that did not sync for days: the latest night ended five days before `to`, so there
+/// is no last night, and the note names the day of the last known one.
+#[test]
+fn a_night_of_an_earlier_day_is_not_last_night_and_the_note_names_its_day() {
+    let s = Store::new("gap");
+    let old = record(
+        5,
+        "night",
+        "2026-01-09 23:52",
+        "2026-01-10 08:20",
+        &[path(
+            "garmin",
+            5,
+            "night",
+            "2026-01-09 23:52",
+            "2026-01-10 08:20",
+        )],
+    );
+    let run = s.call("activity_sleep", json!({}), &[page(&[old], None)]);
+    let view = run.ok();
+
+    assert_eq!(
+        view["last"],
+        json!({"value": null, "target": null, "state": "unknown", "unit": "h",
+               "note": "no night for Jan 15 · last known Jan 10"})
+    );
+    assert_eq!(view["last_night"], Value::Null);
+    assert_eq!(view["records"][0]["id"], json!(5));
+    assert_eq!(view["count"], json!(1));
+    // The same night is last night on the day it ended.
+    let old = record(
+        5,
+        "night",
+        "2026-01-09 23:52",
+        "2026-01-10 08:20",
+        &[path(
+            "garmin",
+            5,
+            "night",
+            "2026-01-09 23:52",
+            "2026-01-10 08:20",
+        )],
+    );
+    let then = s.call(
+        "activity_sleep",
+        json!({"to": "2026-01-10"}),
+        &[page(&[old], None)],
+    );
+    assert_eq!(then.ok()["last"]["value"], json!(8.5));
+    assert_eq!(then.ok()["last_night"]["id"], json!(5));
+}
+
 #[test]
 fn a_correction_calls_data_correct_with_the_interval_kind_or_delete_and_the_reason() {
     let s = Store::new("correct");

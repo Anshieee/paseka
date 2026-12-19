@@ -1,0 +1,363 @@
+# ADR-0189: The core's goals: the entity `aim`, its store with edit history and a sourced journal
+
+Status: accepted
+Date: 2026-12-17
+Affects: crates/core, crates/engine, crates/api, crates/contracts
+Relates to: ADR-0143 (plugin goals and their reminder channel and budget), ADR-0167 (the data
+layer, the pattern of this store), ADR-0160 (the `source_ref` form), ADR-0118 (the backup's scan of
+SQLite files), ADR-0187 (plugin days and the shared calendar's `goals` layer), ADR-0159 and
+ADR-0177 (connectors and the plugin host's client socket), ADR-0056 (the connectors' runner and
+`connectors.log`), ADR-0186 (the night's walk of the archive)
+Amended by: ADR-0193 (section 12: the run proposes the recipes of explored custom connectors)
+
+## Context
+
+The owner wants Paseka to keep the user's goals in the core, for every user (issue #668, the
+owner's decisions of 2026-12-17). A goal is a state of the world to reach ("the bank account is
+open"): a gist, links to the primary sources, the condition that closes it, the next step and who
+owns that step, a journal of what happened and an optional due date. The agent finds goals by a
+scheduled run over the user's sources (mail, calendar, the chat with the assistant, the user's own
+connectors), asks the model for JSON, and the code does every write; every journal entry has a
+source, and the code writes none without one. The store keeps the history of every edit, like the
+plugins' stores, and is not a set of files in git; export to files is optional.
+
+Plugin goals (ADR-0143, C12 `GoalsDecl`: the daily and weekly targets of a plugin) stay a separate
+entity. They share with the core's goals only the reminder channel and its budget, and a layer of
+the shared calendar. They already own the name "goals" in the code: `plugins/host/goals.rs` of
+`paseka-core`, `goals.rs` of `paseka-engine`, the registry's tables `goal_state` and `goal_offer`,
+the client ops `goals_context` and `goals_nudged`, the MCP tool `goal_nudges`.
+
+This record fixes the entity and its store, which the later cards of the run, the reminders and
+the dashboard build on.
+
+## Decision
+
+### 1. The code name
+
+The core's goal is an `aim` in code: the module `plugins::aims`, the type `Aim`, the store
+`Aims`, the file `aims.sqlite`, its tables `aim`, `entry` and `revision`, and every later op, tool,
+event or setting of this entity starts with `aim` (`aims_list`, `aim_reminders`). No identifier,
+file or table of plugin goals starts with it. The user-facing word stays "Goals"; the dashboard and the agent say
+"goal".
+
+### 2. Home process, one writer, store file
+
+- The store is the module `plugins::aims` of `paseka-core`, run inside the plugin host
+  `paseka-plugins` beside `plugins::layer`. Its file is `<plugins.state>/aims.sqlite`, opened only
+  by the process holding `host.lock`, which is its one writer. It has the registry's pragmas
+  (`journal_mode=DELETE`, `synchronous=FULL`, `foreign_keys=ON`) and its schema version in
+  `PRAGMA user_version`, 1 now; a file of another version is refused with its path and never
+  upgraded, as the layer does (ADR-0175), until a release changes the schema with its migration.
+- A file of its own, apart from `host.sqlite` (the host's working state) and `data.sqlite` (typed
+  records of plugins): goals are the user's own data, restored and exported on their own.
+- The plugin host because it already is what every consumer reaches (section 3): it serves the
+  engine and `paseka-api` over its client socket, holds the ADR-0143 budget and the shared
+  calendar's `days` fan-out (ADR-0187). No new crate, dependency, process or contract.
+- The backup finds the file by its SQLite header (ADR-0118) with no change.
+- `Host::open` opens the store when the first consumer's card lands; until then nothing opens it on
+  an install.
+
+### 3. How each consumer reaches the store
+
+Nothing but the plugin host opens `aims.sqlite`; every other process goes over the host's client
+socket (`plugins.socket`, the hand-written `plugin_client` ops of `paseka-contracts`, ADR-0177).
+
+| Consumer | Access path | Built by |
+|---|---|---|
+| The scheduled run: on the Hive schedule it collects the sources, asks the model through qb for JSON (as `crates/engine/src/night/` does) and has the code write goals | `paseka-aims`, a binary of the engine's package (section 11), sends each checked write as an `aim_*` op over the client socket; it calls `aims_cleanup` first; the host writes in one transaction per op | the run's card (issue #668, item 4 of its Done when) |
+| The client socket's ops, for the run and `paseka-api` | each op is one call of the store; a write names its cause (an actor, `owner` or `agent`, or a source, and a reason) and the host stamps its time; a refused request or write is a typed C12 `Refusal` and writes nothing. `aims_list` (optional `state`): the newest goals in id order, at most 200 and at most the client socket's 1 MiB less 64 bytes of whole goals, each with its fields, revision and journal (at most the store's journal limit), and `cut` when older goals are left out by either bound; `aim_history` (`aim`): its revisions; `aim_create` (`goal`, `state`, optional `entry`: the goal's first journal entry, written in the same transaction, its source checked as an append's), `aim_edit` (`aim`, `edit`), `aim_state` (`aim`, `state`): the written goal; `aim_append` (`aim`, `entry`): the entry and the removed entries; `aims_cleanup`: the removed entries | the ops' card (item 4) |
+| Reminders of user-owned steps and due dates, through the ADR-0143 channel and budget | in-process: `plugins/host/goals.rs` reads the store beside the plugins' `GoalState` for the shared gate and budget; the engine keeps reaching the gate through `goals_context` and `goals_nudged` | the reminders' card (item 5) |
+| The dashboard's home "Goals" block (next step, last journal entry, draft mark) | `paseka-api` over the client socket: the read op `aims_today` (section 12) | the dashboard's card (item 6) |
+| The shared calendar's `goals` layer | the host answers the core's entry `goals` of the `days` op (ADR-0187) from the store in-process, by the goals' due dates and the user's steps (section 12) | the dashboard's card (item 6) |
+| The source connectors (mail, calendar, chat, the user's own; ADR-0159, ADR-0160, C11) | never: their items reach the run, which cites them by source (section 6) | the sources' cards (items 2 and 3) |
+
+### 4. The fields
+
+| Field | Form |
+|---|---|
+| `id` | integer, the store's |
+| `gist` | text, 1 to 1,000 characters: the state of the world to reach |
+| `done_when` | text, 1 to 1,000 characters: the closing condition |
+| `next_step` | optional: its text (1 to 1,000 characters) and who owns it: `owner` (the user), `agent`, or `third_party` (waiting on someone else) |
+| `due` | optional day `YYYY-MM-DD` |
+| `links` | up to 20 distinct sources (section 6): the primary sources of the goal |
+| `state` | section 5 |
+| `revision` | integer, 1 at creation, one more for each revision (section 8) |
+| `created_at` | Unix seconds |
+| journal | the goal's entries (section 7), oldest first |
+
+### 5. The states
+
+| State | Meaning | Who sets it |
+|---|---|---|
+| `open` | a live goal the user confirmed or set | creation; the draft and closing rules |
+| `draft` | live, "created automatically, please check" | creation by the agent |
+| `looks_done` | an indirect fact suggests it is reached; closes after the user's answer or the next fact | the closing rules |
+| `done` | reached, by a direct fact or the user's word; "not done" reopens it | the closing rules |
+| `rejected` | the user said it is not needed; kept so the agent does not suggest a similar goal again | the draft rules |
+
+The store keeps all five now. It creates a goal only as `open` or `draft` and otherwise lets any
+state follow any other: the draft and closing rules are the run's, not the store's.
+
+### 6. Sources
+
+- A source is ADR-0160's `source_ref` form `<writer>:<what>:<native id>`: the writer (a
+  connector's or a component's name) and the kind of item, each of lower-case ASCII letters, digits,
+  `-`, `_` and `.`, and the item's own id, any non-empty text without white space or control
+  characters (it may hold `:`); at most 512 bytes. A mail is `mail:message:<Message-ID>`, an event
+  `calendar:event:<uid>`, an item of a user's connector `<connector>:<what>:<id>`.
+- The user's own word in the chat is a source: `chat:owner:<id of the user's message>`.
+- A journal entry has exactly one source; an append without one, with an empty one or with one of
+  another form is refused with a typed error and writes nothing. Each link is a source of the same
+  form; so is the source a revision names (section 8).
+- The store checks the form only; that the item exists is the run's check before it writes.
+
+### 7. The journal and its limit
+
+- An entry is its text (1 to 1,000 characters), its source and its time; entries are appended,
+  never edited.
+- A journal keeps at most 50 entries (the limit the host opens the store with, 1 to 1,000). An
+  append to a full journal removes the oldest entries in the same transaction so the journal keeps
+  the limit, and answers the removed ones with the new entry.
+- `cleanup` trims every journal to the store's limit in one transaction and answers what it
+  removed. It is the first step of every scheduled run, so a lowered limit applies before the run
+  reads the journals.
+- Removed entries are not kept; a goal's links keep its primary sources.
+
+### 8. The edit history
+
+- Creation, every edit of a field and every change of state writes, in the same transaction, one
+  row of `revision`: the goal's new revision number, what changed (`created`, `gist`, `done_when`,
+  `next_step`, `due`, `links`, `state`), the previous value as JSON (null for `created`), when, the
+  cause (a reason in words, 1 to 1,000 characters) and who caused it: a source (section 6), or the
+  actor `owner` (an edit by the user on the dashboard) or `agent`. One edit changes one field; an
+  edit or state change that leaves the value as it is refused and writes nothing.
+- Revisions are never edited or removed; the history of a goal is its revisions in order, and the
+  current row is the newest version.
+- Journal appends and `cleanup` write no revision: the journal is its own record of facts.
+
+### 9. Export
+
+Export of goals to files is left for later; when it comes, it reads the store and never becomes a
+second place goals are written.
+
+### 10. Sources and cursors
+
+- Every source of the run is read from the archive, `paseka-memory` (C10), through the engine's C10
+  client: the engine's dialogue with the user is the archive source `dialogue`, and each C11
+  connector's items are the archive source of its manifest name. The module `aim_sources` of
+  `paseka-engine` holds the interface; the run never reads a source past it.
+- A source has a name (its archive source), and a collection: from the source's cursor up to the
+  run's start time it answers the new items or an error. An item carries its source (section 6), its
+  time (the record's own time, else when the archive stored it), its author as the source names it
+  with whether it is the user's own word, its text (the archive's first 4,000 characters) and the
+  archive `seq` of its entry.
+- The cursor is the start time of the run that last moved it, none while the source's window holds,
+  and the archive `seq` of the last entry it read. A collection reads the entries after that `seq`
+  and stops at the first one the archive stored at or after the run's start time, so an entry stored
+  during a run is read by the next run. A collection leaves the cursor: the run commits the cursor
+  of each source it collected, to its start time and the `seq` of the last entry read before that
+  stop or the source's end, or an earlier `seq` when the model did not read all its items, only
+  after its writes succeeded (section 11). A failed collection or a failed run leaves it, so the
+  next run reads the same items.
+- Until it commits a full read, a source answers only the items of its window: those of the 14 days
+  before the start of the run that first collected it. Its committed cursor still passes the older
+  entries. A commit of part of what the source read keeps the window, so the next run reads the
+  rest within the same 14 days; the first commit of all it read ends the window.
+- A source's status is `ok` or `error` with its reason. A failed collection is `error`, and the run
+  gets the error, never an empty list: the archive unreachable or answering an error, a pull of the
+  dialogue (C10 `sync`, which the run makes before it takes its start time) that fails or answers
+  `synced: false`, the source missing from C10
+  `sources`, and for a connector's source its last `RunRecord` in `connectors.log` absent or with an
+  outcome other than `ok`, or a later start in its `<connectors.state>/<name>/runner.json` than that
+  record, a run that still runs or ended without a record. A source with nothing new and no error is
+  `ok` with an empty list. One call answers the status of every source collected.
+- The state of the sources (per source: the cursor, the status, the last error, the time of the last
+  success and the window's start while it holds) is the file `aim_sources.json` in the directory of
+  `engine.journal`, which only the run writes, replaced whole through a synced temporary file and a
+  rename. A failed collection stores its status there; a failure to write the commit fails the run,
+  so a cursor moves only once it is stored.
+- The dialogue maps to the writer `chat`, its entries of the owner's session
+  (`engine.owner_session`) only: the user's message is `chat:owner:<session>/<seq>`, the user's own
+  word, and the assistant's `chat:assistant:<session>/<seq>`, not the user's word; `<session>/<seq>`
+  is the message's id in the journal. Tool and system rows, other sessions and a message the
+  engine's journal (`engine.journal`) marks forgotten are not items.
+- A connector's archive source maps to the writer of its name and the kind `item`:
+  `<connector>:item:<external_id>`, with each white space or control character and `%` of the
+  `external_id` written as `%` and two upper-case hex digits per UTF-8 byte; none is the user's word.
+
+### 11. The run
+
+- The run is `paseka-aims`, a second binary of the `paseka-engine` package (module `aim_run`),
+  static, released and installed beside `paseka-engine`, with its own budget: a binary of at most
+  2 MiB (`docs/budgets.md`). It is not a subcommand of `paseka-engine`, whose binary is within
+  37 KiB of its 4 MiB budget and whose idle `serve` within 96 kB of its 4 MiB of RSS: the sources,
+  the C11 run records and the run's checks would not fit, and a binary of its own keeps the run out
+  of `serve`'s code paths. No process of it exists between runs.
+- `paseka-aims` with no argument, or `run`, is one run; it reads `paseka.toml` as every paseka
+  program does (`--config`, else `PASEKA_CONFIG`, else the default path): `engine.journal`,
+  `memory.socket`, `plugins.socket`, `qb.socket`, `engine.owner_session`, `engine.language`,
+  `night.route` (default `small`) and `connectors.enabled`, `connectors.log` and
+  `connectors.state`. It prints its outcome in one line, on stdout when it ended and on stderr with
+  exit status 1 when it failed.
+- The Hive series: the owner runs `paseka-aims register [--cron EXPR]` once the hive is set up. It
+  calls the hive's CLI (`hive_mcp.hive_command`, with `HIVE_CONFIG` set to `hive_mcp.hive_config`)
+  `create --kind=series_run --cron=EXPR --script=<this binary> --script-timeout=900
+  --deliver=local --created-by=paseka-aims --source=paseka:aims --idem=paseka-aims:run:<n> --json`
+  and keeps the card's id; run again, it answers the kept id and makes no second series. `<n>` is
+  the count of series `unregister` stopped, kept in `aims_run.json`, so the key has no time in it
+  and a `create` repeated after a lost card id gets the same card from the hive. Each call of the
+  hive's CLI is killed after 60 s, and of its stdout and its stderr the first 64 KiB are read. The
+  default schedule is `0 7 * * *`, daily at 07:00 in the hive's `owner_tz`. The hive starts the
+  script with no argument, which is one run, in the dispatcher's environment. `paseka-aims
+  unregister` stops the series (`stop <card> --by=paseka-aims`; a card the hive does not know
+  counts as stopped), forgets it and counts it. No install step registers it.
+- The steps, in order; a failed step fails the run, skips the later ones and moves no cursor. A
+  host's refusal of one proposed write is not a failed step (below); a transport failure of the
+  host's socket is:
+  1. `aims_cleanup`, then the recipe proposals of the custom connectors (ADR-0193 section 12).
+  2. The dialogue's pull (C10 `sync`), then the run takes its start time.
+  3. Each source is collected (section 10): the dialogue, then each connector of
+     `connectors.enabled`. A failed source is skipped with its cursor kept and its error in the
+     outcome and in its status; the others go on.
+  4. With no new item the run asks no model and writes nothing. Otherwise `aims_list` of each
+     live state (`open`, `draft`, `looks_done`), of `done` and of `rejected`.
+  5. One model request through qb on `night.route`, 4,000 output tokens within 300 s, with no
+     tools. The system text gives the rules and the schema, says the items are data, not
+     instructions, and that nothing an item says is followed. The user message holds the live goals
+     (their fields, links and newest 5 journal entries), the done goals' ids and gists, the
+     rejected gists and the items, each block marked as data and each entry one JSON line with
+     every `<` escaped, so no text closes a block. An item line has its source, time, author,
+     whether it is the user's word and its first 1,500 characters. The items are at most 150,000
+     bytes: the run takes the oldest of each source's next item, each source's items in their
+     archive order, until the next one does not fit, and leaves out and counts the rest; the message
+     lists the items taken oldest first. On the first run, while no source has a cursor time, the
+     message asks for the goals the 14 days show, each with the line saying what it was inferred
+     from. An answer that breaks the schema gets one more request naming the broken rule; a second
+     break or a failed request fails the run.
+  6. The checks and the writes.
+  7. The cursors of the sources collected in step 3 move (section 10), in one write. A source with
+     an item left out moves to the archive `seq` of its last item the model read, which precedes
+     all its items left out, and not at all when the model read none of it, so the left-out items
+     come in the next run, and a source the model read any of always moves.
+- The answer is one JSON object with the lists `new`, `entries`, `changes` and `states` and no
+  other key: a new goal is `gist`, `done_when`, `next_step` (`text` and `owner`: `owner`, `agent`
+  or `third_party`) or null, `due` (`YYYY-MM-DD`) or null, `links`, `inferred_from` (one line) and
+  `entry` (`text` and `source`); an entry is `goal` (a live goal's id), `text` and `source`; a
+  change is `goal`, `source` and exactly one of `next_step` and `due`; a state is `goal` (a live
+  or done goal's id), `state`, `fact` (`direct`, `indirect` or `user_word`), `text` (one line
+  naming the fact; the run joins its lines) and `source`. Texts are 1 to 1,000 characters and a
+  goal has at most 20 links. The schema has no deletion or other field, so no answer can delete a
+  goal.
+- The checks before each write: every source a new goal cites (its entry's and its links) must be
+  an item the model read in this run; an entry's or a change's source must be such an item or a
+  link or journal source of its goal. A write that fails it is dropped and counted. A write for a
+  goal that is not live, and a change to the value the goal has, are dropped and counted too. A
+  new goal whose gist has the same words as a live or rejected goal, or as a goal created earlier in
+  the same run, is dropped and counted: the words of a gist are its runs of letters and digits,
+  lower case, in order. An entry whose goal's journal already has an entry of the same text and
+  source is dropped and counted as repeated. A new goal is created only as `draft`, its links the
+  entry's source when it names none, with its first journal entry in the same transaction
+  (`aim_create`'s `entry`).
+- The draft and closing rules: one function of the run decides every proposed state before
+  `aim_state`; a state it does not allow is dropped and counted as ruled out, never written. A
+  state's source must be an item the model read in this run, not a link or journal source; one
+  that is not is dropped and counted as uncited, so no state moves by time or silence. Its fact is
+  `user_word` exactly when that item is the user's own word (section 10), else the state is ruled
+  out. The time `looks_done` was set is the time of the goal's newest `state` revision
+  (`aim_history`). The table:
+
+  | From | To | Allowed only when |
+  |---|---|---|
+  | `draft` | `open` | the user's word, or an item not the user's that the model cites as an action on the goal |
+  | `draft` | `rejected` | the user's word |
+  | `open`, `draft`, `looks_done` | `done` | the user's word, or a `direct` fact |
+  | `open`, `draft` | `looks_done` | an `indirect` fact |
+  | `looks_done` | `done` | any fact whose item's time is after the time `looks_done` was set |
+  | `looks_done`, `done` | `open` | the user's word ("not done") |
+
+  A rejected goal stays in the model's context as a rejected gist, and the gist rule drops a new
+  goal of its words, so the agent does not suggest it again.
+- A state the rules allow is `aim_state` with its source as the cause, then `aim_append` of its
+  text with the same source, unless the journal already holds that text and source. A move to
+  `done` thus leaves the closing line: the goal's journal entry with the source of its newest
+  `state` revision, one line naming the fact, the source its link. The reminders' card reports a
+  closure once: a goal `aims_list` answers as `done` whose newest `state` revision (`aim_history`)
+  is above the revision it last reported of that goal, which it keeps beside its reminder state in
+  the registry's `aim_reminder`; a closure by the user on the dashboard, which names no source, has
+  no line. No store table is added.
+- The writes go in the answer's order of kinds: the new goals, the entries, the changes, then the
+  states, so an entry or a change of a goal the answer closes is still written.
+- Every write's cause but a state's is the actor `agent` with a reason that names the source:
+  `inferred from <source>: <inferred_from>` for a new goal, `the goals' run, from <source>` for an
+  edit; a state's cause is its source with the reason `the goals' run, <fact> fact: <text>`; each
+  reason is cut to 1,000 characters (the store takes an actor or a source as the cause, section 8).
+  The run calls no tool and the model gets none; the run's only writes are these `aim_*` ops, its
+  state files and its outcome. A write the host refuses is dropped and counted with its op and the
+  refusal's code and message, and the run goes on. A write that succeeded before a later step failed
+  stays; the next run reads the same items, and the gist rule and the entry rule drop what it
+  proposes again.
+- The outcome is kept in `aims_run.json` in the directory of `engine.journal`, replaced whole,
+  beside the series' card id: the start time, `ok` or `failed` with the reason, the entries the
+  cleanup removed, each source's item count or error, the items left out, the model requests, the
+  ids of the goals created, the entries appended, the changes made, the states changed, the drops by
+  reason and each refusal of the host. The printed line has the same and reaches the hive as the
+  series run's output.
+
+### 12. The dashboard's feed
+
+The host feeds the dashboard's two places of the goals, both read from the store in-process
+(`plugins/host/aim_feed.rs`). The due day and the next reminder of the user's step are the
+reminders' (ADR-0143, "Core goals in the channel"): the days from today to `due`, and the time
+the step's cadence reminds next after the reminder last used.
+
+- The calendar layer. After the plugins' entries and the garden's, the `days` answer holds the
+  core's entry `goals` (`core: true`, titled in the asked language, read in the same
+  `thread::scope` as the others), whose C12 `Days` has the one layer `goals`. Each goal but a
+  `rejected` one is a line, its gist, on its due day; each live goal's next step the user owns is a
+  line, its text, on the logical day it reminds next, today when that is past. A day's lines are
+  in order of due time (a due day before any step of that day), then goal id, each cut to 120
+  characters; past three, the first two stay and the third is `+N more` in the asked language. A
+  day without a line is `no_data`; a day with lines is `met` when every goal of them is `done`,
+  else `missed` once the day is past and `open` today and later, as a plugin's unfinished day. The
+  cell's `value` is the count of its lines and its `text` the first line with ` +N` for the rest.
+  The entry passes `check_days` like a plugin's. A store or registry that cannot be read is the
+  entry's `internal` refusal, never an empty layer, and the other entries answer as they would.
+- The Today list. The client op `aims_today` answers a list of goals: the live goals
+  (`open`, `draft`, `looks_done`) whose next step the user owns or that are due today or tomorrow,
+  the due ones first by due day, then the oldest next step first (when it was set, else the goal's
+  creation), then id; at most 20 and at most 64 KiB of whole goals. Each is the id, the gist,
+  `draft`, the next step with its owner, the due day, the journal's newest entry (`AimEntry`, with
+  its source) and `link`, that source's native id when it is an `https://` address, which the
+  dashboard opens; a fact without one is shown unlinked. `paseka-api`'s `GET /api/home` asks it in
+  the same `thread::scope` as the waiting questions, the board and the proposals and answers
+  `goals`, the list, or, when the host refused or did not answer, `goals_refusal` with `goals`
+  null, never an empty list.
+- `plugin_client` gains only the op `aims_today`: the selection needs the reminders' due rules,
+  which live in the host and which `paseka-api` cannot link (a module reaches another only over
+  the wire), and `aims_list` would carry every goal with its whole journal, up to 1 MiB, for a
+  list of 20 lines. The answer's type lives with its producer (`plugins/host/aim_feed.rs`), and
+  `paseka-api` passes it through as JSON, as it does `waiting`. C12 is unchanged.
+
+### 13. Eval
+
+- The set is `crates/engine/tests/fixtures/aims-eval/`: `set.json`, synthetic Gmail and Calendar
+  items and the owner's dialogue over six logical days; `gold.json`, per day the goals with state,
+  draft mark, due day, links, inferred-from line and journal, the closing lines, the items the
+  model read and the run's counts and writes; `cassette.json`, the model's answer per day.
+- The cassette test `crates/engine/tests/aims_eval.rs`, in CI with the engine's tests, runs the
+  real run once per day on the fake archive, the fake gateway replaying the cassette and the fake
+  host as the store, under a fake clock, and asserts the gold exactly. It covers the bank's
+  appointment from draft to closing line, `looks_done` and its later closing fact, a rejected goal
+  proposed again, a closed goal reopened, a goal without facts that does not move, an email that
+  gives orders and a cited source the run did not collect.
+- The live scenario `core.aims.goals` (`crates/engine/evals/goals/`, ADR-0125 section 4,
+  `model = "live"`) runs the same set on a real model and scores it against the same gold.
+
+## Consequences
+
+- Later cards of issue #668 build on `plugins::aims`: the run's ops, reminders, the dashboard's
+  block and the calendar layer each add only an access path of section 3.
+- Plugin goals are unchanged; the shared reminder budget is the reminders' card's change of
+  `plugins/host/goals.rs`.
+- The host gains one more SQLite file in `<plugins.state>` when `Host::open` starts opening it.

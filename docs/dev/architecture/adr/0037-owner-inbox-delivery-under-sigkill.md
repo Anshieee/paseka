@@ -139,8 +139,8 @@ Place: `Server::inject` and `Server::report_delivery` in `crates/engine/src/serv
   `event_id` with the recorded `session_id` and `turn` and starts nothing, unless the
   `attempt` is higher and the recorded turn's delivery was `silent`, which is a new delivery;
   a recorded turn the runtime no longer holds reads `unknown`. `InjectRequest.attempt`: the
-  same rule from the attempt's side. `crates/runtime-adapters/PLUGIN.md` sections 5.2, 6 and 7
-  follow: a runtime adapter keeps the record durable and fills its `delivery`.
+  same rule from the attempt's side. A runtime adapter would keep the record durable and fill its
+  `delivery` likewise.
 
 ### 4. Fix B: the due time of an orphaned `processing` row
 
@@ -283,8 +283,8 @@ Each card merges alone with the workspace green.
 
 1. Fix A: C6 0.6.0 and C8 0.5.0 (descriptions, `InboxDelivery`, fixtures, changelog,
    generated types), journal schema version 5 with its migration, the record in `inject` and
-   `report_delivery` in the order of section 3, `KEPT_DELIVERIES` and `Lanes.replays` removed,
-   `crates/runtime-adapters/PLUGIN.md` sections 5.2, 6 and 7; tests of windows 1, 1', 2, 9 and
+   `report_delivery` in the order of section 3, `KEPT_DELIVERIES` and `Lanes.replays` removed;
+   tests of windows 1, 1', 2, 9 and
    11 against the engine's C6 server, a restart included.
 2. Core: fix B in `Inbox::next_due` and `--deliver-tick-ms` (section 5); tests of the due time
    of an orphaned `processing` row and of the flag's range.

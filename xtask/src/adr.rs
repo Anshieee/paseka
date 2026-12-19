@@ -4,7 +4,8 @@
 //! file is gone, and where the rule of each went. A number is held by one file or one row of
 //! `RETIRED.md`, so a retired one is never given out again. Against a base revision, a new crate, an added or
 //! removed dependency, a new or removed `ecosystem.lock` product or contract requires a new
-//! ADR in the same change whose `Affects:` line names the object:
+//! ADR in the same change whose `Affects:` line (with the indented lines that continue it) names
+//! the object:
 //! `crates/<dir>`, `dep:<name>`, `lock:<product>`, `contract:<id>`.
 //! `INDEX.md` beside them is generated from their first lines and `RETIRED.md` by
 //! `cargo xtask adr-index`; the gate fails while it differs from a fresh generation.
@@ -81,9 +82,23 @@ pub fn run(root: &Path, base: Option<&str>) -> Res {
     }
 }
 
+/// The objects of the `Affects:` line and of the indented lines that continue it, so a wrapped
+/// list keeps every object.
 fn parse_affects(text: &str) -> BTreeSet<String> {
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("Affects:"))
+    let mut lists = Vec::new();
+    let mut open = false;
+    for line in text.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Affects:") {
+            lists.push(rest);
+            open = true;
+        } else if open && line.starts_with([' ', '\t']) && !line.trim().is_empty() {
+            lists.push(line.trim());
+        } else {
+            open = false;
+        }
+    }
+    lists
+        .into_iter()
         .flat_map(|rest| rest.split(','))
         .map(|t| t.trim().trim_matches('`').to_string())
         .filter(|t| !t.is_empty())
@@ -595,6 +610,23 @@ mod tests {
             "[dependencies]\nserde = \"1\"\n[dev-dependencies]\nproptest = \"1\"\n[workspace.dependencies]\nx = { path = \"x\" }\n",
         );
         assert_eq!(d.len(), 3);
+    }
+
+    #[test]
+    fn an_indented_continuation_of_the_affects_line_is_read() {
+        let a = parse_affects(
+            "# ADR-0007: x\nStatus: accepted\nAffects: crates/engine,\n  contract:C6, dep:ureq,\n\tlock:qb\nAmended by: none\n\n  crates/garden\n",
+        );
+        let want: BTreeSet<String> = ["crates/engine", "contract:C6", "dep:ureq", "lock:qb"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(a, want);
+        assert!(text_declares(
+            "# ADR-0009: x (C6 0.5.0)\nAffects: crates/engine,\n  contract:C6\n",
+            "C6",
+            "0.5.0"
+        ));
     }
 
     #[test]

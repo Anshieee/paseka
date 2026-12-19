@@ -1,5 +1,5 @@
 """The canary of deploy/canary/paseka-canary.py on a disposable install (ADR-0153, amendment of
-2026-12-08): its red night, then its green one.
+2026-12-08): its two red nights, then its green one.
 
 ``python3 ci/canary_run.py FROM TARGET CACHE WORKDIR`` runs as an account with password-less sudo
 under the runner's real systemd, with the fakes of ``ci/upgrade_run.py`` (GitHub and its API, the
@@ -8,17 +8,21 @@ older; the fake GitHub lists TARGET as the newest release and serves the assets 
 
 1. FROM installed as its owner installs it (``upgrade_run.install``), every unit active and
    ``paseka doctor`` passing; the account gets password-less sudo, as the canary's root mode needs
-   on the owner's host, ``backup.toml`` with ``canary`` among ``keep_tags``, and the canary's
-   script and units by ``paseka-canary install``.
+   on the owner's host, ``backup.toml`` with ``canary`` among ``keep_tags``, a manifest of
+   ``backup.d`` that adds a root's directory to the snapshot, and the canary's script and units by
+   ``paseka-canary install``.
 2. The red night: ``canary.toml`` names a doctor that fails while TARGET is installed (after
    writing a file under the state directory, which the restore must take away again).
    ``paseka-canary.service`` must then snapshot, update to TARGET, find the doctor red, restore the
    snapshot, install FROM again and pass the real doctor: report ``restored``, FROM installed, the
    file written before the snapshot there and the one written after it gone (kept in the replaced
-   directory), every unit active, the snapshot tagged ``canary``.
-3. The green night: the real doctor; the service updates to TARGET and keeps it (report
+   directory), the root's directory untouched and named in the report, every unit active, the
+   snapshot tagged ``canary``.
+3. The night of a failed install: the install of TARGET stops the engine and exits 1. The report
+   is ``restored`` again, FROM installed and every unit active, the engine too.
+4. The green night: the real doctor; the service updates to TARGET and keeps it (report
    ``updated``), and only the new snapshot keeps the tag ``canary``.
-4. The morning: ``paseka-canary-report.service`` publishes the report to the owner inbox once.
+5. The morning: ``paseka-canary-report.service`` publishes the report to the owner inbox once.
 
 Exit 0 when every check passed.
 """
@@ -39,6 +43,8 @@ from inbox_load import Failure
 
 ROOT = up.ROOT
 CANARY = ROOT / "deploy/canary"
+# A directory of root's in the snapshot: the account can read it and may not replace it.
+ROOT_DIR = "/etc/paseka-canary-root"
 
 
 def routes_of(cache: Path, tag: str) -> dict:
@@ -100,7 +106,17 @@ def run(cache: Path, work: Path, source: str, target: str) -> int:
     up.GitHub.routes[f"/repos{up.REPO}/releases?per_page=30"] = listing.encode()
     # releases?per_page=1 and releases/latest stay FROM's, which FROM's own install takes; the canary
     # names its release with --tag.
-    up.GitHub.routes["/canary/bootstrap.sh"] = (ROOT / "deploy/bootstrap.sh").read_bytes()
+    real = (ROOT / "deploy/bootstrap.sh").read_bytes()
+    up.GitHub.routes["/canary/bootstrap.sh"] = real
+    # The install of TARGET cut short with the engine stopped, the real one for every other release.
+    up.GitHub.routes["/canary/failing-bootstrap.sh"] = f"""case " $* " in
+*" --tag {target} "*)
+  runuser -u {up.ACCOUNT} -- env XDG_RUNTIME_DIR="/run/user/$(id -u {up.ACCOUNT})" \\
+    systemctl --user stop paseka-engine.service
+  echo "the canary test's failing install of {target}" >&2
+  exit 1 ;;
+esac
+""".encode() + real
     vendor = http.server.ThreadingHTTPServer(up.VENDOR, up.Vendor)
     vendor.daemon_threads = True
     threading.Thread(target=vendor.serve_forever, daemon=True).start()
@@ -129,6 +145,11 @@ def run(cache: Path, work: Path, source: str, target: str) -> int:
         if done.returncode != 0 or up.sudo("chmod", "0440", f"/etc/sudoers.d/{up.ACCOUNT}").returncode != 0:
             raise Failure(f"sudoers: {done.stderr.strip()}")
         write_as_account(f"{home}/.config/paseka/backup.toml", '[retention]\nkeep_tags = ["canary"]\n')
+        write_as_account(f"{home}/.config/paseka/backup.d/10-root.toml",
+                         f'[[state]]\nmodule = "host"\npath = "{ROOT_DIR}"\nkind = "dir"\n')
+        made = up.sudo("sh", "-c", f"umask 022 && mkdir {ROOT_DIR} && echo root > {ROOT_DIR}/file")
+        if made.returncode != 0:
+            raise Failure(f"{ROOT_DIR}: {made.stderr.strip()}")
         copied = up.sudo("install", "-d", "-o", up.ACCOUNT, "-g", up.ACCOUNT, f"{home}/canary-src")
         for name in sorted(p.name for p in CANARY.iterdir() if p.is_file()):
             copied = up.sudo("install", "-o", up.ACCOUNT, "-g", up.ACCOUNT, "-m", "0644", str(CANARY / name),
@@ -185,6 +206,10 @@ exec "$HOME/.local/bin/paseka" doctor
         if check.returncode != 0:
             raise Failure(f"the state directory is not the snapshot's: {check.stdout} {check.stderr}")
         found.append(f"the file of before the snapshot kept, the one of after it only in {check.stdout.strip()}")
+        left = [s for s in red.get("steps", []) if s.startswith("left in ") and s.endswith(f": {ROOT_DIR}")]
+        if not left or up.root_read(f"{ROOT_DIR}/file") != "root\n":
+            raise Failure(f"{ROOT_DIR} is not left alone and named: steps {red.get('steps')}")
+        found.append(left[0])
         snaps = canary_snapshots()
         if len(snaps) != 1:
             raise Failure(f"{len(snaps)} snapshots tagged canary, not 1")
@@ -194,6 +219,21 @@ exec "$HOME/.local/bin/paseka" doctor
     checks.run(f"red night: {target} restored to {source} from the snapshot", red_checks)
     checks.run("red night: every unit active after the restore", lambda: up.healthy(units, 180))
     checks.run("red night: paseka doctor after the restore", lambda: up.doctor(120))
+
+    write_as_account(f"{home}/.config/paseka/canary.toml",
+                     common.replace("/canary/bootstrap.sh", "/canary/failing-bootstrap.sh"))
+    failed = night("night of a failed install")
+
+    def failed_checks() -> str:
+        if failed.get("outcome") != "restored" or "its install failed" not in failed.get("summary", ""):
+            raise Failure(f"outcome {failed.get('outcome')}: {failed.get('summary')}; steps {failed.get('steps')}")
+        if not identity().startswith(f"{source}-"):
+            raise Failure(f"the install runs {identity()}, not {source}")
+        return f"{failed['summary']}; {identity()} installed again"
+
+    checks.run(f"failed install: {target} restored to {source} from the snapshot", failed_checks)
+    checks.run("failed install: every unit active after the restore", lambda: up.healthy(units, 180))
+    checks.run("failed install: paseka doctor after the restore", lambda: up.doctor(120))
 
     write_as_account(f"{home}/.config/paseka/canary.toml", common)
     green = night("green night")

@@ -2,8 +2,77 @@
 
 Semantic versioning per contract (ADR-0005). A breaking change (removed field, definition,
 enum value or operation; a field becoming required; a type or validation keyword changing;
-`additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
+`additionalProperties` becoming `false`; an `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`,
+`else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
+
+## C11 0.4.0
+- Calls through the broker with the owner's credential (ADR-0191). A connector whose manifest's
+  `key` names a grant of the registry (`google`) writes `BrokerCall` lines (`method`, `host`,
+  `path` with its query, no credential, no body) on the broker socket; the broker answers each
+  with a `BrokerCallReply`: `status` and `length`, followed by `length` bytes of the response
+  body, or `error` (`BrokerCallError`: `not_declared`, `refused`, `gated`, `key_unreadable`,
+  `auth_failed`, `source_unavailable`, `too_large`, `internal`) with `message`, and for `refused`
+  and `gated` the `operation` and its `tag` (`OperationTag`: `read`, `write_self`,
+  `act_external`). The registry declares the operations; the manifest is unchanged.
+- `LineType` gains `too_large`, a line with `external_id` only (a new `allOf` branch of `Line`,
+  which makes this a minor bump): an item the connector cannot deliver whole, which the runner
+  counts `too_large` as an item over the line's cap. No existing message changes meaning.
+  Fixtures `BrokerCall.list`, `BrokerCallReply.ok`, `BrokerCallReply.refused`, `Line.too_large`,
+  `BrokerCall.extra_headers`, `BrokerCall.relative_path`, `BrokerCallReply.unknown_error` and
+  `Line.too_large_with_text`.
+
+## C9 0.36.0
+- `[connectors.<name>]` gains the optional string `secrets` (additive, ADR-0056 section 5.4):
+  comma-separated stash secret names that make up the key the manifest's `key` names, instead
+  of `key_file`. The runner writes them into a key env-file of each run, mode 0600, one line
+  `NAME=` plus the value as a JSON string, passes its path as C11 `Request.key_file` and removes
+  it when the run ends; a secret the stash lacks or cannot open refuses the run with code
+  `key_unreadable`. Setting both keys refuses the run. No existing key changes meaning.
+  Fixtures `root.connectors_secrets` and `root.connectors_secrets_list`.
+
+## C11 0.3.1
+- Description of `Manifest.key`: the owner's `connectors.<name>.secrets` can make up the key
+  instead of `key_file` (ADR-0056 section 5.4). Description only: no definition, field or
+  validation keyword changes.
+## C7 0.23.0
+- New method `dated` (additive, ADR-0190): `DatedRequest` (`from` and `to`, days `YYYY-MM-DD`,
+  at most 62) answered by `DatedResponse` (`items`, at most 500, and the optional `truncated`).
+  A `DatedItem` is one current fact on one day: `day`, `kind` (`DatedKind`: `event`, a fact of an
+  `event` entity whose `valid_from` is a date its source gave ahead of the day, after it was
+  observed; `birthday`, each anniversary of a
+  person's `birthday` given as a date), `entity`, `name`, `fact`, `text` (cut to 240 characters) and, of a birthday, the
+  `year` of its date. Reads only; the owner's alone, like every method but `search` and
+  `pointers`. No existing method or definition changes. Fixtures `DatedRequest.week`,
+  `DatedResponse.two`, `DatedResponse.empty`, `DatedRequest.missing_to`,
+  `DatedRequest.extra_view`, `DatedRequest.bad_day` and `DatedItem.unknown_kind`.
+
+## C12 1.2.0
+- A plugin's days for the dashboard's calendar (additive, ADR-0187). `Manifest` gains the
+  optional `[days]` (`DaysDecl`, the `tool` of a `read` tool). The host calls it with `from`,
+  `to` and `today` (at most 42 days) and passes its `Days` answer unchanged: `from`, `to` and up
+  to 8 `DayLayer`s, each an `id` (`food`, `steps`, `sleep`, `weight`, `money`, `goals`,
+  `important` or the plugin's own), `label`, `unit`, one `DayCell` per day (`day`, `state`, the
+  optional `value`, `text` and up to 3 `lines`) and the optional `total` of the finished days
+  (`DayTotal`: `sum`, `average`, their `_text`, `met` and `judged`). `DayState` is `met`,
+  `missed`, `no_data` or `open` (recorded but not judged). A plugin declaring `[days]` needs a
+  host of 1.2.0: declare `contract = "1.2.0"`. No existing field changes meaning. Fixtures
+  `DaysDecl.food`, `Days.week`, `Days.empty`, `DayCell.bad_state`, `DayCell.four_lines` and
+  `DayLayer.bad_id`.
+
+## C6 0.25.0
+- New method `day_summary` (additive, ADR-0188): `DaySummaryRequest` (`day`, a `Day`
+  `YYYY-MM-DD`, and `generate`) answered by `DaySummaryAnswer` (`day`, `state` a
+  `DaySummaryState` of `ready`, `pending`, `missing` or `failed`, the optional `summary` and
+  `reason`). A `DaySummary` is the prose `text` (at most 1,200 characters), up to 12 `events`
+  (`DayEvent`: an optional `time` `HH:MM`, `text` and a `DayEventSource` of a `DaySourceKind`,
+  `mail`, `chat`, `plugin` or `other`, with an optional `label`), up to 8 `people`
+  (`DayPerson`: `name` and an optional `note`), the `sources` it was written from, `generated_at`
+  and the optional `model`. No existing method or definition changes. Fixtures
+  `DaySummaryRequest.generate`, `DaySummaryAnswer.ready`, `DaySummaryAnswer.pending`,
+  `DaySummaryAnswer.failed`, `DaySummary.empty_day`, `DaySummaryRequest.missing_generate`,
+  `DaySummaryRequest.bad_day`, `DaySummaryAnswer.unknown_state`, `DayEvent.bad_time`,
+  `DayEventSource.unknown_kind` and `DaySummary.too_many_people`.
 
 ## C9 0.35.0
 - `[night]` gains the optional integer `person_min_facts` (additive, ADR-0186 section 8): the

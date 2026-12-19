@@ -78,7 +78,7 @@ const sandbox = {
   location: { hash: '#/tab/activity' },
   history: { replaceState: function (s, title, url) { sandbox.location.hash = url; } },
   addEventListener: function (type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-  setTimeout: function (fn) { fn(); return 0; },
+  setTimeout: function (fn, ms) { if (!(ms >= 45000)) fn(); return 0; }, // the page's answer deadline never passes
   clearTimeout: function () {},
   setInterval: function () { return 0; },
   clearInterval: function () {},
@@ -93,7 +93,7 @@ async function settle() { for (let i = 0; i < 30; i++) await new Promise(functio
 const main = document.getElementById('main');
 function block(id) { return main.all().find(function (e) { return e.getAttribute('id') === 'c-' + id; }) || null; }
 
-for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
 await settle();
 
 // The table shows its main columns first (the push-ups and steps, the columns with a number); "In detail" shows all.

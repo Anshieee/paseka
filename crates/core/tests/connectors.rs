@@ -1,9 +1,12 @@
 //! `paseka-connectors` against a fake C10 socket, with `paseka-connector-test`, scripted stdio
 //! connectors and scripted MCP servers over pipes; `serve` under SIGTERM. A fake `systemd-run` on `PATH` records its argv, skips the launcher,
 //! which refuses outside a unit, runs the connector under `timeout` for `RuntimeMaxSec=` and
-//! prints the real one's start and result lines, or fails to start under a marker file; a fake
-//! `systemctl` records its argv and stops the run. A scripted connector stands in for the
-//! launcher's stderr line where a test needs it.
+//! prints the real one's start and result lines, or fails to start under a marker file; under
+//! another marker it connects the run's broker as fd 3 named `broker`, as `OpenFile=` does, and
+//! keeps the connector's environment. A fake `systemctl` records its argv and stops the run. A
+//! scripted connector stands in for the launcher's stderr line where a test needs it. An api
+//! source's holder is `paseka-connectors-https` built with its `connectors-loopback-http` test
+//! switch, sending to a loopback fake of the source.
 
 mod common;
 
@@ -21,9 +24,17 @@ use std::thread;
 use std::time::Duration;
 
 use paseka_contracts::generated::c11::{RunOutcome, RunRecord};
+use paseka_core::connectors::Api;
+use paseka_core::connectors::holder::LOOPBACK;
+use paseka_core::plugins::{Host, Settings};
 use serde_json::{Value, json};
 
+use common::checks::{
+    Checks, MULTILINE, SECRETS, STASH_KEY, copy_key, key_entries, put, put_google, put_stash_key,
+    stash_key_records,
+};
 use common::http::{json_answer, read_request};
+use common::packages::settings_in;
 use common::{Scratch, unix_now, write_mode};
 
 const RUNNER: &str = env!("CARGO_BIN_EXE_paseka-connectors");
@@ -181,7 +192,19 @@ shift
 while [ "$1" != -- ]; do shift; done
 shift
 echo "Running as unit: $unit; invocation ID: 0f" >&2
-sh -c 'echo $$ > "$0"; exec timeout "$@"' '{fakes}/'"$unit.pid" "$max" "$@"
+if [ -e '{fakes}/pass-broker' ]; then
+  env > '{fakes}/unit-env'
+  python3 -c 'import os, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+os.dup2(s.fileno(), 3)
+# When the socket already is fd 3, dup2 leaves it close-on-exec.
+os.set_inheritable(3, True)
+os.execvp(sys.argv[2], sys.argv[2:])' "${{broker%:broker}}" timeout "$max" \
+    sh -c 'LISTEN_PID=$$ LISTEN_FDS=1 LISTEN_FDNAMES=broker exec "$0" "$@"' "$@"
+else
+  sh -c 'echo $$ > "$0"; exec timeout "$@"' '{fakes}/'"$unit.pid" "$max" "$@"
+fi
 code=$?
 case $code in
   0) result=success ;;
@@ -315,6 +338,28 @@ exit $code
             format!("#!/bin/sh\n{body}\n").as_bytes(),
             0o755,
         );
+    }
+
+    /// A `/bin/sh` script as connector `name` that needs `key`, under `timeout` seconds when
+    /// given.
+    fn keyed_script(&self, name: &str, key: &str, timeout: Option<u64>, body: &str) {
+        self.script(name, body);
+        let mut keyed = manifest(name, "run.sh");
+        keyed["key"] = json!(key);
+        if let Some(timeout) = timeout {
+            keyed["timeout"] = json!(timeout);
+        }
+        self.manifest(name, &keyed);
+    }
+
+    /// Asserts that neither `connectors.log` nor `stderr` holds a part of a synthetic secret.
+    fn no_secret_value(&self, stderr: &str) {
+        let log = fs::read_to_string(self.log()).expect("log");
+        let multiline: Vec<&str> = MULTILINE.1.lines().collect();
+        for part in SECRETS.iter().chain(&multiline) {
+            assert!(!log.contains(part), "{part} in the log");
+            assert!(!stderr.contains(part), "{part} in stderr");
+        }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -945,6 +990,176 @@ fn the_run_record_lists_its_fields_and_grants_without_key_value_or_content() {
         assert!(!text.contains("synthetic item"));
         assert!(!text.contains("key sha256"));
     }
+}
+
+#[test]
+fn stash_secrets_reach_a_run_as_its_own_0600_key_file_gone_after_every_outcome() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put_stash_key(&stash);
+    let runs = [
+        (
+            "mail-ok",
+            r#"printf '%s\n' '{"type":"done"}'"#,
+            None,
+            RunOutcome::Ok,
+        ),
+        (
+            "mail-error",
+            r#"printf '%s\n' '{"type":"error","code":"source_unavailable","message":"synthetic"}'"#,
+            None,
+            RunOutcome::Error,
+        ),
+        (
+            "mail-timeout",
+            "exec sleep 30",
+            Some(1),
+            RunOutcome::Timeout,
+        ),
+    ];
+    let names: Vec<&str> = runs.iter().map(|run| run.0).collect();
+    bed.config(&names.join(","), &stash_key_records(&stash, &names));
+    let store = paseka_stash::Store::new(&stash);
+    let values: Vec<(String, String)> = STASH_KEY
+        .iter()
+        .map(|name| {
+            let value = store.get(name).expect("stash").expect("secret");
+            ((*name).to_owned(), value)
+        })
+        .collect();
+    assert!(values[1].1.starts_with('{') && values[2].1.contains('\n'));
+
+    for (name, ending, timeout, outcome) in runs {
+        let seen = bed.scratch.0.join(format!("seen-{name}"));
+        fs::create_dir(&seen).expect("seen dir");
+        bed.keyed_script(
+            name,
+            "notes",
+            timeout,
+            &format!("{}\n{ending}", copy_key(&seen)),
+        );
+
+        let out = bed.run(name);
+        assert_eq!(bed.last().outcome, outcome, "{}", stderr(&out));
+        let read = |file: &str| fs::read_to_string(seen.join(file)).expect(file);
+        assert_eq!(read("mode"), "600\n", "{name}");
+        assert_eq!(key_entries(&read("key")), values, "{name}");
+        let path = PathBuf::from(read("path"));
+        assert_eq!(path.parent(), Some(bed.run_dir().as_path()), "{name}");
+        let calls = bed.calls();
+        let call = calls
+            .iter()
+            .rfind(|c| c.starts_with("systemd-run "))
+            .expect("call");
+        assert!(
+            call.contains(&format!(" exec {name} "))
+                && call.contains(&format!(" --key {} -- ", path.display())),
+            "{call}"
+        );
+        assert!(!path.exists(), "{name}: {}", path.display());
+        assert_eq!(bed.left_in_run_dir(), Vec::<String>::new(), "{name}");
+        bed.no_secret_value(&stderr(&out));
+    }
+
+    fs::write(bed.fakes().join("fail-start"), "").expect("marker");
+    let out = bed.run("mail-ok");
+    assert_eq!(bed.last().code.as_deref(), Some("unit_start_failed"));
+    assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+    bed.no_secret_value(&stderr(&out));
+}
+
+#[test]
+fn a_grant_of_the_registry_reaches_only_the_broker_and_a_key_file_for_it_is_refused() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put_stash_key(&stash);
+    let seen = bed.scratch.0.join("seen");
+    fs::create_dir(&seen).expect("seen dir");
+    let keep = format!(
+        "read -r request\nprintf '%s' \"$request\" > '{}'\nprintf '%s\\n' '{{\"type\":\"done\"}}'",
+        seen.join("request").display()
+    );
+    bed.keyed_script("mail", "google", None, &keep);
+    bed.config("mail", &stash_key_records(&stash, &["mail"]));
+
+    let out = bed.run("mail");
+    assert_eq!(bed.last().outcome, RunOutcome::Ok, "{}", stderr(&out));
+    let request: Value =
+        serde_json::from_str(&fs::read_to_string(seen.join("request")).expect("request"))
+            .expect("request JSON");
+    assert_eq!(request["key_file"], Value::Null);
+    let calls = bed.calls();
+    let call = calls
+        .iter()
+        .rfind(|c| c.starts_with("systemd-run "))
+        .expect("call");
+    assert!(!call.contains(" --key "), "{call}");
+    assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+    bed.no_secret_value(&stderr(&out));
+
+    let owner_file = bed.scratch.0.join("google.env");
+    fs::write(&owner_file, "GOOGLE_OAUTH_TOKEN=synthetic\n").expect("owner key file");
+    bed.config(
+        "mail",
+        &format!(
+            "[connectors.mail]\nkey_file = \"{}\"\n",
+            owner_file.display()
+        ),
+    );
+    let before = bed.calls().len();
+    let out = bed.run("mail");
+    let record = bed.last();
+    assert_eq!(
+        (record.outcome, record.code.as_deref()),
+        (RunOutcome::Refused, Some("owner_record"))
+    );
+    assert!(
+        stderr(&out).contains("key google is a grant, which only the broker holds"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(bed.calls().len(), before);
+}
+
+#[test]
+fn a_secret_the_stash_lacks_or_cannot_open_is_refused_by_name_before_any_unit_or_file() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put_google(&stash, None);
+    bed.keyed_script("mail", "google", None, r#"printf '%s\n' '{"type":"done"}'"#);
+    bed.config("mail", &stash_key_records(&stash, &["mail"]));
+
+    let out = bed.run("mail");
+    assert_eq!(out.status.code(), Some(1));
+    let record = bed.last();
+    assert_eq!(
+        (record.outcome, record.code.as_deref(), record.unit),
+        (RunOutcome::Refused, Some("key_unreadable"), None)
+    );
+    assert!(
+        stderr(&out).contains("mail refused key_unreadable: stored 0")
+            && stderr(&out)
+                .contains("connectors.mail.secrets: the stash holds no secret GOOGLE_OAUTH_TOKEN"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(bed.calls(), Vec::<String>::new());
+    assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+    bed.no_secret_value(&stderr(&out));
+
+    put_stash_key(&stash);
+    fs::write(stash.join("key"), [7u8; 32]).expect("another stash key");
+    let out = bed.run("mail");
+    assert_eq!(bed.last().code.as_deref(), Some("key_unreadable"));
+    assert!(
+        stderr(&out).contains("connectors.mail.secrets: secret GOOGLE_OAUTH_CLIENT: ")
+            && stderr(&out).contains("the value of GOOGLE_OAUTH_CLIENT does not open"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(bed.calls(), Vec::<String>::new());
+    assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+    bed.no_secret_value(&stderr(&out));
 }
 
 #[test]
@@ -1938,43 +2153,49 @@ fn an_mcp_server_that_stops_answering_ends_at_the_manifest_timeout() {
     );
 }
 
+/// A plugin host whose config is the bed's `paseka.toml`, with its own files beside the bed's.
+fn host(bed: &Bed) -> Host {
+    let settings = Settings {
+        config: bed.scratch.0.join("paseka.toml"),
+        ..settings_in(&bed.scratch.0.join("host"))
+    };
+    Host::open(settings).expect("host")
+}
+
+/// The synthetic source's argv: `paseka-connector-mcp-synthetic` with `args`.
+fn synthetic(args: &[&str]) -> Vec<String> {
+    let program = built("paseka-connector-mcp-synthetic");
+    std::iter::once(program.to_str().expect("UTF-8 path"))
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `command` registered through the host as the custom connector `name` of `kind`, with
+/// `recipe` as its `recipe.json` when given; the bed's config is written first.
+fn register(bed: &Bed, name: &str, kind: &str, command: &[String], recipe: Option<&Value>) {
+    host(bed)
+        .connector_custom_add(name, kind, command)
+        .expect("registered");
+    if let Some(recipe) = recipe {
+        fs::write(bed.dir().join(name).join("recipe.json"), recipe.to_string()).expect("recipe");
+    }
+}
+
 #[test]
-fn the_mcp_example_puts_the_test_connectors_bodies_byte_for_byte_for_the_same_records() {
+fn a_registered_wrapper_puts_the_test_connectors_bodies_byte_for_byte_for_the_same_records() {
     let bodies = |transport: &str| {
         let bed = Bed::new();
         if transport == "mcp" {
-            let bin = bed.dir().join("synthetic").join("bin");
-            fs::create_dir_all(&bin).expect("bin dir");
-            let example = bin.join("paseka-connector-mcp-example");
-            symlink(built("paseka-connector-mcp-example"), &example).expect("symlink");
-            let mut manifest = manifest("synthetic", "bin/paseka-connector-mcp-example");
-            manifest["transport"] = json!("mcp");
-            manifest["command"] = json!([
-                "bin/paseka-connector-mcp-example",
-                "--tool",
-                "list_records",
-                "--entries",
-                "records",
-                "--id",
-                "id",
-                "--text",
-                "body",
-                "--cursor",
-                "seq",
-                "--after",
-                "after",
-                "--limit",
-                "limit",
-                "--",
-                built("paseka-connector-mcp-synthetic"),
-                "--count",
-                "100",
-            ]);
-            bed.manifest("synthetic", &manifest);
+            bed.config("", "");
+            let recipe = json!({"tool": "list_records", "entries": "records", "id": "id",
+                "text": "body", "cursor": "seq", "after": "after", "limit": "limit"});
+            let server = synthetic(&["--count", "100"]);
+            register(&bed, "synthetic", "mcp", &server, Some(&recipe));
         } else {
             bed.test_connector("synthetic", None);
+            bed.config("synthetic", "");
         }
-        bed.config("synthetic", "");
         let archive = bed.archive("synthetic");
         let out = bed.run("synthetic");
         assert!(out.status.success(), "{transport}: {}", stderr(&out));
@@ -1993,4 +2214,297 @@ fn the_mcp_example_puts_the_test_connectors_bodies_byte_for_byte_for_the_same_re
         r#"{"source":"synthetic","external_id":"item-1","kind":"text/plain","text":"synthetic item 1","bytes_b64":"c3ludGhldGljIGl0ZW0gMQ=="}"#
     );
     assert!(stdio == mcp, "the bodies differ");
+}
+
+#[test]
+fn an_unexplored_custom_connector_stores_its_listing_and_ends_internal_until_its_recipe_pulls() {
+    let bed = Bed::new();
+    bed.config("", "");
+    register(&bed, "notes", "mcp", &synthetic(&["--count", "3"]), None);
+    let archive = bed.archive("notes");
+
+    let listed = bed.runner(&["list"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(
+        String::from_utf8_lossy(&listed.stdout),
+        "notes mcp every 3600s\n"
+    );
+    let out = bed.run("notes");
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let line = stderr(&out);
+    assert!(
+        line.contains(
+            "notes error internal: stored 0, duplicate 0, conflict 0, too_large 0, \
+             cursor unchanged"
+        ) && line.contains("; unexplored: listing stored, no recipe"),
+        "{line}"
+    );
+    let record = bed.last();
+    assert_eq!(
+        (record.outcome, record.code.as_deref()),
+        (RunOutcome::Error, Some("internal"))
+    );
+    // The goals run shows a source `error` when its last recorded run is not `ok` and no later
+    // run started.
+    assert_eq!(bed.runner_state("notes")["last_start"], json!(record.at));
+    let path = bed.state().join("notes/listing.json");
+    let mode = fs::metadata(&path)
+        .expect("listing.json")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let stored = fs::read(&path).expect("listing.json");
+    let listing: Value = serde_json::from_slice(&stored).expect("JSON");
+    assert_eq!(listing["at"], json!(record.at));
+    let tools = &listing["listing"]["tools"];
+    assert_eq!(tools[0]["name"], "list_records", "{listing}");
+    assert_eq!(tools[0]["read_only"], "allowed");
+    assert!(
+        tools[0]["sample"]
+            .as_str()
+            .expect("sample")
+            .contains("synthetic item 3"),
+        "{listing}"
+    );
+    assert_eq!(tools[1]["name"], "send_message");
+    assert!(
+        tools[1]["read_only"]
+            .as_str()
+            .expect("verdict")
+            .starts_with("refused tool send_message: "),
+        "{listing}"
+    );
+    assert_eq!(archive.ids(), Vec::<String>::new());
+    assert_eq!(bed.cursor("notes"), None);
+
+    let recipe = json!({"tool": "list_records", "entries": "records", "id": "id",
+        "text": "body", "cursor": "seq", "after": "after", "limit": "limit"});
+    let written =
+        host(&bed).connector_custom_recipe("notes", recipe.as_object().expect("an object"));
+    assert_eq!(written, Ok("notes".to_owned()));
+    let out = bed.run("notes");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(bed.last().outcome, RunOutcome::Ok);
+    assert_eq!(archive.ids(), items(1, 3));
+    assert_eq!(bed.cursor("notes").as_deref(), Some("3"));
+    assert_eq!(fs::read(&path).expect("listing.json"), stored, "left alone");
+    register(
+        &bed,
+        "mapped",
+        "mcp",
+        &synthetic(&["--count", "2"]),
+        Some(&recipe),
+    );
+    let out = bed.run("mapped");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!bed.state().join("mapped/listing.json").exists());
+
+    assert_eq!(
+        host(&bed).connector_custom_remove("notes"),
+        Ok("notes".to_owned())
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_cli_connector_runs_only_while_the_owners_record_gives_it_no_network_or_write_path() {
+    let bed = Bed::new();
+    let calls = bed.scratch.0.join("calls-of-the-program");
+    let calls = calls.to_str().expect("UTF-8 path");
+    let recipe = json!({"entries": "records", "id": "id", "text": "body", "cursor": "seq",
+        "after": "--after", "limit": "--limit"});
+    bed.config("", "");
+    let program = synthetic(&["--cli", "--calls", calls, "--count", "3"]);
+    register(&bed, "notes", "cli", &program, Some(&recipe));
+    let archive = bed.archive("notes");
+    let outbox = bed.scratch.0.join("outbox");
+    fs::create_dir(&outbox).expect("outbox");
+    for widening in [
+        "network = \"direct\"".to_owned(),
+        format!("write = \"{}\"", outbox.display()),
+        "allow = \"source.example.org:443\"".to_owned(),
+        "landlock = \"off\"".to_owned(),
+    ] {
+        bed.config("", &format!("[connectors.notes]\n{widening}\n"));
+        let out = bed.run("notes");
+        assert_eq!(out.status.code(), Some(1), "{widening}: {}", stderr(&out));
+        let line = stderr(&out);
+        assert!(
+            line.contains("notes error internal: stored 0")
+                && line.contains("refused command ")
+                && line.contains("so register one that needs the network as an MCP server"),
+            "{widening}: {line}"
+        );
+        assert!(
+            !Path::new(calls).exists(),
+            "{widening}: the program started"
+        );
+    }
+
+    bed.config("", "[connectors.notes]\nread = \"/usr/share\"\n");
+    let out = bed.run("notes");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(archive.ids(), items(1, 3));
+    assert_eq!(fs::read_to_string(calls).expect("calls"), "run\n");
+}
+
+/// The stash secret of the api source `notes` and its synthetic key.
+const NOTES_KEY: (&str, &str) = ("NOTES_KEY", "synthetic-key-one");
+
+impl Bed {
+    /// The api source `notes` of `api.example.test` registered through the host with its recipe,
+    /// its key the stash secret [`NOTES_KEY`] of `stash` in `X-Api-Key` after `Key `; the fake
+    /// `systemd-run` passes its runs the broker.
+    fn api_source(&self, stash: &Path) {
+        self.config("", &format!("[stash]\ndir = \"{}\"\n", stash.display()));
+        let api = Api {
+            host: "api.example.test".to_owned(),
+            header: "X-Api-Key".to_owned(),
+            prefix: "Key ".to_owned(),
+            secret: NOTES_KEY.0.to_owned(),
+            explore: "/".to_owned(),
+        };
+        host(self)
+            .connector_custom_add_api("notes", &api)
+            .expect("registered");
+        let recipe = json!({"path": "/v1/notes", "entries": "records", "id": "id", "text": "body",
+            "cursor": "seq", "after": "after", "limit": "limit"});
+        fs::write(self.dir().join("notes/recipe.json"), recipe.to_string()).expect("recipe");
+        fs::write(self.fakes().join("pass-broker"), "").expect("marker");
+    }
+
+    /// One run of `notes` whose holder sends every call to `checks`.
+    fn run_api(&self, checks: &Checks) -> Output {
+        let addr = checks.url.strip_prefix("http://").expect("an http URL");
+        self.command(&["run", "notes"])
+            .env(LOOPBACK, addr)
+            .output()
+            .expect("run paseka-connectors")
+    }
+}
+
+/// Every regular file under `dir` with its bytes; none when `dir` does not exist.
+fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("{}: {e}", dir.display()),
+        };
+        for entry in entries {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.is_file() {
+                let bytes = fs::read(&path).expect("a file");
+                files.push((path, bytes));
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn an_api_source_pulls_a_page_through_its_holder_and_its_key_reaches_only_the_source() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put(&stash, NOTES_KEY.0, NOTES_KEY.1);
+    bed.api_source(&stash);
+    let checks = Checks::start();
+    let records = json!({"records": [{"id": 1, "body": "note 1", "seq": 1},
+        {"id": 2, "body": "note 2", "seq": 2}]});
+    checks.answer_with("200 OK", &records.to_string());
+    let archive = bed.archive("notes");
+
+    let out = bed.run_api(&checks);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // The goals run reads a source whose last run ended `ok` with status `ok`.
+    assert_eq!(bed.last().outcome, RunOutcome::Ok, "{}", stderr(&out));
+    assert_eq!(archive.ids(), ["1", "2"]);
+    assert_eq!(bed.cursor("notes").as_deref(), Some("2"));
+    let heads: Vec<Vec<String>> = checks.heads.try_iter().collect();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0][0], "GET /v1/notes?limit=100 HTTP/1.1");
+    let keyed = format!("X-Api-Key: Key {}", NOTES_KEY.1);
+    assert!(
+        heads[0].contains(&keyed),
+        "the key goes in the registered header after its prefix"
+    );
+
+    let key = NOTES_KEY.1.as_bytes();
+    let mut seen = vec![
+        (
+            PathBuf::from("the run record"),
+            fs::read(bed.log()).expect("log"),
+        ),
+        (
+            PathBuf::from("the unit's argv"),
+            bed.calls().join("\n").into_bytes(),
+        ),
+        (
+            PathBuf::from("the unit's environment"),
+            fs::read(bed.fakes().join("unit-env")).expect("unit env"),
+        ),
+        (PathBuf::from("stderr"), out.stderr.clone()),
+    ];
+    seen.extend(files_under(&bed.run_dir()));
+    seen.extend(files_under(&bed.state()));
+    seen.extend(files_under(&bed.dir()));
+    for (what, bytes) in &seen {
+        assert!(
+            !bytes.windows(key.len()).any(|w| w == key),
+            "the key is in {}",
+            what.display()
+        );
+    }
+}
+
+#[test]
+fn an_api_source_without_its_secret_is_refused_key_unreadable_and_a_401_ends_auth_failed() {
+    let bed = Bed::new();
+    let stash = bed.scratch.0.join("stash");
+    put(&stash, "OTHER_KEY", "synthetic-key-two");
+    bed.api_source(&stash);
+    let checks = Checks::start();
+    checks.answer_with("200 OK", r#"{"records": []}"#);
+    let archive = bed.archive("notes");
+
+    let out = bed.run_api(&checks);
+    let record = bed.last();
+    // A run that ends other than `ok` makes the goals run's status of the source `error`.
+    assert_eq!(
+        (record.outcome, record.code.as_deref()),
+        (RunOutcome::Refused, Some("key_unreadable")),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("api.json of notes: the stash holds no secret NOTES_KEY"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(record.unit, None);
+    assert_eq!(bed.calls(), Vec::<String>::new());
+    assert_eq!(checks.heads.try_iter().count(), 0);
+
+    put(&stash, NOTES_KEY.0, NOTES_KEY.1);
+    checks.answer_with("401 Unauthorized", "{}");
+    let out = bed.run_api(&checks);
+    let record = bed.last();
+    assert_eq!(
+        (record.outcome, record.code.as_deref()),
+        (RunOutcome::Error, Some("auth_failed")),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("GET api.example.test/v1/notes answered HTTP 401"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(checks.heads.try_iter().count(), 1);
+    assert_eq!(archive.ids(), Vec::<String>::new());
+    assert_eq!(bed.cursor("notes"), None);
 }

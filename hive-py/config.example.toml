@@ -122,7 +122,8 @@ vendor_auth = 3600
 wait_on_finished = 3600
 
 # A failed worker round waits base_s doubled per consecutive retry, capped at max_s.
-# A judge rework is not a failure and takes no backoff: its next round starts on the next tick.
+# A judge rework is not a failure and takes no backoff: its next round starts on the next tick. Neither does a
+# round whose report does not quote a claimed clarification (a second such miss blocks the card).
 [retry_backoff]
 base_s = 300
 max_s = 3600

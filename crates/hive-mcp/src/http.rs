@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
+use std::net::TcpStream;
+use std::time::Instant;
 
 use paseka_contracts::BUILD_VERSION;
 
@@ -10,6 +12,32 @@ use paseka_contracts::BUILD_VERSION;
 pub const MAX_HEAD: usize = 16 * 1024;
 /// The most bytes of a request body.
 pub const MAX_BODY: usize = 1024 * 1024;
+
+/// A stream whose every read ends by one deadline: a client that sends its request a byte at a
+/// time cannot hold a connection past the deadline (a timeout per read alone would let it).
+pub struct Deadline<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl<'a> Deadline<'a> {
+    /// Reads of `stream` until `until`.
+    pub fn new(stream: &'a TcpStream, until: Instant) -> Self {
+        Self { stream, until }
+    }
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        let mut stream = self.stream;
+        stream.read(buf)
+    }
+}
 
 /// One request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +205,16 @@ pub fn read_request(input: &mut impl Read) -> Result<Request, Option<u16>> {
     if request.header("transfer-encoding").is_some() {
         return Err(Some(501));
     }
+    // Two `Content-Length` fields are a smuggling shape (RFC 9112 section 6.3): refused.
+    if request
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "content-length")
+        .count()
+        > 1
+    {
+        return Err(Some(400));
+    }
     let length = match request.header("content-length") {
         None => 0,
         Some(v) => v.parse::<usize>().map_err(|_| Some(400))?,
@@ -202,6 +240,41 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn two_content_lengths_are_refused() {
+        let raw = b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(read_request(&mut &raw[..]), Err(Some(400)));
+    }
+
+    #[test]
+    fn a_request_sent_a_byte_at_a_time_ends_at_the_deadline() {
+        use std::io::Write as _;
+        use std::net::TcpListener;
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        // A byte every 20 ms for 3 s: no single read waits long, the whole request never ends.
+        let trickle = std::thread::spawn(move || {
+            for _ in 0..150 {
+                if client.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let started = Instant::now();
+        let mut input = Deadline::new(&server, started + Duration::from_millis(200));
+        assert_eq!(read_request(&mut input), Err(None));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        drop(server);
+        trickle.join().unwrap();
+    }
 
     #[test]
     fn reads_a_request_and_refuses_what_is_outside_the_limits() {

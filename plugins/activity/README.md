@@ -6,7 +6,8 @@ The activity product plugin of paseka (ADR-0141, ADR-0147). The program
 chat and the web. Every number is computed by the program; the agent and the clients only show
 it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
 
-- `plugin.toml`: the manifest (C12 `Manifest`); one typed setting, `primary_source`.
+- `plugin.toml`: the manifest (C12 `Manifest`); three typed settings, `primary_source` and the
+  calendar's optional goals `sleep_goal_hours` and `weight_goal_kg`.
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only; a store older than
   v0.1.0-alpha.9's is refused) and the tools' input and output schemas (`tools.json`).
 - `skills/activity-logging/`: the agent's skill, copied into the engine's skills directory under
@@ -30,7 +31,7 @@ the connector (what the sport is, in one line; how many wait and since when; the
 and can be changed in Settings), and so is each manual entry next to a connector's of the same
 kind and day (ADR-0152). Without a connector nothing changes.
 
-Weight (ADR-0165) is outside the kinds: no day's sum, no goal, no place in the week's matrix. A
+Weight (ADR-0165) is outside the kinds: no day's sum, no place in the week's matrix. A
 weigh-in is logged by hand (`activity_weight_log`, from the chat or the tab's form "Log weight")
 or comes from any connector that writes the C12 type `weight`, such as `garmin`. The core's data
 layer keeps every weigh-in (ADR-0167 section 10): the hand entry is a `data.weight` record
@@ -55,5 +56,13 @@ id). The layer joins a hand night and a connector's night into one record that s
 interval and the connector's measures (asleep time, stages, score); a nap is always its own
 record. The owner corrects or deletes one with `activity_sleep_correct` (the host's
 `data_correct`). `activity_sleep` reads 14 days by default: last night (the latest night by its
-end), the day's naps and the period's records with their sources; the tab shows last night's
-duration and interval, the form and the period's records.
+end that ended on the day asked; none when the watch has not synced it, and the note then names
+the day of the last known night), the day's naps and the period's records with their sources;
+the tab shows last night's duration and interval, the form and the period's records.
+
+The dashboard's calendar, the Today page and the day page read the plugin's days (`[days]`,
+`activity_days`, ADR-0187): for each day of the range asked, at most 42, the layer `steps` (the
+built-in "Steps" against its day goal, the day's other kinds as its lines), `sleep` (the day's night
+in hours against the optional setting `sleep_goal_hours`) and `weight` (the day's last weigh-in
+against the optional ceiling `weight_goal_kg`), each day `met`, `missed`, `open` (no goal set, or
+today still running) or `no_data`, with the sum and the mean of the days before today.

@@ -1,10 +1,11 @@
 """Load client of the `paseka-inbox` budgets in ``ci/budgets.sh`` (ADR-0007 section 4).
 
-``python3 ci/inbox_load.py PASEKA_INBOX WORKDIR`` spawns ``PASEKA_INBOX serve`` on a synthetic
+``python3 ci/inbox_load.py PASEKA_INBOX WORKDIR MAX_P99_US`` spawns ``PASEKA_INBOX serve`` on a synthetic
 ``paseka.toml`` with a root and socket under WORKDIR, drives it over its Unix socket and stops it;
 then it spawns ``serve`` with ``inbox.deliver`` on an enabled root with nothing queued against a
 fake engine socket and measures its idle (ADR-0036 section 9). It prints one ``<name> <value>`` line per measurement.
-The cycles run in ``PUBLISH_ROUNDS`` rounds, each on a fresh daemon and root.
+The cycles run in up to ``PUBLISH_ROUNDS`` rounds, each on a fresh daemon and root, until one
+keeps its publish p99 within ``MAX_P99_US``.
 Any non-200 answer or wrong body is a failure.
 """
 
@@ -17,11 +18,12 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 CYCLES = 10_000
 # The publish p99 budget compares the lowest round, so one noisy round of a shared runner does not
-# decide it.
+# decide it. A round within the budget decides it: the rounds after it are not run.
 PUBLISH_ROUNDS = 3
 IDLE_SECONDS = 10
 SETTLE_SECONDS = 1.0
@@ -30,6 +32,10 @@ FIRST_STARTS = 5
 READY_TIMEOUT = 5.0
 REQUEST_TIMEOUT = 30.0
 VECTORS = Path(__file__).resolve().parent.parent / "contracts/fixtures/c1/golden/vectors.json"
+
+
+# The publish round trips of a round in seconds, the daemon's wchar over them and its VmHWM.
+Round = tuple[list[float], int, int]
 
 
 class Failure(Exception):
@@ -213,7 +219,7 @@ def publish_p99(rounds: list[list[float]]) -> tuple[list[int], int]:
     return per_round, min(per_round)
 
 
-def publish_round(inbox: str, root: Path, path: str) -> tuple[list[float], int, int]:
+def publish_round(inbox: str, root: Path, path: str) -> Round:
     """The publish round trips of ``CYCLES`` cycles on a fresh ``serve`` of ``root``, the daemon's
     wchar over them and its VmHWM after them."""
     daemon, _ = spawn(inbox, root, path)
@@ -231,12 +237,23 @@ def publish_round(inbox: str, root: Path, path: str) -> tuple[list[float], int, 
     return samples, wchar, hwm
 
 
-def measure(inbox: str, work: Path) -> dict[str, int | str]:
+def rounds_until(max_p99_us: int, play: Callable[[int], Round]) -> list[Round]:
+    """The rounds ``play(0)``, ``play(1)``, ... up to the first whose publish p99 is within
+    ``max_p99_us``, at most ``PUBLISH_ROUNDS``."""
+    rounds: list[Round] = []
+    while len(rounds) < PUBLISH_ROUNDS:
+        rounds.append(play(len(rounds)))
+        if percentile_us(rounds[-1][0], 99) <= max_p99_us:
+            break
+    return rounds
+
+
+def measure(inbox: str, work: Path, max_p99_us: int) -> dict[str, int | str]:
     path = str(work / "inbox.sock")
     fresh = [work / f"fresh-{i}" for i in range(FIRST_STARTS)]
     first_start = median_ready(inbox, fresh, path)
     ready = median_ready(inbox, [fresh[0]] * READY_RESTARTS, path)
-    rounds = [publish_round(inbox, work / f"root-{r}", path) for r in range(PUBLISH_ROUNDS)]
+    rounds = rounds_until(max_p99_us, lambda r: publish_round(inbox, work / f"root-{r}", path))
     per_round, lowest = publish_p99([samples for samples, _, _ in rounds])
     switches, threads, deliver_hwm = idle_deliver(inbox, work, path)
     return {
@@ -246,7 +263,7 @@ def measure(inbox: str, work: Path) -> dict[str, int | str]:
         "first_start_us": first_start,
         "first_starts": FIRST_STARTS,
         "cycles": CYCLES,
-        "publish_rounds": PUBLISH_ROUNDS,
+        "publish_rounds": len(rounds),
         "vmhwm_kb": max(hwm for _, _, hwm in rounds),
         "write_bytes_per_event": max(wchar for _, wchar, _ in rounds) // CYCLES,
         "publish_p50_us": percentile_us([s for samples, _, _ in rounds for s in samples], 50),
@@ -306,12 +323,12 @@ def idle_deliver(inbox: str, work: Path, path: str) -> tuple[int, int, int]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: inbox_load.py PASEKA_INBOX WORKDIR", file=sys.stderr)
+    if len(argv) != 3 or not argv[2].isdecimal():
+        print("usage: inbox_load.py PASEKA_INBOX WORKDIR MAX_P99_US", file=sys.stderr)
         return 2
     try:
         check_signing()
-        results = measure(argv[0], Path(argv[1]))
+        results = measure(argv[0], Path(argv[1]), int(argv[2]))
     except (Failure, OSError) as e:
         print(f"inbox_load: {e}", file=sys.stderr)
         return 1

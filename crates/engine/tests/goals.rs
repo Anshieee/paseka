@@ -7,111 +7,60 @@
 
 mod c6_wire;
 mod fake_gateway;
+mod fake_host;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use c6_wire::{Engine, OWNER, ended, start, submit, turn_events};
 use fake_gateway::{
     FakeGateway, Scratch, call, last_user_texts, text, text_step, tool_step, turns,
 };
+use fake_host::FakeHost;
 use paseka_contracts::generated::c6::TurnEventType;
 use serde_json::{Value, json};
 
 const MARKER: &str = "⟦goal⟧";
 
-/// What the fake host answers to one request, given the requests before it.
-type Answer = dyn Fn(&Value, &[Value]) -> Option<Value> + Send + Sync;
-
-/// A plugin host's client socket: one JSON line in, one out, each request recorded.
-struct FakeHost {
-    socket: PathBuf,
-    requests: Arc<Mutex<Vec<Value>>>,
+/// The host of the reference deployment's limit, N = 1: an offer about protein until a used one
+/// was reported, then `max_per_day`.
+fn limited(dir: &Path) -> FakeHost {
+    FakeHost::start(
+        dir,
+        Duration::ZERO,
+        Box::new(|asked, before| {
+            Some(match asked["op"].as_str() {
+                Some("goals_context") => {
+                    let used = before
+                        .iter()
+                        .any(|r| r["op"] == "goals_nudged" && r["used"] == true);
+                    if used {
+                        json!({"ok": true, "result": {"none": "max_per_day"}})
+                    } else {
+                        let n = before.iter().filter(|r| r["op"] == "goals_context").count();
+                        offer(&format!("o-{}", n + 1))
+                    }
+                }
+                Some("goals_nudged") => nudged(asked),
+                _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "op"}}),
+            })
+        }),
+    )
 }
 
-impl FakeHost {
-    /// A host at `dir/plugins.sock` answering through `answer`, after `delay`; `None` from
-    /// `answer` closes the connection without a line.
-    fn start(dir: &Path, delay: Duration, answer: Box<Answer>) -> Self {
-        let socket = dir.join("plugins.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&requests);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
-                let mut line = String::new();
-                if BufReader::new(&stream).read_line(&mut line).is_err() {
-                    continue;
-                }
-                let Ok(asked) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-                let before = seen.lock().unwrap().clone();
-                seen.lock().unwrap().push(asked.clone());
-                std::thread::sleep(delay);
-                if let Some(reply) = answer(&asked, &before) {
-                    let _ = stream.write_all(format!("{reply}\n").as_bytes());
-                }
-            }
-        });
-        Self { socket, requests }
-    }
-
-    /// The host of the reference deployment's limit, N = 1: an offer about protein until a used
-    /// one was reported, then `max_per_day`.
-    fn limited(dir: &Path) -> Self {
-        Self::start(
-            dir,
-            Duration::ZERO,
-            Box::new(|asked, before| {
-                Some(match asked["op"].as_str() {
-                    Some("goals_context") => {
-                        let used = before
-                            .iter()
-                            .any(|r| r["op"] == "goals_nudged" && r["used"] == true);
-                        if used {
-                            json!({"ok": true, "result": {"none": "max_per_day"}})
-                        } else {
-                            let n = before.iter().filter(|r| r["op"] == "goals_context").count();
-                            offer(&format!("o-{}", n + 1))
-                        }
-                    }
-                    Some("goals_nudged") => nudged(asked),
-                    _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "op"}}),
-                })
-            }),
-        )
-    }
-
-    /// A host that always answers `goals_context` with no offer for `reason`.
-    fn none(dir: &Path, reason: &'static str) -> Self {
-        Self::start(
-            dir,
-            Duration::ZERO,
-            Box::new(move |asked, _| {
-                Some(match asked["op"].as_str() {
-                    Some("goals_context") => json!({"ok": true, "result": {"none": reason}}),
-                    _ => nudged(asked),
-                })
-            }),
-        )
-    }
-
-    fn requests(&self) -> Vec<Value> {
-        self.requests.lock().unwrap().clone()
-    }
-
-    fn ops(&self) -> Vec<String> {
-        self.requests()
-            .iter()
-            .map(|r| r["op"].as_str().unwrap().to_owned())
-            .collect()
-    }
+/// A host that always answers `goals_context` with no offer for `reason`.
+fn none(dir: &Path, reason: &'static str) -> FakeHost {
+    FakeHost::start(
+        dir,
+        Duration::ZERO,
+        Box::new(move |asked, _| {
+            Some(match asked["op"].as_str() {
+                Some("goals_context") => json!({"ok": true, "result": {"none": reason}}),
+                _ => nudged(asked),
+            })
+        }),
+    )
 }
 
 /// An offer `id` of one gap, protein 105 of 120 g; an offer has no tone (ADR-0143, amendment of
@@ -119,8 +68,8 @@ impl FakeHost {
 fn offer(id: &str) -> Value {
     json!({"ok": true, "result": {"offer": {
         "id": id, "lang": "ru",
-        "items": [{"plugin": "nutrition", "label": "белок", "value": 105.0, "min": 120.0,
-                   "remaining": 15.0, "unit": "г", "period": "day"}]
+        "items": [{"kind": "plugin", "plugin": "nutrition", "label": "белок", "value": 105.0,
+                   "min": 120.0, "remaining": 15.0, "unit": "г", "period": "day"}]
     }}})
 }
 
@@ -198,7 +147,7 @@ fn an_ordinary_reply_carries_exactly_one_goal_line_without_the_marker_and_the_li
         text_step("Берлин."),
     ]);
     let dir = Scratch::new();
-    let host = FakeHost::limited(&dir.0);
+    let host = limited(&dir.0);
     let engine = serve(&fake, &dir, Some(&host.socket));
 
     let (_, first) = owner_turn(&engine, "Париж — столица Франции?", "telegram");
@@ -257,6 +206,106 @@ fn an_ordinary_reply_carries_exactly_one_goal_line_without_the_marker_and_the_li
 }
 
 #[test]
+fn a_core_goal_is_one_line_of_the_block_and_the_reply_line_is_reported_used_or_skipped() {
+    let fake = FakeGateway::start(vec![
+        text_step("Noted.\n\n⟦goal⟧ The synthetic account still waits for your call."),
+        text_step("Sure."),
+    ]);
+    let dir = Scratch::new();
+    let host = FakeHost::start(
+        &dir.0,
+        Duration::ZERO,
+        Box::new(|asked, before| {
+            Some(match asked["op"].as_str() {
+                Some("goals_context") => {
+                    let n = before.iter().filter(|r| r["op"] == "goals_context").count();
+                    let goal = json!({
+                        "kind": "aim", "id": 7, "gist": "a synthetic\naccount is open",
+                        "next_step": {"text": "call the synthetic bank", "owner": "owner"},
+                        "due": "2030-03-18", "why": "step"
+                    });
+                    let id = format!("a-{}", n + 1);
+                    json!({"ok": true, "result": {"offer": {"id": id, "lang": "en", "items": [goal]}}})
+                }
+                _ => nudged(asked),
+            })
+        }),
+    );
+    let engine = serve(&fake, &dir, Some(&host.socket));
+
+    let (_, first) = owner_turn(&engine, "Note this down.", "telegram");
+    assert_eq!(
+        first.as_deref(),
+        Some("Noted.\n\nThe synthetic account still waits for your call.")
+    );
+    let sent = last_user_texts(&fake, 0);
+    let [_, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert!(
+        context.ends_with(
+            "\n\n- goal 7: a synthetic account is open | next step (the owner): call the \
+             synthetic bank | due 2030-03-18 | why now: a reminder of the owner's step\n\
+             </goals-today>"
+        ),
+        "{context}"
+    );
+    let (_, second) = owner_turn(&engine, "Thanks.", "telegram");
+    assert_eq!(second.as_deref(), Some("Sure."));
+    assert_eq!(
+        reports(&host),
+        [
+            json!({"op": "goals_nudged", "offer_id": "a-1", "used": true}),
+            json!({"op": "goals_nudged", "offer_id": "a-2", "used": false}),
+        ]
+    );
+}
+
+#[test]
+fn a_drafts_ask_is_a_question_and_a_closure_is_its_closing_line_with_the_link() {
+    let fake = FakeGateway::start(vec![text_step("Noted.")]);
+    let dir = Scratch::new();
+    let host = FakeHost::start(
+        &dir.0,
+        Duration::ZERO,
+        Box::new(|asked, _| {
+            Some(match asked["op"].as_str() {
+                Some("goals_context") => {
+                    let draft = json!({
+                        "kind": "aim", "id": 8, "gist": "a synthetic gym is joined",
+                        "why": "still_needed"
+                    });
+                    let closed = json!({
+                        "kind": "aim", "id": 9, "gist": "a synthetic account is open",
+                        "why": "closed", "news": "the synthetic bank\nconfirmed it",
+                        "link": "mail:message:<9@example.test>"
+                    });
+                    let offer = json!({"id": "c-1", "lang": "en", "items": [draft, closed]});
+                    json!({"ok": true, "result": {"offer": offer}})
+                }
+                _ => nudged(asked),
+            })
+        }),
+    );
+    let engine = serve(&fake, &dir, Some(&host.socket));
+
+    let (_, reply) = owner_turn(&engine, "Note this down.", "telegram");
+    assert_eq!(reply.as_deref(), Some("Noted."));
+    let sent = last_user_texts(&fake, 0);
+    let [_, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert!(
+        context.ends_with(
+            "\n\n- goal 8: a synthetic gym is joined | why now: a draft; ask the owner: is it \
+             still needed?\n- goal 9: a synthetic account is open | why now: closed: the \
+             synthetic bank confirmed it | link: mail:message:<9@example.test>\n</goals-today>"
+        ),
+        "{context}"
+    );
+}
+
+#[test]
 fn no_offer_from_the_host_means_no_block_no_line_and_no_report() {
     for reason in [
         "quiet",
@@ -270,7 +319,7 @@ fn no_offer_from_the_host_means_no_block_no_line_and_no_report() {
         // A model that writes a marked line without an offer: the engine drops it.
         let fake = FakeGateway::start(vec![text_step("Париж.\n⟦goal⟧ Белок!")]);
         let dir = Scratch::new();
-        let host = FakeHost::none(&dir.0, reason);
+        let host = none(&dir.0, reason);
         let engine = serve(&fake, &dir, Some(&host.socket));
 
         let (_, reply) = owner_turn(&engine, "Столица Франции?", "telegram");
@@ -286,7 +335,7 @@ fn a_serious_topic_gets_the_full_list_in_the_block_and_a_reply_without_the_marke
         "Сочувствую. Позвони врачу сегодня, если боль не пройдёт.",
     )]);
     let dir = Scratch::new();
-    let host = FakeHost::limited(&dir.0);
+    let host = limited(&dir.0);
     let engine = serve(&fake, &dir, Some(&host.socket));
 
     let (_, reply) = owner_turn(&engine, "Болит спина после тренировки", "telegram");
@@ -340,7 +389,7 @@ fn an_interim_goal_line_is_the_turns_one_line_and_the_final_ones_is_dropped() {
         text_step("Файла нет.\n⟦goal⟧ И белка ещё 15 г."),
     ]);
     let dir = Scratch::new();
-    let host = FakeHost::limited(&dir.0);
+    let host = limited(&dir.0);
     let engine = serve(&fake, &dir, Some(&host.socket));
 
     let (interim, reply) = owner_turn(&engine, "Что в absent.txt?", "telegram");
@@ -360,7 +409,7 @@ fn only_a_top_level_owner_turn_asks_and_none_without_the_socket() {
         text_step("three."),
     ]);
     let dir = Scratch::new();
-    let host = FakeHost::limited(&dir.0);
+    let host = limited(&dir.0);
     let engine = serve(&fake, &dir, Some(&host.socket));
     owner_turn(&engine, "From the web.", "web");
     let submitted = submit(

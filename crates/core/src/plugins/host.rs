@@ -5,14 +5,20 @@
 //! evening message (`lone`, ADR-0143 section 8), a plugin's `notify` into the owner inbox
 //! under its hourly limit (`notify`, ADR-0177 section 14), the cached list of the plugins' open questions
 //! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), the core data
-//! types from their writers to their readers (`data`, ADR-0160, ADR-0167), and the removal of a
-//! package with its types (`remove`, ADR-0167 section 9).
+//! types from their writers to their readers (`data`, ADR-0160, ADR-0167), the removal of a
+//! package with its types (`remove`, ADR-0167 section 9), the plugins' days of the
+//! dashboard's calendar (`days`, ADR-0187), and the client ops of the core's goals (`aim_ops`,
+//! ADR-0189 section 3).
 
+pub mod aim_feed;
+pub mod aim_ops;
 pub mod connectors;
 pub mod core_settings;
 pub mod data;
+pub mod days;
 pub mod evening;
 pub mod goals;
+pub mod important;
 pub mod jobs;
 pub mod lone;
 pub mod notify;
@@ -36,7 +42,8 @@ use paseka_contracts::plugin_client::{PluginEntry, SettingEntry, TypeHint};
 use serde_json::{Map, Value, json};
 
 use super::Settings;
-use super::layer::Layer;
+use super::aims::{self, Aims};
+use super::layer::{Layer, is_date};
 use super::manifest::{self, Package, text_in};
 use super::registry::{Emitted, Registry};
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
@@ -63,14 +70,15 @@ pub const TEXT_MAX: usize = 200;
 /// The most characters of a `text_long` setting.
 pub const TEXT_LONG_MAX: usize = 4_000;
 
-/// The host: its settings, the owner's zone, the registry, the data layer, one lock per plugin,
-/// the OAuth consents waiting for their state and the plugins' notify counters.
+/// The host: its settings, the owner's zone, the registry, the data layer, the core's goals, one
+/// lock per plugin, the OAuth consents waiting for their state and the plugins' notify counters.
 #[derive(Debug)]
 pub struct Host {
     settings: Settings,
     zone: Zone,
     registry: Mutex<Registry>,
     layer: Mutex<Layer>,
+    aims: Mutex<Aims>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     runs: AtomicU64,
     wake: (Mutex<bool>, Condvar),
@@ -181,11 +189,12 @@ pub fn in_range(version: &str, range: &str) -> bool {
 }
 
 impl Host {
-    /// Opens the host of `settings`: its state directory (0700), its registry, its data layer
-    /// and the owner's zone (UTC, said on stderr, when the zone cannot be read).
+    /// Opens the host of `settings`: its state directory (0700), its registry, its data layer,
+    /// the core's goals' store and the owner's zone (UTC, said on stderr, when the zone cannot
+    /// be read).
     ///
     /// # Errors
-    /// The state directory, the registry or the data layer cannot be made.
+    /// The state directory, the registry, the data layer or the goals' store cannot be made.
     pub fn open(settings: Settings) -> Result<Self, String> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -194,6 +203,8 @@ impl Host {
             .map_err(|e| format!("{}: {e}", settings.state.display()))?;
         let registry = Registry::open(&settings.state.join("host.sqlite"))?;
         let layer = Layer::open(&settings.state.join("data.sqlite"), settings.day_start)
+            .map_err(|e| e.to_string())?;
+        let aims = Aims::open(&settings.state.join("aims.sqlite"), aims::JOURNAL_LIMIT)
             .map_err(|e| e.to_string())?;
         let dirs: Vec<&Path> = paseka_civil::ZONEINFO_DIRS.iter().map(Path::new).collect();
         let zone = match settings.timezone.as_deref() {
@@ -209,6 +220,7 @@ impl Host {
             zone,
             registry: Mutex::new(registry),
             layer: Mutex::new(layer),
+            aims: Mutex::new(aims),
             locks: Mutex::new(HashMap::new()),
             runs: AtomicU64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
@@ -1309,7 +1321,7 @@ impl Host {
         }
         let today = self.day_of(now());
         let from = valid_from.unwrap_or(&today);
-        if from.len() != 10 || from.as_bytes().get(4) != Some(&b'-') {
+        if !is_date(from) {
             return Err(refusal(
                 RefusalCode::Invalid,
                 "valid_from must be YYYY-MM-DD",

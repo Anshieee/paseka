@@ -73,5 +73,9 @@ program computes every number; you only pass the owner's words and show its answ
     `activity_sleep` (`last_night`, today's `naps`, the period's `records`); a wrong entry is
     `activity_sleep_correct` with its `id` and a `reason`.
 
+`activity_days` is not yours: the host reads it for the dashboard's calendar. The owner's goals
+of sleep (`sleep_goal_hours`, hours a night at least) and weight (`weight_goal_kg`, kg at most)
+are settings of the plugin, read and set with the host's `plugin_settings`.
+
 Steps and running are built in; the calorie balance (spent against eaten) is out of scope.
 See `references/examples.md`.

@@ -46,4 +46,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `ci/release.sh` and runs under `deploy/systemd/paseka-memory.service` (ADR-0070); a change of
   what it writes or reaches keeps that unit and `ci/units_run.py` in step.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

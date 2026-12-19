@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c6-runtime-adapter.schema.json",
   "title": "RuntimeAdapter",
-  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `detached_turn`, `rerun_detached`, `answer_detached`, `steer_turn`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`, `draft_bug_report`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
+  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `detached_turn`, `rerun_detached`, `answer_detached`, `steer_turn`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`, `draft_bug_report`, `day_summary`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
   "x-methods": [
     {
       "name": "inject",
@@ -100,6 +100,12 @@
       "name": "draft_bug_report",
       "input": "#/$defs/DraftBugReportRequest",
       "output": "#/$defs/DraftBugReport"
+    },
+    {
+      "name": "day_summary",
+      "description": "The summary of one past logical day of the owner (ADR-0188): what happened to the owner that day by their mail, chats and plugin records, never what agents did. A stored summary is `ready`; without one, `generate` false answers `missing`, and `generate` true starts one generation in the background and answers `pending` (also while another day's generation runs, which this one then waits for); a generation that failed within the last hour answers `failed` with its reason. A day that is not before the owner's logical today is `bad_request`.",
+      "input": "#/$defs/DaySummaryRequest",
+      "output": "#/$defs/DaySummaryAnswer"
     },
     {
       "name": "job_results",
@@ -1843,6 +1849,188 @@
         "id",
         "version",
         "confirm"
+      ],
+      "additionalProperties": false
+    },
+    "Day": {
+      "type": "string",
+      "description": "A logical day of the owner, `YYYY-MM-DD`: from `engine.day_start` of that date to `engine.day_start` of the next one, in `engine.timezone`.",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "DaySummaryRequest": {
+      "type": "object",
+      "description": "Ask for the summary of one past day (ADR-0188).",
+      "properties": {
+        "day": {
+          "$ref": "#/$defs/Day"
+        },
+        "generate": {
+          "type": "boolean",
+          "description": "Start a generation when the day has no stored summary and none failed within the last hour."
+        }
+      },
+      "required": [
+        "day",
+        "generate"
+      ],
+      "additionalProperties": false
+    },
+    "DaySummaryState": {
+      "type": "string",
+      "description": "`ready` a summary is stored, `pending` one is being written or waits for the running one, `missing` none is stored and none was asked for, `failed` the last generation failed less than an hour ago or the generations of the last 24 hours reached their limit.",
+      "enum": [
+        "ready",
+        "pending",
+        "missing",
+        "failed"
+      ]
+    },
+    "DaySummaryAnswer": {
+      "type": "object",
+      "description": "The answer of `day_summary`.",
+      "properties": {
+        "day": {
+          "$ref": "#/$defs/Day"
+        },
+        "state": {
+          "$ref": "#/$defs/DaySummaryState"
+        },
+        "summary": {
+          "$ref": "#/$defs/DaySummary"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the state is `failed`, or why a `pending` one waits; a short diagnostic."
+        }
+      },
+      "required": [
+        "day",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "DaySourceKind": {
+      "type": "string",
+      "description": "Where a fact of a day summary came from: `mail` an archive source of mail, `chat` a chat or the owner's dialogue with the assistant, `plugin` a plugin's record of the day, `other` any other archive record.",
+      "enum": [
+        "mail",
+        "chat",
+        "plugin",
+        "other"
+      ]
+    },
+    "DaySummary": {
+      "type": "object",
+      "description": "An agent-written summary of what happened to the owner on one day, stored once written (ADR-0188).",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The summary in prose, in the install language; empty when the day had no records.",
+          "maxLength": 1200
+        },
+        "events": {
+          "type": "array",
+          "description": "The day's important events.",
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/DayEvent"
+          }
+        },
+        "people": {
+          "type": "array",
+          "description": "The people of the day.",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/DayPerson"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "description": "The kinds of records the summary was written from; empty when the day had none, and then no model was called.",
+          "items": {
+            "$ref": "#/$defs/DaySourceKind"
+          }
+        },
+        "generated_at": {
+          "type": "integer",
+          "description": "Unix seconds when it was written.",
+          "minimum": 0
+        },
+        "model": {
+          "type": "string",
+          "description": "The gateway route that wrote it, `qb/<route>`; absent without a model call."
+        }
+      },
+      "required": [
+        "text",
+        "events",
+        "people",
+        "sources",
+        "generated_at"
+      ],
+      "additionalProperties": false
+    },
+    "DayEvent": {
+      "type": "object",
+      "description": "One important event of a day summary with its source.",
+      "properties": {
+        "time": {
+          "type": "string",
+          "description": "The owner's wall time of the event, `HH:MM`, when the records give one.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "text": {
+          "type": "string",
+          "description": "The event in one sentence.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "source": {
+          "$ref": "#/$defs/DayEventSource"
+        }
+      },
+      "required": [
+        "text",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "DayEventSource": {
+      "type": "object",
+      "description": "Where an event of a day summary came from.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DaySourceKind"
+        },
+        "label": {
+          "type": "string",
+          "description": "The archive source or the plugin's title.",
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "DayPerson": {
+      "type": "object",
+      "description": "One person of a day summary, as the records name them.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "note": {
+          "type": "string",
+          "description": "A few words on the person's part in the day.",
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "name"
       ],
       "additionalProperties": false
     }

@@ -2,8 +2,8 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/hive.toml.in, deploy/claude-hive.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
-Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release).
+Affects: deploy/bootstrap.sh, deploy/bootstrap.ru.txt, deploy/paseka.toml.in, deploy/hive.toml.in, deploy/claude-hive.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
+Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release); the amendment of 2026-12-17 below (the sign-in's lines in Russian, `--qb-code-file` warns and exits 0).
 Amended by: ADR-0171 (sections 1 and 2: profile full installs the garden's model and turns the
 embedder on), ADR-0117 (`--profile system` installs no sandbox without `--sandbox`), ADR-0153 (the
 release channels), ADR-0173 (the compatibility baseline and no downgrades).
@@ -200,7 +200,23 @@ nothing installs into root's home.
     after the URL and exits 1 with them otherwise. Only when the unit does not start or prints no
     URL within 20 s does the run print the root command above. qb itself is not changed (hard
     rule 4): its `login` already reads the paste from any input. `--uninstall` stops a waiting
-    login.
+    login. Amended 2026-12-17, so that a failed sign-in by code ends as the terminal's does:
+    an unreadable file or an empty code, no waiting login, no end within 60 s or a
+    non-zero `qb login` print one `warning:` line with the root command to run next (the same
+    `--qb-code-file` command, or the install again for a new URL) and exit 0; a missing account
+    and a failed reload still exit 1. For language `ru` the lines the owner acts on in this step
+    (the paste instruction, which says the install waits and an empty line skips, the warnings,
+    every `--qb-code-file` line and the summary line) come from `deploy/bootstrap.ru.txt`, the
+    locale file beside the script; the root record keeps it beside its copy as
+    `bootstrap.NAME.ru.txt`, removed with the copy, and `--qb-code-file` takes NAME's
+    `engine.language`. The output without a terminal points to the headless sign-in of
+    `docs/install.md` (`claude setup-token`, then `qb login import --from claude-code`). Provider
+    chatgpt's lines of this step, each under its own locale key, name the ChatGPT account and the
+    full address of the localhost page the browser fails to load where claude's name the Claude
+    account and `code#state`, its headless pointer names the import of the Codex CLI's
+    `auth.json` (`qb login import --from codex`), and before its sign-in one `warning:` line says
+    that qb signs in as the vendor's own CLI client, which the vendor's terms may not allow for
+    other software, and that the owner decides; `--qb-code-file` takes the recorded provider.
   - The root record keeps the qb binary, the group, the membership, `/etc/qb`, qbd's files and
     NAME's gateway files the script made new.
 
@@ -342,6 +358,13 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
 - The routes stay as they were: `main` on `claude-opus-5-5`, `compact` and `small` on
   `claude-sonnet-5-5`, and no route below Sonnet (owner decision 2026-12-06). Job `release` fails
   on a template under `deploy/qb` that names a Haiku model.
+- The provider picks the pair's templates: `qb/` for claude, `qb/chatgpt/` for chatgpt. The
+  ChatGPT pair has the vendor `openai` with the windows of `anthropic`, the login `chatgpt-1` of
+  kind `chatgpt_oauth`, the role's step 0 on `gpt-6-luna` with effort `medium` and step 1 on
+  `gpt-6-sol` with effort `low`, the routes `main`, `compact` and `small` only, no `[fronts]`
+  and no `hive-front.token`, and a `[usage]` ledger (`keep_days = 90`) in `~/.config/qb/usage`,
+  made 0700 as the account and removed by the uninstall. Profile full of provider chatgpt sets
+  no hive up. v0.1.0-alpha.9 installed only claude, so the baseline has no ChatGPT pair.
 - The templates' header comments said that a rerun keeps the file. They now describe the upgrade,
   so the first upgrade from alpha.9 replaces an untouched pair once.
 

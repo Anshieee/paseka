@@ -1,6 +1,7 @@
 """Board projection: columns, badges, the done window, the archive and the cards kept off the board."""
 import json
 import os
+import re
 
 import pytest
 from test_hive import env, mk, mk_epic, mk_series  # noqa: F401
@@ -313,6 +314,24 @@ def test_cli_board_json_archive_and_text(env, monkeypatch, capsys):
     assert [cli.span(s) for s in (5, 60, 7200, 3 * DAY)] == ['5s', '1m', '2h', '3d']
     with pytest.raises(SystemExit):
         cli.main(['board', '--archive', '--limit', '0'])
+
+
+def test_cli_board_text_shows_an_open_hold_as_until_released_and_a_date_of_another_year_with_it(
+        env, monkeypatch, capsys):
+    cfg, conn, _ = env
+    from scripts import hive as cli
+    monkeypatch.setenv('HIVE_DB', cfg['db'])
+    monkeypatch.setattr(cli.time, 'time', lambda: NOW)
+    assert cli.main(['create', '--title', 'held', '--goal', 'g', '--acceptance', 'true', '--step', '1',
+                     '--kind', 'owner_task', '--source', 'test', '--created-by', 'secretary', '--hold']) == 0
+    capsys.readouterr()
+    next_year = mk(conn, 'next year', not_before=NOW + 250 * DAY)
+    assert cli.main(['board']) == 0
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines() if line.startswith('  ')}
+    [held] = [cid for cid, line in lines.items() if line.endswith('  held')]
+    assert '[external] hold for 0s until released' in lines[held]
+    assert re.search(r'until \d\d\.\d\d\.2034 \d\d:\d\d:\d\d', lines[next_year])
+    assert cli.ts(NOW, 'UTC') == '18.05 03:33:20'
 
 
 def test_list_json_keeps_its_rows_and_keys_beside_the_board(env, monkeypatch, capsys):

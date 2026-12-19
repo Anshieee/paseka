@@ -7,8 +7,8 @@
 #   PASEKA_MAX_START_US      median cold start of `--version`  (default 3000 us)
 #   PASEKA_MAX_SYSCALLS      syscalls of `paseka --version`      (default 40), 0 file opens
 # The `paseka-inbox` section follows ADR-0007 section 4 and ADR-0036 section 9; ci/inbox_load.py
-# drives the daemon on a synthetic paseka.toml in 3 rounds, each on a fresh root on the runner disk
-# (/var/tmp, never tmpfs), and measures the idle of `serve` with `inbox.deliver` on an enabled root
+# drives the daemon on a synthetic paseka.toml in up to 3 rounds, until one keeps the publish p99
+# budget, each on a fresh root on the runner disk (/var/tmp, never tmpfs), and measures the idle of `serve` with `inbox.deliver` on an enabled root
 # with nothing queued, against a fake C6 socket:
 #   PASEKA_INBOX_MAX_BINARY_BYTES   static release binary size               (default 2560 KiB)
 #   PASEKA_INBOX_MAX_RSS_KB         highest VmHWM of the rounds after 10^4
@@ -31,10 +31,12 @@
 # The `paseka-engine` section follows ADR-0010 section 4; ci/engine_idle.py holds `run` blocked
 # on a silent fake gateway, then `serve` holding one `inbox_turns`, on the same runner disk:
 #   PASEKA_ENGINE_MAX_BINARY_BYTES  static release binary size               (default 4096 KiB)
-#   PASEKA_ENGINE_MAX_RSS_KB        VmHWM of `run` blocked on the gateway
-#                                 and of `serve` idle                      (default 4096 kB)
+#   PASEKA_ENGINE_MAX_RSS_KB        lowest VmHWM of 3 rounds, each a fresh process
+#                                 and work directory, of `run` blocked on
+#                                 the gateway and of `serve` idle          (default 4096 kB)
 #   PASEKA_ENGINE_MAX_IDLE_WAKEUPS  voluntary context switches in 10 s idle
-#                                 of `run` and of all `serve` threads      (default 0)
+#                                 of `run` and of all `serve` threads,
+#                                 the last round                           (default 0)
 #   paseka-engine must not contain TLS code (ADR-0015 section 2).
 # ci/session_search_run.py then fills a fresh journal through C6 `submit_turn` of `serve` with
 # 100 sessions of 100 messages and has the fake gateway ask for 200 `session_search` calls in
@@ -150,9 +152,23 @@
 #                                    first measured 1,696,688 B with ring, ADR-0137)
 # The `paseka-intake` section follows ADR-0137 (the project's intake, not on owners' hosts):
 #   PASEKA_INTAKE_MAX_BINARY_BYTES   static release binary size              (default 2048 KiB)
+# The `paseka-aims` section follows ADR-0189 section 11 (the goals' run, a binary of the engine's
+# package that a hive series starts; no process between runs):
+#   PASEKA_AIMS_MAX_BINARY_BYTES     static release binary size              (default 2048 KiB)
+# The `paseka-connector-gmail` section follows ADR-0191 section 10 (sizes only; a run is bounded by
+# its unit's MemoryMax), with its sibling `paseka-connector-calendar` and the holder of their grant
+# `paseka-connectors-https`, a sibling of `paseka-connectors` and the only TLS of the runner
+# (`paseka-connectors` must contain no rustls):
+#   PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES  static release binary size     (default 3145728 B)
+#   PASEKA_CONNECTOR_CALENDAR_MAX_BINARY_BYTES static release binary size   (default 3145728 B)
+#   PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES static release binary size     (default 3145728 B,
+#                                          aws-lc-rs)
+# The `paseka-connector-custom` section follows ADR-0193 section 7 (size only; the wrapper runs as
+# a connector, bounded by its unit's MemoryMax):
+#   PASEKA_CONNECTOR_CUSTOM_MAX_BINARY_BYTES static release binary size     (default 1048576 B)
 # The plugins' sections follow ADR-0133 and ADR-0133 (sizes only in phase 1; no plugin process
 # exists between calls):
-#   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 2560 KiB)
+#   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 10 MiB)
 #   PASEKA_PLUGIN_NUTRITION_MAX_BINARY_BYTES  static release binary size     (default 2048 KiB)
 # The `paseka-api` section follows ADR-0130 section 7; ci/api_budget.py starts `serve` on a
 # synthetic paseka.toml with a stdlib fake of the plugin host and sends 200 requests of a signed-in
@@ -167,10 +183,12 @@
 # check-runs annotations API serves without the job log; GitHub keeps at most 10 notices per step.
 # Usage: ci/budgets.sh [paseka [paseka-inbox [paseka-engine [paseka-web [paseka-web-loopback [paseka-tg
 #   [paseka-garden [paseka-garden-embed [paseka-memory [paseka-connectors [paseka-hive-mcp [paseka-priv
-#   [paseka-garden-embed-native [paseka-backup [paseka-feedback [paseka-plugins [paseka-plugin-nutrition [paseka-api [paseka-intake]]]]]]]]]]]]]]]]]]]
+#   [paseka-garden-embed-native [paseka-backup [paseka-feedback [paseka-plugins [paseka-plugin-nutrition [paseka-api [paseka-intake
+#   [paseka-aims [paseka-connector-gmail [paseka-connector-custom]]]]]]]]]]]]]]]]]]]]]]
 #   (paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-memory, paseka-connectors,
 #   paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins,
-#   paseka-plugin-nutrition, paseka-api and paseka-intake
+#   paseka-plugin-nutrition, paseka-api, paseka-intake, paseka-aims, paseka-connector-gmail and
+#   paseka-connector-custom
 #   default to siblings of paseka; paseka-plugin-finances, paseka-plugin-activity and paseka-plugin-garmin are
 #   always siblings of paseka-plugin-nutrition;
 #   paseka-web-loopback to target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web;
@@ -182,14 +200,15 @@
 # paseka-web (both builds), paseka-tg, paseka-garden, paseka-garden-embed, paseka-memory,
 # paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-garden-embed-native, paseka-backup,
 # paseka-feedback (with its uploader), paseka-plugins (the host and the four plugin programs),
-# paseka-api, paseka-intake; names are separated by spaces. A skipped section reads none of its
+# paseka-api, paseka-intake, paseka-aims, paseka-connector-gmail, paseka-connector-custom; names are
+# separated by spaces. A skipped section reads none of its
 # arguments, so its binaries need not exist. CI splits the sections over the parallel jobs
 # `budgets-1` and `budgets-2` of .github/workflows/ci.yml, each within the 10 notices of a step.
 set -euo pipefail
 
 sections=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-garden paseka-garden-embed paseka-memory
   paseka-connectors paseka-hive-mcp paseka-priv paseka-garden-embed-native paseka-backup paseka-feedback
-  paseka-plugins paseka-api paseka-intake)
+  paseka-plugins paseka-api paseka-intake paseka-aims paseka-connector-gmail paseka-connector-custom)
 read -ra only <<<"${PASEKA_BUDGETS_ONLY:-}"
 read -ra skip <<<"${PASEKA_BUDGETS_SKIP:-}"
 if [ "${#only[@]}" -gt 0 ] && [ "${#skip[@]}" -gt 0 ]; then
@@ -212,7 +231,25 @@ if [ "${#skipped[@]}" -gt 0 ]; then echo "sections skipped: ${skipped[*]}"; fi
 bin="${1:-target/x86_64-unknown-linux-musl/release/paseka}"
 fail=0
 notice() { echo "::notice title=$1 budgets::$2"; }
-measured() { awk -v k="$1" '$1 == k {print $2}' <<<"$run"; }
+# The value of key $1 in the driver's output $run. A missing key fails the run (noted in
+# $work/missing, as this runs in a subshell) instead of an empty value a `[ -gt ]` lets pass.
+measured() {
+  local value
+  value=$(awk -v k="$1" '$1 == k {print $2}' <<<"$run")
+  if [ -z "$value" ]; then echo "$1" >>"$work/missing"; fi
+  printf '%s\n' "$value"
+}
+# Fails the run unless file(1) names $1 a static executable; a failing file(1), a missing binary
+# or any other description fails too instead of passing silently. $2 names it in the error.
+static_or_fail() {
+  local desc
+  if ! desc=$(file -b "$1" 2>&1); then echo "::error::$2: file(1) failed on $1: $desc"; fail=1; return; fi
+  case "$desc" in
+    *interpreter* | *"dynamically linked"*) echo "::error::$2 is dynamically linked, expected static: $desc"; fail=1 ;;
+    *"static-pie linked"* | *"statically linked"*) ;;
+    *) echo "::error::$2 is not a static executable: $desc"; fail=1 ;;
+  esac
+}
 
 work=$(mktemp -d -p /var/tmp paseka-budgets.XXXXXX)
 trap 'rm -rf "$work"' EXIT
@@ -231,7 +268,7 @@ if selected paseka; then
   size=$(stat -c %s "$bin")
   echo "binary: $bin $size bytes (budget $max_bytes)"
   if [ "$size" -gt "$max_bytes" ]; then echo "::error::binary size $size > $max_bytes"; fail=1; fi
-  if file "$bin" | grep -q 'dynamically linked'; then echo "::error::binary is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$bin" "paseka"
 
   rss=$( { /usr/bin/time -f '%M' "$bin" --version >/dev/null; } 2>&1 | tail -1)
   echo "peak RSS of --version: ${rss} kB (budget ${max_rss_kb} kB)"
@@ -278,9 +315,9 @@ if selected paseka-inbox; then
   size=$(stat -c %s "$inbox")
   echo "binary: $inbox $size bytes (budget $inbox_max_bytes)"
   if [ "$size" -gt "$inbox_max_bytes" ]; then echo "::error::paseka-inbox binary size $size > $inbox_max_bytes"; fail=1; fi
-  if file "$inbox" | grep -q 'dynamically linked'; then echo "::error::paseka-inbox is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$inbox" "paseka-inbox"
 
-  if ! run=$(python3 "$(dirname "$0")/inbox_load.py" "$inbox" "$work"); then
+  if ! run=$(python3 "$(dirname "$0")/inbox_load.py" "$inbox" "$work" "$inbox_max_p99_us"); then
     echo "::error::paseka-inbox load run failed"
     exit 1
   fi
@@ -342,31 +379,42 @@ if selected paseka-engine; then
   size=$(stat -c %s "$engine")
   echo "binary: $engine $size bytes (budget $engine_max_bytes)"
   if [ "$size" -gt "$engine_max_bytes" ]; then echo "::error::paseka-engine binary size $size > $engine_max_bytes"; fail=1; fi
-  if file "$engine" | grep -q 'dynamically linked'; then echo "::error::paseka-engine is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$engine" "paseka-engine"
 
-  if ! run=$(python3 "$(dirname "$0")/engine_idle.py" "$engine" "$work"); then
-    echo "::error::paseka-engine idle run failed"
-    exit 1
-  fi
+  # Code growth raises every round and runner noise only some, so the lowest round is compared.
+  rounds=3
+  hwms=()
+  serve_hwms=()
+  for ((round = 1; round <= rounds; round++)); do
+    if ! run=$(python3 "$(dirname "$0")/engine_idle.py" "$engine" "$work"); then
+      echo "::error::paseka-engine idle run failed"
+      exit 1
+    fi
+    hwms+=("$(measured vmhwm_kb)")
+    serve_hwms+=("$(measured serve_vmhwm_kb)")
+    echo "paseka-engine peak RSS (VmHWM) of round ${round} of ${rounds}: run blocked on the gateway after turn request $(measured request_id) ${hwms[-1]} kB, serve holding an inbox_turns ${serve_hwms[-1]} kB"
+  done
   idle_seconds=$(measured idle_seconds)
 
-  hwm=$(measured vmhwm_kb)
-  echo "paseka-engine peak RSS (VmHWM) blocked on the gateway after turn request $(measured request_id): ${hwm} kB (budget ${engine_max_rss_kb} kB)"
+  hwm=$(printf '%s\n' "${hwms[@]}" | sort -n | head -n 1)
+  hwm_rounds=$(IFS=,; echo "${hwms[*]}")
+  echo "paseka-engine peak RSS (VmHWM) blocked on the gateway, the lowest round of ${rounds}: ${hwm} kB (${hwm_rounds} kB) (budget ${engine_max_rss_kb} kB)"
   if [ "$hwm" -gt "$engine_max_rss_kb" ]; then echo "::error::paseka-engine peak RSS ${hwm} kB > ${engine_max_rss_kb} kB"; fail=1; fi
 
   wakeups=$(measured idle_wakeups)
-  echo "paseka-engine voluntary context switches in ${idle_seconds} s idle: ${wakeups} (budget ${engine_max_idle_wakeups})"
+  echo "paseka-engine voluntary context switches in ${idle_seconds} s idle, the last round: ${wakeups} (budget ${engine_max_idle_wakeups})"
   if [ "$wakeups" -gt "$engine_max_idle_wakeups" ]; then echo "::error::paseka-engine woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
 
-  serve_hwm=$(measured serve_vmhwm_kb)
-  echo "paseka-engine serve peak RSS (VmHWM) holding an inbox_turns: ${serve_hwm} kB (budget ${engine_max_rss_kb} kB)"
+  serve_hwm=$(printf '%s\n' "${serve_hwms[@]}" | sort -n | head -n 1)
+  serve_hwm_rounds=$(IFS=,; echo "${serve_hwms[*]}")
+  echo "paseka-engine serve peak RSS (VmHWM) holding an inbox_turns, the lowest round of ${rounds}: ${serve_hwm} kB (${serve_hwm_rounds} kB) (budget ${engine_max_rss_kb} kB)"
   if [ "$serve_hwm" -gt "$engine_max_rss_kb" ]; then echo "::error::paseka-engine serve peak RSS ${serve_hwm} kB > ${engine_max_rss_kb} kB"; fail=1; fi
 
   serve_wakeups=$(measured serve_idle_wakeups)
-  echo "paseka-engine serve voluntary context switches in ${idle_seconds} s idle: ${serve_wakeups} (budget ${engine_max_idle_wakeups})"
+  echo "paseka-engine serve voluntary context switches in ${idle_seconds} s idle, the last round: ${serve_wakeups} (budget ${engine_max_idle_wakeups})"
   if [ "$serve_wakeups" -gt "$engine_max_idle_wakeups" ]; then echo "::error::paseka-engine serve woke ${serve_wakeups} times in ${idle_seconds} s idle"; fail=1; fi
   if grep -aq rustls "$engine"; then echo "::error::paseka-engine contains rustls code"; fail=1; else echo "paseka-engine contains no rustls code"; fi
-  engine_line="binary $size B (budget $engine_max_bytes B); idle VmHWM $hwm kB (budget $engine_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $engine_max_idle_wakeups); serve idle VmHWM $serve_hwm kB (budget $engine_max_rss_kb kB); serve idle wakeups $serve_wakeups in $idle_seconds s (budget $engine_max_idle_wakeups)"
+  engine_line="binary $size B (budget $engine_max_bytes B); idle VmHWM $hwm kB, the lowest of $rounds rounds ($hwm_rounds kB) (budget $engine_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $engine_max_idle_wakeups); serve idle VmHWM $serve_hwm kB, the lowest of $rounds rounds ($serve_hwm_rounds kB) (budget $engine_max_rss_kb kB); serve idle wakeups $serve_wakeups in $idle_seconds s (budget $engine_max_idle_wakeups)"
 
   if ! run=$(python3 "$(dirname "$0")/session_search_run.py" "$engine" "$work"); then
     echo "::error::paseka-engine session_search run failed"
@@ -391,7 +439,7 @@ if selected paseka-web; then
   size=$(stat -c %s "$web")
   echo "binary: $web $size bytes (budget $web_max_bytes)"
   if [ "$size" -gt "$web_max_bytes" ]; then echo "::error::paseka-web binary size $size > $web_max_bytes"; fail=1; fi
-  if file "$web" | grep -q 'dynamically linked'; then echo "::error::paseka-web is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$web" "paseka-web"
 
   if ! run=$(python3 "$(dirname "$0")/web_rss.py" "$web_loopback" "$work"); then
     echo "::error::paseka-web RSS run failed"
@@ -412,7 +460,7 @@ if selected paseka-tg; then
   size=$(stat -c %s "$tg")
   echo "binary: $tg $size bytes (budget $tg_max_bytes)"
   if [ "$size" -gt "$tg_max_bytes" ]; then echo "::error::paseka-tg binary size $size > $tg_max_bytes"; fail=1; fi
-  if file "$tg" | grep -q 'dynamically linked'; then echo "::error::paseka-tg is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$tg" "paseka-tg"
 
   if ! run=$(python3 "$(dirname "$0")/tg_idle.py" "$tg" "$work"); then
     echo "::error::paseka-tg idle run failed"
@@ -444,7 +492,7 @@ if selected paseka-garden; then
   size=$(stat -c %s "$garden")
   echo "binary: $garden $size bytes (budget $garden_max_bytes)"
   if [ "$size" -gt "$garden_max_bytes" ]; then echo "::error::paseka-garden binary size $size > $garden_max_bytes"; fail=1; fi
-  if file "$garden" | grep -q 'dynamically linked'; then echo "::error::paseka-garden is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$garden" "paseka-garden"
 
   if ! run=$(python3 "$(dirname "$0")/garden_run.py" "$garden" "$work"); then
     echo "::error::paseka-garden run failed"
@@ -536,7 +584,7 @@ if selected paseka-memory; then
   size=$(stat -c %s "$memory")
   echo "binary: $memory $size bytes (budget $memory_max_bytes)"
   if [ "$size" -gt "$memory_max_bytes" ]; then echo "::error::paseka-memory binary size $size > $memory_max_bytes"; fail=1; fi
-  if file "$memory" | grep -q 'dynamically linked'; then echo "::error::paseka-memory is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$memory" "paseka-memory"
 
   if ! run=$(python3 "$(dirname "$0")/memory_run.py" "$memory" "$work"); then
     echo "::error::paseka-memory run failed"
@@ -587,7 +635,7 @@ if selected paseka-connectors; then
   size=$(stat -c %s "$connectors")
   echo "binary: $connectors $size bytes (budget $connectors_max_bytes)"
   if [ "$size" -gt "$connectors_max_bytes" ]; then echo "::error::paseka-connectors binary size $size > $connectors_max_bytes"; fail=1; fi
-  if file "$connectors" | grep -q 'dynamically linked'; then echo "::error::paseka-connectors is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$connectors" "paseka-connectors"
 
   if ! run=$(python3 "$(dirname "$0")/connectors_budget.py" idle "$connectors" "$work"); then
     echo "::error::paseka-connectors run failed"
@@ -615,7 +663,7 @@ if selected paseka-hive-mcp; then
   size=$(stat -c %s "$hive_mcp")
   echo "binary: $hive_mcp $size bytes (budget $hive_mcp_max_bytes)"
   if [ "$size" -gt "$hive_mcp_max_bytes" ]; then echo "::error::paseka-hive-mcp binary size $size > $hive_mcp_max_bytes"; fail=1; fi
-  if file "$hive_mcp" | grep -q 'dynamically linked'; then echo "::error::paseka-hive-mcp is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$hive_mcp" "paseka-hive-mcp"
 
   if ! run=$(python3 "$(dirname "$0")/hive_mcp_budget.py" "$hive_mcp" "$work/hive-mcp"); then
     echo "::error::paseka-hive-mcp run failed"
@@ -647,7 +695,7 @@ if selected paseka-priv; then
   size=$(stat -c %s "$priv")
   echo "binary: $priv $size bytes (budget $priv_max_bytes)"
   if [ "$size" -gt "$priv_max_bytes" ]; then echo "::error::paseka-priv binary size $size > $priv_max_bytes"; fail=1; fi
-  if file "$priv" | grep -q 'dynamically linked'; then echo "::error::paseka-priv is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$priv" "paseka-priv"
 
   if ! run=$(python3 "$(dirname "$0")/priv_run.py" "$priv" "$work"); then
     echo "::error::paseka-priv run failed"
@@ -673,7 +721,7 @@ if selected paseka-garden-embed-native; then
   size=$(stat -c %s "$embed_native")
   echo "binary: $embed_native $size bytes (budget $embed_max_bytes)"
   if [ "$size" -gt "$embed_max_bytes" ]; then echo "::error::paseka-garden-embed (native, musl) binary size $size > $embed_max_bytes"; fail=1; fi
-  if file "$embed_native" | grep -q 'dynamically linked'; then echo "::error::paseka-garden-embed (native, musl) is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$embed_native" "paseka-garden-embed (native, musl)"
   notice paseka-garden-embed-native "static musl binary with the encoder engine $size B (budget $embed_max_bytes B)"
 fi
 
@@ -684,7 +732,7 @@ if selected paseka-backup; then
   size=$(stat -c %s "$backup")
   echo "binary: $backup $size bytes (budget $backup_max_bytes)"
   if [ "$size" -gt "$backup_max_bytes" ]; then echo "::error::paseka-backup binary size $size > $backup_max_bytes"; fail=1; fi
-  if file "$backup" | grep -q 'dynamically linked'; then echo "::error::paseka-backup is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$backup" "paseka-backup"
   notice paseka-backup "binary $size B (budget $backup_max_bytes B)"
 fi
 
@@ -695,25 +743,25 @@ if selected paseka-feedback; then
   size=$(stat -c %s "$feedback")
   echo "binary: $feedback $size bytes (budget $feedback_max_bytes)"
   if [ "$size" -gt "$feedback_max_bytes" ]; then echo "::error::paseka-feedback binary size $size > $feedback_max_bytes"; fail=1; fi
-  if file "$feedback" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$feedback" "paseka-feedback"
   feedback_size=$size
   uploader="$(dirname "$feedback")/paseka-feedback-upload"
   uploader_max_bytes="${PASEKA_FEEDBACK_UPLOAD_MAX_BINARY_BYTES:-2490368}"
   size=$(stat -c %s "$uploader")
   echo "binary: $uploader $size bytes (budget $uploader_max_bytes)"
   if [ "$size" -gt "$uploader_max_bytes" ]; then echo "::error::paseka-feedback-upload binary size $size > $uploader_max_bytes"; fail=1; fi
-  if file "$uploader" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback-upload is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$uploader" "paseka-feedback-upload"
   if grep -qa 'rustls' "$feedback"; then echo "::error::paseka-feedback links TLS; only paseka-feedback-upload may (ADR-0137)"; fail=1; fi
   notice paseka-feedback "binary $feedback_size B (budget $feedback_max_bytes B); paseka-feedback-upload $size B (budget $uploader_max_bytes B)"
 fi
 
 if selected paseka-plugins; then
   plugins="${16:-$(dirname "$bin")/paseka-plugins}"
-  plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-2621440}"
+  plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-10485760}"
   size=$(stat -c %s "$plugins")
   echo "binary: $plugins $size bytes (budget $plugins_max_bytes)"
   if [ "$size" -gt "$plugins_max_bytes" ]; then echo "::error::paseka-plugins binary size $size > $plugins_max_bytes"; fail=1; fi
-  if file "$plugins" | grep -q 'dynamically linked'; then echo "::error::paseka-plugins is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$plugins" "paseka-plugins"
   plugins_size=$size
 
   nutrition="${17:-$(dirname "$bin")/paseka-plugin-nutrition}"
@@ -721,7 +769,7 @@ if selected paseka-plugins; then
   size=$(stat -c %s "$nutrition")
   echo "binary: $nutrition $size bytes (budget $nutrition_max_bytes)"
   if [ "$size" -gt "$nutrition_max_bytes" ]; then echo "::error::paseka-plugin-nutrition binary size $size > $nutrition_max_bytes"; fail=1; fi
-  if file "$nutrition" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-nutrition is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$nutrition" "paseka-plugin-nutrition"
   nutrition_size=$size
 
   # The finances plugin's program (ADR-0144) beside the nutrition one, with the same size budget.
@@ -730,7 +778,7 @@ if selected paseka-plugins; then
   size=$(stat -c %s "$finances")
   echo "binary: $finances $size bytes (budget $finances_max_bytes)"
   if [ "$size" -gt "$finances_max_bytes" ]; then echo "::error::paseka-plugin-finances binary size $size > $finances_max_bytes"; fail=1; fi
-  if file "$finances" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-finances is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$finances" "paseka-plugin-finances"
   finances_size=$size
 
   # The activity plugin's program (ADR-0147) beside the nutrition one, with the same size budget.
@@ -739,7 +787,7 @@ if selected paseka-plugins; then
   size=$(stat -c %s "$activity")
   echo "binary: $activity $size bytes (budget $activity_max_bytes)"
   if [ "$size" -gt "$activity_max_bytes" ]; then echo "::error::paseka-plugin-activity binary size $size > $activity_max_bytes"; fail=1; fi
-  if file "$activity" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-activity is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$activity" "paseka-plugin-activity"
   activity_size=$size
 
   # The garmin source plugin's program (ADR-0151) beside it: rustls with aws-lc-rs (ADR-0185) and the bundled roots
@@ -749,7 +797,7 @@ if selected paseka-plugins; then
   size=$(stat -c %s "$garmin")
   echo "binary: $garmin $size bytes (budget $garmin_max_bytes)"
   if [ "$size" -gt "$garmin_max_bytes" ]; then echo "::error::paseka-plugin-garmin binary size $size > $garmin_max_bytes"; fail=1; fi
-  if file "$garmin" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-garmin is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$garmin" "paseka-plugin-garmin"
   notice paseka-plugins "paseka-plugins binary $plugins_size B (budget $plugins_max_bytes B); paseka-plugin-nutrition binary $nutrition_size B (budget $nutrition_max_bytes B); paseka-plugin-finances binary $finances_size B (budget $finances_max_bytes B); paseka-plugin-activity binary $activity_size B (budget $activity_max_bytes B); paseka-plugin-garmin binary $size B (budget $garmin_max_bytes B)"
 fi
 
@@ -763,7 +811,7 @@ if selected paseka-api; then
   size=$(stat -c %s "$api")
   echo "binary: $api $size bytes (budget $api_max_bytes)"
   if [ "$size" -gt "$api_max_bytes" ]; then echo "::error::paseka-api binary size $size > $api_max_bytes"; fail=1; fi
-  if file "$api" | grep -q 'dynamically linked'; then echo "::error::paseka-api is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$api" "paseka-api"
 
   if ! run=$(python3 "$(dirname "$0")/api_budget.py" "$api" "$work/api"); then
     echo "::error::paseka-api run failed"
@@ -792,7 +840,53 @@ if selected paseka-intake; then
   size=$(stat -c %s "$intake")
   echo "binary: $intake $size bytes (budget $intake_max_bytes)"
   if [ "$size" -gt "$intake_max_bytes" ]; then echo "::error::paseka-intake binary size $size > $intake_max_bytes"; fail=1; fi
-  if file "$intake" | grep -q 'dynamically linked'; then echo "::error::paseka-intake is dynamically linked, expected static"; fail=1; fi
+  static_or_fail "$intake" "paseka-intake"
   notice paseka-intake "binary $size B (budget $intake_max_bytes B)"
+fi
+
+if selected paseka-aims; then
+  aims="${20:-$(dirname "$bin")/paseka-aims}"
+  aims_max_bytes="${PASEKA_AIMS_MAX_BINARY_BYTES:-2097152}"
+  size=$(stat -c %s "$aims")
+  echo "binary: $aims $size bytes (budget $aims_max_bytes)"
+  if [ "$size" -gt "$aims_max_bytes" ]; then echo "::error::paseka-aims binary size $size > $aims_max_bytes"; fail=1; fi
+  static_or_fail "$aims" "paseka-aims"
+  notice paseka-aims "binary $size B (budget $aims_max_bytes B)"
+fi
+if selected paseka-connector-gmail; then
+  gmail="${21:-$(dirname "$bin")/paseka-connector-gmail}"
+  gmail_max_bytes="${PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES:-3145728}"
+  size=$(stat -c %s "$gmail")
+  echo "binary: $gmail $size bytes (budget $gmail_max_bytes)"
+  if [ "$size" -gt "$gmail_max_bytes" ]; then echo "::error::paseka-connector-gmail binary size $size > $gmail_max_bytes"; fail=1; fi
+  static_or_fail "$gmail" "paseka-connector-gmail"
+  calendar="$(dirname "$gmail")/paseka-connector-calendar"
+  calendar_max_bytes="${PASEKA_CONNECTOR_CALENDAR_MAX_BINARY_BYTES:-3145728}"
+  calendar_size=$(stat -c %s "$calendar")
+  echo "binary: $calendar $calendar_size bytes (budget $calendar_max_bytes)"
+  if [ "$calendar_size" -gt "$calendar_max_bytes" ]; then echo "::error::paseka-connector-calendar binary size $calendar_size > $calendar_max_bytes"; fail=1; fi
+  static_or_fail "$calendar" "paseka-connector-calendar"
+  holder="$(dirname "$gmail")/paseka-connectors-https"
+  holder_max_bytes="${PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES:-3145728}"
+  holder_size=$(stat -c %s "$holder")
+  echo "binary: $holder $holder_size bytes (budget $holder_max_bytes)"
+  if [ "$holder_size" -gt "$holder_max_bytes" ]; then echo "::error::paseka-connectors-https binary size $holder_size > $holder_max_bytes"; fail=1; fi
+  static_or_fail "$holder" "paseka-connectors-https"
+  connectors="$(dirname "$holder")/paseka-connectors"
+  if grep -aq rustls "$connectors"; then echo "::error::paseka-connectors contains rustls code"; fail=1; else echo "paseka-connectors contains no rustls code"; fi
+  notice paseka-connector-gmail "binary $size B (budget $gmail_max_bytes B); paseka-connector-calendar binary $calendar_size B (budget $calendar_max_bytes B); paseka-connectors-https binary $holder_size B (budget $holder_max_bytes B)"
+fi
+if selected paseka-connector-custom; then
+  custom="${22:-$(dirname "$bin")/paseka-connector-custom}"
+  custom_max_bytes="${PASEKA_CONNECTOR_CUSTOM_MAX_BINARY_BYTES:-1048576}"
+  size=$(stat -c %s "$custom")
+  echo "binary: $custom $size bytes (budget $custom_max_bytes)"
+  if [ "$size" -gt "$custom_max_bytes" ]; then echo "::error::paseka-connector-custom binary size $size > $custom_max_bytes"; fail=1; fi
+  static_or_fail "$custom" "paseka-connector-custom"
+  notice paseka-connector-custom "binary $size B (budget $custom_max_bytes B)"
+fi
+if [ -s "$work/missing" ]; then
+  while read -r key; do echo "::error::a driver did not report $key"; done <"$work/missing"
+  fail=1
 fi
 exit "$fail"

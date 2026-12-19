@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import IO
 
 from annotations import annotate
-from engine_idle import SETTING_ENVS, read_turn, ready, text_of, turn_stream, write_config
+from engine_idle import read_turn, ready, scrubbed_env, text_of, turn_stream, write_config
 from inbox_load import Failure, call, spawn, stop
 from upgrade_run import OWNER, TOKEN, BotApi, poll
 
@@ -342,7 +342,7 @@ class Harness:
             f.write(ENGINE_SETTINGS.format(c6=self.engine_sock, owner=OWNER_SESSION,
                                            detach_after=DETACH_AFTER_S, port=port,
                                            env_file=env_file))
-        env = {k: v for k, v in os.environ.items() if k not in SETTING_ENVS}
+        env = scrubbed_env()
         engine = subprocess.Popen(
             [self.binary("paseka-engine"), "serve", "--config", str(config)],
             cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

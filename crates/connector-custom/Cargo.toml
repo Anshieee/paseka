@@ -1,0 +1,32 @@
+[package]
+name = "paseka-connector-custom"
+description = "The custom connector wrapper of C11: serves paseka_pull over stdio from the user's MCP server or CLI program, mapped by its recipe and read-only by code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "paseka-connector-custom"
+path = "src/main.rs"
+
+# The synthetic ready MCP server and CLI program the tests and CI wrap; not a connector.
+[[bin]]
+name = "paseka-connector-mcp-synthetic"
+path = "src/bin/synthetic.rs"
+
+[dependencies]
+paseka-contracts.workspace = true
+serde_json.workspace = true
+listenfd.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Source connector: the custom connector wrapper of C11, the user's MCP server or CLI program served as read-only paseka_pull pages."
+contracts = ["C11"]

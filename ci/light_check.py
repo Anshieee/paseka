@@ -1,13 +1,16 @@
 """Run the light local check: only steps that compile nothing, planned from the changed paths.
 
 Stdlib only, Python 3.9+: ``python3 -m ci.light_check``. Always ``cargo fmt --all --check``, then
-``cargo metadata --locked`` of each workspace whose lockfile changed. It never builds, checks,
+``cargo metadata --locked`` of each workspace whose lockfile changed, then ``shellcheck`` of
+``ci/*.sh`` and ``deploy/*.sh`` (the CI "Shell scripts" step) when a shell script changed and
+shellcheck is on PATH. It never builds, checks,
 lints or tests: ``cargo xtask check``, clippy, nextest, doctests and deny run in CI.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -29,13 +32,30 @@ class Step(NamedTuple):
     quiet: bool = False
 
 
-def plan(changed: list[str], cargo: str) -> list[Step]:
-    """Returns fmt, then a stdout-discarding metadata step per changed lockfile."""
+def shell_changed(changed: list[str]) -> bool:
+    """True when a changed path is a top-level shell script of ci/ or deploy/ (CI's globs)."""
+    for path in changed:
+        parts = path.split("/")
+        if len(parts) == 2 and parts[0] in ("ci", "deploy") and parts[1].endswith(".sh") \
+                and len(parts[1]) > len(".sh"):
+            return True
+    return False
+
+
+def plan(changed: list[str], cargo: str, shellcheck: str | None = None,
+         shell_scripts: list[str] | tuple[str, ...] = ()) -> list[Step]:
+    """Returns fmt, a stdout-discarding metadata step per changed lockfile, then shellcheck.
+
+    The shellcheck step runs over every ``ci/*.sh`` and ``deploy/*.sh`` script, like CI, but
+    only when one of them changed and shellcheck is available; otherwise it is not planned.
+    """
     steps = [Step([cargo, "fmt", "--all", "--check"])]
     for lock, manifest in LOCK_MANIFESTS.items():
         if lock in changed:
             steps.append(Step([cargo, "metadata", "--locked", "--format-version", "1",
                                "--manifest-path", manifest], quiet=True))
+    if shellcheck and shell_scripts and shell_changed(changed):
+        steps.append(Step([shellcheck, *shell_scripts]))
     return steps
 
 
@@ -62,8 +82,15 @@ def main() -> int:
     cargo = _cargo()
     env = dict(os.environ)
     env["PATH"] = str(Path(cargo).parent) + os.pathsep + env.get("PATH", "")
-    for step in plan(changed_paths(), cargo):
-        shown = " ".join(step.argv[1:])
+    changed = changed_paths()
+    shellcheck = shutil.which("shellcheck")
+    if shell_changed(changed) and not shellcheck:
+        print("light_check: skipped shellcheck (not on PATH)", file=sys.stderr, flush=True)
+    shell_scripts = sorted(str(path.relative_to(ROOT))
+                           for pattern in ("ci/*.sh", "deploy/*.sh") for path in ROOT.glob(pattern))
+    for step in plan(changed, cargo, shellcheck, shell_scripts):
+        shown = " ".join(step.argv[1:]) if step.argv[0] == cargo else \
+            " ".join([Path(step.argv[0]).name, *step.argv[1:]])
         status = subprocess.run(step.argv, cwd=ROOT, env=env, check=False,
                                 stdout=subprocess.DEVNULL if step.quiet else None).returncode
         if status != 0:

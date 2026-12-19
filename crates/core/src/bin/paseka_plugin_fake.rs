@@ -9,7 +9,10 @@
 //! line `{face, args, event}` to `kept` in its store, `fake_data` with the events of
 //! `args.events` (without them, those of `events.json` in its store, or none without that file),
 //! a `<name>_waiting` with the open questions of `waiting.json` in its store (none without that
-//! file), and `fake_refuse` with a refusal.
+//! file), `fake_days` (`{"from", "to", "today"}`) with the `days.json` in its store or, without
+//! that file, C12 `Days` of `from` to `to` with one layer `fake` labelled `today <today>` whose one
+//! cell is `to`'s, `fake_goals` (`{"day"}`) with C12 `GoalState` of `day` holding the items of
+//! `goals.json` in its store (none without that file), and `fake_refuse` with a refusal.
 
 #![forbid(unsafe_code)]
 
@@ -103,6 +106,14 @@ fn main() -> ExitCode {
             Ok(answer) => answer,
             Err(_) => return ExitCode::from(1),
         },
+        (Some("call"), "fake_days") => match days_of(&request) {
+            Ok(days) => days,
+            Err(_) => return ExitCode::from(1),
+        },
+        (Some("call"), "fake_goals") => match goals_of(&request) {
+            Ok(items) => json!({"day": request["args"]["day"], "items": items}),
+            Err(_) => return ExitCode::from(1),
+        },
         (Some("call"), t) if t.ends_with("_waiting") => match waiting_of(&request) {
             Ok(open) => json!({"open": open}),
             Err(_) => return ExitCode::from(1),
@@ -136,6 +147,34 @@ fn waiting_of(request: &Value) -> io::Result<Value> {
     match std::fs::read_to_string(store.join("waiting.json")) {
         Ok(text) => Ok(serde_json::from_str(&text)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!([])),
+        Err(e) => Err(e),
+    }
+}
+
+/// The goal items `fake_goals` answers: those of `goals.json` in the store, or none without that
+/// file.
+fn goals_of(request: &Value) -> io::Result<Value> {
+    let store = Path::new(request["store"].as_str().unwrap_or_default());
+    match std::fs::read_to_string(store.join("goals.json")) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!([])),
+        Err(e) => Err(e),
+    }
+}
+
+/// The answer of `fake_days`: the `days.json` in the store, or without that file the days of
+/// `args.from` to `args.to` with one layer `fake` holding one `open` cell of `args.today`.
+fn days_of(request: &Value) -> io::Result<Value> {
+    let store = Path::new(request["store"].as_str().unwrap_or_default());
+    match std::fs::read_to_string(store.join("days.json")) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let args = &request["args"];
+            let cell = json!({"day": args["to"], "state": "open"});
+            let label = format!("today {}", args["today"].as_str().unwrap_or_default());
+            let layer = json!({"id": "fake", "label": label, "unit": "", "days": [cell]});
+            Ok(json!({"from": args["from"], "to": args["to"], "layers": [layer]}))
+        }
         Err(e) => Err(e),
     }
 }

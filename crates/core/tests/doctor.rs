@@ -590,22 +590,22 @@ fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
     let own = "v1.2.3-0-gabcdef0";
     let config = Path::new("/srv/example/config/paseka/hive.toml");
     assert_eq!(
-        doctor::hive(Ok(None), own, None),
+        doctor::hive(Ok(None), own, None, None),
         ok("ok hive: not installed, no hive.toml")
     );
     assert_eq!(
-        doctor::hive(Ok(Some(own)), own, Some(config)),
+        doctor::hive(Ok(Some(own)), own, Some(config), None),
         ok("ok hive: v1.2.3-0-gabcdef0, the release of these binaries")
     );
     assert_eq!(
-        doctor::hive(Ok(Some("v1.2.2-0-g1234567")), own, Some(config)),
+        doctor::hive(Ok(Some("v1.2.2-0-g1234567")), own, Some(config), None),
         fail(
             "FAIL hive: v1.2.2-0-g1234567, but these binaries are v1.2.3-0-gabcdef0, \
              install one release with deploy/bootstrap.sh or deploy/install.sh"
         )
     );
     assert_eq!(
-        doctor::hive(Ok(None), own, Some(config)),
+        doctor::hive(Ok(None), own, Some(config), None),
         fail(
             "FAIL hive: not installed, but /srv/example/config/paseka/hive.toml exists, \
              install the release with deploy/bootstrap.sh or deploy/install.sh, which need \
@@ -613,9 +613,164 @@ fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
         )
     );
     assert_eq!(
-        doctor::hive(Err("/x/VERSION: Permission denied"), own, None),
+        doctor::hive(Err("/x/VERSION: Permission denied"), own, None, None),
         fail(
             "FAIL hive: /x/VERSION: Permission denied, run deploy/install.sh of the release again"
+        )
+    );
+}
+
+/// The tail of the hive line when no hive takes the engine's detached owner turns.
+const NO_DETACH: &str = "so a long owner turn never moves to the background though \
+                         engine.detach_after is on; set the hive up with profile full of \
+                         deploy/bootstrap.sh, or set engine.detach_after = 0 in paseka.toml";
+
+#[test]
+fn while_the_engine_detaches_the_hive_line_warns_without_a_hive_and_fails_without_its_table() {
+    let own = "v1.2.3-0-gabcdef0";
+    let config = Path::new("/srv/example/config/paseka/hive.toml");
+    let engine = Path::new("/srv/example/bin/paseka-engine");
+    let paseka_toml = Path::new("/srv/example/config/paseka/paseka.toml");
+    let detaching = |executor| {
+        Some(doctor::Detaching {
+            executor,
+            engine,
+            paseka_toml,
+        })
+    };
+    assert_eq!(
+        doctor::hive(Ok(None), own, None, detaching(false)),
+        ok(&format!(
+            "ok hive: not installed, no hive.toml, {NO_DETACH}"
+        ))
+    );
+    assert_eq!(
+        doctor::hive(Ok(Some(own)), own, None, detaching(false)),
+        ok(&format!(
+            "ok hive: v1.2.3-0-gabcdef0, the release of these binaries, no hive.toml, {NO_DETACH}"
+        ))
+    );
+    assert_eq!(
+        doctor::hive(Ok(Some(own)), own, Some(config), detaching(false)),
+        fail(
+            "FAIL hive: /srv/example/config/paseka/hive.toml has no [executors.engine], so the \
+             hive takes no detached owner turn and a long one never moves to the background \
+             (ADR-0140), add the table of deploy/hive.toml.in to it, one key a line: \
+             [executors.engine], command = [\"/srv/example/bin/paseka-engine\", \"turn\", \
+             \"--config\", \"/srv/example/config/paseka/paseka.toml\"], poll_s = 15, \
+             call_timeout_s = 30, timeout_s = 86400, cooldown_s = 300; then systemctl --user \
+             restart paseka-hive.service"
+        )
+    );
+    assert_eq!(
+        doctor::hive(Ok(Some(own)), own, Some(config), detaching(true)),
+        ok("ok hive: v1.2.3-0-gabcdef0, the release of these binaries")
+    );
+    // The release check comes first.
+    assert!(
+        !doctor::hive(
+            Ok(Some("v1.2.2-0-g1234567")),
+            own,
+            Some(config),
+            detaching(true)
+        )
+        .ok
+    );
+}
+
+#[test]
+fn detach_after_is_on_unless_it_is_0_or_less() {
+    let dir = Scratch::new();
+    for (text, on) in [
+        ("[engine]\ndefault_route = \"main\"\n", true),
+        ("[engine]\ndetach_after = 40\n", true),
+        ("[engine]\ndetach_after = \"1.5\"\n", true),
+        ("[engine]\ndetach_after = 0\n", false),
+        ("[engine]\ndetach_after = -1\n", false),
+        ("[engine]\ndetach_after = \"0\"\n", false),
+    ] {
+        assert_eq!(doctor::detaches(&config(&dir.0, text)), on, "{text}");
+    }
+}
+
+#[test]
+fn the_engine_executor_is_a_header_line_of_the_hive_config() {
+    assert!(doctor::engine_executor(
+        "db = \"/x/hive.db\"\n\n[executors.engine]\ncommand = [\"x\"]\n"
+    ));
+    assert!(doctor::engine_executor(
+        "  [ executors.engine ]  # the engine's turns\n"
+    ));
+    assert!(!doctor::engine_executor(
+        "[executors.dots]\ncommand = [\"x\"]\n# [executors.engine]\n"
+    ));
+    assert!(!doctor::engine_executor("[executors.engine.extra]\n"));
+}
+
+/// The hive line of `paseka doctor` on the `paseka.toml` `text` under the scratch `HOME` `dir`.
+fn hive_line_on(dir: &Path, text: &str) -> String {
+    let path = dir.join("paseka.toml");
+    fs::write(&path, text).expect("config");
+    let (_, stdout) = doctor_on(dir, &path, None);
+    let hive: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.starts_with("ok hive:") || l.starts_with("FAIL hive:"))
+        .collect();
+    assert_eq!(hive.len(), 1, "{stdout}");
+    hive[0].to_owned()
+}
+
+#[test]
+fn the_binary_names_a_long_owner_turn_that_cannot_detach_for_want_of_the_hive() {
+    let dir = Scratch::new();
+    let on = "[engine]\ndefault_route = \"main\"\n";
+    let off = "[engine]\ndefault_route = \"main\"\ndetach_after = 0\n";
+    // No hive, no hive.toml.
+    assert_eq!(
+        hive_line_on(&dir.0, on),
+        format!("ok hive: not installed, no hive.toml, {NO_DETACH}")
+    );
+    assert_eq!(
+        hive_line_on(&dir.0, off),
+        "ok hive: not installed, no hive.toml"
+    );
+    // The hive of these binaries with a hive.toml of an install before [executors.engine].
+    let release = dir.0.join(".local/share/paseka/hive/current");
+    fs::create_dir_all(&release).expect("hive release");
+    fs::write(
+        release.join("VERSION"),
+        format!("{}\n", paseka_contracts::BUILD_VERSION),
+    )
+    .expect("VERSION");
+    let hive_toml = dir.0.join(".config/paseka/hive.toml");
+    fs::create_dir_all(hive_toml.parent().expect("config dir")).expect("config dir");
+    fs::write(&hive_toml, "[executors.dots]\ncommand = [\"x\"]\n").expect("hive.toml");
+    let line = hive_line_on(&dir.0, on);
+    assert!(
+        line.starts_with(&format!(
+            "FAIL hive: {} has no [executors.engine], ",
+            hive_toml.display()
+        )),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!(
+            "\"turn\", \"--config\", \"{}\"]",
+            dir.0.join("paseka.toml").display()
+        )),
+        "{line}"
+    );
+    assert!(hive_line_on(&dir.0, off).starts_with("ok hive: "));
+    fs::write(
+        &hive_toml,
+        "[executors.engine]\ncommand = [\"x\", \"turn\"]\n",
+    )
+    .expect("hive.toml");
+    assert_eq!(
+        hive_line_on(&dir.0, on),
+        format!(
+            "ok hive: {}, the release of these binaries",
+            paseka_contracts::BUILD_VERSION
         )
     );
 }
@@ -672,6 +827,12 @@ fn process(proc: &Path, pid: u32, unit: &str, exe: &str, args: &[&str]) {
 /// executable of `paseka-hive-mcp`, `hive/current` at release `v2`; an engine process naming
 /// release `v1` beside them. Returns the rollout lines.
 fn rollout_on(dir: &Path, dispatcher: &str, tools: &str) -> Vec<Line> {
+    rollout_with_gate(dir, dispatcher, tools, None)
+}
+
+/// [`rollout_on`] with, when `gate` names a release, a gate of the hive started from that
+/// release still running in `paseka-hive.service` as pid 40.
+fn rollout_with_gate(dir: &Path, dispatcher: &str, tools: &str, gate: Option<&str>) -> Vec<Line> {
     let hive = dir.join("hive");
     for release in ["v1", "v2"] {
         fs::create_dir_all(hive.join("releases").join(release)).expect("release dir");
@@ -701,6 +862,30 @@ fn rollout_on(dir: &Path, dispatcher: &str, tools: &str) -> Vec<Line> {
         .display()
         .to_string();
     process(&proc, 43, "paseka-engine.service", &old, &[&old]);
+    if let Some(gate) = gate {
+        let python = hive
+            .join("releases")
+            .join(gate)
+            .join("venv/bin/python")
+            .display()
+            .to_string();
+        process(
+            &proc,
+            40,
+            "paseka-hive.service",
+            "/usr/bin/python3.12",
+            &[
+                &python,
+                "-m",
+                "hive.gate",
+                "hive.toml",
+                "hive.db",
+                "c-1",
+                "3",
+                "run",
+            ],
+        );
+    }
     let uid = fs::metadata(dir).expect("scratch").uid();
     doctor::rollout(&proc, uid, &hive, "v2")
 }
@@ -735,6 +920,28 @@ fn hive_units_running_the_current_release_get_no_warning() {
     let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
 
     assert_eq!(rollout_on(&dir.0, "v2", &tools), []);
+}
+
+#[test]
+fn a_gate_left_on_an_old_release_by_a_correct_restart_gets_no_warning() {
+    let dir = Scratch::new();
+    let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
+
+    assert_eq!(rollout_with_gate(&dir.0, "v2", &tools, Some("v1")), []);
+}
+
+#[test]
+fn a_dispatcher_on_an_old_release_beside_a_gate_gets_the_warning_naming_the_dispatcher() {
+    let dir = Scratch::new();
+    let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
+
+    assert_eq!(
+        rollout_with_gate(&dir.0, "v1", &tools, Some("v1")),
+        [ok(
+            "ok rollout: paseka-hive.service runs the hive release v1 (pid 41), but current is \
+             v2; restart it: systemctl --user restart paseka-hive.service"
+        )]
+    );
 }
 
 #[test]
@@ -868,6 +1075,11 @@ fn routes(body: &str) -> RoutesAnswer {
     serde_json::from_str(body).expect("routes")
 }
 
+/// The `qb login` todo of the login `deploy/bootstrap.sh` sets up.
+fn claude_login() -> String {
+    doctor::qb_login("anthropic-1", Some("oauth_anthropic"))
+}
+
 #[test]
 fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
     let main = ["main".to_owned()];
@@ -879,6 +1091,7 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
         &routes(
             r#"{"routes":[{"alias":"main","state":"unavailable","vendor":"anthropic","model":"m"}]}"#,
         ),
+        &claude_login(),
     );
     assert_eq!(
         line,
@@ -886,7 +1099,7 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
             "FAIL qb: health ok at {sock} (0.2.0), but route main is unavailable: no login of the \
              gateway can serve it (not signed in, credential missing or rejected, or qbd down), \
              check the route names in gateway.toml and systemctl status qbd.socket; {}",
-            doctor::QB_LOGIN
+            claude_login()
         ))
     );
     assert!(line.text.contains(QB_CODE_FILE), "{}", line.text);
@@ -902,6 +1115,7 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
         &health(),
         &main,
         &routes(r#"{"routes":[{"alias":"small","state":"ready"}]}"#),
+        &claude_login(),
     );
     assert!(!unknown.ok);
     assert!(
@@ -912,13 +1126,23 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
         "{}",
         unknown.text
     );
-    assert!(!doctor::qb_routes(sock, &health(), &main, &routes(r#"{"routes":[]}"#)).ok);
+    assert!(
+        !doctor::qb_routes(
+            sock,
+            &health(),
+            &main,
+            &routes(r#"{"routes":[]}"#),
+            &claude_login()
+        )
+        .ok
+    );
 
     let waits = doctor::qb_routes(
         sock,
         &health(),
         &main,
         &routes(r#"{"routes":[{"alias":"main","state":"exhausted","resets_at":86400}]}"#),
+        &claude_login(),
     );
     assert_eq!(
         waits,
@@ -940,7 +1164,7 @@ const QB_TERMINAL: &str = "stty -echo; qb login --config $HOME/.config/qb/gatewa
 
 #[test]
 fn the_qb_login_todo_gives_the_url_and_code_first_and_ends_with_the_terminal_command() {
-    let todo = doctor::QB_LOGIN;
+    let todo = &claude_login();
     let rerun = todo
         .find(
             "sign the gateway in by URL and code: run the install again as root, sudo sh \
@@ -976,7 +1200,7 @@ fn qb_passes_when_every_turn_route_is_ready() {
                       {"alias":"main","state":"ready","vendor":"anthropic","model":"m"}]}"#,
     );
     assert_eq!(
-        doctor::qb_routes(sock, &health(), &both, &answer),
+        doctor::qb_routes(sock, &health(), &both, &answer, &claude_login()),
         ok(&format!(
             "ok qb: health ok at {sock} (0.2.0), route main ready anthropic/m, route compact ready"
         ))
@@ -985,7 +1209,7 @@ fn qb_passes_when_every_turn_route_is_ready() {
         r#"{"routes":[{"alias":"compact","state":"unavailable"},
                       {"alias":"main","state":"ready"}]}"#,
     );
-    assert!(!doctor::qb_routes(sock, &health(), &both, &one_down).ok);
+    assert!(!doctor::qb_routes(sock, &health(), &both, &one_down, &claude_login()).ok);
 }
 
 #[test]
@@ -1002,17 +1226,18 @@ fn the_turn_routes_are_the_default_route_and_the_ones_the_config_sets() {
     assert_eq!(missing, Err("missing engine.default_route".to_owned()));
 }
 
-/// A gateway config in `dir` of the form `deploy/qb/gateway.toml.in` fills: login `anthropic-1`
-/// with its credential under `dir/credentials` and the route `main` open to every login.
-fn gateway(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+/// A gateway config in `dir` of the form `deploy/qb/gateway.toml.in` fills: the one login `name`
+/// of kind `kind` with its credential under `dir/credentials` and the route `main` open to every
+/// login.
+fn gateway(dir: &Path, name: &str, kind: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let path = dir.join("gateway.toml");
-    let credential = dir.join("credentials/anthropic-1.json");
+    let credential = dir.join(format!("credentials/{name}.json"));
     fs::write(
         &path,
         format!(
             "socket = \"{0}/gateway.sock\"\nqbd_socket = \"/run/qb/qb.sock\"\n\
              qbd_bearer_file = \"{0}/credentials/qbd-bearer\"\n\n[[logins]]\n\
-             name = \"anthropic-1\"\nkind = \"oauth_anthropic\"\ncredentials = \"{1}\"\n\n\
+             name = \"{name}\"\nkind = \"{kind}\"\ncredentials = \"{1}\"\n\n\
              [[routes]]\nalias = \"main\"\nrole = \"paseka\"\ndifficulty = 1\n",
             dir.display(),
             credential.display()
@@ -1028,13 +1253,14 @@ fn ready_main() -> Line {
         &health(),
         &["main".to_owned()],
         &routes(r#"{"routes":[{"alias":"main","state":"ready"}]}"#),
+        &claude_login(),
     )
 }
 
 #[test]
 fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
     let dir = Scratch::new();
-    let (path, credential) = gateway(&dir.0);
+    let (path, credential) = gateway(&dir.0, "anthropic-1", "oauth_anthropic");
     let main = ["main".to_owned()];
     let routes = ready_main();
     assert!(routes.ok, "{}", routes.text);
@@ -1046,7 +1272,7 @@ fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
              ready, but the model is not connected: login anthropic-1 has no credential at {} \
              (qb login not done), {}",
             credential.display(),
-            doctor::QB_LOGIN
+            claude_login()
         ))
     );
     assert!(line.text.contains(QB_CODE_FILE), "{}", line.text);
@@ -1065,6 +1291,95 @@ fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
             "ok qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
             ready, credential of login anthropic-1 present"
         )
+    );
+}
+
+/// The command for a shell of the account that signs in login `chatgpt-1` at a terminal.
+const CHATGPT_TERMINAL: &str = "stty -echo; qb login --config $HOME/.config/qb/gateway.toml \
+                                chatgpt-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl \
+                                --user reload qb-gateway.service; stty echo";
+
+/// `line` fails naming login `chatgpt-1` without `credential` and its sign-in steps once, and no
+/// step of the `oauth_anthropic` sign-in.
+fn asks_for_the_chatgpt_sign_in(line: &Line, credential: &Path) {
+    assert!(!line.ok, "{}", line.text);
+    for part in [
+        format!(
+            "login chatgpt-1 has no credential at {} (qb login not done)",
+            credential.display()
+        ),
+        "sign in with the ChatGPT account and within 30 minutes pipe the full address of the \
+         localhost page the browser then fails to load \
+         (http://localhost:1455/auth/callback?code=...) into this command as root: "
+            .to_owned(),
+        QB_CODE_FILE.to_owned(),
+    ] {
+        assert!(line.text.contains(&part), "{part}: {}", line.text);
+    }
+    assert!(
+        line.text
+            .ends_with(&format!("run as this account: {CHATGPT_TERMINAL}")),
+        "{}",
+        line.text
+    );
+    assert_eq!(
+        line.text.matches("sign the gateway in").count(),
+        1,
+        "{}",
+        line.text
+    );
+    for claude in ["anthropic-1", "Claude", "code#state"] {
+        assert!(!line.text.contains(claude), "{claude}: {}", line.text);
+    }
+}
+
+#[test]
+fn qb_asks_a_chatgpt_install_to_sign_in_its_chatgpt_login() {
+    let dir = Scratch::new();
+    let (path, credential) = gateway(&dir.0, "chatgpt-1", "chatgpt_oauth");
+    let main = ["main".to_owned()];
+    asks_for_the_chatgpt_sign_in(
+        &doctor::qb_signed_in(ready_main(), &path, &main),
+        &credential,
+    );
+
+    let doctor::Credentials::Missing(missing) = doctor::gateway_credentials(&path, &main) else {
+        panic!("chatgpt-1 has no credential");
+    };
+    let down = doctor::qb_routes(
+        "/run/user/1000/qb-gateway/gateway.sock",
+        &health(),
+        &main,
+        &routes(r#"{"routes":[{"alias":"main","state":"unavailable"}]}"#),
+        &doctor::sign_in(&missing),
+    );
+    asks_for_the_chatgpt_sign_in(&doctor::qb_signed_in(down, &path, &main), &credential);
+
+    fs::create_dir(dir.0.join("credentials")).expect("credentials dir");
+    fs::write(&credential, "{}").expect("credential");
+    assert_eq!(
+        doctor::qb_signed_in(ready_main(), &path, &main),
+        ok(
+            "ok qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
+            ready, credential of login chatgpt-1 present"
+        )
+    );
+}
+
+#[test]
+fn a_login_of_another_kind_gets_the_claude_sign_in_under_its_own_name() {
+    let dir = Scratch::new();
+    let (path, credential) = gateway(&dir.0, "key-1", "api_key");
+    let line = doctor::qb_signed_in(ready_main(), &path, &["main".to_owned()]);
+    assert_eq!(
+        line,
+        fail(&format!(
+            "FAIL qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
+             ready, but the model is not connected: login key-1 has no credential at {} \
+             (qb login not done), {}",
+            credential.display(),
+            claude_login().replace("anthropic-1", "key-1")
+        ))
     );
 }
 
@@ -1217,10 +1532,11 @@ fn qb_reads_a_live_gateway_config_with_quoted_dotted_and_inline_tables() {
     // Route compact runs only on login-b, which has no credential file.
     assert_eq!(
         doctor::gateway_credentials(&path, &["main".to_owned(), "compact".to_owned()]),
-        doctor::Credentials::Missing(vec![(
-            "login-b".to_owned(),
-            dir.0.join("credentials/login-b.json")
-        )])
+        doctor::Credentials::Missing(vec![doctor::Login {
+            name: "login-b".to_owned(),
+            kind: Some("oauth_anthropic".to_owned()),
+            credential: dir.0.join("credentials/login-b.json"),
+        }])
     );
 
     // Without login-a's credential the ready route main fails as before.
@@ -1273,11 +1589,71 @@ fn qb_keeps_the_routes_verdict_without_a_gateway_config() {
         &health(),
         &["main".to_owned()],
         &routes(r#"{"routes":[{"alias":"main","state":"unavailable"}]}"#),
+        &claude_login(),
     );
     assert_eq!(
         doctor::qb_signed_in(down.clone(), &path, &["main".to_owned()]),
         down
     );
+}
+
+/// The routes line of the gateway the tests' `ready_main` asks, with the route `main` in `state`.
+fn main_in(state: &str) -> Line {
+    doctor::qb_routes(
+        "/run/user/1000/qb-gateway/gateway.sock",
+        &health(),
+        &["main".to_owned()],
+        &routes(&format!(
+            r#"{{"routes":[{{"alias":"main","state":"{state}","resets_at":86400}}]}}"#
+        )),
+        &claude_login(),
+    )
+}
+
+#[test]
+fn a_failing_routes_line_names_the_missing_credential_and_keeps_the_qb_login_todo() {
+    let dir = Scratch::new();
+    let (path, credential) = gateway(&dir.0, "anthropic-1", "oauth_anthropic");
+    let main = ["main".to_owned()];
+    let down = main_in("unavailable");
+    assert!(!down.ok, "{}", down.text);
+    let line = doctor::qb_signed_in(down.clone(), &path, &main);
+    assert_eq!(
+        line,
+        fail(&format!(
+            "FAIL qb: the model is not connected: login anthropic-1 has no credential at {} \
+             (qb login not done); health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), \
+             but route main is unavailable: no login of the gateway can serve it (not signed in, \
+             credential missing or rejected, or qbd down), check the route names in \
+             gateway.toml and systemctl status qbd.socket; {}",
+            credential.display(),
+            claude_login()
+        ))
+    );
+
+    let waits = doctor::qb_signed_in(main_in("exhausted"), &path, &main);
+    assert_eq!(
+        waits,
+        fail(&format!(
+            "FAIL qb: the model is not connected: login anthropic-1 has no credential at {} \
+             (qb login not done); health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), \
+             but route main is exhausted until 1970-01-02T00:00:00Z: every login of it waits, \
+             wait for the reset or add a login to the gateway; {}",
+            credential.display(),
+            claude_login()
+        ))
+    );
+    assert!(
+        waits
+            .text
+            .ends_with(&format!("run as this account: {QB_TERMINAL}")),
+        "{}",
+        waits.text
+    );
+
+    fs::create_dir(dir.0.join("credentials")).expect("credentials dir");
+    fs::write(&credential, "{}").expect("credential");
+    assert_eq!(doctor::qb_signed_in(down.clone(), &path, &main), down);
 }
 
 #[test]

@@ -14,4 +14,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`ZONEINFO_DIRS` is the default search path the caller passes to `Zone::named`; the host's
   `/etc/localtime` is the caller's to open with `Zone::from_file`). Only the modules in `users`
   of its `Cargo.toml` may depend on it; a new user needs an ADR. `cargo xtask arch` enforces this.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

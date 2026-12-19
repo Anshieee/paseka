@@ -537,8 +537,9 @@ impl<'a> Bed<'a> {
     ///
     /// # Errors
     ///
-    /// A [`Refusal`] for a blank name or source, a name of two or more bed
-    /// places, an unknown id or one of an entity that is not a place; failures of the store.
+    /// A [`Refusal`] for a blank name or source, a name of two or more bed places for a write
+    /// with neither `osm_id` nor location, an unknown id or one of an entity that is not a
+    /// place; failures of the store.
     pub fn place(&mut self, w: &PlaceWrite<'_>, now: UnixTime) -> Result<Placed, BedError> {
         let source = provenance(w.source, Refusal::EmptySource)?;
         self.store.atomically(|s| {
@@ -998,11 +999,14 @@ fn dedup(
     })
 }
 
-/// The first place of type [`PLACE`] by id whose current `osm_id` is `osm_id`.
+/// The first place of type [`PLACE`] by id whose current `osm_id` is `osm_id`; a place merged
+/// into another entity is not one, as in [`bed_places`].
 fn by_osm_id(c: &Connection, osm_id: &str) -> Result<Option<EntityId>, BedError> {
     Ok(c.query_row(
         "SELECT a.entity FROM bed_attr a JOIN bed_entity e ON e.entity = a.entity
-         WHERE e.type = ?1 AND a.key = 'osm_id' AND a.value = ?2 ORDER BY a.entity LIMIT 1",
+         JOIN entities en ON en.id = a.entity
+         WHERE e.type = ?1 AND a.key = 'osm_id' AND a.value = ?2 AND en.merged_into IS NULL
+         ORDER BY a.entity LIMIT 1",
         params![PLACE, osm_id],
         |r| r.get(0).map(EntityId),
     )

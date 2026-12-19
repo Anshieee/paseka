@@ -23,8 +23,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use helper_bin::embed;
 use paseka_contracts::BUILD_VERSION;
@@ -34,7 +34,7 @@ use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
 };
 use paseka_garden::profile::Profile;
-use paseka_garden::serve::{MAX_BODY, MAX_HEAD, Server, Settings, TIMEOUT, open};
+use paseka_garden::serve::{MAX_BODY, MAX_HEAD, OwnerSettings, Server, Settings, TIMEOUT, open};
 use paseka_garden::store::{ForgetQueued, OWNER, SeedMark, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, SystemClock, Wake};
@@ -154,17 +154,68 @@ impl Drop for Daemon {
     }
 }
 
-/// Kills and reaps `child`, then reads what it wrote to stderr.
+/// How long [`reap`] reads the stderr of a killed daemon: a helper that inherited the pipe and
+/// outlives the daemon keeps it open, and the read would hang the test instead of failing it.
+const STDERR_WAIT: Duration = Duration::from_secs(5);
+
+/// What [`reap`] adds to the stderr it read when the pipe is still open after [`STDERR_WAIT`].
+const STDERR_OPEN: &str = "<stderr still open: a helper outlived the daemon>";
+
+/// Kills and reaps `child`, then reads what it wrote to stderr until the pipe closes or for at
+/// most [`STDERR_WAIT`], then with [`STDERR_OPEN`] after it.
 fn reap(mut child: Child) -> std::io::Result<String> {
     child.kill()?;
     child.wait()?;
-    let mut stderr = String::new();
-    child
+    let mut pipe = child
         .stderr
         .take()
-        .ok_or_else(|| std::io::Error::other("stderr taken by the test"))?
-        .read_to_string(&mut stderr)?;
-    Ok(stderr)
+        .ok_or_else(|| std::io::Error::other("stderr taken by the test"))?;
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&read);
+    let closed = scripted::call(move || {
+        let mut chunk = [0; 4096];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => return Ok(()),
+                Ok(n) => sink.lock().unwrap().extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    });
+    let closed = closed.within(STDERR_WAIT);
+    let mut stderr = String::from_utf8_lossy(&read.lock().unwrap()).into_owned();
+    match closed {
+        Some(Ok(())) => Ok(stderr),
+        Some(Err(e)) => Err(e),
+        None => {
+            stderr.push_str(STDERR_OPEN);
+            Ok(stderr)
+        }
+    }
+}
+
+#[test]
+fn reap_stops_reading_a_stderr_a_surviving_child_holds_open() {
+    let mut child = Command::new("sh")
+        .args(["-c", "echo early >&2; sleep 20 & echo ready; wait"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready, "ready\n");
+    let begun = Instant::now();
+    let stderr = reap(child).unwrap();
+    assert!(
+        begun.elapsed() < STDERR_WAIT + Duration::from_secs(5),
+        "{:?}",
+        begun.elapsed()
+    );
+    assert_eq!(stderr, format!("early\n{STDERR_OPEN}"));
 }
 
 /// Fails the test with `what` and the stderr of every daemon it runs, each reaped first.
@@ -389,6 +440,23 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
             model_check: None,
             reconcile: None,
         }
+    );
+
+    // The dentist fact is no dated event; a range whose `to` is before its `from` is refused.
+    let dated: c7::DatedResponse = serde_json::from_slice(&ok(
+        &socket,
+        "dated",
+        &json!({"from": "2026-12-11", "to": "2026-12-17"}),
+    ))
+    .unwrap();
+    assert!(dated.items.is_empty(), "{dated:?}");
+    assert_eq!(
+        refused(post(
+            &socket,
+            "dated",
+            &json!({"from": "2026-12-17", "to": "2026-12-11"})
+        )),
+        (400, c7::ErrorCode::InvalidRequest)
     );
 
     // The killed daemon leaves a stale socket, which the next start replaces.
@@ -1078,9 +1146,32 @@ fn the_owner_of_the_config_is_one_entity_kept_at_open_with_every_alias_it_was_gi
 }
 
 #[test]
+fn dotted_owner_keys_under_garden_are_read_as_the_owner_table() {
+    let scratch = Scratch::new();
+    let owner = |extra: &str| {
+        Settings::read(Some(&scratch.config_with(extra)))
+            .unwrap()
+            .owner
+    };
+    let want = Some(OwnerSettings {
+        name: "x".to_owned(),
+        aliases: vec!["y".to_owned()],
+    });
+    assert_eq!(
+        owner("[garden.owner]\nname = \"x\"\naliases = [\"y\"]\n"),
+        want
+    );
+    assert_eq!(owner("owner.name = \"x\"\nowner.aliases = [\"y\"]\n"), want);
+}
+
+#[test]
 fn a_bad_owner_table_is_refused_naming_the_key() {
     let scratch = Scratch::new();
     for (extra, want) in [
+        (
+            "owner.aliases = [\"Ada\"]\n",
+            "garden.owner.name is missing",
+        ),
         (
             "[garden.owner]\naliases = [\"Ada\"]\n",
             "garden.owner.name is missing",

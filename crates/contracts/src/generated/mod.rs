@@ -79,14 +79,14 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C6",
-        version: "0.24.0",
+        version: "0.25.0",
         file: "c6-runtime-adapter.schema.json",
         title: "Runtime adapter",
         status: "draft",
     },
     Contract {
         id: "C7",
-        version: "0.22.0",
+        version: "0.23.0",
         file: "c7-garden.schema.json",
         title: "Garden",
         status: "draft",
@@ -100,7 +100,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C9",
-        version: "0.35.0",
+        version: "0.36.0",
         file: "c9-paseka-toml.schema.json",
         title: "paseka.toml",
         status: "draft",
@@ -114,14 +114,14 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C11",
-        version: "0.3.0",
+        version: "0.4.0",
         file: "c11-connector.schema.json",
         title: "Source connector",
         status: "draft",
     },
     Contract {
         id: "C12",
-        version: "1.1.0",
+        version: "1.2.0",
         file: "c12-plugin.schema.json",
         title: "Product plugin",
         status: "draft",

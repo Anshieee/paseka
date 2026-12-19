@@ -2,10 +2,10 @@
 //! The model text of an owner inbox event (ADR-0036 section 4): the prompt the engine runs for
 //! a claimed row, built byte for byte as the reference builds it, with policies of its own for the
 //! hive's reminder kinds (ADR-0101), the engine's job results (ADR-0102), the inbox's handoff
-//! of an `uncertain` event (ADR-0135), the evening summary (ADR-0139), the lone goal nudge
-//! (ADR-0143 section 8), the backup's budget warning (ADR-0176), a failed unit (ADR-0097
-//! section 6) and a plugin's notification (ADR-0177 section 14), which the reference does not
-//! have. The one other difference: the reaction rule names the engine's `react_to_message` tool
+//! of an `uncertain` event (ADR-0135), the evening summary (ADR-0139), the lone goal nudge and
+//! the core goals' due-day message (ADR-0143), the backup's budget warning (ADR-0176), a failed
+//! unit (ADR-0097 section 6) and a plugin's notification (ADR-0177 section 14), which the
+//! reference does not have. The one other difference: the reaction rule names the engine's `react_to_message` tool
 //! (ADR-0088) in place of the reference's helper script, which is not ported (ADR-0036 section 4).
 
 use paseka_contracts::generated::c1::EventTrust;
@@ -58,15 +58,22 @@ silence, return exactly NO_REPLY_DONE. ";
 const GOAL_NUDGE_POLICY: &str = "This is the core's lone evening goal nudge, NOT a task result \
 and NOT a message from the owner: the owner turned it on, has written nothing since the morning, \
 and some goals of the day are still open. source_text is JSON with the logical `day`, `lang` \
-and `items`, each a goal's `label`, `value`, `min`, `remaining`, `unit` and `period`. Send the \
-owner one short message now, in `lang` and in your usual voice, the one the owner shaped in your \
+and `items`, each of `kind` `plugin`: a goal's `label`, `value`, `min`, `remaining`, `unit` and \
+`period`. Send the owner one short message now, in `lang` and in your usual voice, the one the \
+owner shaped in your \
 character and memory (this message has no tone of its own): the gaps with their numbers exactly \
 as given (no new number), at most one obvious call to act. Nothing else: no question, no other \
 topic, no summary of the day, no goal marker, no tool call. It may tease laziness, never a \
 health condition, an injury or the body. Send nothing and return exactly NO_REPLY_DONE when the owner said goodnight, is away \
 or asked for silence, or a serious topic is open in this conversation: health, mental state, \
 food or body as distress, death or grief, trouble with people, money, the law or safety, work \
-under pressure, or the owner unhappy with you. ";
+under pressure, or the owner unhappy with you. Items of `kind` `aim` make it a message of the \
+owner's own goals instead, sent whether or not the owner wrote today: the due-day message, or with \
+`summary` `morning` the morning summary. In the same short way and in the goals' own words, one \
+line per goal by its `why`: `due` that its `gist` is due on its `due` day, with its `next_step` \
+when it has one; `closed` that it is done, with its `news` and `link`; `still_needed` the one \
+question whether the draft is still needed; `movement` its `news`; `step` and `silence` its \
+`next_step`. ";
 const BACKUP_WARNING_POLICY: &str = "This is the nightly backup's budget warning, NOT a task \
 result and NOT a message from the owner: the backup finished and its snapshot is kept, but the \
 night went over a limit the owner set. source_text is JSON with the `host`, the limits it went \

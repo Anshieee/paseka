@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod amount;
+pub mod days;
 pub mod entry;
 pub mod kind;
 pub mod layer;
@@ -73,6 +74,14 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .map(str::to_owned),
+        settings: request.settings.clone(),
+        dated: request
+            .dated
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|d| (d.key.clone(), d.valid_from.clone(), d.value.clone()))
+            .collect(),
     })
 }
 

@@ -13,12 +13,13 @@ Toolchain: stable Rust (CI uses `dtolnay/rust-toolchain` with `stable`); the MSR
 `rust-toolchain` file. Linux only: the daemons use Unix sockets, `SO_PEERCRED` and Landlock.
 
 ```sh
-# The main check of CONTRIBUTING.md: fmt, clippy -D warnings, all tests, xtask check
+# The one check to run before a push; it compiles nothing: fmt and, for each changed lockfile,
+# `cargo metadata --locked`
+python3 -m ci.light_check
+
+# Everything at once, optional since CI runs it: fmt, clippy -D warnings, all tests, xtask check
 python3 -m ci.broad_check
 PASEKA_CHECK_JOBS=4 python3 -m ci.broad_check some_test_name   # extra args go to cargo nextest run
-
-# A check that compiles nothing: fmt and, for each changed lockfile, `cargo metadata --locked`
-python3 -m ci.light_check
 
 # All tests as CI job `test` runs them: cargo-nextest with profile `ci` of .config/nextest.toml,
 # then the doctests, which nextest does not run
@@ -62,7 +63,7 @@ python3.12 -m venv /tmp/hive-venv
 
 CI runs it in a network namespace with only loopback up, so it needs no network either.
 
-The release builds, budgets and systemd start tests (`AGENTS.md`, Commands) need
+The release builds, budgets and systemd start tests need
 `musl-tools`, `strace`, a user manager and minutes of fat-LTO linking; you rarely need them
 locally, CI runs them on every pull request.
 
@@ -74,13 +75,13 @@ locally, CI runs them on every pull request.
 | `encoder.yml` | path-filtered pushes and pull requests | the encoder on the real e5-small model, downloaded at a pinned revision |
 | `assurance.yml` | on demand, on each pull request into `release/*` and weekly (the schedule runs only the snapshot evals); never required | mutation testing, fuzzing, sanitizers, Miri, the garden's end-to-end scenarios, `evals-snapshot` and `night-replay` (as in `ci.yml`), `evals-long` (informational: the eval profile `long`, `garden-eval` with the real e5-small helper at k 3 and k 10 on MIRACL ru at 10^4 and 10^5 records and the synthetic corpus at 10^5 records, as the artifact `evals-long` and a notice) |
 | `judge-eval.yml` | on demand only; never required | the night's judge on a real Claude model; skipped without a Claude credential secret |
-| `release.yml` | a pushed tag `v*` on `main` or a branch `release/*`; `nightly.yml` starts it at the tag it makes | the GitHub release (its description opens with the git-cliff changelog since the previous tag, `.github/cliff.toml`), then its keyless sigstore build provenance (ADR-0120), then `metrics` (`ci/release_metrics.py`: the eval metrics table against the previous release appended to the notes, from the `evals-fast` artifact of the tagged commit's `ci.yml` push run, and the asset `paseka-evals-release-metrics.json`), and `installed` (a clean install of the published release by the README's command) |
+| `release.yml` | a pushed tag `v*` on `main` or a branch `release/*`; `nightly.yml` starts it at the tag it makes | the GitHub release (its description opens with the git-cliff changelog since the previous tag, `.github/cliff.toml`), then its keyless sigstore build provenance (ADR-0120), then `metrics` (`ci/release_metrics.py`: the eval metrics table against the previous release appended to the notes, from the `evals-fast` artifact of the newest successful `ci.yml` run of the tagged commit or an ancestor, and the asset `paseka-evals-release-metrics.json`, plus the asset `paseka-metrics.jsonl` of the records of the newest `metrics-evals-snapshot` and `metrics-night-replay` artifacts of the commit or an ancestor, ADR-0180), and `installed` (a clean install of the published release by the README's command) |
 | `nightly.yml` | every night | tags main's newest commit with a green `ci.yml` as `v0.M.P-nightly.YYYYMMDD` |
 | `cut.yml` | Thursdays | the pull request of `main` into `release/0.M` |
 | `release-gate.yml` | every push to `release/*`, on demand, pull requests that change it | the previous release installed clean and upgraded to the branch's build; on a push, the next candidate tag `-rc.N` |
 | `backport.yml` | a pull request merged into `main` with the label `backport` | its pull request into the release branch |
 | `channels.yml` | daily, changes of `deploy/bootstrap.sh` | `bootstrap.sh` names the right release for each channel |
-| `canary.yml` | on demand, pull requests that change the canary | a red and a green night of `deploy/canary/` on a disposable install |
+| `canary.yml` | on demand, pull requests that change the canary | two red nights of `deploy/canary/` (a doctor that fails, an install that fails) and a green one on a disposable install |
 | `hardening.yml` | weekly, changes of `deploy/ansible/` | the hardening playbook on each supported distribution, x86_64 and aarch64 |
 | `identity.yml` | every pull request and push to `main` | no commit address at localhost or a machine's host name |
 | `codeql.yml` | pull requests, pushes to `main`, weekly | CodeQL on the languages a change touches, weekly on all |
@@ -160,9 +161,9 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 | `crates/memory/tests/support/` | Byte helpers (`codec.rs`) and the archive scratch directory (`scratch.rs`) | `import.rs`, `serve.rs`; `archive.rs`, `forest.rs` |
 | `crates/hive-mcp/tests/common/` | `paseka-hive-mcp serve` on a synthetic config, raw HTTP client | the hive-mcp tests |
 | `crates/hive-mcp/src/bin/fake_hive.rs` | `paseka-hive-mcp-fake-hive`, a stand-in for the hive CLI that logs its argv | the hive-mcp tests (`tests/common/`), `ci/units_run.py` (`ci/hive_mcp_budget.py` writes a stdlib fake of its own) |
-| `crates/runtime-adapters/tests/common/` | Scratch socket directory, JSON answer framing | the adapter tests |
+| `crates/runtime-adapters/tests/common/` | Scratch socket directory, JSON answer framing | the tests of the C6 client |
 | `crates/connector-test` | `paseka-connector-test`, a C11 stdio connector over a synthetic source | its `tests/stdio.rs`; `ci/connectors_run.py`, `ci/connectors_budget.py`, `ci/connectors_e2e.py`, `ci/units_run.py`, the release and install tests |
-| `crates/connector-mcp-example/src/bin/synthetic.rs` | A synthetic MCP server the example wraps | `tests/example.rs`, `ci/connectors_run.py` |
+| `crates/connector-custom/src/bin/synthetic.rs` | `paseka-connector-mcp-synthetic`, a synthetic MCP server that logs its calls and can annotate its tools from a file, and with `--cli` a JSON-printing program | `tests/custom.rs`, `crates/core/tests/connectors.rs`, `ci/connectors_run.py` |
 | `hive-py/tests/hive/fake_*.py`, `fake_inbox_library/` | Fake owner-inbox library and C1 daemon, delivery adapter, `paseka-tg notify`, watchdog source, qb gateway, heads | the hive's tests (see `hive-py/AGENTS.md`) |
 | `ci/*.py` | Stdlib drivers with their own fakes: C1/C6/C4G sockets (`ci/status_run.py`), a loopback Bot API and `systemctl` (`ci/doctor_run.py`), a gateway stream (`ci/engine_idle.py`), C1 for the garden (`ci/garden_run.py`), an engine for the archive (`ci/memory_run.py`), a GitHub API (`ci/bootstrap_run.py`), a model vendor and a Bot API that answers turns (`ci/upgrade_run.py`) | the CI jobs named in `AGENTS.md` |
 

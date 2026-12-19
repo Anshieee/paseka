@@ -6,9 +6,13 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod aim_explore;
+pub mod aim_run;
+pub mod aim_sources;
 pub mod archive;
 pub mod compress;
 pub mod config;
+pub mod day_summary;
 pub mod events;
 pub mod executor;
 pub mod feedback;
@@ -39,5 +43,5 @@ pub mod zone;
 
 /// Wire types of the contracts this module speaks (`[package.metadata.paseka] contracts`).
 pub mod wire {
-    pub use paseka_contracts::generated::{c2, c4g, c6, c7, c8, c10, c12};
+    pub use paseka_contracts::generated::{c2, c4g, c6, c7, c8, c10, c11, c12};
 }

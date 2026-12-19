@@ -66,17 +66,45 @@ An owner comfortable with ssh who wants no public address leaves `api.url` unset
 from their computer first, `ssh -N -L 8760:127.0.0.1:8760 <server>`; the loopback link then works
 in that computer's browser. The bot's reply says so when its link is a loopback one.
 
-## Home and the tabs
+## Today, Calendar, Agents and the tabs
 
-Home (ADR-0130 section 8) shows what the assistant is doing from the hive: the agents' board, what
-waits for you, your goals and "next", the plugins' and your own reminder series. The board opens
-from a cache at once and refreshes behind; a card's title opens the card, read only: what
-it waits for, its rounds with each run, the gate and the judge's verdict, the steers and its
+The sections are on the left (theme "Sheet", the default; ADR-0187): Today, Calendar, Agents,
+Functions, a tab per plugin that is on, and Settings.
+
+Today is your day: the date and one line (what is due today and tomorrow, the questions waiting),
+the tiles of today's food, steps, sleep and weight coloured against their goals, your goals,
+"Waiting for you" and today's meetings. The numbers come from the plugins: each plugin that keeps
+days answers, per day and per layer, met, missed or no data and two or three lines (the "plugin's
+days", ADR-0187).
+
+The goals on Today are the assistant's record of your goals (ADR-0189 section 12): each live goal
+whose next step is yours or that is due today or tomorrow, at most 20, those due first, then the
+oldest next step. Each shows its gist, "today" or "tomorrow" when it is due then, "created
+automatically, please check" for a goal the assistant drafted, its next step and whose it is, and
+its last fact, a link when its source has a web address. The count of those due today or tomorrow
+is the one line's "due". When the goals cannot be read, Today says so instead of showing none.
+
+Calendar shows those layers (food, sport and steps, sleep, weight, finances, goals and deadlines,
+important days) as a week matrix, green for met, amber for missed, grey for no data, with the total
+and the average without today on the right, or as a month of coloured dots; a filter hides a layer,
+the arrows and "Today" move. The week is the last 7 days by default; Settings → General → "Calendar
+week" switches it to a week from Monday or from Sunday (kept in this browser). A past day opens its
+page: each layer's record of the day with a link into its plugin on that day. The layer of goals
+and deadlines holds your goals on their due days and your next steps on the day they remind you,
+at most three lines a day, the third "+N more" when there are more; a day is green once all its
+goals are done and amber once it passed with one not done.
+
+Agents (ADR-0130 section 8) shows what the assistant is doing from the hive: the agents' board,
+which opens from a cache at once and refreshes behind; a card's title opens the card, read only:
+what it waits for, its rounds with each run, the gate and the judge's verdict, the steers and its
 report. Every plugin that is on adds a tab drawn from its view
 spec ([product plugins](plugins.md), for example nutrition with calories, protein, fat and carbs).
 The core prompts are edited in Settings → "Assistant settings", behind the warning: they are kept
 in a store with the history of versions, the web edits them, and the assistant can only propose a
-change (ADR-0138).
+change (ADR-0138); a proposal waits on Today with the questions.
+A past day's page (from the calendar) shows its summary: what happened to you that day from your
+mail, chats and the plugins' data, its events with their sources and its people, written at night
+or on the day's first opening and then kept (ADR-0188).
 
 ## Settings
 
@@ -106,13 +134,22 @@ that writes one of those types, with the same state words as Connectors, or "Off
 off. "Connect" opens the connector's page; "Disconnect" asks first, then turns the package off and
 keeps its key in the stash.
 
-General → "Time" shows the zone and the day start (read-only, from `paseka.toml`), the quiet window
-and the evening summary's time. The block "Goal nudges" (ADR-0143 section 4) says how the assistant
-blends what is still missing for the owner's goals into its replies: on or off, how often, which
-plugins with goals it never nudges about (one checkbox per plugin that is on), the lone evening
-message, and under "More" the limits N a day and M hours apart (empty means by how often). The
-nudge line has no tone setting: it speaks in the assistant's usual voice. Every value is saved as soon as it is changed; the plugin host checks
-it and refuses what is out of range. Goals themselves stay in each plugin's settings.
+General → "Time" shows the zone and the day start (read-only, from `paseka.toml`), the quiet window,
+the evening summary's time and the morning summary's time. The morning summary is one message a
+day, at 09:00 unless changed, with the reminders of the owner's own goals that are due then; a line
+already given in a reply that day is left out, and a line it gave is not offered in a reply again
+that day. Nothing due sends nothing, and an empty time turns it off.
+
+The block "Goal nudges" (ADR-0143 section 4) says how the assistant blends what is still missing
+for the owner's goals into its replies: on or off, how often, which plugins with goals it never
+nudges about (one checkbox per plugin that is on), the lone evening message, whether it reminds of
+the next steps and due days of the owner's own goals, and under "More" the limits N a day and M
+hours apart (empty means by how often) and when the owner's goals remind: days after the owner's
+next step was set or moved, then every so many days, days before a due day, after how many silent
+days a step of someone else reminds, and after how many days a draft goal asks whether it is still
+needed. The nudge line has no tone setting: it speaks in the assistant's usual voice. Every value
+is saved as soon as it is changed; the plugin host checks it and refuses what is out of range.
+Plugin goals stay in each plugin's settings.
 
 ## Models and subscriptions
 

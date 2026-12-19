@@ -26,11 +26,11 @@ from pathlib import Path
 
 from engine_idle import (
     POLL_SECONDS,
-    SETTING_ENVS,
     exited,
     quiesce,
     read_turn,
     ready,
+    scrubbed_env,
     serve_config,
     skills,
     text_of,
@@ -246,7 +246,7 @@ def measure(engine_bin: str, work: Path) -> dict[str, int | str]:
     c6.mkdir(mode=0o700)
     path = str(c6 / "engine.sock")
     serve_config(config, Path(path), FILL_KEY)
-    env = {k: v for k, v in os.environ.items() if k not in SETTING_ENVS}
+    env = scrubbed_env()
     gateway = Gateway(gateway_path)
     engine = subprocess.Popen(
         [engine_bin, "serve", "--config", str(config)],

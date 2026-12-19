@@ -206,12 +206,26 @@ fn light(conn: &Connection, size: u64) -> Result<(), String> {
     }
 }
 
-/// Runs `PRAGMA <pragma>(20)` on `conn`, interrupted through SQLite at `budget`.
+/// [`checked_within`] of a copy.
 ///
 /// # Errors
-/// `<pragma> of the copy <reason>`, the reason `stopped at its budget of <n> s` when interrupted.
+/// `<pragma> of the copy <reason>`, the reason of [`checked_within`].
 fn within(conn: &Connection, pragma: &str, budget: Duration) -> Result<(), String> {
-    let cannot = |e: rusqlite::Error| format!("{pragma} of the copy cannot run: {e}");
+    checked_within(conn, pragma, budget).map_err(|reason| format!("{pragma} of the copy {reason}"))
+}
+
+/// Runs `PRAGMA <pragma>(20)` on `conn` with the page cache [`bounded`], interrupted through
+/// SQLite at `budget`.
+///
+/// # Errors
+/// `cannot run: <reason>`, `failed: <its first 20 rows>` or, when interrupted, `stopped at its
+/// budget of <n> s`.
+pub(crate) fn checked_within(
+    conn: &Connection,
+    pragma: &str,
+    budget: Duration,
+) -> Result<(), String> {
+    let cannot = |e: rusqlite::Error| format!("cannot run: {e}");
     bounded(conn).map_err(cannot)?;
     // SQLite clears an interrupt when a statement starts while none is active; this one stays
     // active so that an interrupt landing before the check starts still stops it.
@@ -240,11 +254,10 @@ fn within(conn: &Connection, pragma: &str, budget: Duration) -> Result<(), Strin
     });
     drop(active);
     match result {
-        Ok(rows) => verdict(&rows).map_err(|reason| format!("{pragma} of the copy {reason}")),
-        Err(e) if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => Err(format!(
-            "{pragma} of the copy stopped at its budget of {} s",
-            budget.as_secs()
-        )),
+        Ok(rows) => verdict(&rows),
+        Err(e) if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => {
+            Err(format!("stopped at its budget of {} s", budget.as_secs()))
+        }
         Err(e) => Err(cannot(e)),
     }
 }

@@ -131,7 +131,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
             Ok(config) => qb(config),
             Err(reason) => Line::fail("qb", reason, "fix paseka.toml or pass --config"),
         },
-        hive_check(),
+        hive_check(config.as_ref().ok()),
     ];
     lines.extend(rollout_check());
     lines.push(bot(tg_config));
@@ -181,16 +181,46 @@ const HIVE_DIR: &str = "paseka/hive";
 /// The hive's config, under the config directory, that its units and the installer read.
 const HIVE_CONFIG: &str = "paseka/hive.toml";
 
+/// The key of `paseka.toml` after which the engine detaches a long owner turn (ADR-0140).
+const DETACH_AFTER: &str = "engine.detach_after";
+/// The tail of a hive line when long owner turns stay attached for want of a hive.
+const NO_DETACH: &str = "so a long owner turn never moves to the background though \
+    engine.detach_after is on; set the hive up with profile full of deploy/bootstrap.sh, or set \
+    engine.detach_after = 0 in paseka.toml";
+
+/// The engine's detaching of long owner turns onto hive cards (ADR-0140), for [`hive`]: present
+/// while `engine.detach_after` of `paseka.toml` is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detaching<'a> {
+    /// The hive's config holds the table `[executors.engine]` by which the dispatcher takes a
+    /// detached turn's card; read only when the config exists.
+    pub executor: bool,
+    /// The installed `paseka-engine`, the table's command.
+    pub engine: &'a Path,
+    /// `paseka.toml`, which the table's command passes the engine.
+    pub paseka_toml: &'a Path,
+}
+
 /// The hive check (ADR-0158): `installed` is the build identity in `VERSION` of the hive release
 /// `deploy/install.sh` made current, `None` without one, or why it cannot be read; `own` is the
-/// build identity of these binaries; `config` is the hive's config when it exists. No hive and no
-/// config passes, as does a hive of the binaries' own release; a hive of another release, or a
-/// config without a hive, fails.
+/// build identity of these binaries; `config` is the hive's config when it exists; `detaching` is
+/// present while the engine detaches long owner turns (ADR-0140). No hive and no config passes,
+/// as does a hive of the binaries' own release; a hive of another release, or a config without a
+/// hive, fails. While the engine detaches, a passing line without a config warns that no turn
+/// detaches, and a config without `[executors.engine]` fails with the table to add.
 #[must_use]
-pub fn hive(installed: Result<Option<&str>, &str>, own: &str, config: Option<&Path>) -> Line {
+pub fn hive(
+    installed: Result<Option<&str>, &str>,
+    own: &str,
+    config: Option<&Path>,
+    detaching: Option<Detaching<'_>>,
+) -> Line {
     match (installed, config) {
         (Err(reason), _) => {
             Line::fail("hive", reason, "run deploy/install.sh of the release again")
+        }
+        (Ok(None), None) if detaching.is_some() => {
+            Line::ok("hive", &format!("not installed, no hive.toml, {NO_DETACH}"))
         }
         (Ok(None), None) => Line::ok("hive", "not installed, no hive.toml"),
         (Ok(None), Some(config)) => Line::fail(
@@ -199,15 +229,64 @@ pub fn hive(installed: Result<Option<&str>, &str>, own: &str, config: Option<&Pa
             "install the release with deploy/bootstrap.sh or deploy/install.sh, which need \
              python3 3.12 or newer for the hive",
         ),
-        (Ok(Some(version)), _) if version == own => {
-            Line::ok("hive", &format!("{version}, the release of these binaries"))
-        }
-        (Ok(Some(version)), _) => Line::fail(
+        (Ok(Some(version)), _) if version != own => Line::fail(
             "hive",
             &format!("{version}, but these binaries are {own}"),
             "install one release with deploy/bootstrap.sh or deploy/install.sh",
         ),
+        (Ok(Some(version)), config) => match (config, detaching) {
+            (None, Some(_)) => Line::ok(
+                "hive",
+                &format!("{version}, the release of these binaries, no hive.toml, {NO_DETACH}"),
+            ),
+            (Some(config), Some(detaching)) if !detaching.executor => Line::fail(
+                "hive",
+                &format!(
+                    "{} has no [executors.engine], so the hive takes no detached owner turn and \
+                     a long one never moves to the background (ADR-0140)",
+                    config.display()
+                ),
+                &format!(
+                    "add the table of deploy/hive.toml.in to it, one key a line: \
+                     [executors.engine], command = [\"{}\", \"turn\", \"--config\", \"{}\"], \
+                     poll_s = 15, call_timeout_s = 30, timeout_s = 86400, cooldown_s = 300; then \
+                     systemctl --user restart paseka-hive.service",
+                    detaching.engine.display(),
+                    detaching.paseka_toml.display()
+                ),
+            ),
+            _ => Line::ok("hive", &format!("{version}, the release of these binaries")),
+        },
     }
+}
+
+/// Whether `config` keeps `engine.detach_after` on, as its default does: unset, a number of
+/// seconds above 0, or a text that is no number, which the engine refuses at its start.
+/// The engine's environment variable is not seen here.
+#[must_use]
+pub fn detaches(config: &Config) -> bool {
+    use paseka_contracts::config::Value as Setting;
+    match config.get(DETACH_AFTER).map(|entry| &entry.value) {
+        Some(Setting::Integer(seconds)) => *seconds > 0,
+        Some(Setting::String(seconds)) => seconds
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .is_none_or(|seconds| seconds > 0.0),
+        _ => true,
+    }
+}
+
+/// Whether the hive's config `text` has the table `[executors.engine]` on a header line.
+#[must_use]
+pub fn engine_executor(text: &str) -> bool {
+    text.lines().any(|line| {
+        let header = line.split('#').next().unwrap_or_default();
+        header
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .eq("[executors.engine]".chars())
+    })
 }
 
 /// The base directory of the XDG variable `var`, else `$HOME/<fallback>`; `None` without either.
@@ -221,8 +300,9 @@ fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
     }
 }
 
-/// The hive check of this account: `current/VERSION` of the hive's releases and `hive.toml`.
-fn hive_check() -> Line {
+/// The hive check of this account: `current/VERSION` of the hive's releases and `hive.toml`, with
+/// the engine's detaching of `paseka`, the config read when it could be.
+fn hive_check(paseka: Option<&Config>) -> Line {
     let (Some(data), Some(config)) = (
         xdg_dir("XDG_DATA_HOME", ".local/share"),
         xdg_dir("XDG_CONFIG_HOME", ".config"),
@@ -232,19 +312,35 @@ fn hive_check() -> Line {
     let version_file = data.join(HIVE_DIR).join("current/VERSION");
     let config = config.join(HIVE_CONFIG);
     let config = config.exists().then_some(config.as_path());
+    // An unreadable hive.toml is the hive's own failure, not a missing table.
+    let executor = match config.map(fs::read_to_string) {
+        Some(Ok(text)) => engine_executor(&text),
+        _ => true,
+    };
+    let engine = std::env::current_exe().map_or_else(
+        |_| PathBuf::from("paseka-engine"),
+        |exe| exe.with_file_name("paseka-engine"),
+    );
+    let detaching = paseka.filter(|c| detaches(c)).map(|c| Detaching {
+        executor,
+        engine: &engine,
+        paseka_toml: &c.path,
+    });
     match fs::read_to_string(&version_file) {
         Ok(text) => hive(
             Ok(Some(text.lines().next().unwrap_or_default().trim())),
             paseka_contracts::BUILD_VERSION,
             config,
+            detaching,
         ),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            hive(Ok(None), paseka_contracts::BUILD_VERSION, config)
+            hive(Ok(None), paseka_contracts::BUILD_VERSION, config, detaching)
         }
         Err(e) => hive(
             Err(&format!("{}: {}", version_file.display(), io_text(&e))),
             paseka_contracts::BUILD_VERSION,
             config,
+            detaching,
         ),
     }
 }
@@ -260,7 +356,9 @@ const DELETED: &str = " (deleted)";
 /// from the process tree `proc` laid out as `/proc`: `paseka-hive.service` with a process whose
 /// executable or command line names a directory under `<hive>/releases` other than the one
 /// `<hive>/current` points at, and `paseka-hive-mcp.service` with a process whose executable is
-/// no longer installed; `own` is the installed release. A warning: the line is always `ok`.
+/// no longer installed; `own` is the installed release. A gate of the hive (`-m hive.gate`) does
+/// not count: the unit's `KillMode=process` keeps one started before a restart on its release
+/// until it ends. A warning: the line is always `ok`.
 #[must_use]
 pub fn rollout(proc: &Path, uid: u32, hive: &Path, own: &str) -> Vec<Line> {
     rollout_of(proc, uid, hive, own)
@@ -307,6 +405,9 @@ fn rollout_of(proc: &Path, uid: u32, hive: &Path, own: &str) -> Result<Vec<Line>
             let Some(current) = &current else {
                 continue;
             };
+            if is_gate(&seen.paths) {
+                continue;
+            }
             dispatcher = seen
                 .paths
                 .iter()
@@ -338,6 +439,14 @@ fn rollout_of(proc: &Path, uid: u32, hive: &Path, own: &str) -> Result<Vec<Line>
         .flatten()
         .map(|text| Line::ok("rollout", &text))
         .collect())
+}
+
+/// Whether the executable link and arguments `paths` are those of a gate of the hive, which the
+/// dispatcher starts as `python -m hive.gate ...` in its own unit.
+fn is_gate(paths: &[String]) -> bool {
+    paths
+        .windows(2)
+        .any(|pair| pair[0] == "-m" && pair[1] == "hive.gate")
 }
 
 /// A process of one of the hive's units: the unit, then its executable link and its arguments.
@@ -873,23 +982,49 @@ fn listening(path: &Path) -> Result<(), String> {
     }
 }
 
-/// The todo that signs in the qb gateway's login `deploy/bootstrap.sh` sets up and reloads the
-/// gateway. First by URL and code, as an agent without a terminal does (ADR-0114): the install run
-/// again as root starts the login and prints its URL, and the root record's copy of the install
-/// takes the code#state with `--qb-code-file -`, in the words of the install's own line. Then, for
-/// a terminal, the command for a shell of the account, which hides the pasted code as bootstrap
-/// does and supplies the runtime directory `su - <account>` leaves unset; it ends the todo, so
-/// the text after `run as this account: ` pastes as it is.
-pub const QB_LOGIN: &str = "sign the gateway in by URL and code: run the install again as root, \
-    sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account>, <account> being this account \
-    (it signs in only a login without a credential file, so move a rejected one away first); \
-    without a terminal it prints a URL: open it in a browser on any device, sign in with the \
-    Claude account of the subscription and within 30 minutes pipe the code#state the page shows \
-    into this command as root: sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> \
-    --qb-code-file -; or, at a terminal (another login of gateway.toml by its name in place of \
-    anthropic-1), run as this account: stty -echo; qb login --config \
-    $HOME/.config/qb/gateway.toml anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl \
-    --user reload qb-gateway.service; stty echo";
+/// The login `deploy/bootstrap.sh` sets up for the Claude subscription, and its kind.
+const BOOTSTRAP_LOGIN: (&str, &str) = ("anthropic-1", "oauth_anthropic");
+
+/// The todo that signs in the gateway's login `name` of kind `kind` and reloads the gateway: by
+/// URL and the paste C4G names for the kind (`redirect_url` for `chatgpt_oauth`, else
+/// `code_state`; ADR-0114), then the terminal command that ends it after `run as this account: `.
+#[must_use]
+pub fn qb_login(name: &str, kind: Option<&str>) -> String {
+    let (account, paste) = if kind == Some("chatgpt_oauth") {
+        (
+            "ChatGPT account",
+            "full address of the localhost page the browser then fails to load \
+             (http://localhost:1455/auth/callback?code=...)",
+        )
+    } else {
+        (
+            "Claude account of the subscription",
+            "code#state the page shows",
+        )
+    };
+    format!(
+        "sign the gateway in by URL and code: run the install again as root, sudo sh \
+         /var/lib/paseka/bootstrap.<account>.sh --user <account>, <account> being this account \
+         (it signs in only a login without a credential file, so move a rejected one away \
+         first); without a terminal it prints a URL: open it in a browser on any device, sign \
+         in with the {account} and within 30 minutes pipe the {paste} into this command as \
+         root: sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file \
+         -; or, at a terminal (another login of gateway.toml by its name in place of {name}), \
+         run as this account: stty -echo; qb login --config $HOME/.config/qb/gateway.toml \
+         {name} && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload \
+         qb-gateway.service; stty echo"
+    )
+}
+
+/// The [`qb_login`] todo of the first of `logins`, or of the login `deploy/bootstrap.sh` sets
+/// up when `logins` is empty.
+#[must_use]
+pub fn sign_in(logins: &[Login]) -> String {
+    logins.first().map_or_else(
+        || qb_login(BOOTSTRAP_LOGIN.0, Some(BOOTSTRAP_LOGIN.1)),
+        |login| qb_login(&login.name, login.kind.as_deref()),
+    )
+}
 
 /// The route aliases the config's turns run on: `engine.default_route`, then
 /// `engine.compression.route` and `engine.no_ask_guard.route` when the config sets them, each
@@ -914,14 +1049,15 @@ pub fn turn_routes(config: &Config) -> Result<Vec<String>, String> {
 /// /v1/model/routes` answer: each alias of `wanted` is a route of the gateway in state `ready`
 /// (or `degraded`), so a turn can run on it. A route that is not the gateway's, or `unavailable`
 /// (no login of it is usable: never signed in, its credential missing or rejected, so qbd marks
-/// it `auth_dead` at the first turn; or qbd unreachable), fails with the `qb login` todo; an
-/// `exhausted` one fails with its reset.
+/// it `auth_dead` at the first turn; or qbd unreachable), fails with the `qb login` todo
+/// `sign_in` ([`qb_login`]); an `exhausted` one fails with its reset.
 #[must_use]
 pub fn qb_routes(
     socket: &str,
     health: &GatewayHealth,
     wanted: &[String],
     answer: &RoutesAnswer,
+    sign_in: &str,
 ) -> Line {
     let head = format!(
         "health {} at {socket} ({})",
@@ -974,7 +1110,7 @@ pub fn qb_routes(
     }
     if login {
         todo.push(format!(
-            "check the route names in gateway.toml and systemctl status qbd.socket; {QB_LOGIN}"
+            "check the route names in gateway.toml and systemctl status qbd.socket; {sign_in}"
         ));
     }
     Line::fail(
@@ -995,10 +1131,21 @@ pub enum Credentials {
     NoConfig,
     /// Each turn route has a login whose credential file exists: those logins, each once.
     Present(Vec<String>),
-    /// A turn route has no login whose credential file exists: its logins with their paths.
-    Missing(Vec<(String, PathBuf)>),
+    /// A turn route has no login whose credential file exists: its logins.
+    Missing(Vec<Login>),
     /// The file cannot be read, is not TOML, or names no usable login: why.
     Broken(String),
+}
+
+/// A `[[logins]]` entry of a gateway config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Login {
+    /// Its `name`.
+    pub name: String,
+    /// Its `kind`, such as `oauth_anthropic` or `chatgpt_oauth`, when it sets one.
+    pub kind: Option<String>,
+    /// Its `credentials` (or `credential`) path.
+    pub credential: PathBuf,
 }
 
 /// The credentials of the gateway config at `path` for the turn routes `wanted` (ADR-0121): the
@@ -1019,7 +1166,7 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
         Err(e) => return Credentials::Broken(format!("line {}: {}", e.line, e.reason)),
     };
     let dir = path.parent().unwrap_or_else(|| Path::new("/"));
-    let mut logins: Vec<(String, PathBuf)> = Vec::new();
+    let mut logins: Vec<Login> = Vec::new();
     for table in doc.tables.iter().filter(|t| t.array && t.name == "logins") {
         let Some(name) = text_of(table, "name") else {
             return Credentials::Broken(format!(
@@ -1035,13 +1182,17 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
                 table.line
             ));
         };
-        logins.push((name, dir.join(credential)));
+        logins.push(Login {
+            name,
+            kind: text_of(table, "kind"),
+            credential: dir.join(credential),
+        });
     }
     if logins.is_empty() {
         return Credentials::Broken("it names no [[logins]]".to_owned());
     }
     let mut present: Vec<String> = Vec::new();
-    let mut missing: Vec<(String, PathBuf)> = Vec::new();
+    let mut missing: Vec<Login> = Vec::new();
     for alias in wanted {
         let route = doc.tables.iter().find(|t| {
             t.array && t.name == "routes" && text_of(t, "alias").as_deref() == Some(alias.as_str())
@@ -1050,9 +1201,9 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
             Some(Value::Strs(names)) => Some(names),
             _ => None,
         });
-        let serving: Vec<&(String, PathBuf)> = logins
+        let serving: Vec<&Login> = logins
             .iter()
-            .filter(|(name, _)| listed.is_none_or(|l| l.contains(name)))
+            .filter(|login| listed.is_none_or(|l| l.contains(&login.name)))
             .collect();
         if serving.is_empty() {
             return Credentials::Broken(format!("route {alias} lists no login of its [[logins]]"));
@@ -1060,8 +1211,8 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
         let signed: Vec<&String> = serving
             .iter()
             .copied()
-            .filter(|(_, file)| fs::metadata(file).is_ok())
-            .map(|(name, _)| name)
+            .filter(|login| fs::metadata(&login.credential).is_ok())
+            .map(|login| &login.name)
             .collect();
         if signed.is_empty() {
             for &login in &serving {
@@ -1100,14 +1251,34 @@ fn text_of(table: &Table, key: &str) -> Option<String> {
     }
 }
 
-/// The qb check of a passing routes line `routes` ([`qb_routes`]) and the gateway config at
-/// `gateway` for the turn routes `wanted` ([`gateway_credentials`]): a failing `routes` stands
-/// as it is; a turn route without a login whose credential file exists fails even though the
-/// gateway reads it `ready`, naming the logins and the `qb login` todo.
+/// The qb check of a routes line `routes` ([`qb_routes`]) and the gateway config at `gateway`
+/// for the turn routes `wanted` ([`gateway_credentials`]): a turn route without a login whose
+/// credential file exists fails, naming the logins and ending in the `qb login` todo of the first
+/// of them ([`sign_in`]), also when `routes` already fails; any other failing `routes` stands as
+/// it is.
 #[must_use]
 pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
     if !routes.ok {
-        return routes;
+        let Credentials::Missing(logins) = gateway_credentials(gateway, wanted) else {
+            return routes;
+        };
+        let failed = routes
+            .text
+            .strip_prefix("FAIL qb: ")
+            .unwrap_or(&routes.text);
+        let todo = sign_in(&logins);
+        let login = if failed.ends_with(&todo) {
+            String::new()
+        } else {
+            format!("; {todo}")
+        };
+        return Line {
+            ok: false,
+            text: format!(
+                "FAIL qb: the model is not connected: {} (qb login not done); {failed}{login}",
+                no_credentials(&logins)
+            ),
+        };
     }
     let observed = routes
         .text
@@ -1131,20 +1302,14 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
                 &format!("{observed}, {which} {} present", names.join(", ")),
             )
         }
-        Credentials::Missing(logins) => {
-            let each: Vec<String> = logins
-                .iter()
-                .map(|(name, file)| format!("login {name} has no credential at {}", file.display()))
-                .collect();
-            Line::fail(
-                "qb",
-                &format!(
-                    "{observed}, but the model is not connected: {} (qb login not done)",
-                    each.join(", ")
-                ),
-                QB_LOGIN,
-            )
-        }
+        Credentials::Missing(logins) => Line::fail(
+            "qb",
+            &format!(
+                "{observed}, but the model is not connected: {} (qb login not done)",
+                no_credentials(&logins)
+            ),
+            &sign_in(&logins),
+        ),
         Credentials::Broken(reason) => Line::fail(
             "qb",
             &format!("{observed}, but gateway config {path}: {reason}"),
@@ -1154,6 +1319,21 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
             ),
         ),
     }
+}
+
+/// The logins `logins` of [`Credentials::Missing`] with the credential path each lacks.
+fn no_credentials(logins: &[Login]) -> String {
+    let each: Vec<String> = logins
+        .iter()
+        .map(|login| {
+            format!(
+                "login {} has no credential at {}",
+                login.name,
+                login.credential.display()
+            )
+        })
+        .collect();
+    each.join(", ")
 }
 
 /// The gateway config of the account doctor runs as: [`GATEWAY_CONFIG`] below an absolute
@@ -1167,7 +1347,7 @@ fn gateway_config() -> Option<PathBuf> {
 
 /// The qb check: the gateway at `qb.socket` answers C4G `health`, the routes of the config's
 /// turns can run ([`qb_routes`]), and a login of the account's gateway config that can serve
-/// them has its credential file ([`qb_signed_in`]).
+/// them has its credential file ([`qb_signed_in`]); both name the same login to sign in.
 fn qb(config: &Config) -> Line {
     let socket = match string(config, "qb.socket") {
         Ok(socket) => socket,
@@ -1201,8 +1381,16 @@ fn qb(config: &Config) -> Line {
     };
     match gateway_routes(Path::new(&socket)) {
         Ok(answer) => {
-            let routes = qb_routes(&socket, &health, &wanted, &answer);
-            match gateway_config() {
+            let gateway = gateway_config();
+            let missing = if let Some(Credentials::Missing(logins)) =
+                gateway.as_deref().map(|g| gateway_credentials(g, &wanted))
+            {
+                logins
+            } else {
+                Vec::new()
+            };
+            let routes = qb_routes(&socket, &health, &wanted, &answer, &sign_in(&missing));
+            match gateway {
                 Some(gateway) => qb_signed_in(routes, &gateway, &wanted),
                 None if routes.ok => Line::ok(
                     "qb",

@@ -325,7 +325,33 @@ fn toml_instance(text: &str) -> Result<Value, String> {
     if let Some(e) = table.iter().find_map(|(k, v)| outside(&format!(".{k}"), v)) {
         return Err(e);
     }
+    if let Some(key) = inline_table(text)? {
+        return Err(format!(
+            "{key} is an inline table, outside the subset of paseka.toml; write it as a [section]"
+        ));
+    }
     serde_json::to_value(table).map_err(|e| e.to_string())
+}
+
+/// The dotted key of the first inline table in `text`. `toml::Table` loses the difference between
+/// `key = { .. }` and a `[section]`; the parser's spans keep it: an inline table's span starts at
+/// its `{`.
+fn inline_table(text: &str) -> Result<Option<String>, String> {
+    use toml::de::{DeTable, DeValue};
+    fn find(text: &str, prefix: &str, table: &DeTable<'_>) -> Option<String> {
+        table.iter().find_map(|(k, v)| {
+            let key = format!("{prefix}{}", k.get_ref());
+            let DeValue::Table(inner) = v.get_ref() else {
+                return None;
+            };
+            if text.get(v.span().start..)?.starts_with('{') {
+                return Some(key);
+            }
+            find(text, &format!("{key}."), inner)
+        })
+    }
+    let doc = DeTable::parse(text).map_err(|e| format!("invalid TOML: {e}"))?;
+    Ok(find(text, "", doc.get_ref()))
 }
 
 /// Checks that the schema of `def` accepts the instance at `path` exactly when `want_valid`.
@@ -380,6 +406,23 @@ pub fn breaking(path: &str, old: &Value, new: &Value, out: &mut Vec<String>) {
     ] {
         if old.get(k) != new.get(k) {
             out.push(format!("{path}: `{k}` changed"));
+        }
+    }
+    // A combinator or conditional added to or changed in an existing schema can only be judged
+    // by what it accepts, so any such change counts as breaking; only its removal is additive.
+    for k in [
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "not",
+        "if",
+        "then",
+        "else",
+        "dependentRequired",
+        "dependentSchemas",
+    ] {
+        if new.get(k).is_some() && old.get(k) != new.get(k) {
+            out.push(format!("{path}: `{k}` added or changed"));
         }
     }
     if let (Some(o), Some(n)) = (old["enum"].as_array(), new["enum"].as_array()) {
@@ -582,6 +625,49 @@ mod tests {
     }
 
     #[test]
+    fn detects_added_combinators_and_conditionals() {
+        let old = json!({"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "integer"}}});
+        let mut out = Vec::new();
+        let all_of = json!({"type": "object", "allOf": [{"required": ["a"]}], "properties": {"a": {"type": "string"}, "b": {"type": "integer"}}});
+        breaking("T", &old, &all_of, &mut out);
+        assert_eq!(out, ["T: `allOf` added or changed"]);
+
+        out.clear();
+        let if_then = json!({"type": "object", "if": {"required": ["a"]}, "then": {"required": ["b"]}, "properties": {"a": {"type": "string"}, "b": {"type": "integer"}}});
+        breaking("T", &old, &if_then, &mut out);
+        assert_eq!(
+            out,
+            ["T: `if` added or changed", "T: `then` added or changed"]
+        );
+
+        out.clear();
+        let nested = json!({"type": "object", "properties": {"a": {"type": "string", "allOf": [{"minLength": 1}]}, "b": {"type": "integer"}}});
+        breaking("T", &old, &nested, &mut out);
+        assert_eq!(out, ["T.a: `allOf` added or changed"]);
+
+        out.clear();
+        let tighter = json!({"type": "object", "allOf": [{"required": ["a", "b"]}], "properties": {"a": {"type": "string"}, "b": {"type": "integer"}}});
+        breaking("T", &all_of, &tighter, &mut out);
+        assert_eq!(out, ["T: `allOf` added or changed"]);
+
+        out.clear();
+        breaking("T", &all_of, &old, &mut out);
+        assert!(out.is_empty(), "removing a constraint is additive: {out:?}");
+    }
+
+    #[test]
+    fn new_definition_with_all_of_is_additive() {
+        let old = gateway("draft", "qb@aaaa", &["auto"]);
+        let mut new = gateway("draft", "qb@aaaa", &["auto"]);
+        new.version = "1.1.0".into();
+        new.doc["components"]["schemas"]["Gated"] = json!({
+            "type": "object",
+            "allOf": [{"if": {"required": ["a"]}, "then": {"required": ["b"]}}]
+        });
+        assert_eq!(compare_errors(&old, &new), Errors::new());
+    }
+
+    #[test]
     fn definition_ref_to_root_validates_as_root() {
         let c = Contract {
             id: "C9".into(),
@@ -638,6 +724,31 @@ mod tests {
             Ok(
                 json!({"engine": {"routes": {"main": {"max_tokens": 1}}}, "inbox": {"deliver": true}})
             )
+        );
+    }
+
+    #[test]
+    fn toml_instances_refuse_inline_tables() {
+        for (text, want) in [
+            (
+                "[engine]\nroute = { a = \"x\" }\n",
+                "engine.route is an inline table",
+            ),
+            (
+                "garden = { owner = { name = \"Ada\" } }\n",
+                "garden is an inline table",
+            ),
+            (
+                "[engine.routes]\nmain = {}\n",
+                "engine.routes.main is an inline table",
+            ),
+        ] {
+            let err = toml_instance(text).expect_err(text);
+            assert!(err.starts_with(want), "{err}");
+        }
+        assert_eq!(
+            toml_instance("[engine]\nname = \"{ a }\"\n[engine.route]\na = \"x\"\n"),
+            Ok(json!({"engine": {"name": "{ a }", "route": {"a": "x"}}}))
         );
     }
 

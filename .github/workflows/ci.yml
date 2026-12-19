@@ -78,6 +78,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,6 +93,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,7 +106,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # --all-features: the feature-gated `paseka-web` helper and its tests (ADR-0015).
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked --keep-going -- -D warnings
       # Every crate's public docs without a warning: no broken or ambiguous link and none to a
       # private item (issue #360). It reuses the dependencies the clippy run above checked.
       - name: Workspace rustdoc without warnings
@@ -116,6 +118,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,6 +168,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -181,7 +185,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - name: CPU features of the runner
         run: grep -m1 -E '^Features' /proc/cpuinfo | tee -a "$GITHUB_STEP_SUMMARY"
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked --keep-going -- -D warnings
       - run: cargo test --locked -p paseka-infer --all-features
       - run: cargo +1.89 check --locked -p paseka-infer --all-targets --all-features
 
@@ -189,6 +193,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,28 +210,27 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      # The prebuilt binary, checked against the checksum in the action's manifest: the project's own
+      # action pulls its base image from Docker Hub in every run, which refuses some of them.
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          command: check advisories bans licenses sources
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --log-level warn --all-features check advisories bans licenses sources
       # fuzz/ and fuzz/replay/ are standalone workspaces with their own lockfiles; the root check
       # above never reads them, but Scorecard's Vulnerabilities check does (code-scanning #144).
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          manifest-path: fuzz/Cargo.toml
-          command: check advisories
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          manifest-path: fuzz/replay/Cargo.toml
-          command: check advisories
+      - run: cargo deny --log-level warn --all-features --manifest-path fuzz/Cargo.toml check advisories
+      - run: cargo deny --log-level warn --all-features --manifest-path fuzz/replay/Cargo.toml check advisories
 
   gitleaks:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       GITLEAKS_VERSION: 8.30.1
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -253,6 +257,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -297,12 +302,21 @@ jobs:
       - name: Unit tests of the inbox publish p99 rule
         timeout-minutes: 2
         run: python3 -m unittest ci.test_inbox_load
+      - name: Unit tests of the engine drivers' scrubbed environment
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_engine_idle
+      - name: Unit tests of the system units' run of the base revision
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_units_run
       - name: Unit tests of the release pull request's checked head
         timeout-minutes: 2
         run: python3 -m unittest ci.test_checked_head
       - name: Unit tests of the light local check's plan
         timeout-minutes: 2
         run: python3 -m unittest ci.test_light_check
+      - name: Unit tests of the budgets' helpers
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_budgets
       - name: Unit tests of the release description's pins section
         timeout-minutes: 2
         run: python3 -m unittest ci.test_release_pins
@@ -355,6 +369,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -391,6 +406,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -414,6 +430,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -432,6 +449,7 @@ jobs:
       # changes the paseka-core binaries under measurement. paseka-core builds paseka, paseka-inbox,
       # the connector runner paseka-connectors (ADR-0056 section 8) and the plugins' host paseka-plugins.
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
+      # paseka-engine builds paseka-engine and the goals' run paseka-aims (ADR-0189 section 11).
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
       # The engine's normal dependency graph holds no TLS crate (ADR-0015 section 2); ring is there
       # for the AES-256-GCM of the owner's stash only (ADR-0128).
@@ -447,10 +465,15 @@ jobs:
       - run: cargo build --release --locked -p paseka-plugin-garmin --target x86_64-unknown-linux-musl
       # The project's intake, not on owners' hosts (ADR-0137).
       - run: cargo build --release --locked -p paseka-intake --target x86_64-unknown-linux-musl
+      # The Gmail and Calendar source connectors (ADR-0191): calls through the runner's broker,
+      # whose holder paseka-connectors-https came with paseka-core.
+      - run: cargo build --release --locked -p paseka-connector-google --bin paseka-connector-gmail --bin paseka-connector-calendar --target x86_64-unknown-linux-musl
+      # The custom connector wrapper (ADR-0193).
+      - run: cargo build --release --locked -p paseka-connector-custom --bin paseka-connector-custom --target x86_64-unknown-linux-musl
       # The builds above are at the default paths of ci/budgets.sh.
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-tg, paseka-connectors, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin and paseka-intake
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-aims, paseka-tg, paseka-connectors, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin, paseka-intake, paseka-connector-gmail and paseka-connector-custom
         env:
-          PASEKA_BUDGETS_ONLY: paseka paseka-inbox paseka-engine paseka-tg paseka-connectors paseka-plugins paseka-intake
+          PASEKA_BUDGETS_ONLY: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake paseka-connector-gmail paseka-connector-custom
         run: ci/budgets.sh
       # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
       # all ok, then route main unavailable (before qb login), then the system engine inactive,
@@ -465,6 +488,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -503,7 +527,7 @@ jobs:
       # The builds above are at the default paths of ci/budgets.sh.
       - name: Budgets of paseka-web, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback and paseka-api
         env:
-          PASEKA_BUDGETS_SKIP: paseka paseka-inbox paseka-engine paseka-tg paseka-connectors paseka-plugins paseka-intake
+          PASEKA_BUDGETS_SKIP: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake paseka-connector-gmail paseka-connector-custom
         run: ci/budgets.sh
 
   # The required check over both parts. Skipped with them on a docs-only pull request, which
@@ -532,6 +556,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
       # Not below the floors of crates/garden/tests/eval_synthetic.rs (recall@3 0.85, debug p50
       # 50 ms). The eval is deterministic: recall@3 0.9 lets at most 3 of the 31 scored rows
@@ -752,7 +777,7 @@ jobs:
     needs: evals-snapshot-bin
     permissions:
       contents: read # the called workflow checks out paseka-evals
-    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@bd6de4a6c6100464d538202e19948433e72479b0 # main
     with:
       binaries-artifact: evals-snapshot-bin
       pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
@@ -764,7 +789,7 @@ jobs:
     needs: evals-snapshot-bin
     permissions:
       contents: read # the called workflow checks out paseka-evals
-    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@bd6de4a6c6100464d538202e19948433e72479b0 # main
     with:
       binaries-artifact: evals-snapshot-bin
       pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
@@ -1078,13 +1103,17 @@ jobs:
       - name: Release build with the faster profile
         if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'
         run: ci/release.sh "$RUNNER_TEMP/release"
-      - name: Build the connector runner, the test connector, the MCP example and the fake hive CLI
+      # The holder of the runner's grant with its loopback test switch, for the Gmail connector's
+      # keyed run against a fake Google.
+      - name: Build the connector runner and its holder, the test connector, the custom connector wrapper, the Gmail connector and the fake hive CLI
         if: env.FULL_RUN == 'true'
         run: |
-          cargo build --locked -p paseka-core -p paseka-connector-test -p paseka-connector-mcp-example \
+          cargo build --locked -p paseka-core -p paseka-connector-test -p paseka-connector-custom \
             -p paseka-hive-mcp --bin paseka-hive-mcp-fake-hive \
-            --bin paseka-connectors --bin paseka-connector-test \
-            --bin paseka-connector-mcp-example --bin paseka-connector-mcp-synthetic
+            -p paseka-connector-google --features paseka-core/connectors-loopback-http \
+            --bin paseka-connectors --bin paseka-connectors-https --bin paseka-connector-test \
+            --bin paseka-connector-custom --bin paseka-connector-mcp-synthetic \
+            --bin paseka-connector-gmail
       - name: Install the release where the units run it
         if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'
         run: deploy/install.sh "$RUNNER_TEMP/release"
@@ -1387,6 +1416,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1414,6 +1444,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       touched: ${{ steps.diff.outputs.touched }}
     steps:

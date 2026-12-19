@@ -1,4 +1,54 @@
-# `paseka status`
+# Command line
+
+The install puts the programs into `~/.local/bin` of the account that owns the assistant; run them
+as that account. The commands that read `paseka.toml` take `--config PATH`; without it they find
+the file as `paseka status` does (below). `--help` of `paseka`, `paseka feedback`, `paseka-backup`
+and `paseka-hive` lists everything they do.
+
+| Command | For | More |
+|---|---|---|
+| `paseka doctor` | is everything up, and what to do when it is not: start here | [below](#paseka-doctor) |
+| `paseka status` | the daemons, the owner session and the model routes, one line each | [below](#paseka-status) |
+| `paseka --version` | the release that is installed | |
+| `paseka plugin list`, `enable NAME`, `disable NAME`, `check DIR`, `install DIR\|ARCHIVE`, `remove NAME` | the plugins | [plugins](plugins.md) |
+| `paseka feedback ...` | your cases and insights, and what may be sent to the developers | [below](#paseka-feedback) |
+| `paseka report export [--out PATH]` | the engine's event journal, without conversation text, in one file to send by hand | [install](install.md) |
+| `paseka inbox reconcile`, `paseka inbox unit-failed` | close an `uncertain` event; report a failed service to the agent | [below](#paseka-inbox-reconcile) |
+| `paseka-api login` | a one-time link into the dashboard | [dashboard](dashboard.md) |
+| `paseka-hive board`, `list`, `show CARD`, `health`, `cancel CARD` | the task hive: its cards and its state | [install](install.md#hive) |
+| `paseka-backup plan`, `snapshots [REPO]`, `restore REPO TARGET [SNAPSHOT]` | what a backup takes, the snapshots, a restore into an empty directory | [backup and restore](runbooks/backup-restore.md) |
+| `paseka-memory delete ID --reason TEXT` | delete one item of the memory archive | [its README](../crates/memory/README.md) |
+| `paseka-garden places import FILE [--dry-run]` | import a list of places | [places import](runbooks/places-import.md) |
+
+## `paseka doctor`
+
+```sh
+paseka doctor [--config PATH]
+```
+
+It checks the host and the install and prints one line per check, `ok <check>: <observed>` or `FAIL
+<check>: <observed>, <what to do>`: the kernel and systemd, the enabled units, the sockets, the model
+gateway and its sign-in, the hive's release, the bot token, whether a newer release of the install's
+channel is out, and each connector. A connector you have not connected is `ok`: the line is an
+offer. Exit 0 only when every line is `ok`. Every check in detail: [install](install.md).
+
+## `paseka feedback`
+
+```sh
+paseka feedback insights [DAYS]     # your own use, 30 days by default; stays on the host
+paseka feedback cases [DAYS]        # the noticed failures, 7 days by default; stay on the host
+paseka feedback preview [--json]    # the batch that waits for your answer, --json its exact bytes
+paseka feedback approve SHA         # or reject SHA: your answer for exactly this document
+paseka feedback upload [SHA]        # send what you approved to the developers' intake
+paseka feedback export [--out FILE] # or write it to a file to forward yourself
+paseka feedback sent                # what has left this host
+paseka feedback forget [--all]      # delete the cases and the pending batches
+```
+
+The same from Telegram, and what a batch holds: [feedback](feedback.md). Nothing is sent before
+you approve it by its hash.
+
+## `paseka status`
 
 ```sh
 paseka status [--config PATH]

@@ -1,13 +1,13 @@
 # AGENTS.md — `paseka-runtime-adapters`
 
-Adapters between the core and foreign agent runtimes (C6).
+The Rust client of C6, the contract between the core and an agent runtime. The engine serves C6
+itself (ADR-0009) and no foreign runtime has an adapter. Nothing released links this client: the core
+and the channel have their own (ADR-0008); here it pins the wire (`tests/c6_client.rs`) and drives the
+built engine over C6 (`tests/engine.rs`).
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - The only crate allowed to know about Hermes (or any other runtime).
-- Runtime-side plugins may be Python; they talk to this crate over a unix socket using C6.
-- `PLUGIN.md` is the specification a runtime-side C6 adapter implements; keep it in step with
-  `src/client.rs`, ADR-0008 and the C6 schema.
-- Everything Hermes patches do today must become a C6 implementation here or an upstream PR.
+- `src/client.rs` follows ADR-0008 and the C6 schema; change them together.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

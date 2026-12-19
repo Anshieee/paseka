@@ -269,7 +269,8 @@ or parts.
 `deploy/systemd/ulei-night.service` is `Type=oneshot` with `ExecStart=%h/.local/bin/ulei-engine
 night`, `StateDirectory=ulei/night`, writes only that directory, `RestrictAddressFamilies=AF_UNIX`
 (the gateway, the garden and the archive by their sockets), the hardening of its neighbours,
-`MemoryMax=256M`, `TasksMax=4` and `TimeoutStartSec=6h`. Without `[Install]`: the timer
+`MemoryMax=256M`, `TasksMax=17` (the main thread and the 16 callers of the most
+`night.concurrency`, ADR-0186 section 7) and `TimeoutStartSec=6h`. Without `[Install]`: the timer
 `ulei-night.timer` (`OnCalendar=*-*-* 03:30:00`, `RandomizedDelaySec=15min`, `Persistent=true`)
 starts it. `deploy/install.sh` installs both and prints the timer's enable command as a step of its
 own, after a dry run; `ci/units_run.py` starts the service once on its synthetic config.

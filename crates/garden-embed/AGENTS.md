@@ -24,4 +24,4 @@ Read the root `AGENTS.md` and `crates/garden/AGENTS.md` first. Rules specific to
 - The garden's integration tests run this binary from beside `paseka-garden` in the target
   directory; this package's own test `tests/embed_backends.rs` is what makes a workspace test run
   build it there.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

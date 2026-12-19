@@ -55,7 +55,8 @@ default, and a config without it is refused with the key's name. `delivery` name
 library and reads `inbox` and `inbox_library`; `paseka` is the C1 client of the owner inbox and reads
 `inbox_socket` and `inbox_producer_key_file`, a 32-byte key file open to no group or other user.
 Only the selected adapter's keys are required. `[reminders]` is required: `tg_binary` and `tg_config` have no default,
-its timings do (Reminders, below). `[watchdog]` is optional and checked at load: every key has a default but its three
+its timings do, and a key it does not name is refused (Reminders, below). `[watchdog]` is optional and checked at
+load: every key has a default but its three
 outside sources, without which their condition is off (Watchdog, below). `[head_wait_nudge]` (`interval_s`, `text`) has defaults (1200 s, an English text) and is checked at load:
 a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}` and `{command}` (`hive/LIVE_STEER.md`, Wait nudge).
 `[head_liveness] quiet_s` (default 1200) is optional and checked at load: a non-negative number, 0 for off; a head
@@ -266,6 +267,10 @@ active and journals one `cooldown_cleared` event (`name`, `keys`, `until`, `fail
 card; the next tick may start the cards that waited for it. A blank reason or no active cooldown of NAME is one stderr
 line and exit 2, and nothing is written. Clear it once the cause (an expired login, an outage) is fixed.
 
+A failed round's `[retry_backoff]` is no cooldown: `hive.py retry-now CARD [--by ACTOR]` (`api.retry_now`) clears
+the `retry_at` of a queued card and journals `retry_now` (the lifted `retry_at`) with the actor, so the next tick
+launches its next round; the failure budget and `retry_streak` stay. Any other card is one stderr line and exit 2.
+
 ## Watch collectors
 
 A watch tick (`hive/watch.py`) runs its job's collector, a script at the configured path that prints
@@ -365,7 +370,8 @@ settled without the owner.
 ## Owner questions
 
 Any head of the hive, whatever its card's class or executor, can ask the owner a clarifying question on its card
-(ADR-0140 section 11). It asks while it runs with `hive.py ask CARD QUESTION` (C2 `hive_ask`), or ends its round with a
+(ADR-0140 section 11). It asks while it runs with `hive.py ask CARD QUESTION` (C2 `hive_ask`; a CLI head, which has no
+hive MCP server, gets the `paseka-hive ask` instruction in its generated CLAUDE.md / AGENTS.md, `heads.prepare_workspace`), or ends its round with a
 report whose RESULT line has the status `needs-owner` (`dispatcher.NEEDS_OWNER_RE`), the rest of that line being the
 question (`Dispatcher.owner_question`; the whole line when nothing follows the status). A report that asks goes to no
 gate; a steer that arrived meanwhile gets its round first, as before a dispute. `Dispatcher.ask_owner` writes the event

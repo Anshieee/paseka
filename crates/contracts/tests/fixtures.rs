@@ -295,6 +295,11 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::CorePromptRestoreRequest>("c6/valid/CorePromptRestoreRequest.version.json");
     roundtrip::<c::CorePromptSetRequest>("c6/valid/CorePromptSetRequest.basic.json");
     roundtrip::<c::CorePrompts>("c6/valid/CorePrompts.seeded.json");
+    roundtrip::<c::DaySummary>("c6/valid/DaySummary.empty_day.json");
+    roundtrip::<c::DaySummaryAnswer>("c6/valid/DaySummaryAnswer.failed.json");
+    roundtrip::<c::DaySummaryAnswer>("c6/valid/DaySummaryAnswer.pending.json");
+    roundtrip::<c::DaySummaryAnswer>("c6/valid/DaySummaryAnswer.ready.json");
+    roundtrip::<c::DaySummaryRequest>("c6/valid/DaySummaryRequest.generate.json");
     roundtrip::<c::Delivery>("c6/valid/Delivery.silent_done.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.no_answer.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.sent.json");
@@ -405,6 +410,9 @@ fn c6_fixtures_match_the_types() {
 #[test]
 fn c7_fixtures_match_the_types() {
     use paseka_contracts::generated::c7 as c;
+    roundtrip::<c::DatedRequest>("c7/valid/DatedRequest.week.json");
+    roundtrip::<c::DatedResponse>("c7/valid/DatedResponse.empty.json");
+    roundtrip::<c::DatedResponse>("c7/valid/DatedResponse.two.json");
     roundtrip::<c::DigestItem>("c7/valid/DigestItem.ambiguous_entity.json");
     roundtrip::<c::DigestItem>("c7/valid/DigestItem.judged.json");
     roundtrip::<c::DigestRequest>("c7/valid/DigestRequest.empty.json");
@@ -505,6 +513,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SeedbedTakeRequest>("c7/valid/SeedbedTakeRequest.full.json");
     roundtrip::<c::SeedbedTakeResponse>("c7/valid/SeedbedTakeResponse.empty.json");
     roundtrip::<c::SeedbedTakeResponse>("c7/valid/SeedbedTakeResponse.two.json");
+    refused::<c::DatedRequest>("c7/invalid/DatedRequest.extra_view.json");
     refused::<c::DigestRequest>("c7/invalid/DigestRequest.extra_view.json");
 }
 
@@ -608,6 +617,9 @@ fn c10_fixtures_match_the_types() {
 #[test]
 fn c11_fixtures_match_the_types() {
     use paseka_contracts::generated::c11 as c;
+    roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.list.json");
+    roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.ok.json");
+    roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.refused.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.not_allowed.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.ok.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.ok_ipv6.json");
@@ -621,6 +633,7 @@ fn c11_fixtures_match_the_types() {
     roundtrip::<c::Line>("c11/valid/Line.done_cursor.json");
     roundtrip::<c::Line>("c11/valid/Line.error.json");
     roundtrip::<c::Line>("c11/valid/Line.item.json");
+    roundtrip::<c::Line>("c11/valid/Line.too_large.json");
     roundtrip::<c::Manifest>("c11/valid/Manifest.mcp_no_network.json");
     roundtrip::<c::Manifest>("c11/valid/Manifest.notes.json");
     roundtrip::<c::Page>("c11/valid/Page.empty_first.json");
@@ -633,6 +646,7 @@ fn c11_fixtures_match_the_types() {
     roundtrip::<c::RunRecord>("c11/valid/RunRecord.ok.json");
     roundtrip::<c::RunRecord>("c11/valid/RunRecord.refused.json");
     roundtrip::<c::RunRecord>("c11/valid/RunRecord.too_large_17.json");
+    refused::<c::BrokerCall>("c11/invalid/BrokerCall.extra_headers.json");
     refused::<c::BrokerRequest>("c11/invalid/BrokerRequest.extra_port.json");
     refused::<c::Item>("c11/invalid/Item.extra_source.json");
     refused::<c::Line>("c11/invalid/Line.extra_source.json");
@@ -665,6 +679,9 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.meal.json");
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.sleep.json");
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.weight.json");
+    roundtrip::<c::Days>("c12/valid/Days.empty.json");
+    roundtrip::<c::Days>("c12/valid/Days.week.json");
+    roundtrip::<c::DaysDecl>("c12/valid/DaysDecl.food.json");
     roundtrip::<c::Event>("c12/valid/Event.data_meal_change.json");
     roundtrip::<c::Event>("c12/valid/Event.data_user_change.json");
     roundtrip::<c::Event>("c12/valid/Event.data_weight.json");

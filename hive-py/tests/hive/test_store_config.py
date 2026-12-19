@@ -169,6 +169,22 @@ def test_a_config_from_the_alpha9_template_loads(tmp_path):
     assert set(store.REQUIRED_KEYS) <= set(cfg) and set(cfg['texts']) == set(store.TEXTS)
 
 
+def test_a_relative_config_path_is_kept_absolute(tmp_path, monkeypatch):
+    """The dispatcher hands cfg['_path'] to the gate and to script runs, which start in a card's workdir: a relative
+    HIVE_CONFIG must still name the config there."""
+    (tmp_path / 'etc').mkdir()
+    config = tmp_path / 'etc' / 'hive.toml'
+    config.write_text(EXAMPLE.read_text().replace('"texts/', f'"{EXAMPLE.parent}/texts/'))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('HIVE_CONFIG', 'etc/hive.toml')
+    cfg = store.load_config()
+    workdir = tmp_path / 'card'
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    assert Path(cfg['_path']).is_absolute() and Path(cfg['_path']) == config
+    assert store.load_config(cfg['_path'])['_path'] == cfg['_path']
+
+
 def test_example_config_ships_daily_runs_off(tmp_path):
     assert store.load_config(EXAMPLE)['vendors']['claude']['daily_runs'] == 0
     config = tmp_path / 'config.toml'
@@ -322,3 +338,10 @@ def test_migrate_command_makes_the_store_opens_one_of_alpha9_and_refuses_an_olde
     assert out == '' and len(err.splitlines()) == 1
     assert err.startswith(f'hive: store {old} is older than v0.1.0-alpha.9 (it lacks cards.via): ')
     assert schema(old) == before
+
+
+def test_gate_timeout_is_the_card_override_else_the_config_else_300():
+    assert store.gate_timeout({}) == 300
+    assert store.gate_timeout({'gate_timeout_s': 120}) == 120
+    assert store.gate_timeout({'gate_timeout_s': 120}, {'gate_timeout': None}) == 120
+    assert store.gate_timeout({'gate_timeout_s': 120}, {'gate_timeout': 45.5}) == 45.5

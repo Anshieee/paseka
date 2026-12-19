@@ -86,4 +86,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - What depends on the day (`--prune`, the sampled data check) is tested through `run::backup` on
   an injected `Day`; tests of the binary compare `restic_calls_any_day`, which leaves it out.
 - Helpers used by more than one test file live in `tests/common/mod.rs`.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

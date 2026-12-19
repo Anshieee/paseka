@@ -154,4 +154,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   times each operation of one int8 layer of a given shape on synthetic data (the E7k
   breakdown). Speed figures name their build (profile, opt-level, target, `-C` flags): the
   size-first release profile swings the portable code's speed with code layout (ADR-0087 E4).
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

@@ -115,6 +115,8 @@ struct State {
     confirmed: i64,
     /// Pause before an unscripted `getUpdates` returns queued updates.
     poll_delay: Duration,
+    /// Messages unscripted sends have answered so far, for their `message_id`.
+    sent: i64,
 }
 
 impl State {
@@ -131,7 +133,7 @@ impl State {
                 self.queue
                     .retain(|u| u["update_id"].as_i64().is_some_and(|id| id >= confirmed));
                 if self.queue.is_empty() {
-                    default_reply(request)
+                    self.default_reply(request)
                 } else {
                     let batch = ok(Value::Array(self.queue.clone()));
                     Reply::Delayed(self.poll_delay, Box::new(batch))
@@ -141,10 +143,66 @@ impl State {
                 if body["drop_pending_updates"] == json!(true) {
                     self.queue.clear();
                 }
-                default_reply(request)
+                self.default_reply(request)
             }
-            _ => default_reply(request),
+            _ => self.default_reply(request),
         }
+    }
+
+    /// Unscripted calls succeed: a send answers the message Telegram would return, any other
+    /// method `true`; an unscripted long poll returns no updates after a moment.
+    fn default_reply(&mut self, request: &Recorded) -> Reply {
+        match request.method() {
+            "getUpdates" => Reply::Delayed(Duration::from_millis(20), Box::new(ok(json!([])))),
+            "sendMessage" | "sendDocument" | "sendPhoto" | "sendVoice" | "sendAudio"
+            | "sendVideo" => {
+                let chat = chat_of(request);
+                ok(self.message(chat))
+            }
+            "sendMediaGroup" => {
+                let chat = chat_of(request);
+                let count = request
+                    .form()
+                    .get("media")
+                    .and_then(|(_, media)| serde_json::from_slice::<Value>(media).ok())
+                    .and_then(|media| media.as_array().map(Vec::len))
+                    .unwrap_or(1);
+                ok(Value::Array(
+                    (0..count).map(|_| self.message(chat)).collect(),
+                ))
+            }
+            _ => ok(json!(true)),
+        }
+    }
+
+    /// The next message the bot sent to `chat`, with an id no test scripts.
+    fn message(&mut self, chat: i64) -> Value {
+        self.sent += 1;
+        json!({
+            "message_id": 1_000_000 + self.sent,
+            "date": 0,
+            "chat": { "id": chat, "type": "private" },
+        })
+    }
+}
+
+/// The `chat_id` of a send, from its JSON or form body; 1 when it names none.
+fn chat_of(request: &Recorded) -> i64 {
+    let multipart = request
+        .headers
+        .get("content-type")
+        .is_some_and(|kind| kind.starts_with("multipart/form-data"));
+    if multipart {
+        request
+            .form()
+            .get("chat_id")
+            .and_then(|(_, id)| std::str::from_utf8(id).ok()?.parse().ok())
+            .unwrap_or(1)
+    } else {
+        serde_json::from_slice::<Value>(&request.body)
+            .ok()
+            .and_then(|body| body.get("chat_id").and_then(Value::as_i64))
+            .unwrap_or(1)
     }
 }
 
@@ -285,14 +343,6 @@ fn serve(stream: TcpStream, shared: &Mutex<State>) {
             let _ = writer.shutdown(Shutdown::Both);
             return;
         }
-    }
-}
-
-/// Unscripted calls succeed; an unscripted long poll returns no updates after a moment.
-fn default_reply(request: &Recorded) -> Reply {
-    match request.method() {
-        "getUpdates" => Reply::Delayed(Duration::from_millis(20), Box::new(ok(json!([])))),
-        _ => ok(json!(true)),
     }
 }
 

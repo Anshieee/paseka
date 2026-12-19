@@ -132,6 +132,17 @@ pub fn authorize_url(oauth: &OAuth, client_id: &str, redirect_uri: &str, state: 
     format!("{}?{}", oauth.authorize, String::from_utf8_lossy(&query))
 }
 
+/// The form body of the refresh of `grant` with `client` at the token endpoint, which answers a
+/// fresh access token and the scopes still granted.
+pub fn refresh_form(client: &Client, grant: &Grant) -> Vec<u8> {
+    form(&[
+        ("grant_type", "refresh_token"),
+        ("client_id", &client.id),
+        ("client_secret", &client.secret),
+        ("refresh_token", &grant.refresh_token),
+    ])
+}
+
 /// `pairs` as `application/x-www-form-urlencoded`: each name as it is, a literal of `a-z` and `_`,
 /// each value with every byte outside `A-Z a-z 0-9 - . _ ~` as `%XX`, so the same text serves a
 /// query and a form body.
@@ -219,6 +230,23 @@ mod tests {
             .collect();
         assert_eq!(granted, ["gmail", "calendar"]);
         assert!(Grant::parse(r#"{"scope": ""}"#).is_err());
+    }
+
+    #[test]
+    fn the_refresh_form_carries_the_grant_and_the_client_encoded() {
+        let client = Client {
+            id: "id-0000.apps.googleusercontent.com".to_owned(),
+            secret: "s/0".to_owned(),
+        };
+        let grant = Grant {
+            refresh_token: "r+0".to_owned(),
+            scope: String::new(),
+        };
+        assert_eq!(
+            String::from_utf8(refresh_form(&client, &grant)).unwrap(),
+            "grant_type=refresh_token&client_id=id-0000.apps.googleusercontent.com\
+             &client_secret=s%2F0&refresh_token=r%2B0"
+        );
     }
 
     #[test]

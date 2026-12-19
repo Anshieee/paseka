@@ -11,6 +11,7 @@ from ci.release_cycle import (
     cut,
     main,
     nightly,
+    recent_cut,
     ref_failure,
     sort_key,
 )
@@ -213,6 +214,42 @@ class RefFailure(unittest.TestCase):
                 ref_failure(repo, failed, ref, sha)
 
 
+class RecentCut(unittest.TestCase):
+    # The pull requests into release/0.1 on 2026-12-17 (issue #999): a backport whose title holds
+    # "release): cut", which GitHub's search for "release: cut" matched.
+    BACKPORT = {
+        "url": "https://github.com/o/r/pull/956",
+        "title": "backport: ci(release): cut PR checks, backup Thursday crons (#955)",
+        "headRefName": "backport/955-to-0.1",
+    }
+    CUT = {
+        "url": "https://github.com/o/r/pull/1001",
+        "title": "release: cut 0.1.3",
+        "headRefName": "cut/0.1.3",
+    }
+
+    def test_a_backport_with_the_words_in_its_title_is_no_cut(self):
+        self.assertEqual(recent_cut([self.BACKPORT]), "")
+
+    def test_a_real_cut_in_the_window_is_found_beside_a_backport(self):
+        self.assertEqual(recent_cut([self.BACKPORT, self.CUT]), self.CUT["url"])
+
+    def test_a_cut_with_head_main_counts(self):
+        old = {"url": "u855", "title": "release: cut 0.1.1", "headRefName": "main"}
+        self.assertEqual(recent_cut([old]), "u855")
+
+    def test_the_title_and_the_head_must_agree(self):
+        for pull in [
+            {"url": "a", "title": "release: cut 0.1.3", "headRefName": "backport/1-to-0.1"},
+            {"url": "b", "title": "release: cut 0.1.3", "headRefName": "cut/0.1.2"},
+            {"url": "c", "title": "Release: cut 0.1.3", "headRefName": "cut/0.1.3"},
+            {"url": "d", "title": "release: cut 0.1.3 (#5)", "headRefName": "cut/0.1.3"},
+            {"url": "e", "title": None, "headRefName": "main"},
+        ]:
+            with self.subTest(pull=pull):
+                self.assertEqual(recent_cut([pull]), "")
+
+
 class Cli(unittest.TestCase):
     def run_main(self, argv, stdin):
         import sys
@@ -239,6 +276,17 @@ class Cli(unittest.TestCase):
         self.assertEqual(code, 0)
         expected = ref_failure("owner/repo", "token", "refs/heads/release/0.2", COMMIT)
         self.assertEqual(out, "\n".join(expected) + "\n")
+
+    def test_recent_cut_reads_the_json_of_gh(self):
+        import json
+
+        backport, real = RecentCut.BACKPORT, RecentCut.CUT
+        self.assertEqual(self.run_main(["recent-cut"], json.dumps([backport])), (0, "\n", ""))
+        both = self.run_main(["recent-cut"], json.dumps([backport, real]))
+        self.assertEqual(both, (0, real["url"] + "\n", ""))
+        code, out, err = self.run_main(["recent-cut"], "not json")
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err.count("\n"), 1)
 
     def test_an_error_is_one_line_and_exit_1(self):
         code, out, err = self.run_main(["nightly", "--date", "20261209"], "")

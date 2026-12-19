@@ -17,6 +17,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   currency with its code, the tools' answers keep the exact minor units.
 - The salary (`src/payday.rs`, ADR-0150) is asked three times a month at most and only while not
   logged; its question holds a draft without an amount, and only the owner's answer completes it.
+- `finances_days` is the C12 `Days` of the dashboard's calendar (`[days]`, ADR-0187,
+  `src/days.rs`): the layer `money`, a day's expenses only (no income, deposit, debt or transfer)
+  converted as `finances_day` sums them, judged against the optional dated `daily_budget`; a day
+  without a budget is `open`, never judged by a default. Its words come from
+  `plugins/finances/locale.json`.
 - The store changes only by a new migration in `plugins/finances/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The store of a version above 0 and below
   `store::OLDEST`, v0.1.0-alpha.9's, is refused, never upgraded; `tests/schema.rs` pins a fresh
@@ -27,4 +32,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   read from the package directory of the request.
 - Fictional data only in tests, seeds and evals. Amounts, words and counterparties never leave
   the install (ADR-0142 section 5).
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

@@ -1366,6 +1366,55 @@ fn other_slash_commands_go_to_the_engine_as_a_turn() {
     );
 }
 
+/// Sends `text` from the owner and serves every output against a fresh `FakeEngine`: the
+/// command replies and the engine calls, in order.
+fn served(text: &str) -> (Vec<String>, Vec<String>) {
+    let zone = Zone::utc();
+    let mut h = H::new();
+    let mut engine = FakeEngine::default();
+    let mut replies = Vec::new();
+    for out in h.send(&text_update(1, 1, text), ms(0)) {
+        match out {
+            Output::Command { command, .. } => {
+                replies.push(run_command(&mut engine, &command, &zone).expect("reply"));
+            }
+            Output::Turn(turn) => {
+                engine.submit_turn(&turn).expect("submit");
+            }
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+    for turn in h.drain() {
+        engine.submit_turn(&turn).expect("submit");
+    }
+    let calls = engine.calls.borrow().clone();
+    (replies, calls)
+}
+
+#[test]
+fn usage_gets_the_status_reply_and_no_turn() {
+    let (status, calls) = served("/status");
+    assert_eq!(calls, ["status"]);
+    for text in ["/usage", "/usage@test_bot", "/USAGE"] {
+        assert_eq!(
+            served(text),
+            (status.clone(), vec!["status".to_owned()]),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_longer_name_than_usage_is_a_turn() {
+    for text in ["/usages", "/usage_x"] {
+        assert_eq!(
+            served(text),
+            (vec![], vec![format!("submit_turn {text}")]),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn a_slash_command_for_the_engine_loses_only_the_bot_suffix_of_its_name() {
     for (text, expected) in [
@@ -1398,7 +1447,7 @@ fn command_replies_follow_the_reference() {
         reply(&mut engine, Command::Status),
         "📊 **Состояние канала**\n\n**ID сеанса:** `s-1`\n**Создано:** 2026-09-21 14:13\n\
          **Последняя активность:** 2026-09-21 15:13\n**Model:** `main`\n**Context:** 12,345 / 200,000 (6%)\n\
-         **Lifetime tokens billed:** 1,234,567 _(not your current context size; use `/context`)_\n\
+         **Lifetime tokens billed:** 1,234,567 _(not your current context size)_\n\
          **Агент активен:** Да ⚡\n**Очередь продолжений:** 2\n\n**Подключённые платформы:** telegram"
     );
     assert_eq!(

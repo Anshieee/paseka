@@ -1,0 +1,108 @@
+{
+  "about": "The model's answer to each day's run of set.json, hand-written as a correct model returns it, with two slips the run's checks must catch: on day 4 a proposal of the rejected gym pass in other letters, and on day 5 a new goal citing a letter the run never collected.",
+  "runs": [
+    {"day": 1, "answer": {
+      "new": [
+        {"gist": "The bank account agreement is signed",
+         "done_when": "the bank confirms the signed agreement",
+         "next_step": {"text": "book an appointment at the branch", "owner": "owner"},
+         "due": null,
+         "links": ["gmail:item:m-bank-1"],
+         "inferred_from": "the bank's letter asks to book an appointment and sign the agreement",
+         "entry": {"text": "The bank asked to book an appointment and sign the account agreement.",
+                   "source": "gmail:item:m-bank-1"}},
+        {"gist": "The signed lease is with the landlord",
+         "done_when": "the landlord confirms the signed lease arrived",
+         "next_step": {"text": "send the signed lease", "owner": "owner"},
+         "due": null,
+         "links": [],
+         "inferred_from": "the user said the lease goes to the landlord this week",
+         "entry": {"text": "The user has to send the signed lease to the landlord.",
+                   "source": "chat:owner:3/1"}},
+        {"gist": "The gym pass is renewed",
+         "done_when": "the new gym pass is active",
+         "next_step": null,
+         "due": null,
+         "links": [],
+         "inferred_from": "the user wants to renew the gym pass this month",
+         "entry": {"text": "The user wants to renew the gym pass.", "source": "chat:owner:3/3"}},
+        {"gist": "The parking fine is paid",
+         "done_when": "the payment of the fine went through",
+         "next_step": {"text": "pay the parking fine", "owner": "owner"},
+         "due": null,
+         "links": [],
+         "inferred_from": "the user got a parking fine to pay",
+         "entry": {"text": "The user got a parking fine to pay.", "source": "chat:owner:3/4"}},
+        {"gist": "The car insurance is renewed",
+         "done_when": "the insurer confirms the renewal",
+         "next_step": {"text": "renew the car insurance", "owner": "owner"},
+         "due": "2031-04-30",
+         "links": ["gmail:item:m-insure-1"],
+         "inferred_from": "the insurer's letter names the day the cover ends",
+         "entry": {"text": "The insurer wrote that the car insurance ends on 2031-04-30.",
+                   "source": "gmail:item:m-insure-1"}}
+      ],
+      "entries": [], "changes": [], "states": []}},
+
+    {"day": 2, "answer": {
+      "new": [], "entries": [], "changes": [],
+      "states": [
+        {"goal": 100, "state": "open", "fact": "direct",
+         "text": "The user booked the branch appointment to sign the agreement.",
+         "source": "calendar:item:ev-bank-1"},
+        {"goal": 101, "state": "looks_done", "fact": "indirect",
+         "text": "A courier envelope from the user reached the landlord's office.",
+         "source": "gmail:item:m-lease-1"},
+        {"goal": 102, "state": "rejected", "fact": "user_word",
+         "text": "The user said the gym pass is not needed.",
+         "source": "chat:owner:3/5"},
+        {"goal": 103, "state": "done", "fact": "user_word",
+         "text": "The user paid the parking fine.",
+         "source": "chat:owner:3/6"}
+      ]}},
+
+    {"day": 3, "answer": {"new": [], "entries": [], "changes": [], "states": []}},
+
+    {"day": 4, "answer": {
+      "new": [
+        {"gist": "the GYM pass is renewed.",
+         "done_when": "the new gym pass is active",
+         "next_step": {"text": "renew the gym pass online", "owner": "owner"},
+         "due": null,
+         "links": ["gmail:item:m-gym-1"],
+         "inferred_from": "the gym wrote that the pass ends soon",
+         "entry": {"text": "The gym wrote that the pass ends soon.", "source": "gmail:item:m-gym-1"}}
+      ],
+      "entries": [], "changes": [],
+      "states": [
+        {"goal": 101, "state": "done", "fact": "direct",
+         "text": "The landlord confirmed the signed lease arrived.",
+         "source": "gmail:item:m-lease-2"}
+      ]}},
+
+    {"day": 5, "answer": {
+      "new": [
+        {"gist": "The tax return is filed",
+         "done_when": "the tax office confirms the return",
+         "next_step": null,
+         "due": null,
+         "links": [],
+         "inferred_from": "a letter from the tax office",
+         "entry": {"text": "The tax office asked for the return.", "source": "gmail:item:m-tax-1"}}
+      ],
+      "entries": [], "changes": [],
+      "states": [
+        {"goal": 100, "state": "done", "fact": "direct",
+         "text": "The bank confirmed the agreement is signed and the account is open.",
+         "source": "gmail:item:m-bank-2"}
+      ]}},
+
+    {"day": 6, "answer": {
+      "new": [], "entries": [], "changes": [],
+      "states": [
+        {"goal": 103, "state": "open", "fact": "user_word",
+         "text": "The user said the fine is not paid: the payment bounced.",
+         "source": "chat:owner:3/7"}
+      ]}}
+  ]
+}

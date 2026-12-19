@@ -2,7 +2,7 @@
 
 import unittest
 
-from ci.light_check import plan
+from ci.light_check import plan, shell_changed
 
 FMT = ["fmt", "--all", "--check"]
 
@@ -43,6 +43,38 @@ class Plan(unittest.TestCase):
     def test_both_locks(self):
         self.assertEqual(planned("fuzz/Cargo.lock", "Cargo.lock"),
                          [FMT, metadata("Cargo.toml"), metadata("fuzz/Cargo.toml")])
+
+
+
+class Shellcheck(unittest.TestCase):
+    SCRIPTS = ["ci/release.sh", "deploy/bootstrap.sh", "deploy/install.sh"]
+
+    def test_changed_shell_script_plans_shellcheck_over_all_scripts(self):
+        steps = plan(["deploy/bootstrap.sh"], "cargo", "shellcheck", self.SCRIPTS)
+        self.assertEqual([step.argv for step in steps],
+                         [["cargo", *FMT], ["shellcheck", *self.SCRIPTS]])
+        self.assertFalse(steps[-1].quiet)
+
+    def test_changed_ci_script_also_plans_shellcheck(self):
+        steps = plan(["ci/release.sh", "README.md"], "cargo", "shellcheck", self.SCRIPTS)
+        self.assertEqual(steps[-1].argv, ["shellcheck", *self.SCRIPTS])
+
+    def test_no_shellcheck_on_path_plans_no_shellcheck_step(self):
+        steps = plan(["deploy/bootstrap.sh"], "cargo", None, self.SCRIPTS)
+        self.assertEqual([step.argv[1:] for step in steps], [FMT])
+
+    def test_no_shell_change_plans_no_shellcheck_step(self):
+        steps = plan(["crates/core/src/main.rs"], "cargo", "shellcheck", self.SCRIPTS)
+        self.assertEqual([step.argv[1:] for step in steps], [FMT])
+
+    def test_shell_changed_matches_only_top_level_ci_and_deploy_scripts(self):
+        for path in ("ci/release.sh", "deploy/bootstrap.sh"):
+            with self.subTest(path):
+                self.assertTrue(shell_changed([path]))
+        for path in ("ci/nested/release.sh", "deploy/nested/install.sh", "scripts/release.sh",
+                     "ci/light_check.py", "deploy/.sh", "README.md"):
+            with self.subTest(path):
+                self.assertFalse(shell_changed([path]))
 
 
 if __name__ == "__main__":

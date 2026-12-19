@@ -127,6 +127,17 @@ def test_a_redirect_is_not_a_pull_request_number(env, tmp_path):
     assert [p[:2] for p in inspect.pulls(procs)] == [(261, 'org/r')]
 
 
+def test_each_command_of_a_line_keeps_its_own_repository():
+    # Issue #866: the second PR was taken as one of the first command's repository.
+    line = ('gh pr checks 1034 -R org/one --watch --interval 30; gh pr checks 862 -R org/two --watch && '
+            'gh pr view 5 && gh run watch 77 --repo org/three')
+    procs = [{'scan': line, 'cmdline': line, 'cwd': None, 'age_s': 1}]
+    assert [p[:2] for p in inspect.pulls(procs)] == [(1034, 'org/one'), (862, 'org/two'), (5, None)]
+    assert inspect.repo_of(line, line.index('gh run watch')) == 'org/three'
+    alone = 'cd x && gh pr checks 9 --watch; echo done -R org/r'
+    assert inspect.repo_of(alone, alone.index('gh pr')) == 'org/r'
+
+
 def test_rounds_carry_runs_reports_gate_and_verdicts(env, tmp_path):
     cfg, conn, _ = env
     cid = mk(conn, 'reviewed', review=True)
@@ -151,6 +162,36 @@ def test_rounds_carry_runs_reports_gate_and_verdicts(env, tmp_path):
     assert r1['runs'][0]['report'] == 'RESULT: done first try' and r1['gate']['passed'] is True
     assert r2['verdict']['result'] == 'PASS'
     assert snap['heads']['heads'] == []
+
+
+def test_a_round_whose_worker_timed_out_fails_by_timeout_and_only_a_round_with_a_live_run_has_no_verdict(env, tmp_path):
+    cfg, conn, _ = env
+    cid = mk(conn, 'timed out')
+    conn.execute("UPDATE cards SET state='queued', round=3 WHERE id=?", (cid,))
+    finished(conn, cid, 1, 'worker', 'RESULT: done')
+    conn.execute("INSERT INTO gates(card_id,round,command,exit_code,passed,output,at) VALUES(?,?,?,?,?,?,?)",
+                 (cid, 1, 'test -s out.txt', 1, 0, '', NOW - 4800))
+    store.event(conn, cid, 'retry', {'round': 1, 'reason': 'gate failed'})
+    timed_out = finished(conn, cid, 2, 'worker', '')
+    conn.execute("""UPDATE runs SET status='timeout', exit_code=143, outcome='timeout', duration_s=7200,
+                    error='timeout after 7200s' WHERE id=?""", (timed_out,))
+    store.event(conn, cid, 'retry', {'round': 2, 'reason': 'worker timeout after 7200s'})
+    store.event(conn, cid, 'claimed', {'round': 3, 'run': 0, 'role': 'worker'})
+    snap = inspect.card(conn, cfg, cid, NOW, probe(tmp_path))
+    assert [r['verdict'] for r in snap['rounds']] == [{'result': 'FAIL', 'by': 'gate', 'detail': 'exit 1'},
+                                                      {'result': 'FAIL', 'by': 'timeout', 'detail': '2 h'}]
+    live = mk(conn, 'live')
+    running(conn, live, 'hive-run-live', 4242, rnd=1)
+    ended_well = mk(conn, 'awaits its gate')
+    finished(conn, ended_well, 1, 'worker', 'RESULT: done')
+    failed = mk(conn, 'exit 1')
+    conn.execute("UPDATE runs SET exit_code=1, outcome='exit 1', duration_s=1830 WHERE id=?",
+                 (finished(conn, failed, 1, 'worker', ''),))
+    store.event(conn, failed, 'claimed', {'round': 1, 'run': 0, 'role': 'worker'})
+    store.event(conn, failed, 'blocked', {'reason': 'worker exited: exit 1'})
+    assert [inspect.rounds(conn, c)[0]['verdict'] for c in (live, ended_well, failed)] == [
+        None, None, {'result': 'FAIL', 'by': 'exit', 'detail': 'exit 1, 30 min'}]
+    assert [inspect.length(s) for s in (45, 1800, 5400)] == ['45 s', '30 min', '1 h 30 min']
 
 
 def test_links_steers_and_deliveries(env, tmp_path):

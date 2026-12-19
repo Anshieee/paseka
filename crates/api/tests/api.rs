@@ -81,11 +81,31 @@ fn answers(request: &Value) -> Value {
         "connector_grant" => {
             json!({"ok": true, "result": {"granted": false, "reason": "state"}})
         }
+        "days" => {
+            json!({"ok": true, "result": {"plugins": [{"plugin": "nutrition", "title": "Nutrition",
+            "days": {"from": request["from"], "to": request["to"], "layers": [{"id": "food", "label": "Food",
+            "unit": "kcal", "days": [{"day": request["from"], "state": "met", "value": 1732,
+            "lines": ["protein 104 g"]}], "total": {"sum": 1732, "average": 1732, "met": 1, "judged": 1}}]}}]}})
+        }
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
             "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000,
             "url": "https://example.invalid/questions/w1", "copy": "w1: one piece"}]}),
+        "aims_today" => json!({"ok": true, "result": [{"id": 4,
+            "gist": "a synthetic permit is issued", "draft": true,
+            "next_step": {"text": "call the synthetic office", "owner": "owner"},
+            "due": "2027-01-16", "last": {"id": 9, "aim": 4, "at": 1_799_990_000,
+            "text": "the synthetic office wrote", "source": "site:page:https://example.invalid/case/4"},
+            "link": "https://example.invalid/case/4"}]}),
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "unexpected op"}}),
     }
+}
+
+/// [`answers`] with the goals of Today refused.
+fn goals_refused(request: &Value) -> Value {
+    if request["op"] == "aims_today" {
+        return json!({"ok": false, "refusal": {"code": "internal", "message": "aims.sqlite: no such table: aim"}});
+    }
+    answers(request)
 }
 
 struct Bed {
@@ -645,6 +665,66 @@ fn home_shows_waiting_and_says_what_is_not_available() {
     assert_eq!(home["today"], today);
     assert!(home["done"].is_null() && home["done_reason"] == "not_available");
     assert!(home["next"].is_null() && home["next_reason"] == "not_available");
+    // The goals of Today pass through as the host answers them.
+    assert_eq!(
+        home["goals"],
+        answers(&json!({"op": "aims_today"}))["result"]
+    );
+    assert!(home["goals_refusal"].is_null());
+}
+
+#[test]
+fn a_refused_goals_list_is_its_refusal_and_never_an_empty_list() {
+    let bed = bed_of(Some(goals_refused as fn(&Value) -> Value), None);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let home = body(&bed.server.handle(&request("GET", "/api/home", &c, "")));
+    assert!(home["goals"].is_null());
+    assert_eq!(
+        home["goals_refusal"],
+        json!({"code": "internal", "message": "aims.sqlite: no such table: aim"})
+    );
+    assert_eq!(home["waiting"][0]["id"], "w1");
+    assert!(home["waiting_refusal"].is_null());
+}
+
+#[test]
+fn days_pass_the_hosts_answer_through() {
+    // The calendar, the Today tiles and the day page read the plugins' days (ADR-0187) as the
+    // host answers them: the API names the range and the language and computes nothing.
+    let bed = bed(true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let answer = bed.server.handle(&request(
+        "GET",
+        "/api/days?from=2026-12-14&to=2026-12-20&lang=en",
+        &c,
+        "",
+    ));
+    assert_eq!(answer.status, 200);
+    let days = body(&answer);
+    let entry = &days["plugins"][0];
+    assert_eq!(entry["plugin"], "nutrition");
+    assert_eq!(entry["days"]["layers"][0]["days"][0]["state"], "met");
+    assert_eq!(entry["days"]["layers"][0]["total"]["sum"], 1732);
+    let asked = bed
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|r| r["op"] == "days")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        asked,
+        json!({"op": "days", "from": "2026-12-14", "to": "2026-12-20", "lang": "en"})
+    );
+    for target in ["/api/days", "/api/days?from=2026-12-14"] {
+        let answer = bed.server.handle(&request("GET", target, &c, ""));
+        assert_eq!(answer.status, 400, "{target}");
+        assert_eq!(body(&answer)["refusal"]["code"], "invalid");
+    }
 }
 
 /// Whether the zone database holds the test's zone; without it the API falls back to UTC.
@@ -784,7 +864,7 @@ fn a_views_identical_calls_go_once_in_one_batch() {
 fn the_client_converts_no_epoch() {
     // Times are shown as the plugin or the API writes them in the install's zone (ADR-0130
     // section 4); a Date of Unix seconds would show them in the browser's zone.
-    for name in ["/app.js", "/views.js"] {
+    for name in ["/app.js", "/views.js", "/calendar.js"] {
         let (_, asset) = paseka_api::assets::find(name).unwrap();
         let text = String::from_utf8_lossy(asset.bytes);
         for banned in [
@@ -816,6 +896,8 @@ fn a_host_that_is_down_is_unavailable() {
     let home = bed.server.handle(&request("GET", "/api/home", &c, ""));
     assert_eq!(home.status, 200);
     assert_eq!(body(&home)["waiting_refusal"]["code"], "unavailable");
+    assert_eq!(body(&home)["goals_refusal"]["code"], "unavailable");
+    assert!(body(&home)["goals"].is_null());
     let settings = bed.server.handle(&request("GET", "/api/settings", &c, ""));
     assert_eq!(settings.status, 200);
     assert_eq!(body(&settings)["timezone"], "Europe/Belgrade");

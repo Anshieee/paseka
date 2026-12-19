@@ -71,4 +71,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`tg::link::Back`), which holds it in its arrival order and submits it again, with `new` when
   its first submission had it. Every other failure keeps its reply. The log names a held job by
   message and chat, never by its text.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

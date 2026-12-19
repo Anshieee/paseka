@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{
-    Estimate, Extracted, Fail, Night, Options, Repeat, Spender, Stage, Stop, append, daemon,
-};
+use super::{Estimate, Extracted, Fail, Night, Options, Repeat, Spender, Stage, Stop, append};
 use crate::night::Settings;
 use crate::night::client::Garden;
 use crate::night::extract::Model;
@@ -288,7 +286,7 @@ impl Night<'_> {
                 judge: self.judge_label(MERGE_PROMPT_VERSION),
                 items,
             })
-            .map_err(|e| daemon(&e))?
+            .map_err(|e| self.failure(&e, 1))?
             .items;
         self.pass_pairs(page, batch, &answer.verdicts, &done, UNDECIDED)?;
         let count =

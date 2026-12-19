@@ -24,9 +24,12 @@ is recorded with outcome `busy` and no unit: a run holds the `flock` of
 its next run off to the end of that run plus `retry_after`; `runner.json` keeps the last start and
 that `not_before`, so a restart keeps the schedule. On SIGTERM or SIGINT `serve` stops the units of
 its runs with `systemctl --user stop`, writes their records and exits 0; it exits 2 for a config
-without its keys. Each enabled name without a valid manifest is one stderr line and is not
-scheduled. `list` prints `name transport every Ns` for each enabled name whose directory holds a
-valid `connector.json`, and one stderr line for each enabled name that does not (exit 1 then). `run`
+without its keys. The connected connectors are the names of `connectors.enabled` (optional) and,
+after them, every registered custom connector of `connectors.dir` (see "Custom connectors" below).
+Each such name without a valid manifest is one stderr line and is not scheduled. `serve` reads the
+directory once at start, so a connector registered later runs after its restart. `list` prints
+`name transport every Ns` for each connected name whose directory holds a valid
+`connector.json`, and one stderr line for each that does not (exit 1 then). `run`
 starts one run of a connector now as a transient service of the user manager, `systemd-run --user
 --wait --pipe --collect --unit=paseka-connector-<name>-<unix time>`, with the seccomp and limit
 properties of ADR-0056 section 5.1 (no socket of any family, `MemoryMax=256M`, `TasksMax=64`,
@@ -69,9 +72,23 @@ broker socket that cannot be bound with code `broker`; a run the runner ends ear
 page over 1 MiB plus 4 KiB is not kept: an item whose top-level `external_id` is readable anywhere
 in it counts as `too_large` with that id, and any other such line or item ends the run `protocol`;
 an MCP result's `content` is skipped unread. The owner's `read`, `write` and `landlock = "off"` of
-`[connectors.<name>]` reach the launcher in its argv; `read` and `write` must be absolute. Exit 0
+`[connectors.<name>]` reach the launcher in its argv; `read` and `write` must be absolute. The key
+a manifest's `key` names comes from the owner's `key_file`, an absolute path of an existing file
+the runner never reads, or from `secrets`, comma-separated names of stash secrets (`stash.dir`,
+else the stash's default): the runner reads them before the unit starts and writes them into
+`<connectors.run_dir>/<unit>.key`, mode 0600, one line per secret, its name, `=` and its value as a
+JSON string, and removes that file when the run ends, on every outcome. Either path is the
+`Request.key_file` and the launcher's `--key`. A secret the stash does not hold or cannot open
+ends the run `refused` with code `key_unreadable` naming it, before the unit starts and with no
+file written; a `key_file` that is not set or not a file with `key_not_configured`; both keys set
+with `owner_record`. A key that names a registry entry with an OAuth grant, such as `google`, is
+never a file: `secrets` must name it, `key_file` for it is `owner_record`, `Request.key_file` is
+null, and the run's broker holds the grant. The connector then sends each request as a C11
+`BrokerCall` without credentials; the broker sends only the operations the registry declares for
+the grant that a scheduled run may make (`read`), through its sibling `paseka-connectors-https`,
+which refreshes the token and adds it (ADR-0191). No value reaches `connectors.log` or stderr. Exit 0
 for outcome `ok`, 1 for any other, 2 for a usage error, a config without its keys or a connector
-that is not enabled or has no valid manifest. `reset` clears the stored cursor, so the next run
+that is not connected or has no valid manifest. `reset` clears the stored cursor, so the next run
 starts from the beginning of the source; it refuses, exit 1, while a run of the connector is in
 flight.
 
@@ -93,6 +110,54 @@ on stderr, clears the environment, sets `HOME` and `TMPDIR` to `DATA_DIR`, `PATH
 125, which the run records as outcome `refused` with that code. A program that is missing, or a link
 in `DIR` to one outside the execute paths, fails `execve` after the Landlock line; that refusal has
 code `exec_failed`, and the run takes it only as the line right after the Landlock line.
+
+## Custom connectors
+
+The owner's own source runs as a connector of one of three kinds (ADR-0193): `mcp`, an MCP server
+over stdio, `cli`, a program that prints one JSON document, or `api`, an HTTPS source read with an
+API key from the stash. The plugin host's client operation
+`connector_custom_add {connector, kind, command}` registers an `mcp` or `cli` one: it writes
+`<connectors.dir>/<name>/connector.json`, whose command is the wrapper `bin/paseka-connector-custom`
+(copied from the install's binaries) with `--kind`, `--recipe <dir>/recipe.json` and the owner's
+command after `--`, runs it every hour and lists no source addresses, then the empty marker file
+`custom`. The name must be a connector name that is neither in the connector registry below nor an
+existing directory. `connector_custom_remove {connector}` deletes that directory and the
+connector's state, and refuses one without the marker. A marked directory is connected without an
+edit of `connectors.enabled`, and only while its command starts with the wrapper. The goals run
+reads the same directory, so the connector's items reach it as an archive source.
+
+The wrapper maps the source's answer by the connector's `recipe.json`. Until one is written the
+connector is unexplored: each run explores it read-only and writes what the source offers to
+`<connectors.state>/<name>/listing.json` (mode 0600, at most 256 KiB): an MCP server's tools with
+their descriptions, input schemas, annotations and whether the read-only rule allows them, and one
+small sample of each allowed tool's answer, a `cli` program's first 32 KiB, or an `api` source's
+status and first 32 KiB of one `GET` of its explore path. The run then ends `error` with code
+`internal` and "unexplored: listing stored, no recipe", and stores no item. The next goals run
+(`paseka-aims`) writes the recipe: for at most three such connectors a run, it asks the model once
+each, with no tools and the listing as data, drops a recipe whose MCP tool the listing does not
+show allowed or whose `api` path leaves the registered host, and has the plugin host write it with
+`connector_custom_recipe {connector, args}`, which the connector's wrapper checks first. That
+operation refuses a connector `connector_custom_add` did not register and never replaces an
+existing `recipe.json`, so a recipe the owner wrote stays. The wrapper runs nothing
+that may change the source: an MCP tool runs only while the server's live `tools/list` annotates it
+`readOnlyHint: true` and not `destructiveHint: true`, checked on every run, and a `cli` connector
+runs only while the owner's `[connectors.<name>]` grants no `network`, `write`, `allow` or
+`landlock`, so the program has no socket and writes only its temporary directory. A refusal ends the
+run `error` with code `internal` and names the tool or the command.
+
+An `api` source is registered with `connector_custom_add {connector, kind: "api", args}`, whose
+`args` are `host` (a lowercase DNS name reached at 443; an IP literal, `localhost`, a port or a path
+is `invalid`), `header` (default `Authorization`), `prefix` (default `Bearer `), `secret`, the name
+of the stash secret that holds the key, and `explore`, the absolute path an unexplored source's run
+reads (default `/`; a space or a control character is `invalid`). The add writes `api.json` with
+them beside the manifest, whose command runs the wrapper with `--kind api` and no program. Its
+recipe names a `path` (`/PATH` with a fixed query, or an `https://` URL of the same host) in place
+of a tool, and `after` and `limit` name query parameters; each page is one `GET`. The runner reads
+the secret before the unit starts (a missing one ends the run `refused` with code `key_unreadable`)
+and hands it only to the broker's `paseka-connectors-https`, which adds `<header>: <prefix><key>` to
+each call; the connector never sees the key. Only `GET` and `HEAD` to the registered host are sent:
+the wrapper refuses anything else, and the broker answers any other call `not_declared`. HTTP 401
+and 403 end the run `error` with code `auth_failed`, 429 and 5xx with `source_unavailable`.
 
 ## The connector registry
 

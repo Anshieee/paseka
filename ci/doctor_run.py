@@ -287,8 +287,12 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
             raise Failure(f"the healthy run exited {code} with {failed}")
         if green[6] != "ok bot: getMe @doctor_bot":
             raise Failure(f"the bot line of the healthy run is {green[6]!r}")
-        # No hive under the scratch HOME and no hive.toml (ADR-0158).
-        if green[5] != "ok hive: not installed, no hive.toml":
+        # No hive under the scratch HOME and no hive.toml (ADR-0158), while engine.detach_after
+        # keeps its default (ADR-0140).
+        if green[5] != ("ok hive: not installed, no hive.toml, so a long owner turn never moves to "
+                        "the background though engine.detach_after is on; set the hive up with "
+                        "profile full of deploy/bootstrap.sh, or set engine.detach_after = 0 in "
+                        "paseka.toml"):
             raise Failure(f"the hive line of the healthy run is {green[5]!r}")
         want = ("ok units: 4 enabled, all active: paseka-inbox.service, paseka-tg.service, "
                 "system paseka-engine.service, system paseka-priv.service")

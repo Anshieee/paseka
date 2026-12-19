@@ -14,11 +14,12 @@ installed or enabled by ``deploy/bootstrap.sh``. The procedure is docs/runbooks/
 newer than the installed one takes a restic snapshot of the install (``paseka-backup.service``,
 then the snapshot tagged ``canary`` and ``canary-<local time>``), updates with ``deploy/bootstrap.sh
 --channel nightly --tag <release>`` and runs ``paseka doctor``. A green doctor keeps the update
-and gives the older ``canary`` snapshots back to the retention. A failed update or a red doctor
-restores the snapshot as docs/runbooks/backup-restore.md steps 4 to 7 do (stop the units, restore
-into a fresh directory, move it into place keeping the replaced files, start the units), installs
-the previous release again with ``--tag <previous>`` and runs the doctor again. Every run writes
-its report to ``<STATE_HOME>/paseka-canary/last.json``, outside the restored paths.
+and gives the older ``canary`` snapshots back to the retention. A failed update (also one stopped
+after an hour) or a red doctor (also one that does not end) restores the snapshot as
+docs/runbooks/backup-restore.md steps 4 to 7 do (stop the units, restore into a fresh directory,
+move it into place keeping the replaced files, start the units), installs the previous release
+again with ``--tag <previous>`` and runs the doctor again. Every run writes its report to
+``<STATE_HOME>/paseka-canary/last.json``, outside the restored paths.
 The release: on the days of ``candidate_days`` (Friday and Saturday by default, after the
 Thursday cut) the newest open release candidate ``v0.M.P-rc.N``, else the newest release GitHub
 lists that is no candidate (channel nightly's newest but for candidates). A release that is not newer than the installed one by semver is no update.
@@ -45,7 +46,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 import urllib.request
@@ -91,11 +91,19 @@ DEFAULTS = {
     "doctor_wait": 180,
 }
 
+# An install over this many seconds is stopped and counts as failed.
+BOOTSTRAP_SECONDS = 3600
+
 TAG = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
 
 
 class CanaryError(Exception):
     """A step that stops the run, one line."""
+
+
+# How a step of a run fails: every one of them ends in a report, never in a traceback that leaves
+# the install as it is.
+FAILURES = (CanaryError, OSError, ValueError)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -286,43 +294,58 @@ def github_releases(config: dict) -> list[str]:
     return [r["tag_name"] for r in listed if isinstance(r, dict) and isinstance(r.get("tag_name"), str)]
 
 
-def bootstrap(config: dict, tag: str, work: Path) -> subprocess.CompletedProcess[str]:
-    """The install command of the README with ``--channel nightly --tag TAG``, its script read
-    from ``bootstrap_url`` on a pipe, as root for this account or as the account itself."""
-    script = work / "bootstrap.sh"
-    if not script.exists():
-        request = urllib.request.Request(config["bootstrap_url"], headers={"User-Agent": "paseka-canary"})
-        try:
-            with urllib.request.urlopen(request, timeout=60) as answer:
-                script.write_bytes(answer.read())
-        except OSError as e:
-            raise CanaryError(f"cannot download {config['bootstrap_url']}: {e}") from e
+def fetch_bootstrap(config: dict) -> bytes:
+    """The install script of ``bootstrap_url``, downloaded before anything changes: the update and
+    the return to the previous release run the same bytes."""
+    request = urllib.request.Request(config["bootstrap_url"], headers={"User-Agent": "paseka-canary"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return answer.read()
+    except OSError as e:
+        raise CanaryError(f"cannot download {config['bootstrap_url']}: {e}") from e
+
+
+def bootstrap(config: dict, tag: str, script: bytes) -> subprocess.CompletedProcess[str]:
+    """The install command of the README with ``--channel nightly --tag TAG``, ``script`` on its
+    stdin, as root for this account or as the account itself; stopped after `BOOTSTRAP_SECONDS`."""
     args = ["--channel", "nightly", "--tag", tag, *config["bootstrap_args"]]
+    # timeout(1) runs as the install's own user and ends its whole process group. A kill from here
+    # would end sudo only, and root's install would go on under the restore.
+    limited = ["timeout", "-k", "60", str(BOOTSTRAP_SECONDS), "sh", "-s", "--"]
     if config["bootstrap"] == "root":
-        command = ["sudo", "-n", "sh", "-s", "--", "--user", ACCOUNT, *args]
+        command = ["sudo", "-n", *limited, "--user", ACCOUNT, *args]
     else:
-        command = ["sh", "-s", "--", *args]
+        command = [*limited, *args]
     log(f"$ {' '.join(command)} < {config['bootstrap_url']}")
-    done = run(command, 3600, stdin=script.read_bytes())
-    with (work / "bootstrap.log").open("a", encoding="utf-8") as f:
-        f.write(f"$ {' '.join(command)}\n{done.stdout}{done.stderr}exit {done.returncode}\n")
+    done = run(command, BOOTSTRAP_SECONDS + 180, stdin=script)
     for line in (done.stdout + done.stderr).splitlines()[-15:]:
         log(f"  {line}")
     return done
 
 
+def exit_text(done: subprocess.CompletedProcess[str]) -> str:
+    """How an install ended, for the report; 124 is timeout(1)'s."""
+    over = f", stopped after {BOOTSTRAP_SECONDS} s" if done.returncode == 124 else ""
+    return f"exit {done.returncode}{over}"
+
+
 def doctor(config: dict) -> tuple[bool, list[str]]:
     """``paseka doctor`` (or ``canary.doctor``) until it passes or ``doctor_wait`` seconds pass:
-    whether it passed, and its lines that are not ``ok``."""
+    whether it passed, and its lines that are not ``ok``. One that does not end within 300 s is red."""
     command = config["doctor"] or [str(BIN / "paseka"), "doctor"]
     deadline = time.monotonic() + config["doctor_wait"]
     while True:
-        done = run(command, 300)
-        bad = [line for line in (done.stdout + done.stderr).splitlines() if line and not line.startswith("ok ")]
-        if done.returncode == 0:
-            return True, bad
-        if time.monotonic() >= deadline:
-            return False, bad or [f"exit {done.returncode}"]
+        try:
+            done = run(command, 300)
+        except CanaryError as e:
+            passed, bad = False, [f"FAIL {e}"]
+        else:
+            passed = done.returncode == 0
+            bad = [line for line in (done.stdout + done.stderr).splitlines() if line and not line.startswith("ok ")]
+            if not passed and not bad:
+                bad = [f"exit {done.returncode}"]
+        if passed or time.monotonic() >= deadline:
+            return passed, bad
         time.sleep(15)
 
 
@@ -384,10 +407,20 @@ def active_units() -> list[str]:
     return sorted(names, key=lambda n: (not n.endswith(".timer"), n))
 
 
+def replaceable(path: Path) -> bool:
+    """Whether this account may put another file or directory in the place of ``path``."""
+    parent = path.parent
+    while not parent.exists():
+        parent = parent.parent
+    return os.access(parent, os.W_OK | os.X_OK)
+
+
 def restore(backup: dict, repository: str, snap: dict, units: list[str]) -> list[str]:
     """Steps 4 to 6 of docs/runbooks/backup-restore.md: the units stopped, the snapshot restored
     into a fresh directory, its paths moved into place, the replaced ones kept as
-    ``<path>.before-restore-<stamp>``. Returns what it did, one line each."""
+    ``<path>.before-restore-<stamp>``. A path this account may not replace (root's, which a
+    manifest of ``backup.d`` can name) stays in the fresh directory. A move that fails undoes the
+    ones before it. Returns what it did, one line each."""
     snapshot = snap["id"]
     done: list[str] = []
     if units:
@@ -412,17 +445,32 @@ def restore(backup: dict, repository: str, snap: dict, units: list[str]) -> list
     for p in paths:
         if not (target / p.lstrip("/")).exists() and not os.path.lexists(target / p.lstrip("/")):
             raise CanaryError(f"the restore of {snapshot} lacks {p}; nothing was moved")
+    kept = [p for p in paths if not replaceable(Path(p))]
+    paths = [p for p in paths if p not in kept]
+    if not paths:
+        raise CanaryError(f"this account may replace no path of snapshot {snapshot[:8]}; nothing was moved")
+    moves: list[tuple[Path, Path]] = []
+
+    def move(source: Path, to: Path) -> None:
+        source.rename(to)
+        moves.append((source, to))
+
     for p in paths:
         live = Path(p)
-        if os.path.lexists(live):
-            live.rename(f"{p}.before-restore-{stamp}")
-        for suffix in ("-wal", "-shm", "-journal"):
-            if os.path.lexists(f"{p}{suffix}"):
-                Path(f"{p}{suffix}").rename(f"{p}{suffix}.before-restore-{stamp}")
-        live.parent.mkdir(parents=True, exist_ok=True)
-        (target / p.lstrip("/")).rename(live)
+        try:
+            for old in (p, f"{p}-wal", f"{p}-shm", f"{p}-journal"):
+                if os.path.lexists(old):
+                    move(Path(old), Path(f"{old}.before-restore-{stamp}"))
+            live.parent.mkdir(parents=True, exist_ok=True)
+            move(target / p.lstrip("/"), live)
+        except OSError as e:
+            for source, to in reversed(moves):
+                to.rename(source)
+            raise CanaryError(f"{p} could not be moved into place: {e}; the moves before it are undone") from e
     done.append(f"restored snapshot {snapshot[:8]} of {repository}: {len(paths)} paths moved into place, "
                 f"the replaced ones kept as <path>.before-restore-{stamp}, the rest of the restore in {target}")
+    if kept:
+        done.append(f"left in {target}, not this account's to replace: {', '.join(kept)}")
     return done
 
 
@@ -484,55 +532,59 @@ def command_run(config: dict, mode: str | None, dry_run: bool) -> int:
                               "could forget the canary's snapshot")
         if dry_run:
             return finish("dry-run", f"would update {previous} -> {target} after a snapshot of {repository}", 0)
+        script = fetch_bootstrap(config)
+        before = active_units()
         run_tag = f"{TAG_KEEP}-{now.strftime('%Y%m%dT%H%M%S')}"
         snap = take_snapshot(backup, repository, started, run_tag)
         snapshot = snap["id"]
         report["snapshot"] = snapshot
-    except CanaryError as e:
+    except FAILURES as e:
         return finish("failed", f"no update: {e}", 1)
 
-    work = Path(tempfile.mkdtemp(prefix="paseka-canary-"))
     try:
-        updated = bootstrap(config, target, work)
-        report["steps"].append(f"bootstrap --tag {target}: exit {updated.returncode}")
-        if updated.returncode == 0:
-            ok, lines = doctor(config)
-            report["doctor"] = lines
-            if ok:
-                try:
-                    release_older(backup, repository, run_tag)
-                except CanaryError as e:
-                    report["steps"].append(f"the older canary snapshots keep their tag: {e}")
-                return finish("updated", f"updated {previous} -> {target}; paseka doctor passed", 0)
-            report["steps"].append(f"paseka doctor failed on {target}")
-        # Red: the snapshot back, the previous release again.
-        units: list[str] = []
-        try:
-            units = active_units()
-            report["steps"] += restore(backup, repository, snap, units)
-            again = bootstrap(config, previous, work)
-            report["steps"].append(f"bootstrap --tag {previous}: exit {again.returncode}")
-            start_units(units)
-            ok, lines = doctor(config)
-            report["steps"].append(f"paseka doctor after the restore: {'ok' if ok else 'FAIL'}")
-            report["doctor_after_restore"] = lines
-        except CanaryError as e:
-            report["steps"].append(f"the restore failed: {e}")
-            # Whatever the restore left, the units run again rather than stay stopped.
+        updated = bootstrap(config, target, script)
+        report["steps"].append(f"bootstrap --tag {target}: {exit_text(updated)}")
+        why = "" if updated.returncode == 0 else "its install failed"
+    except FAILURES as e:
+        report["steps"].append(f"bootstrap --tag {target}: {e}")
+        why = "its install failed"
+    if not why:
+        ok, report["doctor"] = doctor(config)
+        if ok:
             try:
-                start_units(units)
-            except CanaryError as again_e:
-                report["steps"].append(f"the units could not be started again: {again_e}")
-            return finish("restore-failed", f"{target} failed and the restore of snapshot {snapshot[:8]} "
-                          f"failed too ({e}); the install needs a hand", 1)
-        why = "its install failed" if updated.returncode != 0 else "paseka doctor failed"
-        if again.returncode != 0 or not ok:
-            return finish("restore-failed", f"{target} failed ({why}); snapshot {snapshot[:8]} is restored but "
-                          f"{previous} is not healthy again; the install needs a hand", 1)
-        return finish("restored", f"{target} failed ({why}); restored snapshot {snapshot[:8]} and "
-                      f"{previous}, whose doctor passes", 0)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+                release_older(backup, repository, run_tag)
+            except FAILURES as e:
+                report["steps"].append(f"the older canary snapshots keep their tag: {e}")
+            return finish("updated", f"updated {previous} -> {target}; paseka doctor passed", 0)
+        report["steps"].append(f"paseka doctor failed on {target}")
+        why = "paseka doctor failed"
+    # Red: the snapshot back, the previous release again. An install cut short may have left units
+    # stopped, so those of before the update are started too.
+    units = before
+    try:
+        active = active_units()
+        units = before + [u for u in active if u not in before]
+        report["steps"] += restore(backup, repository, snap, active)
+        again = bootstrap(config, previous, script)
+        report["steps"].append(f"bootstrap --tag {previous}: {exit_text(again)}")
+        start_units(units)
+        ok, lines = doctor(config)
+        report["steps"].append(f"paseka doctor after the restore: {'ok' if ok else 'FAIL'}")
+        report["doctor_after_restore"] = lines
+    except FAILURES as e:
+        report["steps"].append(f"the restore failed: {e}")
+        # Whatever the restore left, the units run again rather than stay stopped.
+        try:
+            start_units(units)
+        except FAILURES as again_e:
+            report["steps"].append(f"the units could not be started again: {again_e}")
+        return finish("restore-failed", f"{target} failed ({why}) and the restore of snapshot {snapshot[:8]} "
+                      f"failed too ({e}); the install needs a hand", 1)
+    if again.returncode != 0 or not ok:
+        return finish("restore-failed", f"{target} failed ({why}); snapshot {snapshot[:8]} is restored but "
+                      f"{previous} is not healthy again; the install needs a hand", 1)
+    return finish("restored", f"{target} failed ({why}); restored snapshot {snapshot[:8]} and "
+                  f"{previous}, whose doctor passes", 0)
 
 
 # ---------------------------------------------------------------------------------------------

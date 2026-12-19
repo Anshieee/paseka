@@ -33,7 +33,9 @@ binaries, the task hive with its own Python venv and the systemd user units. It 
 Telegram bot token and id, and starts the services: the bot, the memory archive, the garden of
 facts with its vector search and night gardener, backups, the dashboard, the task hive, and the
 plugins, which stay off until you say yes when the bot offers one (`--profile minimal` leaves out
-the memory, the garden, the backups and the hive).
+the memory, the garden, the backups and the hive). For a ChatGPT subscription instead of Claude,
+add `--provider chatgpt`: the hive then stays out, and the sign-in and OpenAI's terms are in
+[install](docs/install.md).
 
 - **Upgrade:** run the same command again and press Enter at each question to keep the answer.
   It stays on the install's channel and runs the newest release's own `bootstrap.sh`, which
@@ -55,10 +57,24 @@ the memory, the garden, the backups and the hive).
   `--bot-name`). The install then prints a sign-in URL for the model: open it, sign in with your
   Claude subscription and give the agent the `code#state` the page shows, which it pipes into
   `sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -` within 30
-  minutes. You never need a shell on the server. The agent's guide, from renting a server to the
-  bot's first answer: [docs/install-agent.md](docs/install-agent.md).
+  minutes. You never need a shell on the server. Nobody can open the URL in a browser? Sign
+  in with a Claude Code token instead: [headless sign-in](docs/install.md#headless-sign-in).
+  The agent's guide, from renting a server to the bot's first answer:
+  [docs/install-agent.md](docs/install-agent.md).
 
 Without root, verifying downloads and the other options: [docs/install.md](docs/install.md).
+
+## What next
+
+1. Write to the bot. To open the dashboard, send it `/dashboard`, or run `paseka-api login` on the
+   server ([dashboard](docs/dashboard.md)).
+2. `/secret`: save a password or a key so that the assistant can use it without seeing it. Open the
+   form on a phone or in Telegram Desktop, not in Telegram Web ([secrets](docs/secrets.md), with
+   the limits: a transformed value is not masked).
+3. Plugins: the food journal with calories and protein, finances, sport and movement, Garmin. The
+   bot offers them itself and turns one on when you agree; or run `paseka plugin enable nutrition`
+   ([plugins](docs/plugins.md)).
+4. `/bug`: report a fault. Only what you approve leaves the server ([feedback](docs/feedback.md)).
 
 ## What is inside
 
@@ -77,6 +93,7 @@ about your life, source connectors, the web dashboard. Standalone products such 
   [source connectors](docs/connectors.md)
 - [Backup and restore](docs/runbooks/backup-restore.md),
   [moving to a fresh host](docs/runbooks/fresh-host-restore.md),
+  [nightly updates with a rollback](docs/runbooks/canary.md),
   [IO and CPU classes](docs/runbooks/io-classes.md),
   [importing a places list](docs/runbooks/places-import.md)
 - [README по-русски](README.ru.md)

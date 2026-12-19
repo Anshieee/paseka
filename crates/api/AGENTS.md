@@ -38,6 +38,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   never needs a change of `app.js` or `views.js`. Strings are in `i18n.js`, Russian and English.
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.
+- **Today and the calendar** (ADR-0187): `GET /api/days?from=&to=` asks the host's `days` (every enabled plugin's
+  `[days]` tool, C12 `Days`) and passes its answer unchanged. Today's tiles, the week matrix, the month grid and the
+  day page (`src/web/calendar.js`) read only that answer: a cell is coloured only by the plugin's `DayState` (`met`
+  green, `missed` amber, `no_data` grey, `open` plain), today and later days never; the totals are the plugin's
+  `DayTotal`. The client computes dates only: the week is the 7 days ending on its day by default, or the calendar
+  week from Monday or Sunday by the browser's setting `paseka.week`; a month grid is whole weeks, at most 42 days.
+  The agents' board is the section Agents (`#/agents`), not Today.
 - **The hive** (ADR-0130 section 8, ADR-0145): with `hive_mcp.hive_command` and `hive_mcp.hive_config`
   set, `src/board/reader.rs` reads the hive only through its long-lived reader `<hive_command> reader`
   (argv, never a shell, cleared environment, `HIVE_CONFIG`), started once and asked over its
@@ -58,6 +65,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   against its own; the engine keeps the store, this daemon checks each answer against C6 and adds
   only `at_local`. The owner's edits need no confirmation; the agent's proposals wait on Home
   (`prompt_proposals`) and are confirmed or rejected only here.
+- **The day summary** (ADR-0188 section 7): `GET /api/days/<day>/summary` asks the engine's C6
+  `day_summary` with `generate` true, so a past day without one has it written by the engine;
+  this daemon checks the answer against C6 and adds only `generated_local` to its `summary`.
+  Without `engine.c6_socket` it is `not_configured`, an engine without the method `unavailable`.
 - **Models and subscriptions** (ADR-0130 sections 9 and 11): `src/models.rs` reads qb only over
   C4G (`qb.socket`) and C4 (qbd's `GET /v1/state` with `api.qbd_bearer_file`) and never switches
   or writes anything of qb: qb's config edit moves the comments between its `[[routes]]` items. The
@@ -81,4 +92,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The client socket types of `plugin_client`: `host.rs` builds each request as a `ClientRequest` (a value of the
   wrong kind is refused `invalid` before the host is asked) and reads each answer as a
   `ClientResponse`, whose `result` stays a JSON value so it passes through unchanged.
-- Check: `python3 -m ci.broad_check` from the repository root; `node --check` on the JS files.
+- Check: as the root `AGENTS.md`, "Commands", says; `node --check` on the JS files.

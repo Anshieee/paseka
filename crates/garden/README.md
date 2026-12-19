@@ -274,8 +274,9 @@ ADR-0047 section 2.
 | `places_profile` | one row of the bed profile; a key other than `ban` keeps one row, and a row as stored answers `unchanged` |
 
 `seedbed_done` decides each record in its own unit of work: a candidate without `valid_from`
-starts at the record's `written_at`, every proposal row names the record in `seed`, and a record
-already processed answers its stored outcome and writes nothing (ADR-0055 section 5). A failed
+starts at its `observed_at` when set, otherwise at the seed record's `written_at`. Every proposal
+row names the record in `seed`, and an already processed record answers its stored outcome and
+writes nothing (ADR-0055 section 5). A failed
 item answers `500 store_failed` and leaves the items before it processed. The night gardener
 `paseka-engine night` (ADR-0078), run by the user timer `paseka-night.timer`, calls these two
 methods; until it processes them, `search` and `pointers` find the records as unprocessed.
@@ -320,8 +321,8 @@ record (ADR-0055 section 2).
 | `paseka-garden-embed` (package `paseka-garden-embed`) | static musl with `native`, released; glibc with `onnx`, not released | the `paseka-garden-embed` sections of `ci/budgets.sh` |
 | `garden-eval` | any target; `onnx` for the real model | the CI job `garden-eval` |
 
-The build commands are in the root [`AGENTS.md`](../../AGENTS.md), "Commands"; the limits and
-what each measures are ADR-0047 section 7 and the header of `ci/budgets.sh`. CI runs the
+The build commands are in the jobs `budgets-1` and `budgets-2` of
+[`ci.yml`](../../.github/workflows/ci.yml); the limits and what each measures are ADR-0047 section 7 and the header of `ci/budgets.sh`. CI runs the
 `budgets` job, `garden-eval` (recall@3 and warm p50 on the synthetic gold set, ADR-0045
 section 5) and `garden-onnx` (the ONNX path and the daemon with its real helper on a tiny
 model written at run time, ADR-0047 section 8); `release` ships both binaries and
@@ -338,6 +339,4 @@ ADR-0050.
 
 ## Check
 
-```sh
-python3 -m ci.broad_check
-```
+As the root [`AGENTS.md`](../../AGENTS.md#commands) says, with `-p paseka-garden`.

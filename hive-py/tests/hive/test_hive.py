@@ -506,6 +506,16 @@ def test_the_terminal_error_decides_the_class_whatever_401_the_heads_work_printe
     assert heads.provider_failure(vendor, 'exited', 1, log, 3) == failure
 
 
+@pytest.mark.parametrize('line', [
+    {'method': 'turn/completed'}, {'method': 'turn/completed', 'params': None},
+    {'method': 'turn/completed', 'params': {'turn': 'done'}}, {'method': 'error', 'params': 'boom'},
+    {'method': 'turn/completed', 'params': {'turn': {'status': 'failed', 'error': 'not an object'}}}])
+def test_a_malformed_app_server_line_is_skipped_and_the_run_classified_from_the_rest(line):
+    log = '\n'.join(head_stream('codex', WORK_401, POISONED['codex'], True) + [json.dumps(line)])
+    assert heads.terminal_event('codex', log) == (True, POISONED['codex'])
+    assert heads.provider_failure('codex', 'exited', 1, log, 3) == 'session_poisoned'
+
+
 @pytest.mark.parametrize('vendor', ['claude', 'codex'])
 def test_a_log_without_a_terminal_event_is_classified_by_its_lines_outside_the_stream(vendor):
     work = head_stream(vendor, WORK_401, None)[:-1]
@@ -533,6 +543,27 @@ def test_a_poisoned_session_is_retried_at_once_without_cooldown_or_failover(env)
     assert tick_until_terminal(d, conn, cid) == 'done'
     second = workers(api.get(conn, cid))[1]
     assert second['round'] == 2 and c['feedback'] in second['prompt']
+
+
+def test_a_poisoned_session_fetches_no_weekly_limits(env):
+    """Its retry reads no limits, so handling it must not run the limits command once the cache expired."""
+    cfg, conn, d = env
+    spawned = []
+    d.spawn = lambda run_id, workdir: spawned.append((run_id, workdir))
+    cid = mk(conn, '[ok] [poisoned] transcript breaks')
+    d.tick()
+    [(rid, workdir)] = spawned
+    subprocess.run([sys.executable, '-m', 'hive.runner', '--db', cfg['db'], '--run-id', str(rid)], cwd=str(workdir),
+                   env=dict(os.environ, PYTHONPATH=str(ROOT)), stdin=subprocess.DEVNULL, check=True)
+    conn.execute("DELETE FROM meta WHERE key='limits'")  # the launch's cached limits have expired
+    fetched = []
+    d.limits_fetcher = lambda c: fetched.append(1) or {}
+    d.advance()
+    run = conn.execute('SELECT provider_failure, handled FROM runs WHERE id=?', (rid,)).fetchone()
+    assert (run['provider_failure'], run['handled']) == ('session_poisoned', 1)
+    assert [e['data'] for e in api.get(conn, cid)['events'] if e['kind'] == 'retry'] == [
+        {'round': 1, 'reason': 'worker provider session_poisoned'}]
+    assert fetched == []
 
 
 def test_a_second_poisoned_session_in_a_row_waits_for_the_retry_backoff(env):
@@ -1186,6 +1217,27 @@ def test_workspace_preparation_replaces_a_prior_tool_policy(env):
         text = (root / name).read_text()
         assert text != initial
         assert 'All default tools are available, including browser, network, and write access.' in text
+
+
+def test_workspace_tells_the_head_to_verify_outside_facts_on_the_web(env):
+    cfg, _, _ = env
+    root = heads.prepare_workspace(cfg, {'id': 'web-check-card', 'deny_tools': []})
+    for name in ('CLAUDE.md', 'AGENTS.md'):
+        text = ' '.join((root / name).read_text().split())
+        assert ('Facts about the outside world (versions, prices, errors, CLI commands, APIs, news): verify them '
+                'with a web search first; do not answer from memory.') in text
+
+
+def test_workspace_tells_the_head_how_to_ask_the_owner(env):
+    cfg, _, _ = env
+    card = {'id': 'ask-card', 'deny_tools': []}
+    root = heads.prepare_workspace(cfg, card)
+    for name in ('CLAUDE.md', 'AGENTS.md'):
+        assert 'paseka-hive ask ask-card "<question>"' in (root / name).read_text()
+    member = {'label': 'r1'}
+    member_root = heads.prepare_workspace(cfg, card, member, 1)
+    for name in ('CLAUDE.md', 'AGENTS.md'):
+        assert 'paseka-hive ask ask-card "<question>"' in (member_root / name).read_text()
 
 
 def test_wait_returns_on_timeout(env):
@@ -2718,6 +2770,25 @@ def test_a_report_missing_the_same_steers_twice_loop_stops(env):
     reason = f'two consecutive worker reports do not quote clarification(s) [{sid}]'
     assert [e['data'] for e in events_of(conn, cid, 'loop_stopped')] == [{'round': 2, 'reason': reason}]
     assert c['block_reason'] == reason
+
+
+def test_a_report_missing_a_steer_starts_the_next_round_without_a_retry_backoff(env):
+    """A report that does not quote a claimed steer is a format miss, not a crash: waiting gains nothing."""
+    cfg, conn, d = env
+    cfg['retry_backoff'] = {'base_s': 300, 'max_s': 3600}
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [noquote-r1] misses the steer in round 1')
+    sid = api.steer(conn, cid, STEER, actor='owner')
+    d.advance()
+    d.launch()
+    d.advance()
+    c = api.get(conn, cid)
+    assert (c['state'], c['round'], c['retry_at'], c['retry_streak']) == ('queued', 1, None, 0)
+    assert [e['data'] for e in events_of(conn, cid, 'retry')] == [
+        {'round': 1, 'reason': f'round 1 report does not quote clarification(s) [{sid}]'}]
+    spawned = record_spawns(d)
+    d.launch()
+    assert len(spawned) == 1 and api.get(conn, cid)['round'] == 2
 
 
 def test_a_new_steer_between_two_misses_resets_the_loop_stop(env):

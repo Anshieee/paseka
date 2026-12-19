@@ -82,9 +82,11 @@ pub enum Malformed {
     Head(&'static str),
     /// The head exceeds [`MAX_HEAD`] bytes.
     HeadTooLarge,
-    /// A `Content-Length` body is over its limit, short, followed by bytes, not JSON, or not
-    /// valid for its definition.
+    /// A `Content-Length` body is short, followed by bytes, not JSON, or not valid for its
+    /// definition.
     Body(&'static str),
+    /// A body is over the reader's limit.
+    BodyOverLimit,
     /// A chunk-size line is not a hexadecimal size.
     ChunkSize,
     /// Chunk data is not followed by CRLF.
@@ -104,6 +106,7 @@ impl fmt::Display for Malformed {
         match self {
             Self::Head(what) | Self::Body(what) => f.write_str(what),
             Self::HeadTooLarge => write!(f, "head over {MAX_HEAD} bytes"),
+            Self::BodyOverLimit => f.write_str("body over the limit"),
             Self::ChunkSize => f.write_str("bad chunk size"),
             Self::ChunkEnd => f.write_str("chunk data not followed by CRLF"),
             Self::LineTooLarge => write!(f, "event line over {MAX_LINE} bytes"),
@@ -430,7 +433,8 @@ impl CancelHandle {
 }
 
 /// The event stream of one turn. Yields each event as its line arrives and ends after the
-/// terminal `stop` or `error` event, or after the first error.
+/// terminal `stop` or `error` event, or after the first error. Dropped before its end, it shuts
+/// its socket down, so the gateway sees the end of the stream while a [`CancelHandle`] lives.
 pub struct Turn {
     conn: Conn<UnixStream>,
     /// The failure of a request write the gateway cut short, until the answer is read.
@@ -513,6 +517,16 @@ impl Turn {
             return Err(Error::Malformed(Malformed::WrongPayload));
         }
         Ok(event)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if !self.done {
+            // A clone of the handle holds the socket open; a socket the peer closed already
+            // needs no shutdown.
+            let _ = self.handle.stream.shutdown(Shutdown::Both);
+        }
     }
 }
 
@@ -783,7 +797,7 @@ impl<S: Stream> Conn<S> {
             "Content-Length is required",
         )))?;
         if length > max {
-            return Err(Error::Malformed(Malformed::Body("body over the limit")));
+            return Err(Error::Malformed(Malformed::BodyOverLimit));
         }
         while self.buffered().len() < length {
             match self.fill() {

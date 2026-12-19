@@ -1,6 +1,6 @@
 //! The routes of `paseka-api` (ADR-0130 sections 3 and 4): the embedded client, the login and
 //! the session, the core settings, the plugins passed through the plugin host unchanged, and the
-//! core's prompts through the engine's C6 socket (ADR-0138).
+//! core's prompts (ADR-0138) and the day summaries (ADR-0188) through the engine's C6 socket.
 
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use paseka_contracts::BUILD_VERSION;
 use paseka_contracts::generated::c6::{
     CorePromptDecideRequest, CorePromptHistory, CorePromptRequest, CorePromptRestoreRequest,
-    CorePromptSetRequest, CorePrompts, Empty, PromptStatus,
+    CorePromptSetRequest, CorePrompts, DaySummaryAnswer, DaySummaryRequest, Empty, PromptStatus,
 };
 use paseka_contracts::plugin_client::{ConnectorGrant, ConnectorGrantReason};
 use serde_json::{Value, json};
@@ -135,13 +135,22 @@ impl Server {
 
     /// Serves the requests of one connection: kept open after an answer while the client asks
     /// for it, fewer than [`KEEP_ALIVE_BELOW`] connections are served and it has served fewer
-    /// than [`KEEP_ALIVE_MAX`]; an idle one closes after [`KEEP_ALIVE_IDLE`].
+    /// than [`KEEP_ALIVE_MAX`]; an idle one closes after [`KEEP_ALIVE_IDLE`]. Each request is
+    /// read whole within [`IO_TIMEOUT`] of its first byte, so a client sending slowly cannot
+    /// hold one of the [`MAX_CONNECTIONS`] places longer.
     fn connection(&self, mut stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         let mut carry = Vec::new();
         for served in 1..=KEEP_ALIVE_MAX {
-            let (response, head_only, keep) = match http::read_next(&mut stream, &mut carry) {
+            if served > 1 && carry.is_empty() {
+                // Kept open: wait at most KEEP_ALIVE_IDLE for the next request to start.
+                let _ = stream.set_read_timeout(Some(KEEP_ALIVE_IDLE));
+                if !matches!(stream.peek(&mut [0u8; 1]), Ok(n) if n > 0) {
+                    return;
+                }
+            }
+            let mut input = http::Deadline::new(&stream, Instant::now() + IO_TIMEOUT);
+            let (response, head_only, keep) = match http::read_next(&mut input, &mut carry) {
                 Ok((request, keep)) => {
                     let started = Instant::now();
                     let response = self.handle(&request);
@@ -165,7 +174,6 @@ impl Server {
             if response.write_on(&mut stream, head_only, keep).is_err() || !keep {
                 return;
             }
-            let _ = stream.set_read_timeout(Some(KEEP_ALIVE_IDLE));
         }
     }
 
@@ -262,6 +270,19 @@ impl Server {
             // What the client needs before it draws any page, in one round trip (ADR-0146).
             ("GET", ["bootstrap"]) => Response::json(200, &self.bootstrap(lang)),
             ("GET", ["home"]) => Response::json(200, &self.home(lang)),
+            // The plugins' days for the calendar, the Today tiles and the day page (ADR-0187):
+            // the host's `days` answer, unchanged.
+            ("GET", ["days"]) => match (request.param("from"), request.param("to")) {
+                (Some(from), Some(to)) => self.ask(
+                    "days",
+                    &[
+                        ("from", json!(from)),
+                        ("to", json!(to)),
+                        ("lang", json!(lang)),
+                    ],
+                ),
+                _ => refusal(400, "invalid", "the query must name `from` and `to`"),
+            },
             ("GET", ["board"]) => self.board(),
             ("GET", ["board", "card", id]) => self.board_card(id),
             ("GET", ["settings"]) => Response::json(200, &self.core_settings()),
@@ -338,6 +359,7 @@ impl Server {
                 self.settings_set(name, body())
             }
             (_, ["core-prompts", ..]) => self.core_prompts(request, parts),
+            ("GET", ["days", day, "summary"]) => self.day_summary(day),
             _ => refusal(404, "not_found", "no such endpoint"),
         }
     }
@@ -388,6 +410,51 @@ impl Server {
                 self.with_at_local(&mut answer);
                 Response::json(200, &answer)
             }
+            Err(refused) => Response::json(refused.status(), &refused.body()),
+        }
+    }
+
+    /// The summary of the past day `day` through the engine (ADR-0188 section 7): C6
+    /// `day_summary` with `generate`, so that the first opening of a day without one has it
+    /// written; the answer checked against C6 and passed on with `generated_local`, the install's
+    /// `YYYY-MM-DD HH:MM` of the summary's `generated_at`.
+    fn day_summary(&self, day: &str) -> Response {
+        let Some(engine) = self.engine.as_deref() else {
+            return refusal(
+                404,
+                "not_configured",
+                "the engine is not configured: set engine.c6_socket",
+            );
+        };
+        if !day_name(day) {
+            return refusal(400, "invalid", "the day must be YYYY-MM-DD");
+        }
+        let input = serde_json::to_value(DaySummaryRequest {
+            day: day.to_owned(),
+            generate: true,
+        })
+        .unwrap_or(Value::Null);
+        let checked = engine.call("day_summary", &input).and_then(|answer| {
+            serde_json::from_value::<DaySummaryAnswer>(answer)
+                .and_then(serde_json::to_value)
+                .map_err(|_| Refusal::new("internal", "the engine's answer is not C6"))
+        });
+        match checked {
+            Ok(mut answer) => {
+                let at = answer
+                    .pointer("/summary/generated_at")
+                    .and_then(Value::as_i64);
+                if let (Some(at), Some(summary)) = (at, answer.get_mut("summary")) {
+                    summary["generated_local"] = json!(self.local_time(at));
+                }
+                Response::json(200, &answer)
+            }
+            // The engine's `not_found`: an engine of an earlier build, without the method.
+            Err(refused) if refused.code == "unknown_prompt" => refusal(
+                503,
+                "unavailable",
+                "the engine does not write day summaries",
+            ),
             Err(refused) => Response::json(refused.status(), &refused.body()),
         }
     }
@@ -673,6 +740,7 @@ impl Server {
             "version": BUILD_VERSION,
             "board": self.board.is_some(),
             "core_prompts": self.engine.is_some(),
+            "day_summaries": self.engine.is_some(),
             "models": self.settings.qb.is_some(),
             "themes": assets::THEMES,
             "components": assets::COMPONENTS,
@@ -680,21 +748,31 @@ impl Server {
     }
 
     fn home(&self, lang: &str) -> Value {
-        // The host's waiting questions, the board's snapshot and the engine's proposals do not
-        // depend on each other: asked at once, Home waits for the slowest, not for their sum.
-        let (waiting, (snapshot, proposals)) = thread::scope(|scope| {
+        // The host's waiting questions and goals, the board's snapshot and the engine's proposals
+        // do not depend on each other: asked at once, Home waits for the slowest, not for their sum.
+        let (waiting, goals, (snapshot, proposals)) = thread::scope(|scope| {
             let proposals = scope.spawn(|| self.prompt_proposals());
             let snapshot = scope.spawn(|| self.board.as_deref().map(Board::snapshot));
+            let goals = scope.spawn(|| {
+                host::request("aims_today", &[]).and_then(|request| self.host.ask(&request))
+            });
             let waiting = host::request("waiting", &[("lang", json!(lang))])
                 .and_then(|request| self.host.ask(&request));
             let snapshot = snapshot
                 .join()
                 .unwrap_or_else(|_| Some(Err("the board's read panicked".into())));
             let proposals = proposals.join().unwrap_or(None);
-            (waiting, (snapshot, proposals))
+            let goals = goals.join().unwrap_or_else(|_| {
+                Err(host::Refusal::new("internal", "the goals' read panicked"))
+            });
+            (waiting, goals, (snapshot, proposals))
         });
         let (waiting, waiting_refusal) = match waiting {
             Ok(list) => (self.with_local_times(list), Value::Null),
+            Err(refused) => (Value::Null, refused.body()["refusal"].clone()),
+        };
+        let (goals, goals_refusal) = match goals {
+            Ok(list) => (list, Value::Null),
             Err(refused) => (Value::Null, refused.body()["refusal"].clone()),
         };
         let (done, next, why) = match snapshot {
@@ -725,6 +803,8 @@ impl Server {
             "today": self.today(),
             "waiting": waiting,
             "waiting_refusal": waiting_refusal,
+            "goals": goals,
+            "goals_refusal": goals_refusal,
             "done_reason": reason(&done),
             "next_reason": reason(&next),
             "done": done,
@@ -1107,6 +1187,18 @@ fn core_prompt_call(request: &Request, parts: &[&str]) -> Result<(&'static str, 
     })
 }
 
+/// A day, C6 `Day`: `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`.
+pub fn day_name(day: &str) -> bool {
+    day.len() == 10
+        && day.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+
 /// A core prompt's id, C6 `CorePromptId`: `^[a-z][a-z0-9_]{0,63}$`.
 pub fn core_prompt_id(id: &str) -> bool {
     id.len() <= 64
@@ -1126,6 +1218,8 @@ mod tests {
         assert!(!plugin_name("Nutrition") && !plugin_name("") && !plugin_name("1a"));
         assert!(!plugin_name(&"a".repeat(33)) && !plugin_name("a-b"));
         assert!(tool_name("nutrition_day") && !tool_name("nutrition-day"));
+        assert!(day_name("2026-12-16"));
+        assert!(!day_name("2026-12-1") && !day_name("16.12.2026") && !day_name("2026-12-16x"));
     }
 
     #[test]

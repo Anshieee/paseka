@@ -3,7 +3,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
 #   deploy/bootstrap.sh [--channel stable|nightly] [--tag TAG | --release-dir DIR] [--profile full|minimal]
 #     [--system-engine | --sandbox] [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME]
-#     [--model FILE] [--github URL] [--github-api URL]
+#     [--provider claude|chatgpt] [--model FILE] [--github URL] [--github-api URL]
 #   deploy/bootstrap.sh [--channel stable|nightly] [--user NAME] --print-tag
 #   deploy/bootstrap.sh --uninstall
 # As root, for the account NAME (curl ... | sudo sh -s -- --user NAME):
@@ -40,7 +40,8 @@
 # installs with its own script. --release-dir, PASEKA_BOOTSTRAP_RELEASED=1 and --uninstall or
 # --qb-code-file of a readable file *.sh, such as the root record's copy, run this script itself.
 # It asks on /dev/tty for what no flag gives: the language first (its default engine.language of
-# the current paseka.toml, else from LANG), the bot token without echo, the owner's Telegram id and
+# the current paseka.toml, else from LANG), on a fresh install the provider in that language
+# (Enter takes claude), the bot token without echo, the owner's Telegram id and
 # the bot name (Ботик for ru, Buzz for en); on a rerun Enter keeps the current language, token, id
 # and name. Without a terminal it takes the current values and the language's defaults, and fails
 # naming the flag of an answer it lacks.
@@ -48,6 +49,14 @@
 # changes it unasked; --profile minimal installs only the units of the engine, the inbox, the
 # channel, the plugins' host and the dashboard. Either way every plugin stays off until the owner
 # turns it on.
+# The provider is the owner's model subscription, claude or chatgpt: --provider, else the one
+# bootstrap.record names (claude when it names none, as every record of an earlier release), else
+# the answer on a fresh install, whose Enter takes claude, or claude without a terminal. A record
+# names only a provider other than claude. A --provider other than the recorded one fails before
+# any write: this release does not switch an installed provider. The provider picks the context
+# window paseka.toml gives the routes, and in root mode qb's config pair. Provider chatgpt sets no
+# hive up: profile full installs every other unit of its own and says in one line that the hive's
+# heads need a Claude account.
 # The account install writes paseka.toml from paseka.toml.in and the token file, both mode 0600,
 # under ${XDG_CONFIG_HOME:-$HOME/.config}/paseka, and the brain directories and, when none exists
 # under ${XDG_STATE_HOME:-$HOME/.local/state}/paseka, a SOUL.md from SOUL.md.in with the bot's name
@@ -75,15 +84,15 @@
 # on the user manager's PATH, of version 0.3.14 or a later 0.3. While replication is
 # enabled and no litestream is there, it downloads the Litestream release of litestream.toml
 # beside this script, x86_64 only, and installs its litestream (mode 0755) into ~/.local/bin after
-# the archive matches the pinned sha256, recorded like the unit files. In any profile, while
-# hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
+# the archive matches the pinned sha256, recorded like the unit files. In any profile of provider
+# claude, while hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
 # paseka-hive.service, paseka-hive-steward.timer and paseka-hive-rotation.timer are among the units
 # it enables and restarts; install.sh has migrated the hive's store and switched hive/current before
 # that, so the restart runs the dispatcher and paseka-hive-mcp.service on the new release
 # (docs/install.md, Hive).
-# Profile full sets the hive up while there is no hive.toml, the release ships the hive and python3
-# 3.12 or newer is on PATH: paseka.toml gets [engine.mcp.hive], [hive_mcp] and hive in
-# engine.mcp_servers; beside it go the token of paseka-hive-mcp and the env file the engine sends
+# Profile full of provider claude sets the hive up while there is no hive.toml, the release ships
+# the hive and python3 3.12 or newer is on PATH: paseka.toml gets [engine.mcp.hive], [hive_mcp]
+# and hive in engine.mcp_servers; beside it go the token of paseka-hive-mcp and the env file the engine sends
 # it, both in secrets/, an empty hive-scripts.env, hive-watchdog.env naming the hive's CLI and
 # config, and the release's hive texts in hive-texts/, each kept when it exists. When neither
 # ~/.local/bin/claude nor a claude on PATH is there it runs Claude Code's installer (PASEKA_CLAUDE_INSTALLER,
@@ -127,7 +136,10 @@
 # else the current file's, and a base_url line of the current file right after the login's kind
 # line, carried over; with the hive's routes and its heads' front on 127.0.0.1:18790), the qbd
 # bearer, the front's client token hive-front.token and the credential directory, and qb's user unit
-# qb-gateway.service with the drop-in qb/qb-gateway.conf, enabled. A rerun replaces qbd.toml and
+# qb-gateway.service with the drop-in qb/qb-gateway.conf, enabled. Provider chatgpt takes the two
+# templates of qb/chatgpt/ instead, the login chatgpt-1 of vendor openai with the routes main,
+# compact and small only, no front and no hive-front.token, and the usage ledger in
+# ~/.config/qb/usage (0700), which a rerun keeps. A rerun replaces qbd.toml and
 # gateway.toml with this release's, filled with this host's values, when it finds them as it
 # wrote them: with the sha256 /var/lib/paseka/bootstrap.NAME.sha256 holds for each, or without
 # one (an install of v0.1.0-alpha.9) with the bytes of that release's template, kept in
@@ -144,37 +156,52 @@
 # agent installing over ssh) it starts qb login as NAME in the transient unit
 # paseka-qb-login-NAME.service, which waits 30 minutes for the code on a FIFO only root opens, and
 # prints the authorize URL on a line of its own after the command that finishes the sign-in:
-# --user NAME --qb-code-file FILE (- for its input) hands the code#state the page shows to that
-# login, waits for it and reloads NAME's gateway, through the copy bootstrap.NAME.sh the root
-# record keeps; a rerun starts a new login with a new URL. When that unit cannot start, or qb
-# login fails on a terminal, it prints the root command that runs the login as NAME and reloads
-# the gateway. Either way the run ends as one that signed in. --sandbox with --profile minimal or full runs
+# --user NAME --qb-code-file FILE (- for its input) hands the code to that login, the code#state
+# the page shows for claude, for chatgpt the full address of the localhost page the browser opens
+# after the sign-in and fails to load, waits for it and reloads NAME's gateway, through the copy
+# bootstrap.NAME.sh the root record keeps; a code it cannot hand over or qb refuses ends with a
+# warning line naming the root command to run next and exit 0, and a rerun starts a new login
+# with a new URL. Its output without a terminal also points to the sign-in on a host without a
+# browser of the provider, for chatgpt the import of the Codex CLI's auth.json. Before any sign-in
+# provider chatgpt prints one warning line: qb signs in as the vendor's own CLI client, which the
+# vendor's terms may not allow for other software, and the owner decides. When that unit
+# cannot start, or qb login fails on a terminal (an empty paste skips it), it prints the root
+# command that runs the login as NAME and reloads the gateway. Either way the run ends as one
+# that signed in. For language ru the lines of the sign-in and the summary line come from
+# bootstrap.ru.txt beside this script, which the root record keeps beside its copy as
+# bootstrap.NAME.ru.txt; --qb-code-file speaks engine.language of NAME's paseka.toml.
+# --sandbox with --profile minimal or full runs
 # the account install with --sandbox. --profile system first installs the engine's system unit
 # and its qb proxy through install.sh --system NAME, without a sandbox (ADR-0117), or with
 # --sandbox its sandbox drop-ins too, with a parameter file of --deny (PASEKA_HOST_DENY) and
 # --owner-full-access, runs the account install with --system-engine, then enables the system
 # engine, or restarts it on a change after the same wait for the owner's turn. Without --profile
 # root takes the profile of its record, else the one of NAME's own bootstrap.record, read as NAME,
-# else full. The root record
-# /var/lib/paseka/bootstrap.NAME.record keeps the profile, whether it turned linger on and the
-# system and qb files, group and membership it made new; the copy bootstrap.NAME.sh beside it runs
-# the account uninstall. With profile full, after the checks of NAME's files and before the
-# questions, it installs with apt-get, non-interactive, the Ubuntu packages among restic and
-# sqlite3 whose command is not on PATH; when apt finds no candidate for one, its line names the
-# universe component and add-apt-repository universe. With profile full and a release downloaded
-# by tag, root downloads its model asset after the questions as the account install would, unless
-# NAME's model has the bytes of the asset's .sha256 line, and hands it over as --model FILE.
+# else full, and the provider likewise, else the answer of a fresh install; it passes both to the
+# account install. The root record /var/lib/paseka/bootstrap.NAME.record keeps the profile, the
+# provider as bootstrap.record does, whether it turned linger on and the system and qb files, group
+# and membership it made new; the copy bootstrap.NAME.sh beside it runs the account uninstall.
+# With profile full, after the checks of NAME's files and the questions of the language and the
+# provider and before the others, it installs with apt-get, non-interactive, the Ubuntu packages
+# among restic and sqlite3 whose command is not on PATH; when apt finds no candidate for one, its
+# line names the universe component and add-apt-repository universe. With profile full and a
+# release downloaded by tag, root downloads its model asset after the questions as the account
+# install would, unless NAME's model has the bytes of the asset's .sha256 line, and hands it over
+# as --model FILE.
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files,
 # drop-ins, litestream and garden model, the binaries the install record names and that record, the
 # plugin files install.sh's manifest ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest
 # names while they have its bytes, the directories that leaves empty and the manifest (an install
 # of v0.1.0-alpha.9 has none), the hive's releases under that paseka/hive and its link paseka-hive,
-# and keeps hive.toml, paseka.toml, the token file and the state directory, naming them; it removes
+# and keeps hive.toml, paseka.toml, the token file, the state directory and paseka-backup's
+# ~/.local/share/paseka-backup and ${XDG_CACHE_HOME:-$HOME/.cache}/paseka-backup, whose repository
+# holds copies of paseka.toml and the token, naming them; it removes
 # bootstrap.sha256 and bootstrap.channel with the record. As root it first disables and removes the system units of the
 # root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
 # qbd files, each FILE.new its sha256 file names, the group or membership and the qb binary, turns
-# linger off only when it turned it on, and keeps the account, its home and the qb credentials,
-# naming them. A failure exits 1 (2 for usage) with one line naming the step.
+# linger off only when it turned it on, removes the usage ledger's directory of provider chatgpt,
+# and keeps the account, its home and the qb credentials, naming them. A failure exits 1 (2 for
+# usage) with one line naming the step.
 set -eu
 
 repo=pasekahq/paseka
@@ -182,7 +209,7 @@ asset=paseka-x86_64-unknown-linux-musl.tar.gz
 nl="
 "
 minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-api.service"
-# The hive's units (ADR-0158), in any profile while hive.toml exists.
+# The hive's units (ADR-0158), in any profile of provider claude while hive.toml exists.
 hive_units="paseka-hive.service paseka-hive-steward.timer paseka-hive-rotation.timer"
 full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-connectors.service
   paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer
@@ -198,9 +225,12 @@ rootdir=/var/lib/paseka
 qb_bin=/usr/local/bin/qb
 qb_etc=/etc/qb
 qb_group=qb-clients
-qb_login=anthropic-1
 # How long, in seconds, a qb login started without a terminal waits for its code.
 qb_wait=1800
+# The sign-in on a host without a browser of each provider, which the output without a terminal
+# points to.
+headless_doc=https://github.com/$repo/blob/main/docs/install.md#headless-sign-in
+headless_chatgpt_doc=https://github.com/$repo/blob/main/docs/install.md#headless-sign-in-with-chatgpt
 # How long, in seconds, a restart of the engine waits for the owner's turn to end.
 turn_wait=120
 # The compatibility baseline (ADR-0173): its qb templates, kept in qb/ under its tag as
@@ -221,7 +251,7 @@ fail() {
 usage() {
   echo "usage: deploy/bootstrap.sh [--channel stable|nightly] [--tag TAG | --release-dir DIR] [--profile full|minimal]" >&2
   echo "         [--system-engine | --sandbox] [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME]" >&2
-  echo "         [--model FILE] [--github URL] [--github-api URL]" >&2
+  echo "         [--provider claude|chatgpt] [--model FILE] [--github URL] [--github-api URL]" >&2
   echo "       deploy/bootstrap.sh [--channel stable|nightly] [--user NAME] --print-tag" >&2
   echo "       deploy/bootstrap.sh --uninstall" >&2
   echo "  as root: deploy/bootstrap.sh --user NAME [--profile full|minimal|system] [--sandbox] [--deny PATH]... [--owner-full-access]" >&2
@@ -231,6 +261,7 @@ usage() {
   echo "       deploy/bootstrap.sh --user NAME --qb-code-file FILE|-" >&2
   echo "  --profile: full on a fresh install, else the recorded one" >&2
   echo "  --channel: else the recorded one, else stable" >&2
+  echo "  --provider: the recorded one, else asked on a fresh install (Enter: claude)" >&2
   exit 2
 }
 
@@ -444,9 +475,15 @@ unit_lacks() {
   if [ -n "$absent" ]; then lacks="$toml lacks $absent; add them (docs/paseka.example.toml)"; fi
 }
 
+# curl with the arguments $@ that gives up on a server that does not answer within 20 s and on a
+# transfer below 1 KiB/s for 60 s. A slow download that moves has no limit of its own.
+download() {
+  curl --connect-timeout 20 --speed-limit 1024 --speed-time 60 --retry 2 "$@" < /dev/null
+}
+
 # Downloads $1 into the file $2, failing the step $3.
 fetch() {
-  reason=$(curl -fsSL --retry 2 -o "$2" "$1" 2>&1 < /dev/null) || fail "$3" "cannot fetch $1: $reason"
+  reason=$(download -fsSL -o "$2" "$1" 2>&1) || fail "$3" "cannot fetch $1: $reason"
 }
 
 # Sets $want to the sha256 of the sha256sum line in the file $1, which must name the file $2;
@@ -603,6 +640,60 @@ current() {
   sed -n "s/^$1 = \"\\(.*\\)\"\$/\\1/p" "$toml" | head -n 1
 }
 
+# Sets $lang to engine.language of $toml when that is ru or en, else from LANG.
+lang_default() {
+  lang=$(current language)
+  case "$lang" in
+    "" | ru | en) ;;
+    *)
+      echo "engine.language $lang of $toml is neither ru nor en: the default comes from LANG"
+      lang="" ;;
+  esac
+  if [ -z "$lang" ]; then
+    case "${LANG:-}" in
+      ru*) lang=ru ;;
+      *) lang=en ;;
+    esac
+  fi
+}
+
+# Sets $text to a message the owner acts on in $lang: for ru the text of the line `$1=TEXT` of the
+# locale file $locale, else the English $2, with each {NAME} of the NAME=VALUE arguments after $2
+# replaced by its value in one pass, so a value is never filled again.
+message() {
+  key=$1 text=$2
+  shift 2
+  if [ "$lang" = ru ]; then
+    { [ -f "$locale" ] && [ -r "$locale" ]; } || fail locale "cannot read $locale"
+    # shellcheck disable=SC2016 # an awk program
+    text=$(KEY="$key=" awk 'index($0, ENVIRON["KEY"]) == 1 { print substr($0, length(ENVIRON["KEY"]) + 1); exit }' \
+      "$locale") || fail locale "cannot read $locale"
+    [ -n "$text" ] || fail locale "$locale has no line $key"
+  fi
+  names=""
+  for pair in "$@"; do names="$names ${pair%%=*}"; done
+  # shellcheck disable=SC2016 # an awk program
+  text=$(env NAMES="$names" TEXT="$text" "$@" awk 'BEGIN {
+    n = split(ENVIRON["NAMES"], list, " ")
+    for (i = 1; i <= n; i++) known[list[i]] = 1
+    rest = ENVIRON["TEXT"]
+    out = ""
+    while ((at = index(rest, "{")) > 0) {
+      out = out substr(rest, 1, at - 1)
+      rest = substr(rest, at + 1)
+      end = index(rest, "}")
+      name = substr(rest, 1, end - 1)
+      if (end > 0 && name in known) {
+        out = out ENVIRON[name]
+        rest = substr(rest, end + 1)
+      } else {
+        out = out "{"
+      }
+    }
+    print out rest
+  }') || fail locale "cannot fill the message $key"
+}
+
 # Asks $1 on the terminal with the default $2 shown; sets $answer, the default on an empty line.
 ask() {
   if [ -n "$2" ]; then printf '%s [%s]: ' "$1" "$2" > /dev/tty; else printf '%s: ' "$1" > /dev/tty; fi
@@ -707,11 +798,11 @@ fill() {
   ' "$template"
 }
 
-# paseka.toml.in with its placeholders filled, the lines of the full profile kept or dropped, those
-# of the embedder kept only once model_step verified the model and those of the hive only on the
-# run that sets the hive up (hive_plan).
+# paseka.toml.in with its placeholders filled, the lines of the full profile and of the provider
+# kept or dropped, those of the embedder kept only once model_step verified the model and those of
+# the hive only on the run that sets the hive up (hive_plan).
 render() {
-  fill "$deploy/paseka.toml.in" "$profile${embedder:+ $embedder}${hive:+ $hive}" STATE="$statedir" \
+  fill "$deploy/paseka.toml.in" "$profile $provider${embedder:+ $embedder}${hive:+ $hive}" STATE="$statedir" \
     RUNTIME="$runtime/paseka" RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" \
     INSTALL_LANG="$lang" TOKEN_FILE="$tokenfile" BIN="$bindir" MODEL_DIR="$modeldir" \
     DATA="$data_home/paseka" CONF="$confdir" MCP_SERVERS="$servers"
@@ -850,11 +941,12 @@ merge() {
   ' "$1" "$2" "$2"
 }
 
-# Writes bootstrap.record: the profile, the engine mode, the units in $enabled and the unit files,
-# drop-ins, litestream and garden model in $files.
+# Writes bootstrap.record: the profile, a provider other than claude, the engine mode, the units in
+# $enabled and the unit files, drop-ins, litestream and garden model in $files.
 save_record() {
   {
     echo "profile $profile"
+    if [ "$provider" != claude ]; then echo "provider $provider"; fi
     if [ "$engine" = system ]; then echo "engine system"; fi
     for unit in $enabled; do echo "enabled $unit"; done
     printf '%s' "$files" | while IFS= read -r file; do
@@ -864,15 +956,17 @@ save_record() {
   put "$work/record" "$own" 0600
 }
 
-# Reads bootstrap.record into $recorded_profile, $recorded_engine, $recorded (units) and $files
-# (one per line).
+# Reads bootstrap.record into $recorded_profile, $recorded_provider (empty without a record),
+# $recorded_engine, $recorded (units) and $files (one per line).
 read_record() {
-  recorded_profile="" recorded_engine="" recorded="" files=""
+  recorded_profile="" recorded_provider="" recorded_engine="" recorded="" files=""
   [ -e "$own" ] || return 0
   { [ -f "$own" ] && [ -r "$own" ]; } || fail record "cannot read $own"
+  recorded_provider=claude
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "profile minimal" | "profile full") recorded_profile=${line#profile } ;;
+      "provider claude" | "provider chatgpt") recorded_provider=${line#provider } ;;
       "engine system") recorded_engine=system ;;
       "enabled paseka-"*.service | "enabled paseka-"*.timer)
         unit=${line#enabled }
@@ -911,11 +1005,18 @@ cleanup() {
   rm -rf "$work" ${acct:+"$acct"}
 }
 
-# Prints the paths of the kept configuration, token and state that exist.
+# Prints the paths of the kept configuration, token, state and paseka-backup's directories that
+# exist; the backup's hold copies of the configuration and the token.
 kept() {
   for path in "$toml" "$tokenfile" "$confdir/hive.toml" "$statedir"; do
     if [ -e "$path" ]; then echo "kept $path"; fi
   done
+  if [ -e "$backup_data" ]; then
+    echo "kept $backup_data: the local backup repository with its password, holding copies of paseka.toml and the bot token"
+  fi
+  if [ -e "$backup_cache" ]; then
+    echo "kept $backup_cache: the backup's cache and spool, with copies of the state"
+  fi
 }
 
 uninstall() {
@@ -1036,7 +1137,7 @@ uninstall() {
     reason=$(systemctl --user daemon-reload 2>&1 < /dev/null) || fail units "systemctl --user daemon-reload: $reason"
   fi
   kept
-  echo "uninstalled: the kept files above hold the configuration, the bot token and the state"
+  echo "uninstalled: the kept files above hold the configuration, the bot token, the state and their backups"
 }
 
 # Prints the channel the file $1 records, stable or nightly, else nothing.
@@ -1089,7 +1190,7 @@ highest_tag() {
 release_tag() {
   if [ -z "$tag" ] && [ "$channel" != nightly ]; then
     url=$api/repos/$repo/releases/latest
-    code=$(curl -sSL --retry 2 -o "$work/latest.json" -w '%{http_code}' "$url" 2> "$work/latest.err" < /dev/null) ||
+    code=$(download -sSL -o "$work/latest.json" -w '%{http_code}' "$url" 2> "$work/latest.err") ||
       fail release "cannot fetch $url: $(cat "$work/latest.err")"
     case "$code" in
       200)
@@ -1235,19 +1336,13 @@ deploy_step() {
   fi
 }
 
-# Sets $lang, $token, $owner and $name from the flags, the terminal, or the current $toml and
-# $tokenfile, and checks them.
-answers_step() {
+# Sets $tty, $lang with its texts and $provider from the flags, the record, the terminal or the
+# current $toml, and checks them.
+language_step() {
   tty=0
   if (true < /dev/tty) 2> /dev/null; then tty=1; fi
   if [ -z "$lang" ]; then
-    lang=$(current language)
-    if [ -z "$lang" ]; then
-      case "${LANG:-}" in
-        ru*) lang=ru ;;
-        *) lang=en ;;
-      esac
-    fi
+    lang_default
     if [ "$tty" -eq 1 ]; then
       ask "Language / Язык (ru, en)" "$lang"
       lang=$answer
@@ -1258,19 +1353,44 @@ answers_step() {
       default_name="Ботик"
       ask_token="Токен Telegram-бота от @BotFather"
       ask_keep=" (Enter оставит текущий)"
-      ask_owner="Ваш id пользователя Telegram (цифры)"
+      ask_owner="Ваш id пользователя Telegram (цифры; отправьте /start боту @userinfobot, он ответит вашим id)"
       ask_name="Имя бота"
       language_name=Russian ;;
     en)
       default_name="Buzz"
       ask_token="Telegram bot token from @BotFather"
       ask_keep=" (Enter keeps the current one)"
-      ask_owner="Your Telegram user id (digits)"
+      ask_owner="Your Telegram user id (digits; send /start to the bot @userinfobot and it replies with your id)"
       ask_name="Bot name"
       language_name=English ;;
     *) fail answers "the language must be ru or en, got $lang" ;;
   esac
+  provider_step
+}
 
+# Sets $provider: --provider, else $recorded_provider, else the answer of a fresh install (Enter
+# and no terminal take claude). Fails on a change of the recorded provider before any write.
+provider_step() {
+  if [ -z "$provider" ]; then
+    provider=${recorded_provider:-claude}
+    if [ -z "$recorded_provider" ] && [ "$tty" -eq 1 ]; then
+      message ask_provider "Your model subscription (claude, chatgpt)"
+      ask "$text" claude
+      provider=$answer
+    fi
+  fi
+  case "$provider" in
+    claude | chatgpt) ;;
+    *) fail answers "the provider must be claude or chatgpt, got $provider" ;;
+  esac
+  if [ -n "$recorded_provider" ] && [ "$provider" != "$recorded_provider" ]; then
+    fail provider "the install runs the provider $recorded_provider, not $provider: this release does not switch an installed provider; nothing was written"
+  fi
+}
+
+# Sets $token, $owner and $name from the flags, the terminal ($tty), or the current $toml and
+# $tokenfile, and checks them.
+answers_step() {
   if [ -n "$token_from" ]; then
     { [ -f "$token_from" ] && [ -r "$token_from" ]; } || fail answers "cannot read the token file $token_from"
     token=$(head -n 1 "$token_from" | tr -d ' \t\r')
@@ -1351,13 +1471,16 @@ dropin() {
   fi
 }
 
-# Profile full sets the hive up (ADR-0158) while there is no hive.toml, the release ships the hive
-# and python3 3.12 or newer, which install.sh needs for it, is on PATH: sets $hive to hive then,
-# else empty, and $servers to the engine's mcp_servers, the current list with hive added on that
-# run, which takes engine.mcp_servers from the template like an answer.
+# Profile full of provider claude sets the hive up (ADR-0158) while there is no hive.toml, the
+# release ships the hive and python3 3.12 or newer, which install.sh needs for it, is on PATH:
+# sets $hive to hive then, else empty, and $servers to the engine's mcp_servers, the current list
+# with hive added on that run, which takes engine.mcp_servers from the template like an answer.
+# Profile full of provider chatgpt says in one line why it has no hive.
 hive_plan() {
   hive="" servers=plugins
-  if [ "$profile" = full ] && [ ! -e "$confdir/hive.toml" ] && [ ! -L "$confdir/hive.toml" ] &&
+  if [ "$profile" = full ] && [ "$provider" = chatgpt ]; then
+    echo "left the hive out: its heads need a Claude account, and this release does not run the hive on ChatGPT"
+  elif [ "$profile" = full ] && [ ! -e "$confdir/hive.toml" ] && [ ! -L "$confdir/hive.toml" ] &&
     [ -f "$release/hive-py/bin/paseka-hive" ] && command -v python3 > /dev/null 2>&1 &&
     python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 12))' > /dev/null 2>&1 < /dev/null; then
     hive=hive
@@ -1406,7 +1529,7 @@ claude_step() {
     echo "no Claude Code for the hive's heads: its installer needs bash; $how"
     return 0
   fi
-  if ! said=$(curl -fsSL --retry 2 -o "$work/claude-install.sh" "$claude_installer" 2>&1 < /dev/null); then
+  if ! said=$(download -fsSL -o "$work/claude-install.sh" "$claude_installer" 2>&1); then
     echo "no Claude Code for the hive's heads: cannot fetch $claude_installer: $(printf '%s' "$said" | tail -n 1); $how"
     return 0
   fi
@@ -1524,6 +1647,11 @@ account_main() {
     /*) data_home=$XDG_DATA_HOME ;;
     *) data_home=$HOME/.local/share ;;
   esac
+  case "${XDG_CACHE_HOME:-}" in
+    /*) backup_cache=$XDG_CACHE_HOME/paseka-backup ;;
+    *) backup_cache=$HOME/.cache/paseka-backup ;;
+  esac
+  backup_data=$HOME/.local/share/paseka-backup
   hivedir=$data_home/paseka/hive
   manifest=$data_home/paseka/install.manifest
   modeldir=$data_home/paseka/garden/e5-small
@@ -1561,6 +1689,7 @@ account_main() {
 
   release_step
   deploy_step
+  locale=$deploy/bootstrap.ru.txt
 
   if ! verified=$(sh "$deploy/install.sh" --verify "$release" 2>&1 < /dev/null); then
     printf '%s\n' "$verified" >&2
@@ -1575,6 +1704,7 @@ account_main() {
   if [ "$engine" = system ] && [ ! -f "$system_unit" ]; then
     fail engine "the engine's system unit $system_unit is missing; root installs it with bootstrap.sh --user ACCOUNT --profile system"
   fi
+  language_step
   answers_step
   model_step
   hive_plan
@@ -1683,8 +1813,13 @@ account_main() {
   if [ "$engine" = system ] && [ "$profile" = minimal ]; then shown=system; fi
   units=$minimal_units
   if [ "$profile" = full ]; then units=$full_units; fi
-  if [ -f "$confdir/hive.toml" ] && [ -L "$bindir/paseka-hive" ]; then units="$units $hive_units"; fi
+  if [ "$provider" = claude ] && [ -f "$confdir/hive.toml" ] && [ -L "$bindir/paseka-hive" ]; then
+    units="$units $hive_units"
+  fi
   units=$(printf '%s' "$units" | tr -s ' \n' '  ')
+  if [ "$provider" = chatgpt ]; then
+    units=$(printf '%s' " $units " | sed -e 's/ paseka-hive-mcp\.service / /' -e 's/ paseka-hive-watchdog\.timer / /')
+  fi
   if [ "$engine" = system ]; then
     units=$(printf '%s' " $units " | sed 's/ paseka-engine\.service / /')
   fi
@@ -1756,7 +1891,7 @@ account_main() {
   echo "installed paseka $identity, profile $shown, bot $name for the owner id $owner"
   echo "systemctl --user: ${calls:-no call}"
   echo "config $toml and bot token $tokenfile (mode 0600); rename the bot with engine.bot_name there"
-  if [ -L "$bindir/paseka-hive" ] && [ ! -f "$confdir/hive.toml" ]; then
+  if [ "$provider" = claude ] && [ -L "$bindir/paseka-hive" ] && [ ! -f "$confdir/hive.toml" ]; then
     echo "the hive $("$bindir/paseka-hive" --version | sed 's/^paseka-hive //') is installed and off: write $confdir/hive.toml from $hivedir/current/config.example.toml and run bootstrap.sh again to start it (docs/install.md)"
   fi
   if [ "$engine" = system ]; then
@@ -1805,26 +1940,37 @@ listed() {
 qb_paths() {
   qbconf=$home/.config/qb
   qbcreds=$qbconf/credentials
+  qbusage=$qbconf/usage
   gw=$qbconf/gateway.toml
   gwnew=$gw.new
   bearer=$qbcreds/qbd-bearer
   front=$qbcreds/hive-front.token
-  cred=$qbcreds/$qb_login.json
   aunits=$home/.config/systemd/user
   gwunit=$aunits/qb-gateway.service
   gwdrop=$aunits/qb-gateway.service.d/10-paseka-qb.conf
 }
 
-# Reads the root record into $rprofile, $rlinger, $rdir, $rfiles (the engine's system files), $rqb,
-# $rgroup, $rmember, $retc, $qfiles (qbd's files) and $afiles (the account's qb gateway files), each
-# list one entry per line.
+# Sets $qb_login, the gateway's login of the provider $1, and $cred, its credential file.
+qb_login_of() {
+  case "$1" in
+    chatgpt) qb_login=chatgpt-1 ;;
+    *) qb_login=anthropic-1 ;;
+  esac
+  cred=$qbcreds/$qb_login.json
+}
+
+# Reads the root record into $rprofile, $rprovider (empty without a record), $rlinger, $rdir,
+# $rfiles (the engine's system files), $rqb, $rgroup, $rmember, $retc, $qfiles (qbd's files) and
+# $afiles (the account's qb gateway files), each list one entry per line.
 read_root_record() {
-  rprofile="" rlinger=0 rdir=0 rfiles="" rqb=0 rgroup=0 rmember=0 retc=0 qfiles="" afiles=""
+  rprofile="" rprovider="" rlinger=0 rdir=0 rfiles="" rqb=0 rgroup=0 rmember=0 retc=0 qfiles="" afiles=""
   [ -e "$rrecord" ] || return 0
   { [ -f "$rrecord" ] && [ -r "$rrecord" ]; } || fail record "cannot read $rrecord"
+  rprovider=claude
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "profile minimal" | "profile full" | "profile system") rprofile=${line#profile } ;;
+      "provider claude" | "provider chatgpt") rprovider=${line#provider } ;;
       "linger on") rlinger=1 ;;
       "dir $dropdir") rdir=1 ;;
       "file /etc/systemd/system/paseka-engine.service" | "file /etc/systemd/system/paseka-qb-proxy.socket" | \
@@ -1851,6 +1997,7 @@ read_root_record() {
 save_root_record() {
   {
     echo "profile $profile"
+    if [ "$provider" != claude ]; then echo "provider $provider"; fi
     if [ "$rlinger" -eq 1 ]; then echo "linger on"; fi
     if [ "$rdir" -eq 1 ]; then echo "dir $dropdir"; fi
     if [ "$rqb" -eq 1 ]; then echo "qb $qb_bin"; fi
@@ -2030,23 +2177,29 @@ qb_system_step() {
   fi
 }
 
-# As $user: the qb config and credential directories (0700), the qbd bearer made once and kept 0600,
-# and qb's gateway unit with its drop-in unless a unit this script did not install is there;
-# gateway.toml is qb_config_step's. Sets $bearer_sha, $qb_unit_ours and $qb_units_changed.
+# As $user: the qb config and credential directories (0700), for provider chatgpt the usage
+# ledger's directory (0700), the qbd bearer made once and kept 0600, for provider claude the
+# front's token of the hive's heads likewise, and qb's gateway unit with its drop-in unless a unit
+# this script did not install is there; gateway.toml is qb_config_step's. Sets $bearer_sha,
+# $qb_unit_ours and $qb_units_changed.
 qb_account_step() {
-  reason=$(as_account install -d -m 0700 "$qbconf" "$qbcreds" 2>&1) || fail qb "cannot make $qbcreds as $user: $reason"
+  set -- "$qbconf" "$qbcreds"
+  if [ "$provider" = chatgpt ]; then set -- "$@" "$qbusage"; fi
+  reason=$(as_account install -d -m 0700 "$@" 2>&1) || fail qb "cannot make $qbcreds as $user: $reason"
   # shellcheck disable=SC2016 # expanded by the account's shell
   made=$(as_account sh -c 'umask 077; [ -e "$1" ] && exec chmod 0600 "$1"
     : > "$1.new" && chmod 0600 "$1.new" && head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" &&
     mv "$1.new" "$1" && echo made' sh "$bearer" 2>&1) ||
     fail qb "cannot write $bearer as $user: $made"
   if [ "$made" = made ]; then echo "wrote the qbd bearer $bearer (mode 0600)"; fi
-  # shellcheck disable=SC2016 # expanded by the account's shell
-  made=$(as_account sh -c 'umask 077; [ -s "$1" ] && exec chmod 0600 "$1"
-    : > "$1.new" && chmod 0600 "$1.new" && head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" &&
-    mv "$1.new" "$1" && echo made' sh "$front" 2>&1) ||
-    fail qb "cannot write $front as $user: $made"
-  if [ "$made" = made ]; then echo "wrote the token of the gateway's front for the hive's heads $front (mode 0600)"; fi
+  if [ "$provider" = claude ]; then
+    # shellcheck disable=SC2016 # expanded by the account's shell
+    made=$(as_account sh -c 'umask 077; [ -s "$1" ] && exec chmod 0600 "$1"
+      : > "$1.new" && chmod 0600 "$1.new" && head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" &&
+      mv "$1.new" "$1" && echo made' sh "$front" 2>&1) ||
+      fail qb "cannot write $front as $user: $made"
+    if [ "$made" = made ]; then echo "wrote the token of the gateway's front for the hive's heads $front (mode 0600)"; fi
+  fi
   said=$(as_account sha256sum "$bearer" 2>&1) || fail qb "sha256sum $bearer as $user: $said"
   bearer_sha=${said%% *}
   case "$bearer_sha" in
@@ -2124,26 +2277,32 @@ with_base() {
   # shellcheck disable=SC2016 # an awk program
   BASE_URL=$gw_base awk '
     { print }
-    $0 == "kind = \"oauth_anthropic\"" && ENVIRON["BASE_URL"] != "" { print "base_url = \"" ENVIRON["BASE_URL"] "\"" }
+    ($0 == "kind = \"oauth_anthropic\"" || $0 == "kind = \"chatgpt_oauth\"") && ENVIRON["BASE_URL"] != "" {
+      print "base_url = \"" ENVIRON["BASE_URL"] "\""
+    }
   ' "$1"
 }
 
 # qb's config pair (ADR-0114 section 2, amendment of 2026-12-07): /etc/qb/qbd.toml and, as $user,
-# gateway.toml, each filled from this release's template with this host's values: the login, the
-# sha256 of the gateway's bearer, the account's paths and the login's token_url, --qb-token-url's or
-# else the current gateway.toml's, and its base_url, the current gateway.toml's (with_base). A file
-# there is as this script wrote it when it has the bytes whose sha256 $rsums holds for it or, with
-# none, those of the template of $qb_baseline in qb/$qb_baseline filled the same way (the bearer's
-# sha256 taken from that qbd.toml). Such files are replaced, both or neither: an edited file this
-# release changes stays, with one line naming FILE.new, this release's file to merge by hand, and
-# holds the other one as it is too until the owner removes FILE.new; an edited one this release does
-# not change stays, and so does a gateway.toml this script did not write, outside the pair. A
+# gateway.toml, each filled from this release's template of the provider, in qb/ for claude and in
+# qb/chatgpt/ for chatgpt, with this host's values: the login, the sha256 of the gateway's bearer,
+# the account's paths and the login's token_url, --qb-token-url's or else the current
+# gateway.toml's, and its base_url, the current gateway.toml's (with_base). A file there is as this
+# script wrote it when it has the bytes whose sha256 $rsums holds for it or, with none, those of
+# the template of $qb_baseline in qb/$qb_baseline filled the same way (the bearer's sha256 taken
+# from that qbd.toml); that release installed only claude, so a chatgpt file never matches it.
+# Such files are replaced, both or neither: an edited file this release changes stays, with one
+# line naming FILE.new, this release's file to merge by hand, and holds the other one as it is too
+# until the owner removes FILE.new; an edited one this release does not change stays, and so does
+# a gateway.toml this script did not write, outside the pair. A
 # qbd.toml that does not admit the gateway's bearer is replaced in any case, an edited one kept as
 # qbd.toml.bak.<UTC time>. $rsums then holds the sha256 of each file as this script wrote it. Sets
 # $gateway_changed and $conf_changed when a file the running qb reads changed.
 qb_config_step() {
   conf=$qb_etc/qbd.toml
   confnew=$conf.new
+  templates=$deploy/qb
+  if [ "$provider" = chatgpt ]; then templates=$deploy/qb/chatgpt; fi
   baseline=$deploy/qb/$qb_baseline
   { [ -f "$baseline/gateway.toml.in" ] && [ -f "$baseline/qbd.toml.in" ]; } ||
     fail qb "$baseline lacks the qb templates of $qb_baseline"
@@ -2170,8 +2329,9 @@ qb_config_step() {
   url=${qb_token_url:-$gw_url}
   keep=""
   if [ -n "$url" ]; then keep=token_url; fi
-  fill "$deploy/qb/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
-    LOGIN="$qb_login" TOKEN_URL="$url" > "$work/gateway.fill" || fail qb "cannot fill $deploy/qb/gateway.toml.in"
+  fill "$templates/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
+    LOGIN="$qb_login" TOKEN_URL="$url" USAGE="$qbusage" > "$work/gateway.fill" ||
+    fail qb "cannot fill $templates/gateway.toml.in"
   with_base "$work/gateway.fill" > "$work/gateway.toml" || fail qb "cannot write $work/gateway.toml"
   keep=""
   if [ -n "$gw_url" ]; then keep=token_url; fi
@@ -2184,8 +2344,8 @@ qb_config_step() {
     conf_bearer=$(sed -n 's/^bearer_sha256 = "\([0-9a-f]*\)"$/\1/p' "$conf" | head -n 1)
   fi
   if [ -e "$confnew" ]; then conf_there=1; fi
-  fill "$deploy/qb/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="$bearer_sha" > "$work/qbd.toml" ||
-    fail qbd "cannot fill $deploy/qb/qbd.toml.in"
+  fill "$templates/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="$bearer_sha" > "$work/qbd.toml" ||
+    fail qbd "cannot fill $templates/qbd.toml.in"
   fill "$baseline/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="${conf_bearer:-$bearer_sha}" > "$work/qbd.base" ||
     fail qbd "cannot fill $baseline/qbd.toml.in"
 
@@ -2451,27 +2611,87 @@ echo "$?" > "$1/status"' sh "$waitdir" "$user" "$home" "$uid" "$qb_bin" "$gw" "$
   fi
 }
 
-# --qb-code-file: hands the code#state in the first line of $code_from (- for this script's
-# input) to the qb login that waits in $waitunit, waits up to 60 s for it to end and, once it
-# wrote the credential, reloads $user's gateway. It prints qb's own lines after the URL, which
-# hold no value, and never the code.
+# Prints the message of message's arguments as a warning line.
+warn() {
+  message "$@"
+  echo "warning: $text"
+}
+
+# Sets $text to the sign-in message of $provider: for claude message's key $1 and English $2, for
+# chatgpt the key $1_chatgpt and the English $3, each filled from the NAME=VALUE arguments after $3.
+signin_message() {
+  key=$1 text=$2
+  if [ "$provider" = chatgpt ]; then key=${1}_chatgpt text=$3; fi
+  shift 3
+  message "$key" "$text" "$@"
+}
+
+# Fails the step login when $user's gateway does not reload after its sign-in.
+qb_reload() {
+  if ! reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1); then
+    message reload_failed "systemctl --user try-reload-or-restart qb-gateway.service as {user}: {reason}" \
+      user="$user" reason="$reason"
+    fail login "$text"
+  fi
+}
+
+# --qb-code-file: hands the code in the first line of $code_from (- for this script's input), the
+# code#state of provider claude or the redirect address of provider chatgpt, to the qb login that
+# waits in $waitunit, waits up to 60 s for it to end and, once it wrote the credential, reloads
+# $user's gateway. It prints qb's own lines after the URL, which hold no value, and never the
+# code. It speaks the account's engine.language, the Russian from the locale file beside this
+# script, of the recorded provider. Only a missing account or a failed reload exit 1: every
+# sign-in that does not happen ends with a warning naming the root command to run next.
 qb_code_main() {
-  [ -n "$home" ] || fail login "there is no account $user"
+  toml=""
+  if [ -n "$home" ]; then toml=$home/.config/paseka/paseka.toml; fi
+  lang_default
+  locale=${0%.sh}.ru.txt
+  if [ -z "$home" ]; then
+    message code_no_account "there is no account {user}" user="$user"
+    fail login "$text"
+  fi
+  read_root_record
+  root_provider
+  provider=${recorded_provider:-claude}
+  retry="sh $kept_script --user $user --qb-code-file $code_from"
+  again="sh $kept_script --user $user"
   code=""
   if [ "$code_from" = - ]; then
     IFS= read -r code || true
-    from="the input"
-  else
-    { [ -f "$code_from" ] && [ -r "$code_from" ]; } || fail login "cannot read $code_from"
+  elif [ -f "$code_from" ] && [ -r "$code_from" ]; then
     IFS= read -r code < "$code_from" || true
-    from="the first line of $code_from"
+  else
+    signin_message code_unreadable "cannot read {file}; put the code#state the page showed in its first line and run as root: {command}" \
+      "cannot read {file}; put the full address of the localhost page the browser opened after the sign-in in its first line and run as root: {command}" \
+      file="$code_from" command="$retry"
+    echo "warning: $text"
+    return 0
   fi
   code=$(printf '%s' "$code" | tr -d ' \t\r')
-  [ -n "$code" ] || fail login "no code#state in $from"
-  if ! systemctl is-active --quiet "$waitunit" < /dev/null || [ ! -p "$waitdir/in" ]; then
-    fail login "no qb login of $user waits for a code: one waits $((qb_wait / 60)) minutes after an install without a terminal printed its URL; run the install again for a new URL"
+  if [ -z "$code" ] && [ "$code_from" = - ]; then
+    signin_message code_empty_input "no code#state in the input; pipe the code#state the page showed into this command as root: {command}" \
+      "no address in the input; pipe the full address of the localhost page the browser opened after the sign-in into this command as root: {command}" \
+      command="$retry"
+    echo "warning: $text"
+    return 0
+  elif [ -z "$code" ]; then
+    signin_message code_empty_file "no code#state in the first line of {file}; put the code#state the page showed there and run as root: {command}" \
+      "no address in the first line of {file}; put the full address of the localhost page the browser opened after the sign-in there and run as root: {command}" \
+      file="$code_from" command="$retry"
+    echo "warning: $text"
+    return 0
   fi
-  printf '%s\n' "$code" 1<> "$waitdir/in" || fail login "cannot hand the code to the qb login of $user"
+  if ! systemctl is-active --quiet "$waitunit" < /dev/null || [ ! -p "$waitdir/in" ]; then
+    warn code_no_wait "no qb login of {user} waits for a code: one waits {minutes} minutes after an install without a terminal printed its URL; run the install again for a new URL, as root: {command}" \
+      user="$user" minutes="$((qb_wait / 60))" command="$again"
+    return 0
+  fi
+  if ! printf '%s\n' "$code" 1<> "$waitdir/in"; then
+    warn code_unhanded "cannot hand the code to the qb login of {user}; run the install again for a new URL, as root: {command}" \
+      user="$user" command="$again"
+    return 0
+  fi
   code=""
   tries=0
   while [ ! -s "$waitdir/status" ] && [ "$tries" -lt 60 ]; do
@@ -2482,18 +2702,27 @@ qb_code_main() {
   status=""
   if [ -s "$waitdir/status" ]; then status=$(cat "$waitdir/status"); fi
   qb_login_unwait
-  [ -n "$status" ] || fail login "the qb login of $user did not end within 60 s of the code: $said; run the install again for a new URL"
-  [ "$status" = 0 ] || fail login "qb login exited $status: $said; run the install again for a new URL"
-  reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1) ||
-    fail login "systemctl --user try-reload-or-restart qb-gateway.service as $user: $reason"
+  if [ -z "$status" ]; then
+    warn code_timeout "the qb login of {user} did not end within 60 s of the code: {said}; run the install again for a new URL, as root: {command}" \
+      user="$user" said="$said" command="$again"
+    return 0
+  elif [ "$status" != 0 ]; then
+    warn code_exited "qb login exited {status}: {said}; run the install again for a new URL, as root: {command}" \
+      status="$status" said="$said" command="$again"
+    return 0
+  fi
+  qb_reload
   if [ -n "$said" ]; then echo "$said"; fi
-  echo "signed the qb gateway of $user in; reloaded qb-gateway.service of $user"
+  message code_signed "signed the qb gateway of {user} in; reloaded qb-gateway.service of {user}" user="$user"
+  echo "$text"
 }
 
 # Signs the gateway's login in with qb login as $user, the paste read from the terminal without
 # echo, unless the login's credential exists. Without a terminal it starts the login that waits
 # for --qb-code-file and prints its URL; when that cannot start, or qb login fails on the
-# terminal, it prints the root command that signs in later. The run goes on either way.
+# terminal, an empty paste among the causes, it prints the root command that signs in later. The
+# run goes on either way. The lines the owner acts on are in $lang and name the sign-in of
+# $provider; provider chatgpt first warns that qb signs in as the vendor's own client.
 qb_login_step() {
   # The command sets the account's XDG_RUNTIME_DIR itself: su - leaves it unset.
   run="stty -echo; runuser -u $user -- env -i HOME=$home PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/$uid sh -c 'cd / && $qb_bin login --config $gw $qb_login && systemctl --user reload qb-gateway.service'; stty echo"
@@ -2501,16 +2730,34 @@ qb_login_step() {
     echo "kept the qb credential $cred; qb login skipped"
     return 0
   fi
+  doc=$headless_doc
+  if [ "$provider" = chatgpt ]; then
+    doc=$headless_chatgpt_doc
+    warn login_terms_chatgpt "qb signs in as the vendor's own CLI client (the Codex CLI), which OpenAI's terms may not allow for other software; the documented route for self-hosted machines is Sign in with ChatGPT; whether to sign in this way is the owner's decision"
+  fi
   if [ "$tty" -eq 0 ]; then
+    signin_message login_headless "on a host without a browser, sign in with claude setup-token on any machine that has one and import its token as {doc} shows" \
+      "on a host without a browser, sign in with the Codex CLI on any machine that has one and import its auth.json as {doc} shows" \
+      doc="$doc"
+    headless=$text
     if qb_login_wait; then
-      echo "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; qb login $qb_login waits $((qb_wait / 60)) minutes: open the URL on the next line in a browser on any device, sign in with the Claude account of the subscription and pipe the code#state the page shows into this command as root: sh $kept_script --user $user --qb-code-file -"
+      signin_message login_no_terminal_wait "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; qb login {login} waits {minutes} minutes: open the URL on the next line in a browser on any device, sign in with the Claude account of the subscription and pipe the code#state the page shows into this command as root: {command}" \
+        "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; qb login {login} waits {minutes} minutes: open the URL on the next line in a browser on any device, sign in with the ChatGPT account of the subscription and pipe the full address of the localhost page the browser opens after the sign-in and fails to load into this command as root: {command}" \
+        headless="$headless" login="$qb_login" minutes="$((qb_wait / 60))" command="sh $kept_script --user $user --qb-code-file -"
+      echo "$text"
       echo "$url"
       return 0
     fi
-    echo "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: $run"
+    signin_message login_no_terminal "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; to sign the gateway in with the owner's Claude subscription, run as root: {command}" \
+      "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; {headless}; to sign the gateway in with the owner's ChatGPT subscription, run as root: {command}" \
+      headless="$headless" command="$run"
+    echo "$text"
     return 0
   fi
-  echo "qb login $qb_login: open the URL below in a browser on any device, sign in with the Claude account of the subscription and paste the code#state the page shows here (it is not echoed)"
+  signin_message login_paste "qb login {login}: open the URL below in a browser on any device, sign in with the Claude account of the subscription and paste the code#state the page shows here (it is not echoed); the install waits for the paste, and an empty line (Enter alone) skips the sign-in, after which it prints the root command that signs in later" \
+    "qb login {login}: open the URL below in a browser on any device, sign in with the ChatGPT account of the subscription and paste here the full address of the localhost page the browser opens after the sign-in and fails to load, from its address bar (it is not echoed); the install waits for the paste, and an empty line (Enter alone) skips the sign-in, after which it prints the root command that signs in later" \
+    login="$qb_login"
+  echo "$text"
   echo_off=1
   stty -echo < /dev/tty
   status=0
@@ -2519,16 +2766,18 @@ qb_login_step() {
   echo_off=""
   echo > /dev/tty
   if [ "$status" -ne 0 ]; then
-    echo "warning: qb login exited $status: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: $run"
+    signin_message login_failed "qb login exited {status}: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: {command}" \
+      "qb login exited {status}: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's ChatGPT subscription, run as root: {command}" \
+      status="$status" command="$run"
+    echo "warning: $text"
     return 0
   fi
-  reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1) ||
-    fail login "systemctl --user try-reload-or-restart qb-gateway.service as $user: $reason"
+  qb_reload
   calls="$calls${calls:+; }reloaded qb-gateway.service of $user"
 }
 
-# Stops and removes, as $user, the qb gateway files of the root record, and names the qb
-# credentials it keeps.
+# Stops and removes, as $user, the qb gateway files of the root record and, for provider chatgpt,
+# the usage ledger's directory, and names the qb credentials it keeps.
 qb_account_uninstall() {
   if [ -n "$afiles" ]; then
     if listed "$gwunit" "$afiles" && as_account test -e "$gwunit"; then
@@ -2550,6 +2799,10 @@ qb_account_uninstall() {
       echo "removed $dir"
     fi
     reason=$(as_account systemctl --user daemon-reload 2>&1) || fail qb "systemctl --user daemon-reload as $user: $reason"
+  fi
+  if [ "$rprovider" = chatgpt ] && { as_account test -e "$qbusage" || as_account test -L "$qbusage"; }; then
+    reason=$(as_account rm -rf "$qbusage" 2>&1) || fail qb "cannot remove $qbusage as $user: $reason"
+    echo "removed $qbusage"
   fi
   for file in "$bearer" "$front" "$cred"; do
     if as_account test -e "$file"; then echo "kept the qb credential $file"; fi
@@ -2619,6 +2872,7 @@ root_uninstall() {
   fi
   read_root_record
   [ -n "$home" ] || fail account "no account $user, which $rrecord names"
+  qb_login_of "$rprovider"
   { [ -f "$kept_script" ] && [ -r "$kept_script" ]; } || fail record "cannot read $kept_script"
   need systemctl systemd
   qb_login_unwait
@@ -2677,6 +2931,10 @@ root_uninstall() {
   fi
   rm -f "$kept_script" "$rrecord" || fail record "cannot remove $rrecord"
   echo "removed $rrecord and $kept_script"
+  if [ -e "$kept_locale" ]; then
+    rm -f "$kept_locale" || fail record "cannot remove $kept_locale"
+    echo "removed $kept_locale"
+  fi
   if [ -z "$(ls -A "$rootdir")" ]; then
     rmdir "$rootdir" || fail record "cannot remove $rootdir"
   fi
@@ -2697,6 +2955,26 @@ account_profile() {
   echo "${said:-full}"
 }
 
+# Sets $recorded_provider for root mode once read_root_record ran: the root record's, else
+# account_provider's.
+root_provider() {
+  recorded_provider=$rprovider
+  if [ ! -e "$rrecord" ]; then account_provider; fi
+}
+
+# Sets $recorded_provider for root mode without a root record: the one the account's own
+# bootstrap.record names, read as the account, claude for a record naming none, empty without one.
+account_provider() {
+  recorded_provider=""
+  [ -n "$home" ] || return 0
+  account_record=$home/.config/paseka/bootstrap.record
+  as_account test -e "$account_record" || return 0
+  # shellcheck disable=SC2016 # an awk program
+  recorded_provider=$(as_account awk '$1 == "provider" && ($2 == "claude" || $2 == "chatgpt") { said = $2 }
+    END { print (said == "" ? "claude" : said) }' "$account_record") ||
+    fail record "cannot read $account_record as $user"
+}
+
 # The install for the account $user, run as root.
 root_main() {
   case "$user" in
@@ -2707,6 +2985,7 @@ root_main() {
   rrecord=$rootdir/bootstrap.$user.record
   rsums=$rootdir/bootstrap.$user.sha256
   kept_script=$rootdir/bootstrap.$user.sh
+  kept_locale=$rootdir/bootstrap.$user.ru.txt
   waitunit=paseka-qb-login-$user
   waitdir=/run/paseka-qb-login.$user
   dropdir=$system_unit.d
@@ -2739,6 +3018,7 @@ root_main() {
 
   read_root_record
   if [ -z "$profile" ]; then profile=${rprofile:-$(account_profile)}; fi
+  root_provider
   if [ "$rprofile" = system ] && [ "$profile" != system ]; then
     fail profile "$user runs the engine as a system unit (profile system); run --uninstall first to change the profile"
   fi
@@ -2761,6 +3041,7 @@ root_main() {
   channel_default "${home:-/nonexistent}/.config/paseka"
   release_step
   deploy_step
+  locale=$deploy/bootstrap.ru.txt
   qb_check_step
   toml="" tokenfile=""
   if [ -n "$home" ]; then
@@ -2768,6 +3049,8 @@ root_main() {
     tokenfile=$home/.config/paseka/telegram.token
     account_files_step
   fi
+  language_step
+  qb_login_of "$provider"
   if [ "$profile" = full ]; then packages_step; fi
   answers_step
   root_model_step
@@ -2779,6 +3062,7 @@ root_main() {
     uid=$(printf '%s\n' "$entry" | cut -d: -f3)
     home=$(printf '%s\n' "$entry" | cut -d: -f6)
     qb_paths
+    qb_login_of "$provider"
     echo "created the account $user (uid $uid) with its home $home"
   else
     echo "took the account $user (uid $uid, home $home)"
@@ -2818,6 +3102,7 @@ root_main() {
   echo "user@$uid.service runs"
   qb_gateway_step
   put "$deploy/bootstrap.sh" "$kept_script" 0644
+  put "$locale" "$kept_locale" 0644
 
   if ! verified=$(as_account sh "$acct/deploy/install.sh" --verify "$acct/release" 2>&1); then
     printf '%s\n' "$verified" >&2
@@ -2860,7 +3145,8 @@ root_main() {
   fi
 
   if ! as_account sh "$acct/deploy/bootstrap.sh" --release-dir "$acct/release" --lang "$lang" \
-    --token-file "$acct/token" --owner-id "$owner" --bot-name "$name" --channel "$channel" "$@" \
+    --token-file "$acct/token" --owner-id "$owner" --bot-name "$name" --channel "$channel" \
+    --provider "$provider" "$@" \
     > "$work/account.out" 2> "$work/account.err"; then
     cat "$work/account.out"
     cat "$work/account.err" >&2
@@ -2884,8 +3170,17 @@ root_main() {
   engine_start
   qb_login_step
   where=""
-  if [ "$profile" = system ]; then where=" with the engine's system unit $system_unit"; fi
-  echo "installed for the account $user, profile $profile$where, with qb's gateway $gw and route main; systemctl as root: ${calls:-no call}"
+  if [ "$profile" = system ]; then
+    message summary_system_unit "with the engine's system unit {unit}" unit="$system_unit"
+    where=" $text"
+  fi
+  if [ -z "$calls" ]; then
+    message summary_no_call "no call"
+    calls=$text
+  fi
+  message summary "installed for the account {user}, profile {profile}{where}, with qb's gateway {gateway} and route main; systemctl as root: {calls}" \
+    user="$user" profile="$profile" where="$where" gateway="$gw" calls="$calls"
+  echo "$text"
 }
 
 # Sets $tag, $github and $api from the flags $@ over their defaults, $install to 0 for
@@ -2900,7 +3195,7 @@ released_flags() {
       --release-dir) resolve=0; return 0 ;;
       --uninstall) install=0 ;;
       --print-tag) print_tag=1 ;;
-      --tag | --github | --github-api | --qb-code-file | --profile | --lang | --token-file | --owner-id | --bot-name | --model | --user | --deny | --qb-token-url | --channel)
+      --tag | --github | --github-api | --qb-code-file | --profile | --lang | --token-file | --owner-id | --bot-name | --model | --user | --deny | --qb-token-url | --channel | --provider)
         if [ "$#" -lt 2 ]; then resolve=0; return 0; fi
         case "$1" in
           --tag) tag=$2 ;;
@@ -3006,7 +3301,7 @@ released_bootstrap() {
 # truncated download.
 main() {
   released_bootstrap "$@"
-  tag="" release="" profile="" lang="" token_from="" owner="" name="" uninstall_mode=0 base="" model_from=""
+  tag="" release="" profile="" provider="" lang="" token_from="" owner="" name="" uninstall_mode=0 base="" model_from=""
   user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url="" code_from="" channel="" print_tag=0
   github=${PASEKA_GITHUB:-https://github.com}
   api=${PASEKA_GITHUB_API:-https://api.github.com}
@@ -3017,6 +3312,13 @@ main() {
       --print-tag) print_tag=1; shift ;;
       --release-dir) [ "$#" -ge 2 ] || usage; release=$2; shift 2 ;;
       --profile) [ "$#" -ge 2 ] || usage; profile=$2; shift 2 ;;
+      --provider)
+        [ "$#" -ge 2 ] || usage
+        case "$2" in
+          claude | chatgpt) provider=$2 ;;
+          *) echo "bootstrap.sh: usage: --provider takes claude or chatgpt, not \"$2\"" >&2; exit 2 ;;
+        esac
+        shift 2 ;;
       --lang) [ "$#" -ge 2 ] || usage; lang=$2; shift 2 ;;
       --token-file) [ "$#" -ge 2 ] || usage; token_from=$2; shift 2 ;;
       --owner-id) [ "$#" -ge 2 ] || usage; owner=$2; shift 2 ;;
@@ -3036,10 +3338,10 @@ main() {
     esac
   done
   if [ -n "$tag" ] && [ -n "$release" ]; then usage; fi
-  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ]; then usage; fi
+  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$provider$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ]; then usage; fi
   if [ "$uninstall_mode" -eq 1 ] && [ "$full_access$sandbox$system_engine" != 000 ]; then usage; fi
   # --qb-code-file only finishes a sign-in: it takes no other flag but --user.
-  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ] ||
+  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$provider$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ] ||
     [ "$full_access$sandbox$system_engine$uninstall_mode" != 0000 ]; }; then usage; fi
   case "$profile" in
     "" | minimal | full | system) ;;

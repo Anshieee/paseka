@@ -11,11 +11,15 @@ ADR-0156; the engine no longer calls `pointers`), and C7 `search` and `propose` 
 (ADR-0047 section 9): `garden.second_level` accepts only `none`. The daemon and its embedder
 helper, the binary of the package `paseka-garden-embed` (`crates/garden-embed`, ADR-0104), are
 released, installed and run by `deploy/systemd/paseka-garden.service` (ADR-0075). Of the other modules,
-only the engine calls the daemon today: its turns, and the night gardener `paseka-engine night`
+the engine calls the daemon: its turns, and the night gardener `paseka-engine night`
 (ADR-0078), run by the user timer `paseka-night.timer`, which calls `seedbed_take`,
 `seedbed_done`, `forget_take`, `forget_done`, `reconcile_take`, `reconcile_done`, `merge_take` and
 `merge_done`; until it processes them, seedbed records do not become facts and the digest receives
 nothing new from them. The engine's tool `garden_review` reads `reconcile_review` and `merge_review`.
+The plugin host `paseka-plugins` reads only `dated` (`dated.rs`), the facts that fall on the days
+of a range, for the calendar's important days (ADR-0190): an event's fact whose `valid_from` is a
+UTC midnight after its `observed_at` (a day named ahead), a person's `birthday` given as a date on
+each anniversary; it writes nothing.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -381,7 +385,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `merge_take` and `merge_done` (ADR-0178) are the garden's side of the night's entity merges;
   the judge runs in the engine. `merge_take` only reads: `merge::candidates` outside
   `Store::judged_pairs`, dense with the ready helper's model only, each side with at most
-  `merge::MAX_SIDE_FACTS` current non-secret facts, newest first. `merge_done` checks every pair
+  `merge::MAX_SIDE_FACTS` current non-secret facts, newest first. Its answer stays under the night
+  client's body limit of 1 MiB: a pair over `api::MAX_MERGE_ITEM_BYTES` of JSON loses the oldest
+  facts of its larger side until it fits and is left out when it does not fit without facts, and
+  the page ends before the pair that would take it over `api::MAX_MERGE_TAKE_BYTES`. Each entity's
+  side is read once per call. `merge_done` checks every pair
   before it applies any (`merge::check`), then runs `merge::apply` per pair, one unit of work
   each: a pair with an entity merged away is `stale` and records nothing; every other verdict is
   a `merge_verdicts` row; `same` merges into the entity with more current facts, on a tie the
@@ -422,4 +430,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   The current ones: `rusqlite` and `serde_json` (ADR-0044), `rustix` (ADR-0048), `hmac` and
   `sha2` (ADR-0049), `ort` and `spm_precompiled` behind `onnx` (ADR-0045), the library crate
   `paseka-infer` (ADR-0087, ADR-0072).
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

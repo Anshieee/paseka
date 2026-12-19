@@ -14,7 +14,8 @@ use crate::render::pytext::{is_space, is_word};
 /// is the same in every language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureReply {
-    /// The model is not signed in: the gateway or the provider refused the login.
+    /// The model is not signed in or has no working login: the gateway or the provider refused
+    /// the login, or the gateway has no route with a live login.
     Auth,
     /// The provider refused the request by its policy.
     Policy,
@@ -31,29 +32,30 @@ pub enum FailureReply {
     EngineRestarting,
     /// The local model gateway refused the turn because it is busy, after the engine's resends.
     GatewayBusy,
+    /// The turn failed with a transient gateway error (`unavailable`, `overloaded` other than
+    /// qb's busy answer) after the engine's resends of the step.
+    Transient,
 }
 
+/// The Russian of [`FailureReply::Auth`], a locale file.
+const AUTH_RU: &str = include_str!("auth.ru.txt");
 /// The Russian of [`FailureReply::EngineRestarting`], a locale file.
 const RESTARTING_RU: &str = include_str!("restarting.ru.txt");
 /// The Russian of [`FailureReply::GatewayBusy`], a locale file.
 const GATEWAY_BUSY_RU: &str = include_str!("gateway_busy.ru.txt");
+/// The Russian of [`FailureReply::Transient`], a locale file.
+const TRANSIENT_RU: &str = include_str!("transient.ru.txt");
 
 impl FailureReply {
     /// The reply's text in `language`.
     pub fn text(self, language: Language) -> &'static str {
         match (self, language) {
-            (Self::Auth, Language::Ru) => {
-                "⚠️ Модель не подключена: вход в qb не выполнен. Выполните на сервере под учётной \
-                 записью установки:\n\
-                 `qb login --config $HOME/.config/qb/gateway.toml anthropic-1`\n\
-                 `systemctl --user reload qb-gateway.service`\n\
-                 Проверка: `paseka doctor`"
-            }
+            (Self::Auth, Language::Ru) => AUTH_RU.trim_end(),
             (Self::Auth, Language::En) => {
-                "⚠️ The model is not connected: qb is not signed in. Run on the server as the \
-                 install account:\n\
+                "⚠️ The model is not connected: qb is not signed in or has no working login. Run \
+                 on the server as the install account:\n\
                  `qb login --config $HOME/.config/qb/gateway.toml anthropic-1`\n\
-                 `systemctl --user reload qb-gateway.service`\n\
+                 `XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service`\n\
                  Check: `paseka doctor`"
             }
             (Self::Policy, Language::Ru) => {
@@ -103,6 +105,11 @@ impl FailureReply {
             (Self::GatewayBusy, Language::En) => {
                 "⏳ The local model gateway is busy with other requests, so this message got no \
                  answer. Send it again in a minute."
+            }
+            (Self::Transient, Language::Ru) => TRANSIENT_RU.trim_end(),
+            (Self::Transient, Language::En) => {
+                "⚠️ Could not answer: the connection to the model broke several times in a row. \
+                 It is a temporary provider failure; send the message again in a minute."
             }
         }
     }

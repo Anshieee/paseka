@@ -62,12 +62,17 @@ Rules for the whole run:
      answers with `message.from.id` in each update. Do this before the install: once paseka's
      channel runs, it takes the updates itself.
    - Or ask them to send any message to @userinfobot, which answers with their id.
-4. **Which subscription they have.** The install signs the model in with a **Claude**
-   subscription (Pro or Max): the person opens a link and signs in with that Claude account.
-   The bot's turns then run on Claude Opus and its background work (compaction, the night
-   gardener) on Claude Sonnet, within that subscription's limits. A ChatGPT subscription is not
-   set up by the install. If they have only ChatGPT, tell them so
-   before you rent anything.
+4. **Which subscription they have**: Claude (Pro or Max) or ChatGPT. The install signs
+   the model in with that subscription: the person opens a link and signs in with its account
+   (step 3.4). With Claude the bot's turns run on Claude Opus and its background work
+   (compaction, the night gardener) on Claude Sonnet, within that subscription's limits. For
+   ChatGPT pass `--provider chatgpt` to the install of step 3.3: the bot's turns then run on
+   gpt-6-sol (effort low) and its background work on gpt-6-luna (effort medium), and profile
+   `full` leaves the hive out, since its agents need a Claude account. Before you rent anything,
+   tell a ChatGPT owner this: qb, the model gateway, signs in as OpenAI's own CLI client (the
+   Codex CLI), which OpenAI's terms may not allow for other software; OpenAI's documented route
+   for self-hosted machines is Sign in with ChatGPT, which qb does not offer. Whether to sign in
+   this way is their decision; the install prints the same warning before the sign-in.
 5. **The bot's language** (`ru` or `en`) and, optionally, its name. Pass both as flags; without
    `--lang` the install guesses from `LANG`, and without `--bot-name` it takes a default name of
    the language.
@@ -158,6 +163,8 @@ ssh admin@<host> 'curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/m
 ssh admin@<host> 'rm paseka-bot.token'
 ```
 
+For a ChatGPT subscription add `--provider chatgpt` after `--user paseka`.
+
 It takes a few minutes. It creates the account `paseka`, installs the release, the model gateway
 qb at its pinned version, the garden's search model (about 121 MiB, downloaded once) and the
 packages the backup needs, and starts the services of profile `full`: the bot, the memory
@@ -170,7 +177,10 @@ expected, not errors:
 - `the garden searches by meaning and words: its model ... verified, ...`: vector search is on;
 - one `info:` line about IOPS caps and the engine's sandbox;
 - one `left out until what each lacks is there, then rerun bootstrap.sh: ...` line naming the
-  connector runner and the backup replication, which need settings the person may never want.
+  connector runner and the backup replication, which need settings the person may never want;
+- with `--provider chatgpt`, `left the hive out: its heads need a Claude account, ...` and,
+  before the sign-in, one `warning: qb signs in as the vendor's own CLI client (the Codex CLI)
+  ...` line, the warning of step 1.
 
 Near the end it prints `no terminal for qb login: the model is not signed in ...` with the
 command that finishes the sign-in, and the sign-in URL on a line of its own.
@@ -179,16 +189,23 @@ command that finishes the sign-in, and the sign-in URL on a line of its own.
 
 Send the URL to the person with this text: "Open this link, sign in with the Claude account that
 has your subscription, and send me the whole code the page shows." The code looks like
-`<code>#<state>`. Within 30 minutes of the install, pipe it into the install's copy:
+`<code>#<state>`. For ChatGPT the text is: "Open this link and sign in with the ChatGPT account
+that has your subscription. The browser then opens a page on localhost that fails to load: copy
+its whole address from the address bar and send it to me." The address looks like
+`http://localhost:1455/auth/callback?code=...&state=...`. Within 30 minutes of the install, pipe
+the code or the address into the install's copy:
 
 ```sh
-printf '%s\n' '<code#state>' | ssh admin@<host> 'sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka --qb-code-file -'
+printf '%s\n' '<code#state or address>' | ssh admin@<host> 'sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka --qb-code-file -'
 ```
 
 It ends with `signed the qb gateway of paseka in; reloaded qb-gateway.service of paseka`. A wrong
-or late code exits 1 with qb's reason. For a new URL, run the install again:
+or late code ends with a `warning:` line with qb's reason and exit 0. For a new URL, run the
+install again, as that line says:
 `ssh admin@<host> 'sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka'` keeps every answer
-and starts a new sign-in.
+and starts a new sign-in. When the person cannot open the URL in a browser, use the
+[headless sign-in](install.md#headless-sign-in) instead, for ChatGPT the
+[headless sign-in with ChatGPT](install.md#headless-sign-in-with-chatgpt).
 
 ### 3.5 Check
 
@@ -198,7 +215,8 @@ ssh admin@<host> "sudo su - paseka -c '~/.local/bin/paseka doctor'"
 
 It prints one `ok` or `FAIL` line per check and exits 0 only when every line is `ok`. A `FAIL`
 line says what to do; section 6 has the usual ones. On a fresh install, `ok hive: <identity>, the
-release of these binaries` says the hive is installed, and one `ok <name>: not connected: ...;
+release of these binaries` says the hive is installed (on ChatGPT the line says `no hive.toml`:
+the hive is not set up), and one `ok <name>: not connected: ...;
 adds ...` line per connector is expected: they are offers, not faults (section 5).
 
 ### 3.6 Hand it over
@@ -320,8 +338,8 @@ or a `FAIL` line with what to do. In the chat, `/secrets` lists the names and
 `/secret_delete NAME` deletes one. The other plugins need no key: `paseka plugin list` shows
 them, and the bot turns them on itself when the person agrees ([plugins](plugins.md)).
 
-The hive (the task queue whose agents work on longer tasks) is on after the install: profile `full`
-writes its config `~/.config/paseka/hive.toml` once and starts it, and `--profile minimal` leaves it
+The hive (the task queue whose agents work on longer tasks) is on after an install on Claude:
+profile `full` writes its config `~/.config/paseka/hive.toml` once and starts it, and `--profile minimal` leaves it
 off; it needs 8 GB or more. Its config, and turning it on by hand: [install](install.md#hive).
 
 ## 6. Common failures
@@ -337,7 +355,7 @@ off; it needs 8 GB or more. Its config, and turning it on by hand: [install](ins
 | `paseka: command not found` | A shell without `~/.local/bin` on `PATH`: run `~/.local/bin/paseka`, as the install's last lines say. |
 | The install prints `no terminal for qb login: ... run as root: stty -echo; runuser ...` and no URL | The waiting sign-in could not start. Run the install again (step 3.4); if it still prints no URL, run that command in `ssh -t admin@<host> 'sudo ...'`, pass the URL it prints to the person and type the code they send back. |
 | `the garden searches by words only: ...` | The run had no model to install (a `--release-dir` run without `--model`) or the installed one failed the release's check: the garden works, by words only. The command of step 3.3, which downloads the release by tag, installs the model and turns the vector search on. |
-| `FAIL qb: ... but the model is not connected: login anthropic-1 has no credential at ... (qb login not done)` | The model is not signed in: step 3.4. |
+| `FAIL qb: ... the model is not connected: login anthropic-1 has no credential at ... (qb login not done)`, `chatgpt-1` on ChatGPT | The model is not signed in: step 3.4. |
 | `FAIL qb: ... route main is unavailable: no login of the gateway can serve it ...` | The credential is missing or the subscription refused it: move the credential file named under `~/.config/qb/credentials/` away and sign in again (step 3.4). |
 | `FAIL qb: ... route main is exhausted until <time>` | The subscription's limit is used up until that time; wait. |
 | `FAIL units: XDG_RUNTIME_DIR is not set and the user runtime directory ... does not exist` | The account's user manager is not running: as root, run what the line says (`loginctl enable-linger <uid> && systemctl start user@<uid>.service`). |

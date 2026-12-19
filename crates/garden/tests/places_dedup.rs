@@ -5,8 +5,9 @@
 
 use paseka_garden::api::{Garden, Hybrid};
 use paseka_garden::miss::ProducerKey;
+use paseka_garden::model::EntityId;
 use paseka_garden::rerank::NoReranker;
-use paseka_garden::store::Store;
+use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
 use serde_json::{Value, json};
 
@@ -147,6 +148,43 @@ fn the_same_osm_id_under_another_name_and_far_away_is_the_same_place() {
     assert_eq!(value(&g, &id, "cuisine"), "noodles");
     assert_eq!(pairs(&g), []);
     repeat_writes_nothing(&mut g, &renamed, &id);
+}
+
+/// A place merged into another entity keeps its `osm_id` row in the bed, but a later write
+/// with that `osm_id` never lands on the merged-away id.
+#[test]
+fn a_place_merged_away_is_not_found_by_its_osm_id() {
+    let mut g = garden();
+    let lantern = place("Lantern Noodle Bar", &[obs("osm_id", "node/9100002")]);
+    let gone = placed(&mut g, &lantern, c7::PlaceOutcome::Created);
+    let kept = placed(
+        &mut g,
+        &at("Courtyard Kitchen", FAR),
+        c7::PlaceOutcome::Created,
+    );
+    g.store_mut()
+        .merge_entities(
+            &EntityId(gone.clone()),
+            &EntityId(kept.clone()),
+            &MergeOrigin::new("owner"),
+            NOW,
+        )
+        .unwrap();
+
+    let again = write(&mut g, &lantern);
+    let id = again.id.clone().unwrap();
+    assert_ne!(id, gone, "{again:?}");
+    let merged: Option<String> = g
+        .store()
+        .conn()
+        .query_row(
+            "SELECT merged_into FROM entities WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(merged, None, "{again:?}");
+    assert_eq!(value(&g, &id, "osm_id"), "node/9100002");
 }
 
 #[test]

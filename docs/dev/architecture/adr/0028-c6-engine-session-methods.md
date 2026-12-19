@@ -234,14 +234,13 @@ with its default scope `--session`, `ConversationState.model_override`,
    the replay answers the recorded turn, so no time comparison is needed. When the lease is lost
    before an answer, the next claim has a higher `attempt` and the engine answers it with the
    recorded turn too (item 2), so a lost lease starts no second turn.
-5. `crates/runtime-adapters/PLUGIN.md` section 3.3 maps the Python stdlib `send_error` statuses
-   to C6 codes: 501 to `404 not_found`, 414 and 431 to `413 too_large`.
+5. A C6 server on the Python stdlib maps the statuses of its `send_error` to C6 codes: 501 to
+   `404 not_found`, 414 and 431 to `413 too_large`.
 6. The C1 description (C1 1.1.1) says the core consumes the inbox and the runtime only
    receives `inject`.
 
-`crates/runtime-adapters/PLUGIN.md` is the specification of the core-side flow and of what a
-runtime adapter of a foreign runtime serves: `inject`, `is_idle` and `status`. `submit_turn`,
-`interrupt` and `set_route` are served by the engine only; an adapter answers them
+The core-side flow is ADR-0036 section 2. A runtime adapter of a foreign runtime would serve
+`inject`, `is_idle` and `status` only; every other method is the engine's, and an adapter answers it
 `404 not_found`.
 
 ### 8. Deviations from the reference
@@ -281,5 +280,5 @@ compiles through the workspace features:
 - C6 0.3.0 makes `InjectRequest.attempt` required, so an `inject` caller sends the claim's
   attempt count; `ulei_runtime_adapters::client` passes the request through unchanged.
 - The engine's C6 server, its per-session queue, the interrupt wiring and the storage of
-  `Session.route` implement sections 1 to 6; the core's consumer implements section 7 through
-  `crates/runtime-adapters/PLUGIN.md`.
+  `Session.route` implement sections 1 to 6; the core's consumer implements section 7 as
+  ADR-0036 section 2 says.

@@ -20,11 +20,13 @@
 //! the summary line and the `total` line, an empty source and one a session limit left unreached;
 //! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over the
 //! whole archive with parallel calls on groups of their own under one budget, packs of a
-//! group's small units, and two parallel callers stating one fact in different words leaving
-//! one fact once the judge merged them.
+//! group's small units, two parallel callers stating one fact in different words leaving
+//! one fact once the judge merged them, and caller threads the OS refuses; and a garden answer
+//! over the client's body limit ending its stage alone.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod fake_archive;
 mod fake_gateway;
 
 use std::collections::VecDeque;
@@ -33,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fake_archive::entry;
 use fake_gateway::{
     Answer, FakeGateway, Request, STREAM_HEAD, Scratch, chunk, json_bytes, line, route, stop, text,
     usage_of,
@@ -102,6 +105,14 @@ struct GardenState {
     live: Vec<(String, String, String)>,
     /// Under `Hinting::Entity`, the facts the edge accepted.
     facts: u64,
+    /// The methods among `reconcile_take` and `merge_take` that answer a body over the night
+    /// client's limit.
+    over_limit: Vec<&'static str>,
+}
+
+/// A `200` answer of one byte over the night client's body limit of 1 MiB.
+fn over_limit() -> Vec<u8> {
+    json_bytes(200, &vec![b' '; 1024 * 1024 + 1])
 }
 
 fn candidate(fact: &str, source_ref: &str) -> c7::ProposeRequest {
@@ -240,6 +251,9 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
         Box::new(move |request| {
             let take: c7::ReconcileTakeRequest = serde_json::from_slice(&request.body).unwrap();
             let state = s.lock().unwrap();
+            if state.over_limit.contains(&"reconcile_take") {
+                return over_limit();
+            }
             let items: Vec<&c7::ReconcileItem> = state
                 .hinted
                 .iter()
@@ -338,6 +352,9 @@ fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
         Box::new(move |request| {
             let take: c7::MergeTakeRequest = serde_json::from_slice(&request.body).unwrap();
             let state = s.lock().unwrap();
+            if state.over_limit.contains(&"merge_take") {
+                return over_limit();
+            }
             let limit = usize::try_from(take.limit.unwrap_or(20)).unwrap();
             let items: Vec<&c7::MergeItem> = state.pairs.iter().take(limit).collect();
             json_bytes(200, &serde_json::to_vec(&json!({"items": items})).unwrap())
@@ -423,9 +440,7 @@ fn health_responder(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
 /// current record of the same session sharing a link, as the archive does.
 fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGateway {
     let fake = FakeGateway::start(vec![]);
-    let entries: Arc<Mutex<Vec<(&str, c10::Listed)>>> = Arc::new(Mutex::new(
-        listed.into_iter().map(|e| ("old-runtime", e)).collect(),
-    ));
+    let entries = fake_archive::entries("old-runtime", listed);
     let pending = Mutex::new(pending);
     let pulled = Arc::clone(&entries);
     fake.respond(
@@ -439,7 +454,7 @@ fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGate
             pulled
                 .lock()
                 .unwrap()
-                .extend(put.into_iter().map(|e| ("dialogue", e)));
+                .extend(put.into_iter().map(|e| ("dialogue".to_owned(), e)));
             json_bytes(200, &serde_json::to_vec(&answer).unwrap())
         }),
     );
@@ -466,63 +481,8 @@ fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGate
             json_bytes(200, &serde_json::to_vec(&answer).unwrap())
         }),
     );
-    let named = Arc::clone(&entries);
-    fake.respond(
-        "POST /v1/sources",
-        Box::new(move |_| {
-            let entries = named.lock().unwrap();
-            let mut sources: Vec<c10::SourceStats> = Vec::new();
-            for (source, e) in entries.iter() {
-                match sources.iter_mut().find(|s| s.source == *source) {
-                    Some(s) => {
-                        s.entries += 1;
-                        s.last_seq = s.last_seq.max(e.seq);
-                    }
-                    None => sources.push(c10::SourceStats {
-                        source: (*source).to_owned(),
-                        entries: 1,
-                        last_seq: e.seq,
-                    }),
-                }
-            }
-            sources.sort_by(|a, b| a.source.cmp(&b.source));
-            let answer = c10::SourcesResponse { sources };
-            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
-        }),
-    );
-    fake.respond(
-        "POST /v1/list",
-        Box::new(move |request| {
-            let list: c10::ListRequest = serde_json::from_slice(&request.body).unwrap();
-            let after = list.after.unwrap_or(0);
-            let limit = usize::try_from(list.limit.unwrap_or(100)).unwrap();
-            let entries = entries.lock().unwrap();
-            let rest: Vec<&c10::Listed> = entries
-                .iter()
-                .filter(|(source, e)| list.source == *source && e.seq > after)
-                .map(|(_, e)| e)
-                .collect();
-            let page: Vec<&c10::Listed> = rest.iter().take(limit).copied().collect();
-            let answer = json!({"entries": page, "more": rest.len() > limit});
-            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
-        }),
-    );
+    fake_archive::serve(&fake, &entries);
     fake
-}
-
-fn entry(seq: u64, external_id: &str, who: &str, at: f64, text: &str) -> c10::Listed {
-    c10::Listed {
-        seq,
-        id: format!("{seq:064x}"),
-        external_id: external_id.to_owned(),
-        who: Some(who.to_owned()),
-        at: Some(at),
-        kind: "application/json".to_owned(),
-        put_at: 1.0,
-        text: text.to_owned(),
-        text_truncated: None,
-        text_len: None,
-    }
 }
 
 /// Three sessions of two kept messages each, a session row and a tool message.
@@ -606,6 +566,7 @@ impl Rig {
             retry_base: Duration::from_millis(1),
             hint_wait: Duration::from_secs(10),
             concurrency: 1,
+            caller: night::caller_thread,
             pack_tokens: 0,
             judge_reserve_tokens: 0,
             judge_min_cosine: 0.0,
@@ -1831,6 +1792,52 @@ fn two_parallel_callers_stating_one_fact_in_different_words_leave_one_fact() {
     assert_eq!(state.live.len(), 1, "{:?}", state.live);
     let counts = state.judged[0].stats.as_ref().unwrap();
     assert_eq!(counts.calls, Some(1), "the judge's calls reach the garden");
+}
+
+/// A stack no address space holds: the OS refuses the thread as it refuses one past the unit's
+/// task limit.
+const NO_STACK: usize = 1 << 60;
+
+fn two_callers(n: usize) -> std::thread::Builder {
+    let builder = night::caller_thread(n);
+    if n > 2 {
+        builder.stack_size(NO_STACK)
+    } else {
+        builder
+    }
+}
+
+fn no_caller(n: usize) -> std::thread::Builder {
+    night::caller_thread(n).stack_size(NO_STACK)
+}
+
+/// Stage c over four groups with four callers built by `caller`, `running` of which start.
+fn refused_callers(caller: fn(usize) -> std::thread::Builder, running: u32) {
+    let rig = Rig::new(Vec::new(), conversations(4, 1));
+    let flight = parallel_model(&rig.gateway, 1_000, running.max(1), town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.concurrency = 4;
+    settings.caller = caller;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done, "{running} callers");
+    assert_eq!((rig.turns(), totals.sessions), (4, 4), "{running} callers");
+    assert_eq!(flight.0.lock().unwrap().most, running.max(1));
+    let lines = report(path.as_ref().unwrap());
+    let refused: Vec<&Value> = lines.iter().filter(|l| l["type"] == "callers").collect();
+    assert_eq!(refused.len(), 1, "{lines:?}");
+    assert_eq!(refused[0]["asked"], 4);
+    assert_eq!(refused[0]["running"], running);
+    let why = refused[0]["why"].as_str().unwrap();
+    assert!(why.starts_with("failed to spawn thread: "), "{why}");
+}
+
+/// A caller thread the OS refuses ends no night: stage c goes on with the callers already
+/// running, or on its own thread when none runs, sends every unit and writes one `callers` line.
+#[test]
+fn a_caller_thread_the_os_refuses_leaves_stage_c_on_the_callers_running() {
+    refused_callers(two_callers, 2);
+    refused_callers(no_caller, 0);
 }
 
 /// A failure of stage c (the gateway out of quota) still lets stage d judge what the run
@@ -3241,6 +3248,51 @@ fn stage_e_has_a_budget_apart_from_stage_d() {
     );
     assert!(totals.merge_usd >= LIMIT);
     assert_eq!(rig.state.lock().unwrap().pairs.len(), 2);
+}
+
+#[test]
+fn a_merge_take_answer_over_the_body_limit_ends_stage_e_with_a_line_and_not_the_night() {
+    let rig = Rig::new(vec![turn(&judge_answer(), 1_200, 90)], Vec::new());
+    three_hinted(&rig);
+    pairs(&rig.state, 2);
+    rig.state.lock().unwrap().over_limit.push("merge_take");
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Judge, Stage::Merge], None);
+    assert_eq!(stop, Stop::DoneWithFailures);
+    assert_eq!((totals.judged, totals.merge_judged), (3, 0));
+    let why = "garden: merge_take: body over the limit";
+    assert_eq!(totals.over_limit, [format!("e: {why}")]);
+    let lines = report(path.as_ref().unwrap());
+    let ended: Vec<&Value> = lines.iter().filter(|l| l["type"] == "over_limit").collect();
+    assert_eq!(
+        ended,
+        [&json!({"type": "over_limit", "stage": "e", "method": "merge_take", "error": why})]
+    );
+    let total = lines.iter().find(|l| l["type"] == "total").unwrap();
+    assert_eq!(
+        (&total["stop"], &total["error"]),
+        (&json!("done_with_failures"), &Value::Null)
+    );
+    let summary = totals.line(&stop, 1.0);
+    assert!(
+        summary.starts_with("paseka-engine night: done_with_failures ")
+            && summary.contains(&format!("; stage e: {why}")),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_reconcile_take_answer_over_the_body_limit_ends_stage_d_and_stage_e_runs() {
+    let rig = Rig::new(vec![turn(&merge_answer(0..2, "same"), 500, 50)], Vec::new());
+    three_hinted(&rig);
+    pairs(&rig.state, 2);
+    rig.state.lock().unwrap().over_limit.push("reconcile_take");
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Judge, Stage::Merge], None);
+    assert_eq!(stop, Stop::DoneWithFailures);
+    assert_eq!((totals.judged, totals.merge_judged), (0, 2));
+    assert_eq!(
+        totals.over_limit,
+        ["d: garden: reconcile_take: body over the limit"]
+    );
 }
 
 #[test]

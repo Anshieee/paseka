@@ -35,7 +35,10 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
 3. **Applying a verdict** (built, C7 `merge_take` and `merge_done`). `merge_take` reads only: the
    candidates outside the judged pairs, with the dense signal of the model of the daemon's ready
    helper (none while no helper is ready), each side with at most 20 current non-secret facts,
-   newest first. `merge_done` checks every item before it applies any: an unknown entity is
+   newest first. Its answer stays under the night client's body limit of 1 MiB whatever the
+   facts: a pair takes at most 128 KiB of JSON, losing the oldest facts of its larger side until
+   it fits, and is left out when it does not fit without facts; the page ends before the pair
+   that would take it over 768 KiB, so it may hold fewer pairs than `limit`. `merge_done` checks every item before it applies any: an unknown entity is
    `not_found`; a pair of one entity, of two kinds, or with an empty reason is `invalid_request`.
    Then each item is one unit of work:
    - a pair with an entity merged away is `stale`, and nothing is recorded;
@@ -79,6 +82,9 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    `paseka-engine night` runs it after stage d: it takes pages of `merge_take`, has the judge
    decide them in calls of at most 10 pairs and hands every verdict to `merge_done`. It spends up
    to `night.judge_max_usd` of its own, counted apart from stage d's and from `night.max_usd`.
+   An answer over the night client's body limit, in this stage or any other, ends only that
+   stage: the run report gets an `over_limit` line naming the method, and the run goes on to its
+   next stage and stops `done_with_failures`.
 
 7. **A one-off pass** (built, `paseka-engine merge-pass`). It runs stage e's walk once against
    the garden its config names, meant for a copy of the store, with a report of every pair: a

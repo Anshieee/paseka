@@ -369,12 +369,14 @@ impl Journal {
                 tx.execute_batch(SETTINGS)?;
                 tx.execute_batch(jobs::SCHEMA)?;
                 tx.execute_batch(detached::SCHEMA)?;
+                // Only a new file gets its version: writing it on a current one would dirty
+                // page 1 and cost a WAL commit on every open.
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {}
             found => return Err(Error::SchemaVersion(path.to_owned(), found)),
         }
         detached::add_unanswered_rerun(&tx)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(Self { conn, busy })
     }
@@ -1196,6 +1198,28 @@ pub fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs().cast_signed())
+}
+
+/// Replaces the file `name` in `dir`, created 0700 when missing, with `bytes`: a 0600 temporary
+/// file written and synced, renamed over it, and the directory synced.
+///
+/// # Errors
+/// Any I/O failure; the file is then the old one.
+pub fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let temporary = dir.join(format!(".{name}.tmp"));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, dir.join(name))?;
+    std::fs::File::open(dir)?.sync_all()
 }
 
 /// Checks that `key` is a session key: 1 to [`MAX_KEY_CHARS`] chars.

@@ -29,9 +29,10 @@ use std::time::{Duration, Instant};
 
 use common::inbox::{inbox_event, serve_inbox};
 use common::packages::{settings_in, write_package};
+use common::{client_request, day_start_before, turned_on_before_today, waking_at};
 use paseka_contracts::generated::c12::{DataType, Face, RefusalCode, SettingType, ViewKind};
 use paseka_contracts::plugin_client::{
-    ClientOp, ClientRequest, GoalsNone, GoalsNudgedOutcome, PluginEntry,
+    ClientOp, GoalOfferEntry, GoalsNone, GoalsNudgedOutcome, PluginEntry,
 };
 use paseka_core::plugins::host::{date_of_days, now};
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
@@ -329,7 +330,7 @@ fn toggle_lists_the_tools_at_once_and_off_records_a_declined_offer_until_on() {
             .collect()
     };
     let toggle = |name: &str, on: bool| -> PluginEntry {
-        let mut asked = request(ClientOp::Toggle, Some(name));
+        let mut asked = client_request(ClientOp::Toggle, Some(name));
         asked.enabled = Some(on);
         let answer = client::handle(&host, &asked);
         assert!(answer.ok, "{answer:?}");
@@ -578,6 +579,12 @@ fn nutritions_reply_and_photo_texts_are_long_text_settings_with_their_defaults()
         refused.message,
         "photo_prompt must be at most 4000 characters"
     );
+    for from in ["abcd-efghi", "2026-13-01", "2026-02-30", "2026-2-3", ""] {
+        let refused = host
+            .set_setting("nutrition", "protein_g_min", "120", Some(from), "en")
+            .unwrap_err();
+        assert_eq!(refused.message, "valid_from must be YYYY-MM-DD", "{from}");
+    }
     let kept = host.settings_of("nutrition", "en").unwrap();
     let value = |key: &str| kept.iter().find(|s| s.key == key).unwrap().value.clone();
     assert_eq!(value("reply_prompt"), edited);
@@ -983,29 +990,6 @@ fn tool_names(port: u16, token: &str, session: &str) -> Vec<String> {
         .collect()
 }
 
-fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
-    ClientRequest {
-        op,
-        lang: None,
-        plugin: plugin.map(str::to_owned),
-        enabled: None,
-        view: None,
-        tool: None,
-        args: None,
-        key: None,
-        value: None,
-        valid_from: None,
-        offer_id: None,
-        used: None,
-        connector: None,
-        dashboard: None,
-        session: None,
-        state: None,
-        code: None,
-        confirm: None,
-    }
-}
-
 fn cli(config: &Path, args: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
         .args(args)
@@ -1060,7 +1044,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         .to_owned();
 
     let on = cli(&config, &["enable", "nutrition"]);
-    assert!(on.starts_with("nutrition 0.3.3 on"), "{on}");
+    assert!(on.starts_with("nutrition 0.3.4 on"), "{on}");
 
     let init = post(
         port,
@@ -1094,9 +1078,13 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         &json!({"name": "goal_nudges", "arguments": {"pause_until": "today"}}),
     );
     assert_eq!(paused["isError"], json!(false), "{paused}");
-    let context = client::send(&settings.socket, &request(ClientOp::GoalsContext, None)).unwrap();
+    let context = client::send(
+        &settings.socket,
+        &client_request(ClientOp::GoalsContext, None),
+    )
+    .unwrap();
     assert_eq!(context.result, Some(json!({"none": "paused"})));
-    let mut nudged = request(ClientOp::GoalsNudged, None);
+    let mut nudged = client_request(ClientOp::GoalsNudged, None);
     nudged.offer_id = Some("g-unknown".to_owned());
     nudged.used = Some(true);
     let answer = client::send(&settings.socket, &nudged).unwrap();
@@ -1114,7 +1102,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     let mcp_day = called["structuredContent"]["day"].clone();
     assert_eq!(energy(&mcp_day), json!(658.5));
 
-    let mut day = request(ClientOp::Call, Some("nutrition"));
+    let mut day = client_request(ClientOp::Call, Some("nutrition"));
     day.tool = Some("nutrition_day".to_owned());
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(answer.ok, "{:?}", answer.refusal);
@@ -1122,7 +1110,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&socket_day), energy(&mcp_day));
     assert_eq!(socket_day["stats"], mcp_day["stats"]);
 
-    let mut view = request(ClientOp::View, Some("nutrition"));
+    let mut view = client_request(ClientOp::View, Some("nutrition"));
     view.view = Some(ViewKind::Web);
     let answer = client::send(&settings.socket, &view).unwrap();
     assert!(
@@ -1130,12 +1118,12 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
             .as_array()
             .is_some_and(|c| !c.is_empty())
     );
-    let mut set = request(ClientOp::SettingsSet, Some("nutrition"));
+    let mut set = client_request(ClientOp::SettingsSet, Some("nutrition"));
     set.key = Some("protein_g_min".to_owned());
     set.value = Some("100".to_owned());
     let answer = client::send(&settings.socket, &set).unwrap();
     assert_eq!(answer.result.unwrap()["value"], json!("100"));
-    let answer = client::send(&settings.socket, &request(ClientOp::Waiting, None)).unwrap();
+    let answer = client::send(&settings.socket, &client_request(ClientOp::Waiting, None)).unwrap();
     assert_eq!(answer.result, Some(json!([])));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert_eq!(
@@ -1144,7 +1132,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     );
 
     let off = cli(&config, &["disable", "nutrition"]);
-    assert!(off.starts_with("nutrition 0.3.3 off"), "{off}");
+    assert!(off.starts_with("nutrition 0.3.4 off"), "{off}");
     assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(!answer.ok);
@@ -1155,7 +1143,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
     let listed = cli(&config, &["list"]);
     assert!(
-        listed.lines().any(|l| l.starts_with("nutrition 0.3.3 on")),
+        listed.lines().any(|l| l.starts_with("nutrition 0.3.4 on")),
         "{listed}"
     );
     assert!(
@@ -1246,7 +1234,7 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     assert_eq!(hive_calls(&log), 0, "{:?}", fs::read_to_string(&log));
 
     // The owner sets the ask time on the web: one daily reminder series at that time.
-    let mut set = request(ClientOp::SettingsSet, Some("nutrition"));
+    let mut set = client_request(ClientOp::SettingsSet, Some("nutrition"));
     set.key = Some("ask_time".to_owned());
     set.value = Some("13:00".to_owned());
     assert!(client::send(&settings.socket, &set).unwrap().ok);
@@ -1303,7 +1291,7 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     );
     assert_eq!(wrong["isError"], json!(true), "{wrong}");
     // The web reads the same targets through the client socket.
-    let mut day = request(ClientOp::Call, Some("nutrition"));
+    let mut day = client_request(ClientOp::Call, Some("nutrition"));
     day.tool = Some("nutrition_day".to_owned());
     let stats = client::send(&settings.socket, &day)
         .unwrap()
@@ -1354,40 +1342,6 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     assert_eq!(hive_calls(&log), calls);
 }
 
-/// Sets the quiet window so that now is `elapsed` minutes into a waking window of `waking`
-/// minutes.
-fn waking_now(host: &Host, elapsed: i64, waking: i64) {
-    let minute = i64::from(host.moment(now()).minute);
-    let hhmm = |m: i64| {
-        let m = m.rem_euclid(1_440);
-        format!("{:02}:{:02}", m / 60, m % 60)
-    };
-    // Each end set apart from the other first: the two may never be equal.
-    host.set_core_setting("quiet_start", "", "en").unwrap();
-    host.set_core_setting("quiet_end", "", "en").unwrap();
-    let (start, end) = (hhmm(minute - elapsed + waking), hhmm(minute - elapsed));
-    if end == "01:00" {
-        host.set_core_setting("quiet_start", &start, "en").unwrap();
-        host.set_core_setting("quiet_end", &end, "en").unwrap();
-    } else {
-        host.set_core_setting("quiet_end", &end, "en").unwrap();
-        host.set_core_setting("quiet_start", &start, "en").unwrap();
-    }
-}
-
-/// Moves the day `plugin` was turned on before today, as if it had been on since an earlier day:
-/// its goals take part in today's nudges (ADR-0143, amendment of 2026-12-06).
-fn turned_on_before_today(host: &Host, plugin: &str) {
-    let moved = rusqlite::Connection::open(host.settings().state.join("host.sqlite"))
-        .unwrap()
-        .execute(
-            "UPDATE core_state SET value = '2000-01-01' WHERE key = ?1",
-            [format!("goal_nudges.turned_on.{plugin}")],
-        )
-        .unwrap();
-    assert_eq!(moved, 1, "{plugin} was never turned on");
-}
-
 /// The first install from scratch (2026-12-06): right after nutrition was turned on, with an
 /// empty day, a goal nudge named "fibre 0 of 25 g", a target the owner never set. A fresh plugin
 /// has no goal until the owner sets one, and the day it is turned on gives no nudge
@@ -1395,11 +1349,11 @@ fn turned_on_before_today(host: &Host, plugin: &str) {
 #[test]
 fn a_fresh_plugin_has_no_goal_and_its_first_day_no_nudge() {
     let (_scratch, mut settings) = install("goals-fresh");
-    settings.day_start = day_start_before_now(360);
+    settings.day_start = day_start_before(now(), 360);
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
     // Late in the waking day, when an empty day is behind pace on any minimum.
-    waking_now(&host, 600, 900);
+    waking_at(&host, now(), 600, 900);
     let today = host.day_of(now());
     let day = host
         .call("nutrition", "nutrition_day", Map::new(), Face::Client, "en")
@@ -1437,7 +1391,12 @@ fn a_fresh_plugin_has_no_goal_and_its_first_day_no_nudge() {
     // From the next day on it is nudged about.
     turned_on_before_today(&host, "nutrition");
     let offer = host.goals_context(now(), "en").offer.expect("an offer");
-    let labels: Vec<&str> = offer.items.iter().map(|i| i.label.as_str()).collect();
+    let labels: Vec<&str> = offer
+        .items
+        .iter()
+        .filter_map(GoalOfferEntry::gap)
+        .map(|i| i.label.as_str())
+        .collect();
     assert_eq!(labels, ["protein"]);
     // Enabling a plugin that is on (an upgrade, a rerun of bootstrap) keeps its first day; off
     // and on again, today is its first day again.
@@ -1533,6 +1492,21 @@ fn goals_with_a_write_tool_are_refused() {
         error.contains("[goals] tool fake_context is not a read tool"),
         "{error}"
     );
+}
+
+#[test]
+fn a_package_named_core_is_refused_as_the_data_layers_name() {
+    let scratch = Scratch::new("core-name");
+    let dir = scratch.0.join("core");
+    fs::create_dir_all(&dir).unwrap();
+    let toml = FAKE_TOML.replace("name = \"fake\"", "name = \"core\"");
+    fs::write(dir.join("plugin.toml"), toml).unwrap();
+    for error in [
+        Package::load(&dir).unwrap_err(),
+        Package::check(&dir).unwrap_err(),
+    ] {
+        assert!(error.contains("name \"core\" is reserved"), "{error}");
+    }
 }
 
 /// The package `net` in `scratch` asking for the `rights.network` items `network`, loaded.
@@ -1668,13 +1642,6 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
     assert_eq!(n.exclude, ["nutrition"]);
 }
 
-/// An `engine.day_start` that puts the logical day's start `minutes` before the real now (UTC,
-/// the tests' zone): a negative value puts the next boundary `-minutes` after it.
-fn day_start_before_now(minutes: i64) -> u32 {
-    let minute = now().rem_euclid(86_400) / 60;
-    u32::try_from((minute - minutes).rem_euclid(1_440)).unwrap()
-}
-
 #[test]
 fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     let (_scratch, mut settings) = install("goals-gate");
@@ -1682,7 +1649,7 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     // before now, so its next boundary is 18 h away and the day never turns inside it; with
     // the fixed 02:00 the test failed from 23:17 to 02:00 UTC (a boundary 60 minutes after now
     // reproduces it: no offer "after M").
-    settings.day_start = day_start_before_now(360);
+    settings.day_start = day_start_before(now(), 360);
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
     turned_on_before_today(&host, "nutrition");
@@ -1691,7 +1658,7 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     host.call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
         .unwrap();
     // Now is 10 h into a 15 h waking window: f = 0.67, so the protein eaten is behind.
-    waking_now(&host, 600, 900);
+    waking_at(&host, now(), 600, 900);
     let goals = host
         .call(
             "nutrition",
@@ -1704,7 +1671,12 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     let t = now();
     let first = host.goals_context(t, "ru");
     let offer = first.offer.expect("an offer");
-    let protein = offer.items.iter().find(|i| i.label == "protein").unwrap();
+    let protein = offer
+        .items
+        .iter()
+        .filter_map(GoalOfferEntry::gap)
+        .find(|i| i.label == "protein")
+        .unwrap();
     let mine = goals["items"]
         .as_array()
         .unwrap()
@@ -1775,7 +1747,7 @@ fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     // A goal behind pace, so each reason below is what holds the offer back.
     host.set_setting("nutrition", "protein_g_min", "120", None, "en")
         .unwrap();
-    waking_now(&host, 600, 900);
+    waking_at(&host, now(), 600, 900);
     let t = now();
     let none = |host: &Host| host.goals_context(t, "en").none;
     // The paused day.
@@ -1827,9 +1799,9 @@ fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     assert_eq!(none(&host), Some(GoalsNone::Off));
     host.set_core_setting("goal_nudges", "true", "en").unwrap();
     // The quiet window and the last call.
-    waking_now(&host, 900 + 30, 900);
+    waking_at(&host, now(), 900 + 30, 900);
     assert_eq!(none(&host), Some(GoalsNone::Quiet));
-    waking_now(&host, 900 - 60, 900);
+    waking_at(&host, now(), 900 - 60, 900);
     assert_eq!(none(&host), Some(GoalsNone::LastCall));
 }
 
@@ -1851,7 +1823,7 @@ fn the_lone_goal_nudge_is_one_inbox_event_when_the_owner_was_silent() {
     assert_eq!(host.moment(host.lone_at(t)).minute, 22 * 60);
     // Now is 10 h into a 13 h waking window, so the quiet window starts in 3 h and the check
     // is this minute; the empty day's fibre (0 of the owner's 25 g) is behind.
-    waking_now(&host, 600, 780);
+    waking_at(&host, now(), 600, 780);
     let at = host.lone_at(t);
     assert_eq!(at, t - t.rem_euclid(60));
     let day = host.day_of(t);
@@ -2224,14 +2196,19 @@ fn activity_goals_feed_the_goal_nudges() {
     assert_eq!(item("отжимания").remaining, Some(70.0));
     // 10 h of a 15 h waking window: 30 of 100 is behind; the run has no pace and is offered too,
     // once activity has been on since before today.
-    waking_now(&host, 600, 900);
+    waking_at(&host, now(), 600, 900);
     assert_eq!(
         host.goals_context(now(), "ru").none,
         Some(GoalsNone::NoGaps)
     );
     turned_on_before_today(&host, "activity");
     let offer = host.goals_context(now(), "ru").offer.expect("an offer");
-    let gap = offer.items.iter().find(|i| i.label == "отжимания").unwrap();
+    let gap = offer
+        .items
+        .iter()
+        .filter_map(GoalOfferEntry::gap)
+        .find(|i| i.label == "отжимания")
+        .unwrap();
     assert_eq!(gap.plugin, "activity");
     assert_eq!(
         (gap.value, gap.min, gap.remaining),
@@ -2242,6 +2219,7 @@ fn activity_goals_feed_the_goal_nudges() {
         offer
             .items
             .iter()
+            .filter_map(GoalOfferEntry::gap)
             .any(|i| i.label == "бег" && (i.remaining - 5.0).abs() < 1e-9)
     );
 }
@@ -2327,7 +2305,7 @@ fn the_plugins_operation_gives_the_packages_data_types() {
     for name in &names {
         host.package(name).unwrap();
     }
-    let answer = client::handle(&host, &request(ClientOp::Plugins, None));
+    let answer = client::handle(&host, &client_request(ClientOp::Plugins, None));
     assert!(answer.ok, "{answer:?}");
     let entries: Vec<PluginEntry> = serde_json::from_value(answer.result.unwrap()).unwrap();
     let core = |names: &[String]| -> Vec<DataType> {

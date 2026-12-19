@@ -3,26 +3,32 @@
 //! and `paseka-tg connector-grant google` beside it, built with the `connector-loopback-http` test
 //! switch, against a loopback fake of the services; each state, its todo, the guide and Google's
 //! services in the request's language, the consent page and its single-use state, and no secret
-//! in any answer.
+//! in any answer. Then `connector_custom_add`, with an api source's registration through the
+//! client's answer, `connector_custom_remove` and `connector_custom_recipe`, which the copied
+//! wrapper checks (ADR-0193 sections 2, 10 and 12), on an in-process host.
 
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::Scratch;
 use common::checks::{
     CALENDAR, Checks, GMAIL, KEYS, SECRETS, google_scope, put, put_google, put_keys, tg_beside,
 };
 use common::packages::settings;
+use common::{Scratch, client_request};
+use paseka_contracts::generated::c11::Transport;
+use paseka_contracts::generated::c12::RefusalCode;
 use paseka_contracts::plugin_client::{
     ClientOp, ClientRequest, ClientResponse, ConnectorAuthorization, ConnectorCapability,
     ConnectorEntry, ConnectorGrant, ConnectorGrantReason, ConnectorGuideStep, ConnectorService,
     ConnectorState, Lang,
 };
+use paseka_core::connectors::{Api, discover};
 use paseka_core::plugins::client;
 use paseka_core::plugins::{Host, Settings};
 
@@ -79,30 +85,6 @@ const REDIRECT: &str = "http://127.0.0.1:8760/api/connectors/google/callback";
 /// The session the consents are asked for.
 const SESSION: &str = "session-session-0000";
 
-/// A client request of `op` without any field.
-fn request(op: ClientOp) -> ClientRequest {
-    ClientRequest {
-        op,
-        lang: None,
-        plugin: None,
-        enabled: None,
-        view: None,
-        tool: None,
-        args: None,
-        key: None,
-        value: None,
-        valid_from: None,
-        offer_id: None,
-        used: None,
-        connector: None,
-        dashboard: None,
-        session: None,
-        state: None,
-        code: None,
-        confirm: None,
-    }
-}
-
 /// The host's answer to `request`, checked to hold no secret and no code.
 fn ask(socket: &Path, request: &ClientRequest) -> ClientResponse {
     let answer = client::send(socket, request).expect("answer");
@@ -115,7 +97,7 @@ fn ask(socket: &Path, request: &ClientRequest) -> ClientResponse {
 
 /// The host's `connectors` answer in `lang` under [`DASHBOARD`].
 fn connectors_in(socket: &Path, lang: Lang) -> Vec<ConnectorEntry> {
-    let mut asked = request(ClientOp::Connectors);
+    let mut asked = client_request(ClientOp::Connectors, None);
     asked.lang = Some(lang);
     asked.dashboard = Some(DASHBOARD.to_owned());
     let answer = ask(socket, &asked);
@@ -532,7 +514,7 @@ fn google_services_take_the_request_language() {
 
 /// The host's `connector_authorize` answer for google and `session`.
 fn authorize(socket: &Path, session: &str) -> ConnectorAuthorization {
-    let mut asked = request(ClientOp::ConnectorAuthorize);
+    let mut asked = client_request(ClientOp::ConnectorAuthorize, None);
     asked.connector = Some("google".to_owned());
     asked.dashboard = Some(DASHBOARD.to_owned());
     asked.session = Some(session.to_owned());
@@ -543,7 +525,7 @@ fn authorize(socket: &Path, session: &str) -> ConnectorAuthorization {
 
 /// The host's `connector_grant` answer for google, `session`, `state` and the synthetic code.
 fn grant(socket: &Path, session: &str, state: &str) -> ConnectorGrant {
-    let mut asked = request(ClientOp::ConnectorGrant);
+    let mut asked = client_request(ClientOp::ConnectorGrant, None);
     asked.connector = Some("google".to_owned());
     asked.session = Some(session.to_owned());
     asked.state = Some(state.to_owned());
@@ -777,5 +759,422 @@ fn only_an_oauth_connector_has_a_consent() {
             host.connector_grant(name, SESSION, "a", "b", 1).is_err(),
             "{name}"
         );
+    }
+}
+
+/// A host over the scratch install whose `paseka.toml` names `connectors.dir` and
+/// `connectors.state` in `scratch`, and those two directories.
+fn custom_host(scratch: &Scratch) -> (Host, PathBuf, PathBuf) {
+    let dir = scratch.0.join("connectors");
+    let state = scratch.0.join("connector-state");
+    let settings = settings(scratch);
+    fs::write(
+        &settings.config,
+        format!(
+            "[connectors]\ndir = \"{}\"\nstate = \"{}\"\n",
+            dir.display(),
+            state.display()
+        ),
+    )
+    .expect("paseka.toml");
+    (Host::open(settings).expect("host"), dir, state)
+}
+
+/// The synthetic program of a custom connector.
+fn program() -> Vec<String> {
+    vec!["/usr/bin/synthetic-source".to_owned(), "--stdio".to_owned()]
+}
+
+#[test]
+fn a_custom_connector_added_is_discovered_without_enabled_and_removed_with_its_state() {
+    let scratch = Scratch::new();
+    let (host, dir, state) = custom_host(&scratch);
+
+    let manifest = host
+        .connector_custom_add("notes", "mcp", &program())
+        .expect("added");
+    let recipe = dir.join("notes/recipe.json");
+    assert_eq!(
+        manifest.command,
+        [
+            "bin/paseka-connector-custom",
+            "--kind",
+            "mcp",
+            "--recipe",
+            recipe.to_str().expect("UTF-8 path"),
+            "--",
+            "/usr/bin/synthetic-source",
+            "--stdio"
+        ]
+    );
+    assert_eq!(manifest.transport, Transport::Mcp);
+    assert_eq!(manifest.source.addresses, Vec::<String>::new());
+    assert!(dir.join("notes/bin/paseka-connector-custom").is_file());
+    assert!(!recipe.exists(), "unexplored until its recipe is written");
+    let found = discover(&dir, &[]).expect("discovery");
+    assert_eq!(found.refused, Vec::<(String, String)>::new());
+    let names: Vec<(&str, bool)> = found
+        .connectors
+        .iter()
+        .map(|c| (c.name.as_str(), c.custom))
+        .collect();
+    assert_eq!(names, [("notes", true)]);
+    assert_eq!(found.connectors[0].manifest, manifest);
+
+    fs::create_dir_all(state.join("notes/data")).expect("state dir");
+    fs::write(state.join("notes/runner.json"), "{\"cursor\": \"3\"}").expect("runner.json");
+    assert_eq!(
+        host.connector_custom_remove("notes"),
+        Ok("notes".to_owned())
+    );
+    assert!(!dir.join("notes").exists());
+    assert!(!state.join("notes").exists());
+    assert_eq!(discover(&dir, &[]).expect("discovery").connectors.len(), 0);
+}
+
+#[test]
+fn a_name_of_the_registry_or_of_an_existing_directory_is_refused_and_left_as_it_was() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let refused = |name: &str, kind: &str, command: &[String]| {
+        host.connector_custom_add(name, kind, command)
+            .expect_err(name)
+            .code
+    };
+
+    assert_eq!(refused("google", "mcp", &program()), RefusalCode::Duplicate);
+    assert!(!dir.join("google").exists());
+    let own = dir.join("notes");
+    fs::create_dir_all(&own).expect("the owner's connector");
+    fs::write(own.join("connector.json"), "{}").expect("its manifest");
+    assert_eq!(refused("notes", "cli", &program()), RefusalCode::Duplicate);
+    assert_eq!(
+        fs::read_dir(&own).expect("listing").count(),
+        1,
+        "only the owner's file"
+    );
+    for (name, kind, command) in [
+        ("Notes", "mcp", program()),
+        ("other", "api", program()),
+        ("other", "mcp", Vec::new()),
+        (
+            "other",
+            "cli",
+            vec!["/usr/bin/synthetic-source".to_owned(), String::new()],
+        ),
+    ] {
+        assert_eq!(
+            refused(name, kind, &command),
+            RefusalCode::Invalid,
+            "{name} {kind}"
+        );
+    }
+    assert!(!dir.join("other").exists());
+}
+
+#[test]
+fn removing_a_directory_that_add_did_not_create_is_refused_and_keeps_it() {
+    let scratch = Scratch::new();
+    let (host, dir, state) = custom_host(&scratch);
+    let own = dir.join("notes");
+    fs::create_dir_all(&own).expect("the owner's connector");
+    fs::write(own.join("connector.json"), "{}").expect("its manifest");
+    fs::create_dir_all(state.join("notes")).expect("its state");
+
+    for name in ["notes", "absent"] {
+        let refused = host.connector_custom_remove(name).expect_err(name);
+        assert_eq!(refused.code, RefusalCode::NotAllowed, "{name}");
+    }
+    assert!(own.join("connector.json").is_file());
+    assert!(state.join("notes").is_dir());
+}
+
+/// The recipe of the synthetic server's `list_records`.
+fn records_recipe() -> serde_json::Map<String, serde_json::Value> {
+    let recipe = serde_json::json!({"tool": "list_records", "entries": "records", "id": "id",
+        "text": "body", "cursor": "seq", "after": "after", "limit": "limit"});
+    recipe.as_object().expect("an object").clone()
+}
+
+#[test]
+fn a_recipe_through_the_client_is_written_at_0644_and_never_replaces_one() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    host.connector_custom_add("notes", "mcp", &program())
+        .expect("added");
+    let mut request = client_request(ClientOp::ConnectorCustomRecipe, None);
+    request.connector = Some("notes".to_owned());
+    request.args = Some(records_recipe());
+
+    let answer = client::handle(&host, &request);
+
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(answer.result, Some(serde_json::json!("notes")));
+    let path = dir.join("notes/recipe.json");
+    let mode = fs::metadata(&path)
+        .expect("recipe.json")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
+    let written = fs::read(&path).expect("recipe.json");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&written).expect("JSON"),
+        serde_json::Value::Object(records_recipe())
+    );
+    assert!(!dir.join("notes/recipe.json.tmp").exists());
+
+    let mut other = records_recipe();
+    other.insert("text".to_owned(), serde_json::json!("title"));
+    let refused = host
+        .connector_custom_recipe("notes", &other)
+        .expect_err("a recipe exists");
+    assert_eq!(refused.code, RefusalCode::Duplicate);
+    assert_eq!(fs::read(&path).expect("recipe.json"), written, "kept");
+}
+
+#[test]
+fn a_recipe_for_an_unmarked_directory_or_one_the_wrapper_rejects_is_refused_and_not_written() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let own = dir.join("own");
+    fs::create_dir_all(&own).expect("the owner's connector");
+    fs::write(own.join("connector.json"), "{}").expect("its manifest");
+    let refused = host
+        .connector_custom_recipe("own", &records_recipe())
+        .expect_err("unmarked");
+    assert_eq!(refused.code, RefusalCode::NotAllowed);
+    assert!(!own.join("recipe.json").exists());
+
+    host.connector_custom_add("notes", "cli", &program())
+        .expect("added");
+    let temp = dir.join("notes/recipe.json.tmp");
+    let mut unstrung = records_recipe();
+    unstrung.remove("tool");
+    unstrung.insert("limit".to_owned(), serde_json::json!(10));
+    for (recipe, why) in [
+        (
+            records_recipe(),
+            "the recipe names a tool, which only an mcp source has",
+        ),
+        (unstrung, "limit is not a non-empty string"),
+    ] {
+        let refused = host
+            .connector_custom_recipe("notes", &recipe)
+            .expect_err(why);
+        assert_eq!(refused.code, RefusalCode::Invalid, "{why}");
+        assert_eq!(refused.message, format!("{}: {why}", temp.display()));
+        assert!(!dir.join("notes/recipe.json").exists(), "{why}");
+        assert!(!temp.exists(), "{why}");
+    }
+}
+
+/// The registration of the api source of `api.example.test` whose key is `NOTES_KEY`.
+fn notes_api() -> Api {
+    Api {
+        host: "api.example.test".to_owned(),
+        header: "X-Api-Key".to_owned(),
+        prefix: "Key ".to_owned(),
+        secret: "NOTES_KEY".to_owned(),
+        explore: "/".to_owned(),
+    }
+}
+
+#[test]
+fn an_api_source_is_registered_with_its_api_json_and_a_wrapper_naming_no_program() {
+    let scratch = Scratch::new();
+    let (host, dir, state) = custom_host(&scratch);
+
+    let manifest = host
+        .connector_custom_add_api("notes", &notes_api())
+        .expect("added");
+    let recipe = dir.join("notes/recipe.json");
+    assert_eq!(
+        manifest.command,
+        [
+            "bin/paseka-connector-custom",
+            "--kind",
+            "api",
+            "--recipe",
+            recipe.to_str().expect("UTF-8 path"),
+        ]
+    );
+    let written = fs::read(dir.join("notes/api.json")).expect("api.json");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&written).expect("JSON"),
+        serde_json::json!({"host": "api.example.test", "header": "X-Api-Key", "prefix": "Key ",
+            "secret": "NOTES_KEY", "explore": "/"})
+    );
+    assert!(dir.join("notes/custom").is_file());
+    let found = discover(&dir, &[]).expect("discovery");
+    assert_eq!(found.refused, Vec::<(String, String)>::new());
+    assert_eq!(found.connectors[0].api, Some(notes_api()));
+    assert_eq!(found.connectors[0].manifest, manifest);
+
+    fs::create_dir_all(state.join("notes")).expect("state dir");
+    assert_eq!(
+        host.connector_custom_remove("notes"),
+        Ok("notes".to_owned())
+    );
+    assert!(!dir.join("notes").exists());
+    assert!(!state.join("notes").exists());
+}
+
+#[test]
+fn an_api_source_through_the_client_reads_its_key_as_a_bearer_authorization_by_default() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let add = |args: serde_json::Value| {
+        let mut request = client_request(ClientOp::ConnectorCustomAdd, None);
+        request.connector = Some("notes".to_owned());
+        request.kind = Some("api".to_owned());
+        request.args = args.as_object().cloned();
+        client::handle(&host, &request)
+    };
+
+    for args in [
+        serde_json::json!({"host": "api.example.test"}),
+        serde_json::json!({"host": "api.example.test", "secret": "NOTES_KEY", "method": "POST"}),
+        serde_json::json!({"host": "api.example.test", "secret": 7}),
+    ] {
+        let refusal = add(args.clone()).refusal.expect("refused");
+        assert_eq!(refusal.code, RefusalCode::Invalid, "{args}");
+        assert!(!dir.join("notes").exists(), "{args}");
+    }
+    let answer = add(serde_json::json!({"host": "api.example.test", "secret": "NOTES_KEY"}));
+    assert!(answer.ok, "{answer:?}");
+    let written = fs::read(dir.join("notes/api.json")).expect("api.json");
+    assert_eq!(
+        serde_json::from_slice::<Api>(&written).expect("a registration"),
+        Api {
+            header: "Authorization".to_owned(),
+            prefix: "Bearer ".to_owned(),
+            ..notes_api()
+        }
+    );
+}
+
+#[test]
+fn an_api_source_through_the_client_explores_its_own_absolute_path_or_else_the_root() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let add = |explore: Option<&str>| {
+        let mut args = serde_json::json!({"host": "api.example.test", "secret": "NOTES_KEY"});
+        if let Some(explore) = explore {
+            args["explore"] = serde_json::json!(explore);
+        }
+        let mut request = client_request(ClientOp::ConnectorCustomAdd, None);
+        request.connector = Some("notes".to_owned());
+        request.kind = Some("api".to_owned());
+        request.args = args.as_object().cloned();
+        client::handle(&host, &request)
+    };
+    let kept = || {
+        let written = fs::read(dir.join("notes/api.json")).expect("api.json");
+        serde_json::from_slice::<Api>(&written)
+            .expect("a registration")
+            .explore
+    };
+
+    for (explore, message) in [
+        ("v1/index", r#"explore "v1/index" is not an absolute path"#),
+        (
+            "/v1/an index",
+            r#"explore "/v1/an index" holds a space, a control character or other than ASCII"#,
+        ),
+        (
+            "/v1/index\n",
+            r#"explore "/v1/index\n" holds a space, a control character or other than ASCII"#,
+        ),
+        (
+            "/v1/\u{7f}",
+            r#"explore "/v1/\u{7f}" holds a space, a control character or other than ASCII"#,
+        ),
+    ] {
+        let refusal = add(Some(explore)).refusal.expect("refused");
+        assert_eq!(refusal.code, RefusalCode::Invalid, "{explore:?}");
+        assert_eq!(refusal.message, message);
+        assert!(!dir.join("notes").exists(), "{explore:?}");
+    }
+
+    let answer = add(Some("/v1/index?verbose=1"));
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(kept(), "/v1/index?verbose=1");
+    assert_eq!(
+        host.connector_custom_remove("notes"),
+        Ok("notes".to_owned())
+    );
+    let answer = add(None);
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(kept(), "/");
+}
+
+#[test]
+fn an_api_registration_that_could_reach_elsewhere_or_hold_no_key_is_invalid_and_leaves_nothing() {
+    let scratch = Scratch::new();
+    let (host, dir, _) = custom_host(&scratch);
+    let at = |host: &str| Api {
+        host: host.to_owned(),
+        ..notes_api()
+    };
+    let cases = [
+        (at("192.0.2.7"), r#"host "192.0.2.7" is an IP literal"#),
+        (
+            at("[2001:db8::7]"),
+            r#"host "[2001:db8::7]" is an IP literal"#,
+        ),
+        (at("2001:db8::7"), r#"host "2001:db8::7" is an IP literal"#),
+        (at("localhost"), r#"host "localhost" is localhost"#),
+        (
+            at("notes.localhost"),
+            r#"host "notes.localhost" is localhost"#,
+        ),
+        (
+            at("api.example.test:8443"),
+            r#"host "api.example.test:8443" has a port; an api source is reached at 443"#,
+        ),
+        (
+            at("api.example.test/v1"),
+            r#"host "api.example.test/v1" has a path"#,
+        ),
+        (
+            at("API.example.test"),
+            r#"host "API.example.test" is not a lowercase DNS name"#,
+        ),
+        (
+            Api {
+                header: "X Api Key".to_owned(),
+                ..notes_api()
+            },
+            r#"header "X Api Key" is not an RFC 9110 token"#,
+        ),
+        (
+            Api {
+                header: "X-Api-Key:".to_owned(),
+                ..notes_api()
+            },
+            r#"header "X-Api-Key:" is not an RFC 9110 token"#,
+        ),
+        (
+            Api {
+                header: "Host".to_owned(),
+                ..notes_api()
+            },
+            "header Host is one the request sets itself",
+        ),
+        (
+            Api {
+                secret: String::new(),
+                ..notes_api()
+            },
+            r#"secret "" is not a stash secret name"#,
+        ),
+    ];
+    for (api, message) in cases {
+        let refused = host
+            .connector_custom_add_api("notes", &api)
+            .expect_err(message);
+        assert_eq!(refused.code, RefusalCode::Invalid, "{message}");
+        assert_eq!(refused.message, message);
+        assert!(!dir.join("notes").exists(), "{message}");
     }
 }

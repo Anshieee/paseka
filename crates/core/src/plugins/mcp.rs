@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paseka_contracts::BUILD_VERSION;
 use paseka_contracts::generated::c12::Face;
@@ -38,6 +38,32 @@ pub const IO_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_HEAD: usize = 16 * 1024;
 /// The most bytes of a request body.
 pub const MAX_BODY: usize = 1024 * 1024;
+
+/// A stream whose every read ends by one deadline: a client that sends its request a byte at a
+/// time cannot hold a connection past the deadline (a timeout per read alone would let it).
+pub struct Deadline<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl<'a> Deadline<'a> {
+    /// Reads of `stream` until `until`.
+    pub fn new(stream: &'a TcpStream, until: Instant) -> Self {
+        Self { stream, until }
+    }
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        let mut stream = self.stream;
+        stream.read(buf)
+    }
+}
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -258,6 +284,16 @@ pub fn read_request(input: &mut impl Read) -> Result<Request, Option<u16>> {
     if request.header("transfer-encoding").is_some() {
         return Err(Some(501));
     }
+    // Two `Content-Length` fields are a smuggling shape (RFC 9112 section 6.3): refused.
+    if request
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "content-length")
+        .count()
+        > 1
+    {
+        return Err(Some(400));
+    }
     let length = match request.header("content-length") {
         None => 0,
         Some(v) => v.parse::<usize>().map_err(|_| Some(400))?,
@@ -321,10 +357,11 @@ impl Server {
         }
     }
 
+    /// Serves one request, read whole within [`IO_TIMEOUT`].
     fn connection(&self, mut stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-        let answer = match read_request(&mut stream) {
+        let mut input = Deadline::new(&stream, Instant::now() + IO_TIMEOUT);
+        let answer = match read_request(&mut input) {
             Ok(request) => self.handle(&request),
             Err(Some(status)) => Answer::empty(status),
             Err(None) => return,
@@ -606,7 +643,7 @@ fn goal_nudges_tool(lang: &str) -> Value {
             "properties": {
                 "set": {
                     "type": "object",
-                    "description": "Setting key to its new value: quiet_start, quiet_end (HH:MM), goal_nudges (bool), goal_nudges_intensity (rarely, normally, often), goal_nudges_max_per_day (1-6), goal_nudges_min_gap_hours (1-12), goal_nudges_exclude (plugin names), goal_nudges_lone_message (bool); an empty text restores the default.",
+                    "description": "Setting key to its new value: quiet_start, quiet_end (HH:MM), goal_nudges (bool), goal_nudges_intensity (rarely, normally, often), goal_nudges_max_per_day (1-6), goal_nudges_min_gap_hours (1-12), goal_nudges_exclude (plugin names), goal_nudges_lone_message (bool), aim_reminders (bool), aim_reminders_step_days (days 1-365, comma-separated), aim_reminders_step_every_days (1-365), aim_reminders_due_days (days 0-30, comma-separated), aim_reminders_silence_days (1-365), aim_reminders_still_needed_days (days 1-365, comma-separated, the last repeating); an empty text restores the default.",
                     "additionalProperties": {"type": ["string", "number", "boolean", "array"]}
                 },
                 "pause_until": {"type": "string", "description": "YYYY-MM-DD or today; empty resumes."}
@@ -693,6 +730,41 @@ pub fn loopback_origin(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_content_lengths_are_refused() {
+        let raw = b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(read_request(&mut &raw[..]), Err(Some(400)));
+    }
+
+    #[test]
+    fn a_request_sent_a_byte_at_a_time_ends_at_the_deadline() {
+        use std::io::Write as _;
+        use std::net::TcpListener;
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        // A byte every 20 ms for 3 s: no single read waits long, the whole request never ends.
+        let trickle = std::thread::spawn(move || {
+            for _ in 0..150 {
+                if client.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let started = Instant::now();
+        let mut input = Deadline::new(&server, started + Duration::from_millis(200));
+        assert_eq!(read_request(&mut input), Err(None));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        drop(server);
+        trickle.join().unwrap();
+    }
 
     #[test]
     fn hosts_origins_and_requests() {

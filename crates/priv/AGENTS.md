@@ -34,4 +34,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Released static in `ci/release.sh`; `deploy/install.sh` checks its sum but never installs it.
   The owner installs it as root to `/usr/local/lib/paseka/paseka-priv` (runbook
   `docs/dev/runbooks/mvp-pilot-cutover.md` part 5.2), never into the paseka account's home.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

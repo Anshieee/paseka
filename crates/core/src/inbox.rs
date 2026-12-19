@@ -361,7 +361,9 @@ impl Inbox {
                 Some("uncertain") => &mut counts.uncertain,
                 Some(_) => return Err(Error::UnknownStatus),
             };
-            *slot = count.unsigned_abs();
+            // COUNT(*) is never negative; a negative value is a broken read, not a count.
+            *slot = u64::try_from(count)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, count))?;
         }
         counts.reconciled = Some(reconciled);
         Ok(counts)

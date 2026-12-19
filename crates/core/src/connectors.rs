@@ -1,13 +1,20 @@
 //! The source connectors' runner (ADR-0056 sections 3 to 5.5): discovery of the connected
 //! connectors, one run of a stdio or MCP connector in its transient unit over pipes into C10
-//! `put` with its network broker, its state and lock, its run record, `reset`, the schedule of
-//! `serve`, and the launcher inside the unit with its Landlock.
+//! `put`, or the exploration of a custom connector without a recipe, with its network broker,
+//! its state and lock, its run record, `reset`, the schedule of `serve`, and the launcher inside
+//! the unit with its Landlock.
 
+mod api;
 pub(crate) mod broker;
 mod cursor;
 mod daemon;
+mod explore;
+#[cfg(test)]
+mod fake_google;
+pub mod holder;
 mod manifest;
 mod mcp;
+pub mod policy;
 mod put;
 mod sandbox;
 mod schedule;
@@ -17,7 +24,7 @@ mod unit;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufReader, Read as _, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -27,22 +34,28 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use paseka_contracts::config::{Config, Value};
+use paseka_contracts::config::Config;
 use paseka_contracts::generated::c10::PutRequest;
 use paseka_contracts::generated::c11::{
     ErrorCode, Grants, GrantsLandlock, GrantsNetwork, Item, Request, RunOutcome, RunRecord,
     Transport,
 };
 
+pub(crate) use api::API;
+pub use api::Api;
 pub use cursor::reset;
+pub(crate) use cursor::stage;
 pub use daemon::{Wake, say, serve, stop_on_signals, sync_every};
+pub(crate) use manifest::{CUSTOM, CUSTOM_PROGRAM, MANIFEST, RECIPE, c11_version};
 pub use manifest::{Connector, Discovery, discover, enabled, is_name};
 pub(crate) use sandbox::confine;
 pub use unit::{Launch, REFUSED_EXIT, exec, refusal_line};
 
+use crate::config::optional;
 use crate::serve::now;
-use broker::{Broker, Policy};
+use broker::{Broker, Entry, Grant, Policy};
 use cursor::{STATE, State};
+use policy::Caller;
 use put::MAX_BODY;
 use stderr::{Launcher, Seen, Stderr};
 use stdio::{Event, MAX_LINE, Read};
@@ -135,8 +148,9 @@ pub fn append(log: &Path, record: &RunRecord) -> io::Result<()> {
 
 /// Runs `connector` once in its transient unit through `systemd-run`, whose stdio are this
 /// process's pipes, puts its items into the archive under its name as `uid`, and moves its
-/// cursor after the archive answered every item before it. A run of the same connector in
-/// flight in any process makes it `busy`; `runs` holds its unit while it runs.
+/// cursor after the archive answered every item before it. A registered custom connector without
+/// a recipe is explored instead: its listing is stored and the run ends `internal`. A run of the
+/// same connector in flight in any process makes it `busy`; `runs` holds its unit while it runs.
 ///
 /// # Errors
 /// The clock is before the Unix epoch.
@@ -176,7 +190,7 @@ pub fn run(
                 grants.unwrap_or_else(|_| no_grants()),
             ));
         }
-        Ok(Some((_lock, prepared))) => {
+        Ok(Some((_lock, _key_file, prepared))) => {
             tally.state.clone_from(&prepared.state);
             let mut sink = Sink {
                 source: &connector.name,
@@ -319,28 +333,88 @@ struct Refusal {
 /// A run ready to start.
 struct Prepared {
     transport: Transport,
+    /// Whether the run explores a registered custom connector that has no recipe.
+    explore: bool,
     unit: String,
     timeout: u64,
     /// `<connectors.run_dir>/<unit>.sock`.
     broker: PathBuf,
     policy: Policy,
+    /// The grant the broker sends the run's calls with, when its key is one of the registry.
+    grant: Option<Grant>,
     launcher: PathBuf,
     launch: Launch,
     request: Request,
     state_dir: PathBuf,
     /// The state as the run started it.
     state: State,
+    /// The key the run's `Request.key_file` names, to be written from the stash.
+    stash_key: Option<StashKey>,
 }
 
-/// The run lock of `connector` and its prepared run started at Unix time `since`, whose whole
-/// `second` names the unit; none while another run holds the lock.
+/// The owner's record of the manifest's `key`.
+enum OwnerKey {
+    /// `connectors.<name>.key_file`, the path of a file the runner never reads.
+    File(String),
+    /// `connectors.<name>.secrets`, each named stash secret with its value.
+    Secrets(Vec<(String, String)>),
+}
+
+/// A run's key env-file to write from stash secrets: its path and each secret's name and value.
+struct StashKey {
+    path: PathBuf,
+    secrets: Vec<(String, String)>,
+}
+
+/// A run's key env-file the runner wrote, removed on drop.
+struct KeyFile(PathBuf);
+
+impl KeyFile {
+    /// Creates the file of `key` with mode 0600, failing when it exists, with one line per
+    /// secret: its name, `=` and its value as a JSON string, so a newline or quote stays inside
+    /// the line.
+    fn write(key: &StashKey) -> Result<Self, Refusal> {
+        let mut text = String::new();
+        for (name, value) in &key.secrets {
+            let quoted = serde_json::to_string(value).map_err(|e| Refusal {
+                code: "key_unreadable",
+                reason: format!("secret {name}: {e}"),
+            })?;
+            let _ = writeln!(text, "{name}={quoted}");
+        }
+        let failed = |e: io::Error| Refusal {
+            code: "run_dir",
+            reason: format!("key file {}: {e}", key.path.display()),
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key.path)
+            .map_err(failed)?;
+        let written = Self(key.path.clone());
+        file.write_all(text.as_bytes()).map_err(failed)?;
+        Ok(written)
+    }
+}
+
+impl Drop for KeyFile {
+    fn drop(&mut self) {
+        // A drop cannot report; the file lies in the runner's own 0700 `run_dir`.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The run lock of `connector`, the key file written for the run from the stash, and its
+/// prepared run started at Unix time `since`, whose whole `second` names the unit; none while
+/// another run holds the lock, and then no key file is written.
 fn begin(
     config: &Config,
     paths: &Paths,
     connector: &Connector,
     grants: &Grants,
     (since, second): (f64, u64),
-) -> Result<Option<(File, Prepared)>, Refusal> {
+) -> Result<Option<(File, Option<KeyFile>, Prepared)>, Refusal> {
     let state_dir = paths.state.join(&connector.name);
     let data_dir = state_dir.join("data");
     if !data_dir.is_absolute() {
@@ -393,7 +467,10 @@ fn begin(
         code: "state_unwritable",
         reason: format!("{}: {e}", state_dir.join(STATE).display()),
     })?;
-    Ok(Some((lock, prepared)))
+    let key_file = (prepared.stash_key.take())
+        .map(|key| KeyFile::write(&key))
+        .transpose()?;
+    Ok(Some((lock, key_file, prepared)))
 }
 
 /// The request without its cursor, the unit and the launch of a run of `connector` under the
@@ -409,18 +486,15 @@ fn prepare(
     let manifest = &connector.manifest;
     let state_dir = paths.state.join(name);
     let data_dir = state_dir.join("data");
-    let key_file = match &manifest.key {
-        None => None,
-        Some(key) => Some(key_file(config, name, key)?),
-    };
     let request_data_dir = path_text(&data_dir)?;
     let unit = unit::unit_name(name, at);
     let broker = broker_socket(&paths.run_dir, &unit)?;
+    let key = run_key(config, name, manifest.key.as_deref(), &broker)?;
     let contract = manifest::c11_version().map_err(|reason| Refusal {
         code: "contract",
         reason,
     })?;
-    let (program, args) = match manifest.command.split_first() {
+    let (program, mut args): (_, Vec<OsString>) = match manifest.command.split_first() {
         Some((program, args)) => (program, args.iter().map(OsString::from).collect()),
         None => {
             return Err(Refusal {
@@ -429,6 +503,13 @@ fn prepare(
             });
         }
     };
+    let explore = connector.custom && !connector.dir.join(RECIPE).exists();
+    if connector.custom {
+        // The wrapper's read-only rule refuses a cli source that the owner's record widens.
+        let granted = [OsString::from("--granted"), widenings(grants).into()];
+        let explored = explore.then(|| OsString::from("--explore"));
+        args = explored.into_iter().chain(granted).chain(args).collect();
+    }
     let program = if program.starts_with('/') {
         PathBuf::from(program)
     } else {
@@ -440,12 +521,32 @@ fn prepare(
     })?;
     let paths = |list: &Option<Vec<String>>| list.iter().flatten().map(PathBuf::from).collect();
     let (policy, direct) = network(&manifest.source.addresses, grants);
+    let grant = match &connector.api {
+        // The key reaches only the holder; the run sees no key file.
+        Some(api) => Some(StashGrant {
+            entry: Entry::Api {
+                name: name.clone(),
+                api: api.clone(),
+            },
+            secrets: stash_secrets(config, &format!("{API} of {name}"), &api.secret)?,
+        }),
+        None => key.grant,
+    };
+    let grant = grant.map(|stash| Grant {
+        entry: stash.entry,
+        caller: Caller::Background,
+        secrets: stash.secrets.into_iter().collect(),
+        holder: launcher.with_file_name(holder::PROGRAM),
+    });
+    let key_file = key.file;
     Ok(Prepared {
         transport: manifest.transport,
+        explore,
         unit,
         timeout: manifest.timeout.unwrap_or(unit::DEFAULT_TIMEOUT),
         broker,
         policy,
+        grant,
         launcher,
         launch: Launch {
             name: name.clone(),
@@ -468,7 +569,73 @@ fn prepare(
         },
         state_dir,
         state: State::default(),
+        stash_key: key.stash,
     })
+}
+
+/// How a run gets the key its manifest names.
+#[derive(Default)]
+struct RunKey {
+    /// `Request.key_file`: the owner's file, or the one the runner writes from the stash.
+    file: Option<String>,
+    /// The file to write from the stash.
+    stash: Option<StashKey>,
+    /// A grant of the registry, which reaches only the broker.
+    grant: Option<StashGrant>,
+}
+
+/// A grant of the registry, or a registered api source, and its stash secrets.
+struct StashGrant {
+    entry: Entry,
+    secrets: Vec<(String, String)>,
+}
+
+/// The key of the run of `name` whose manifest names `key`, with its broker socket `broker`: a
+/// key file for a key of the owner's, or the broker's grant for a key that names a grant of the
+/// registry, which only `connectors.<name>.secrets` makes up.
+fn run_key(
+    config: &Config,
+    name: &str,
+    key: Option<&str>,
+    broker: &Path,
+) -> Result<RunKey, Refusal> {
+    let Some(key) = key else {
+        return Ok(RunKey::default());
+    };
+    let grant = paseka_stash::connectors::find(key)
+        .filter(|entry| matches!(entry.check, paseka_stash::connectors::Check::OAuth(_)));
+    match (owner_key(config, name, key)?, grant) {
+        (OwnerKey::Secrets(secrets), Some(entry)) => Ok(RunKey {
+            grant: Some(StashGrant {
+                entry: Entry::Registry(entry),
+                secrets,
+            }),
+            ..RunKey::default()
+        }),
+        (OwnerKey::File(_), Some(_)) => Err(Refusal {
+            code: "owner_record",
+            reason: format!(
+                "key {key} is a grant, which only the broker holds: set connectors.{name}.secrets, \
+                 not connectors.{name}.key_file"
+            ),
+        }),
+        (OwnerKey::File(path), None) => Ok(RunKey {
+            file: Some(path),
+            ..RunKey::default()
+        }),
+        (OwnerKey::Secrets(secrets), None) => {
+            let path = broker.with_extension("key");
+            let text = path.to_str().map(str::to_owned).ok_or_else(|| Refusal {
+                code: "run_dir",
+                reason: format!("key file {} is not UTF-8", path.display()),
+            })?;
+            Ok(RunKey {
+                file: Some(text),
+                stash: Some(StashKey { path, secrets }),
+                grant: None,
+            })
+        }
+    }
 }
 
 /// The broker socket of `unit` in `run_dir`, a path `OpenFile=` and `sun_path` take.
@@ -517,34 +684,90 @@ fn network(listed: &[String], grants: &Grants) -> (Policy, Option<Vec<u16>>) {
     (policy, direct)
 }
 
-/// The owner's `connectors.<name>.key_file` for the manifest's `key`: an absolute path of an
-/// existing file, which the runner never reads.
-fn key_file(config: &Config, name: &str, key: &str) -> Result<String, Refusal> {
+/// The owner's record of the manifest's `key`: either `connectors.<name>.key_file` or
+/// `connectors.<name>.secrets`.
+fn owner_key(config: &Config, name: &str, key: &str) -> Result<OwnerKey, Refusal> {
     let refusal = |code, reason| Refusal { code, reason };
-    let setting = format!("connectors.{name}.key_file");
-    let path = match optional(config, &setting) {
-        Ok(Some(path)) => path,
-        Ok(None) => {
-            return Err(refusal(
-                "key_not_configured",
-                format!("the manifest needs key {key} and {setting} is not set"),
-            ));
-        }
-        Err(reason) => return Err(refusal("owner_record", reason)),
-    };
+    let file = format!("connectors.{name}.key_file");
+    let secrets = format!("connectors.{name}.secrets");
+    let read =
+        |setting: &str| optional(config, setting).map_err(|reason| refusal("owner_record", reason));
+    match (read(file.as_str())?, read(secrets.as_str())?) {
+        (Some(_), Some(_)) => Err(refusal(
+            "owner_record",
+            format!("set {file} or {secrets}, not both"),
+        )),
+        (Some(path), None) => key_file(&file, path).map(OwnerKey::File),
+        (None, Some(names)) => stash_secrets(config, &secrets, &names).map(OwnerKey::Secrets),
+        (None, None) => Err(refusal(
+            "key_not_configured",
+            format!("the manifest needs key {key} and neither {file} nor {secrets} is set"),
+        )),
+    }
+}
+
+/// The owner's key file `path` of `setting`: an absolute path of an existing file, which the
+/// runner never reads.
+fn key_file(setting: &str, path: String) -> Result<String, Refusal> {
     if !Path::new(&path).is_absolute() {
-        return Err(refusal(
-            "key_file_not_absolute",
-            format!("{setting} {path} is not absolute"),
-        ));
+        return Err(Refusal {
+            code: "key_file_not_absolute",
+            reason: format!("{setting} {path} is not absolute"),
+        });
     }
     if !Path::new(&path).is_file() {
-        return Err(refusal(
-            "key_not_configured",
-            format!("{setting} {path} is not a file"),
-        ));
+        return Err(Refusal {
+            code: "key_not_configured",
+            reason: format!("{setting} {path} is not a file"),
+        });
     }
     Ok(path)
+}
+
+/// Each secret of the comma-separated `list` of the owner's `setting` with its value from the
+/// owner's stash; a secret the stash does not hold or cannot open refuses by its name.
+fn stash_secrets(
+    config: &Config,
+    setting: &str,
+    list: &str,
+) -> Result<Vec<(String, String)>, Refusal> {
+    let refusal = |code, reason| Refusal { code, reason };
+    let names = enabled(list);
+    if names.is_empty() {
+        return Err(refusal(
+            "key_not_configured",
+            format!("{setting} names no secret"),
+        ));
+    }
+    if let Some(bad) = names.iter().find(|n| !paseka_stash::valid_name(n)) {
+        return Err(refusal(
+            "owner_record",
+            format!("{setting}: {bad:?} is not a stash secret name"),
+        ));
+    }
+    let dir = crate::config::stash_dir(config, &|var| std::env::var_os(var))
+        .map_err(|reason| refusal("owner_record", reason))?
+        .ok_or_else(|| {
+            refusal(
+                "key_unreadable",
+                format!("{setting}: stash.dir is unset and HOME gives no default"),
+            )
+        })?;
+    let store = paseka_stash::Store::new(dir);
+    names
+        .into_iter()
+        .map(|name| match store.get(&name) {
+            Ok(Some(value)) => Ok((name, value)),
+            Ok(None) => Err(refusal(
+                "key_unreadable",
+                format!("{setting}: the stash holds no secret {name}"),
+            )),
+            Err(e) => Err(refusal(
+                "key_unreadable",
+                format!("{setting}: secret {name}: {e}"),
+            )),
+        })
+        .collect()
 }
 
 /// The UTF-8 text of `path` for the request.
@@ -613,6 +836,26 @@ fn grants(config: &Config, name: &str) -> Result<Grants, Refusal> {
     })
 }
 
+/// The keys of the owner's widenings in `grants`, comma-separated, or `none`.
+fn widenings(grants: &Grants) -> String {
+    let set = |list: Option<&Vec<String>>| list.is_some_and(|l| !l.is_empty());
+    let keys: Vec<&str> = [
+        ("allow", set(grants.allow.as_ref())),
+        ("read", set(grants.read.as_ref())),
+        ("write", set(grants.write.as_ref())),
+        ("network", grants.network.is_some()),
+        ("landlock", grants.landlock.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(key, on)| on.then_some(key))
+    .collect();
+    if keys.is_empty() {
+        "none".to_owned()
+    } else {
+        keys.join(",")
+    }
+}
+
 fn no_grants() -> Grants {
     Grants {
         allow: None,
@@ -620,15 +863,6 @@ fn no_grants() -> Grants {
         write: None,
         network: None,
         landlock: None,
-    }
-}
-
-/// The string of `key`, none when unset; an error names a key of another kind.
-fn optional(config: &Config, key: &str) -> Result<Option<String>, String> {
-    match config.get(key).map(|e| &e.value) {
-        None => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(format!("{key} must be a string")),
     }
 }
 
@@ -749,7 +983,11 @@ struct End {
 /// Starts the run's broker and unit, feeds the connector's lines to `sink` and waits for it;
 /// the broker ends with the run.
 fn drive(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
-    let broker = match Broker::listen(&prepared.broker, prepared.policy.clone()) {
+    let broker = match Broker::listen(
+        &prepared.broker,
+        prepared.policy.clone(),
+        prepared.grant.clone(),
+    ) {
         Ok(broker) => broker,
         Err(reason) => {
             return End {
@@ -808,6 +1046,9 @@ fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
     };
     let watch = child.stderr.take().map(|pipe| watch_stderr(pipe, on_start));
     let stop = match prepared.transport {
+        _ if prepared.explore => {
+            explore::feed(&mut child, sink.state_dir, prepared.state.last_start)
+        }
         Transport::Stdio => feed(&mut child, &prepared.request, sink),
         Transport::Mcp => mcp::feed(&mut child, &prepared.request, sink),
     };
@@ -815,7 +1056,9 @@ fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
     let stopped = match stop {
         Stop::Protocol(_) | Stop::Archive(_) => stop_unit(&mut child, &prepared.unit),
         // The MCP server got the end of its stdin after its last answer and should exit.
-        Stop::Done | Stop::Error(..) if prepared.transport == Transport::Mcp => {
+        Stop::Done | Stop::Error(..)
+            if prepared.transport == Transport::Mcp && !prepared.explore =>
+        {
             let (ended, stopped) = mcp::linger(watch.as_ref(), mcp::LINGER, || {
                 stop_unit(&mut child, &prepared.unit)
             });

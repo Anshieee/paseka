@@ -144,6 +144,21 @@ def test_clone_with_unpushed_branch_stash_or_lent_objects_is_kept(world):
     assert lender.exists() and borrower.exists()
 
 
+def test_a_clone_whose_alternates_name_a_missing_dir_is_skipped_with_its_own_reason(tmp_path):
+    """Its lender is gone (removed by hand or before lenders were kept): git cannot read its objects, so it is
+    neither verified as pushed nor removed, and the reason says why."""
+    clone = tmp_path / 'cards' / 'h_borrower' / 'repo'
+    run('init', '-q', '-b', 'main', str(clone))
+    (clone / 'a').write_text('a')
+    run('add', 'a', cwd=clone)
+    run('commit', '-qm', 'a', cwd=clone)
+    run('remote', 'add', 'origin', str(tmp_path / 'remote.git'), cwd=clone)
+    gone = tmp_path / 'cards' / 'h_lender' / 'repo' / '.git' / 'objects'
+    (clone / '.git' / 'objects' / 'info' / 'alternates').write_text(f'{gone}\n')
+    with pytest.raises(rotation.Skip, match=f'^dangling alternates: {re.escape(str(gone))}$'):
+        rotation.inspect(clone)
+
+
 def test_clone_hosting_a_worktree_goes_only_after_the_worktree(world):
     w = world
     host = w['clone']('h_host')

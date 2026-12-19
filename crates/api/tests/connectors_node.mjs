@@ -99,7 +99,7 @@ function currentSubtab() { const a = withAttr(main, 'aria-current', 'page')[0]; 
 let release = null;
 routes['GET /api/connectors'] = function () { return new Promise(function (r) { release = function () { r({ body: CONNECTORS }); }; }); };
 const dir = process.argv[2];
-for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
 await settle();
 check(currentSubtab() === 'Connectors', 'the Connectors sub-tab is current, got ' + currentSubtab());
 check(!status().hidden && status().textContent.indexOf('Checking the connectors') === 0, 'a loading line shows while the checks run, got «' + status().textContent + '»');
@@ -196,6 +196,15 @@ await settle();
 const error = main.querySelector('p.conn-error');
 check(error && error.textContent === 'Error: the host is busy', 'a host failure shows as the page\'s error, got «' + (error ? error.textContent : '') + '»');
 check(rows().length === 0 && main.querySelector('p.empty') === null && status().hidden, 'a host failure shows no list and no loading line');
+
+// An answer that never comes ends as the page's error once the page's deadline passed, not as "Checking…" for ever.
+routes['GET /api/connectors'] = function () { return new Promise(function () {}); };
+again.click();
+await settle();
+check(!status().hidden, 'the loading line shows while the answer is missing');
+await runTimers();
+const lost = main.querySelector('p.conn-error');
+check(lost && lost.textContent.indexOf('Error: ') === 0 && status().hidden, 'a missing answer becomes the page\'s error, got «' + (lost ? lost.textContent : '') + '»');
 
 // The settings search lists the connector plugin under Connectors.
 routes['GET /api/connectors'] = function () { return { body: CONNECTORS }; };

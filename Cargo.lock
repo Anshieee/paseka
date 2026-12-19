@@ -787,11 +787,23 @@ name = "paseka-civil"
 version = "0.0.1"
 
 [[package]]
-name = "paseka-connector-mcp-example"
+name = "paseka-connector-custom"
 version = "0.0.1"
 dependencies = [
  "listenfd",
  "paseka-contracts",
+ "serde_json",
+]
+
+[[package]]
+name = "paseka-connector-google"
+version = "0.0.1"
+dependencies = [
+ "listenfd",
+ "paseka-civil",
+ "paseka-contracts",
+ "paseka-stash",
+ "rustix",
  "serde_json",
 ]
 
@@ -821,6 +833,7 @@ dependencies = [
  "landlock",
  "paseka-civil",
  "paseka-contracts",
+ "paseka-https",
  "paseka-stash",
  "paseka-toml-subset",
  "rusqlite",
@@ -911,6 +924,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "paseka-https"
+version = "0.0.1"
+dependencies = [
+ "rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "paseka-infer"
 version = "0.0.1"
 dependencies = [
@@ -965,11 +986,10 @@ name = "paseka-plugin-garmin"
 version = "0.0.1"
 dependencies = [
  "paseka-contracts",
+ "paseka-https",
  "rusqlite",
  "rustix",
- "rustls",
  "serde_json",
- "webpki-roots",
 ]
 
 [[package]]

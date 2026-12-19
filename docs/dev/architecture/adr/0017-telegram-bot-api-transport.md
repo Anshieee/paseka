@@ -89,9 +89,9 @@ binary adds the row to `ci/budgets.sh` for the musl release build:
 
 | Measure | Limit | Environment variable |
 |---|---|---|
-| Static size | ≤ 3,670,016 B (3.5 MiB) since ADR-0185 (aws-lc-rs); 2,764,800 B before, statically linked | `ULEI_TG_MAX_BINARY_BYTES` |
-| Idle RSS | ≤ 4,096 kB (4 MiB) | `ULEI_TG_MAX_RSS_KB` |
-| Idle wake-ups | 0 voluntary context switches over 10 s idle | `ULEI_TG_MAX_IDLE_WAKEUPS` |
+| Static size | ≤ 3,670,016 B (3.5 MiB) since ADR-0185 (aws-lc-rs); 2,764,800 B before, statically linked | `PASEKA_TG_MAX_BINARY_BYTES` |
+| Idle RSS | ≤ 4,096 kB (4 MiB) | `PASEKA_TG_MAX_RSS_KB` |
+| Idle wake-ups | 0 voluntary context switches over 10 s idle | `PASEKA_TG_MAX_IDLE_WAKEUPS` |
 
 The static size limit is the owner's: the shared TZif reader of `paseka-civil` (ADR-0166) took
 the musl `paseka-tg` built in CI from 2,618,320 B on main 5924f715 to 2,626,512 B on ac4da0c6

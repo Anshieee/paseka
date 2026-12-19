@@ -166,8 +166,11 @@ impl Classifier {
     }
 
     /// The text of the answer to `prompt`; a call past the deadline or under a fired
-    /// `interrupt` is cancelled.
+    /// `interrupt` is cancelled, and none is sent when `interrupt` fired before.
     fn ask(&self, prompt: &str, interrupt: &Interrupt) -> Result<String, String> {
+        if interrupt.is_interrupted() {
+            return Err(agent::Ended::Interrupted.to_string());
+        }
         let request = TurnRequest {
             route: self.route.clone(),
             system: None,

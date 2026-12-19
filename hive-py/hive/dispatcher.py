@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -107,6 +108,8 @@ class Dispatcher:
         self._urgent_host_limit = None
         self._floors_ok = False
         self._nudged_at = None
+        # Runs whose unit stop failed in this tick: wake_after_processes tries each once per tick (advance runs twice).
+        self._stop_failed = set()
 
     def urgent_room(self):
         """Host room for an urgent-lane run: with [resources] enabled this tick's RAM and disk floors (urgent_floor_mb,
@@ -130,12 +133,13 @@ class Dispatcher:
         return 'cap' if pool_active >= pool_ceiling or active >= res.get('max_local_runs', 2) else None
 
     def record_urgent(self, card_id, run_id, bypass):
-        """Inside the claim tx: keep the last urgent admission and the gate reasons it bypassed in resource_gate."""
+        """Inside the claim tx: keep the last urgent admission and the gate reasons it bypassed in resource_gate. Only a
+        tick writes that row, so a claim before the dispatcher's first one (register-turn) starts it."""
         if not self.cfg.get('resources', {}).get('enabled', False):
             return
-        gate, _ = store.meta_get(self.conn, 'resource_gate')
+        gate = store.meta_get(self.conn, 'resource_gate')[0] or {}
         gate['last_urgent'] = {'card': card_id, 'run': run_id, 'bypass': bypass, 'at': self.clock(),
-                               'bypassed': gate['reason'] if bypass == 'pressure' else None}
+                               'bypassed': gate.get('reason') if bypass == 'pressure' else None}
         store.meta_set(self.conn, 'resource_gate', gate)
 
     def local_active(self, all_runs=False):
@@ -159,7 +163,7 @@ class Dispatcher:
         # Prune all expired claims before counting, even when admission is closed.
         self.conn.execute('''DELETE FROM gate_jobs WHERE started_at + 90 + CASE mode WHEN 'judge' THEN ? ELSE COALESCE(
             (SELECT gate_timeout FROM cards WHERE cards.id=gate_jobs.card_id), ?) END < ?''',
-            (self.cfg['judge']['timeout_s'], self.cfg.get('gate_timeout_s', 300), self.clock()))
+            (self.cfg['judge']['timeout_s'], store.gate_timeout(self.cfg), self.clock()))
         active = self.local_active()
         if self._host_limit is None:
             prior, _ = store.meta_get(self.conn, 'resource_gate')
@@ -193,6 +197,7 @@ class Dispatcher:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'skipped': 'another dispatcher holds the lock'}
+            self._stop_failed = set()
             reaped = self.reap() + self.stop_quiet_heads()
             self.resource_room()  # sample every tick, including quiet queues: iowait stays recent
             # Owner-visible checks first: slow series/epic bookkeeping must not delay the owner's answer.
@@ -534,7 +539,9 @@ class Dispatcher:
         return n
 
     def handle_run(self, r):
-        limits = heads.weekly_left(self.conn, self.cfg, self.limits_fetcher, self.clock()) if r['provider_failure'] else None
+        # A poisoned session is retried without a vendor choice, so it reads no limits.
+        limits = (heads.weekly_left(self.conn, self.cfg, self.limits_fetcher, self.clock())
+                  if r['provider_failure'] and r['provider_failure'] != heads.SESSION_POISONED else None)
         with store.tx(self.conn):
             c = self.conn.execute('SELECT * FROM cards WHERE id=?', (r['card_id'],)).fetchone()
             cur = self.conn.execute('UPDATE runs SET handled=1 WHERE id=? AND handled=0', (r['id'],))
@@ -752,7 +759,7 @@ class Dispatcher:
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            out, _ = p.communicate(timeout=c['gate_timeout'] or self.cfg.get('gate_timeout_s', 300))
+            out, _ = p.communicate(timeout=store.gate_timeout(self.cfg, c))
             code = p.returncode
             if len(out) > 4000:
                 out = '[sha256:' + hashlib.sha256(out.encode()).hexdigest() + ']\n' + out[-4000:]
@@ -789,7 +796,7 @@ class Dispatcher:
         with store.tx(self.conn):
             self.conn.execute("""DELETE FROM gate_jobs WHERE card_id=? AND started_at + 90
                                  + CASE mode WHEN 'judge' THEN ? ELSE ? END < ?""",
-                              (c['id'], self.cfg['judge']['timeout_s'], c['gate_timeout'] or self.cfg.get('gate_timeout_s', 300),
+                              (c['id'], self.cfg['judge']['timeout_s'], store.gate_timeout(self.cfg, c),
                                self.clock()))
             return bool(self.conn.execute('INSERT OR IGNORE INTO gate_jobs VALUES(?,?,?,?)',
                                           (c['id'], c['version'], mode, self.clock())).rowcount)
@@ -1420,7 +1427,8 @@ class Dispatcher:
     def wake_after_processes(self):
         """Queue every card waiting on processes once its run's unit holds none of the waited pids any more, or once a
         steer its waited run did not see arrived; a unit that still holds processes is stopped first, and a stop that
-        cannot be queued keeps the card waiting. Neither round spends a failure or a backoff."""
+        cannot be queued keeps the card waiting, tried again on the next tick (one process_stop_failed per tick). A
+        queued stop is journalled even when the card moved meanwhile. Neither round spends a failure or a backoff."""
         n = 0
         for c in self.conn.execute('SELECT * FROM cards WHERE state=? AND wait_reason=?', ('blocked', api.WAIT_PROCESS)).fetchall():
             r, processes = self.process_wait(c['id'])
@@ -1430,12 +1438,17 @@ class Dispatcher:
             waited = {p['pid'] for p in processes}
             if not steers and any(p['pid'] in waited for p in found):
                 continue
+            if found and r['id'] in self._stop_failed:
+                continue
             error = self.stop_unit(r) if found else None
             now = self.clock()
             with store.tx(self.conn):
                 if error is not None:
+                    self._stop_failed.add(r['id'])
                     self.record_stop(c, r, found, error)
                     continue
+                if found:
+                    self.record_stop(c, r, found, None)
                 if steers:
                     queued = store.cas_card(self.conn, c, 'queued', wait_reason=None, block_reason=None, feedback=None)
                     kind, data = 'steer_round', {'round': c['round'], 'steers': steers}
@@ -1444,8 +1457,6 @@ class Dispatcher:
                                             feedback=self.process_context(r, processes, now))
                     kind, data = 'process_ended', {'run': r['id'], 'round': c['round'], 'at': now}
                 if queued:
-                    if found:
-                        self.record_stop(c, r, found, None)
                     store.event(self.conn, c['id'], kind, data)
                     n += 1
         return n
@@ -1500,9 +1511,11 @@ class Dispatcher:
         if self.missed_again(c, r, missing):
             self.loop_stop(c, f"two consecutive worker reports do not quote clarification(s) {missing}")
             return False
+        # A format miss, not a crash: no backoff, and missed_again bounds the repeats.
         self.fail(c, f"round {r['round']} report does not quote clarification(s) {missing}",
                   feedback='\n\n'.join(['REPORT.md did not quote these owner clarifications. Apply each one and quote it verbatim in REPORT.md:']
-                                        + [f"From {texts[i]['by']}:\n{texts[i]['text']}" for i in missing]))
+                                        + [f"From {texts[i]['by']}:\n{texts[i]['text']}" for i in missing]),
+                  backoff=False)
         return False
 
     def missed_again(self, c, r, missing):
@@ -2110,10 +2123,11 @@ class Dispatcher:
                 self.record_urgent(c['id'], rid, bypass)
         try:
             self.spawn(rid, workdir)
-        except Exception:
+        except Exception as e:
+            error = f'script launch failed: {type(e).__name__}: {e}'[:1000]
             with store.tx(self.conn):
-                self.conn.execute("UPDATE runs SET status='failed_launch', ended_at=?, outcome='failed_launch', error='script launch failed' WHERE id=? AND status='starting'",
-                                  (self.clock(), rid))
+                self.conn.execute("UPDATE runs SET status='failed_launch', ended_at=?, outcome='failed_launch', error=? WHERE id=? AND status='starting'",
+                                  (self.clock(), error, rid))
         return rid
 
     def start_run(self, c, limits, member=None, synthesis=False, executor_reason=None):
@@ -2289,8 +2303,11 @@ class Dispatcher:
                                           c['task_type'], prompt, now, str(run_dir), store.SYNTHESIS if synthesis else member['label'] if member else None, report_file))
                 if self.launcher == 'systemd':  # name known before spawn: a crash mid-spawn stays detectable
                     self.conn.execute('UPDATE runs SET unit=? WHERE id=?', (f'hive-run-{rcur.lastrowid}', rcur.lastrowid))
-            except Exception as e:
+            except sqlite3.IntegrityError as e:
                 store.event(self.conn, c['id'], 'claim_conflict', {'error': str(e)})
+                return None
+            except Exception as e:  # not a conflict: kept apart so the reason is not misread
+                store.event(self.conn, c['id'], 'claim_failed', {'error': f'{type(e).__name__}: {e}'})
                 return None
             rid = rcur.lastrowid
             if role == 'worker':

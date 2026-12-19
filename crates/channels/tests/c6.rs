@@ -24,8 +24,8 @@ use paseka_channels::c6::Client;
 use paseka_channels::ingress::{Command, MessageKind, Output, Turn};
 use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
 use paseka_channels::tg::{
-    Dispatch, EMPTY_ANSWER, FailureReply, Hold, Link, Outbound, SentTexts, TRANSIENT_FAILURE,
-    refusal_line, spawn_vital, switch_line,
+    Dispatch, EMPTY_ANSWER, FailureReply, Hold, Link, Outbound, SentTexts, refusal_line,
+    spawn_vital, switch_line,
 };
 use paseka_civil::Zone;
 use paseka_contracts::config::Language;
@@ -1340,7 +1340,7 @@ fn a_failed_turn_shows_the_category_reply_of_its_line_and_never_the_line() {
 /// The commands the auth reply gives in every language, in order.
 const AUTH_COMMANDS: [&str; 3] = [
     "qb login --config $HOME/.config/qb/gateway.toml anthropic-1",
-    "systemctl --user reload qb-gateway.service",
+    "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service",
     "paseka doctor",
 ];
 
@@ -1380,6 +1380,35 @@ fn the_auth_reply_is_in_the_install_language_with_the_qb_login_reload_and_doctor
         assert!(!text.contains("no other login"), "{text}");
         assert!(!text.contains("/reset"), "{text}");
     }
+}
+
+#[test]
+fn a_no_route_failure_gets_the_not_signed_in_reply_in_the_install_language() {
+    let line = "paseka-engine: gateway error no_route: route main: all_dead";
+    for language in [Language::Ru, Language::En] {
+        let shown = shown_in(language, &[end(2, "failed", Some(line))]);
+        assert_eq!(
+            shown,
+            [sent(7, FailureReply::Auth.text(language))],
+            "{language:?}"
+        );
+        let text = &shown[0].1;
+        assert!(in_order(text, &AUTH_COMMANDS), "{text}");
+        assert!(!text.contains("all_dead"), "{text}");
+    }
+    let en_text = FailureReply::Auth.text(Language::En);
+    assert!(
+        en_text.contains("qb is not signed in or has no working login"),
+        "{en_text}"
+    );
+    assert_eq!(
+        shown_for(&[end(
+            2,
+            "failed",
+            Some("paseka-engine: gateway error no_login_for_tag: unknown tag")
+        )]),
+        [sent(7, en(FailureReply::Provider))]
+    );
 }
 
 #[test]
@@ -1488,27 +1517,34 @@ fn the_provider_error_shape_holds_up_to_400_characters_and_4_newlines() {
 }
 
 #[test]
-fn a_turn_failed_by_a_transient_gateway_error_shows_the_russian_notice_without_reset() {
+fn a_turn_failed_by_a_transient_gateway_error_shows_its_notice_in_the_install_language() {
     let lines = [
         "paseka-engine: gateway error unavailable: vendor stream broke: Peer disconnected",
         "gateway error overloaded: no message",
     ];
-    for line in lines {
-        let mut h = Harness::new(Duration::from_secs(2));
-        let engine = h.engine();
-        script_sends(&h.bot, 1);
-        engine.script("submit_turn", accepted(0));
-        engine.script(
-            "turn_events",
-            page("t-0", "ended", &[start(), end(2, "failed", Some(line))]),
-        );
-        h.turn(7, "сделай", None);
-        h.bot.wait_sent(1);
-        assert_eq!(h.finish(), [sent(7, TRANSIENT_FAILURE)], "{line}");
+    for language in [Language::En, Language::Ru] {
+        let reply = FailureReply::Transient.text(language);
+        for line in lines {
+            assert_eq!(
+                shown_in(language, &[end(2, "failed", Some(line))]),
+                [sent(7, reply)],
+                "{language:?} {line}"
+            );
+        }
+        assert!(reply.starts_with("⚠️ "), "{reply}");
+        assert!(!reply.contains("/reset"), "{reply}");
+        assert!(!reply.contains("Peer disconnected"), "{reply}");
     }
-    assert!(TRANSIENT_FAILURE.starts_with("⚠️ Не получилось ответить"));
-    assert!(!TRANSIENT_FAILURE.contains("/reset"));
-    assert!(!TRANSIENT_FAILURE.contains("Peer disconnected"));
+    let transient = en(FailureReply::Transient);
+    assert!(
+        transient.starts_with("⚠️ Could not answer: the connection to the model broke"),
+        "{transient}"
+    );
+    assert!(
+        transient.ends_with("send the message again in a minute."),
+        "{transient}"
+    );
+    assert_ne!(FailureReply::Transient.text(Language::Ru), transient);
 }
 
 #[test]
@@ -1522,7 +1558,11 @@ fn a_turn_qb_refused_as_busy_says_the_local_gateway_is_busy_in_the_install_langu
             [sent(7, reply)],
             "{language:?}"
         );
-        assert_ne!(reply, TRANSIENT_FAILURE, "{language:?}");
+        assert_ne!(
+            reply,
+            FailureReply::Transient.text(language),
+            "{language:?}"
+        );
         assert!(!reply.contains("synthetic turn limit"), "{reply}");
     }
     let busy = en(FailureReply::GatewayBusy);
@@ -1532,7 +1572,7 @@ fn a_turn_qb_refused_as_busy_says_the_local_gateway_is_busy_in_the_install_langu
     let vendor = "gateway error unavailable: qb gateway busy, not the vendor: synthetic";
     assert_eq!(
         shown_for(&[end(2, "failed", Some(vendor))]),
-        [sent(7, TRANSIENT_FAILURE)]
+        [sent(7, en(FailureReply::Transient))]
     );
 }
 

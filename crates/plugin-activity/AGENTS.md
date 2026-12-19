@@ -31,6 +31,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   Monday to Sunday.
 - Every number the owner sees about his activity is computed here: sums, the best result of a
   `max` kind, the state of a goal (`met`, `under`, `over`) and what remains to it.
+- `activity_days` is the C12 `Days` of the dashboard's calendar (`[days]`, ADR-0187, `src/days.rs`):
+  the layers `steps` (the built-in "Steps" against its day goal, judged as `activity_period`
+  judges it), `sleep` and `weight` (read with `data_query`, judged against the optional dated
+  settings `sleep_goal_hours`, a minimum, and `weight_goal_kg`, a ceiling). A layer without its goal
+  is `open`, never judged by a default; the totals count only the days before `today`.
 - `activity_goals` is the C12 `GoalState` of the core's goal nudges (ADR-0143): at most 64 items,
   the `under` ones kept first. No schedule reminds about a goal; the core's nudges do.
 - The store changes only by a new migration in `plugins/activity/schema/NNNN-<slug>.sql`, applied
@@ -42,4 +47,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The package is data: nothing of `plugins/activity/` is compiled in; migrations are read from the
   package directory of the request.
 - Fictional data only in tests and evals. Entries and words never leave the install.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

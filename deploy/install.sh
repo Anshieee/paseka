@@ -37,7 +37,8 @@
 # the sandbox still in place.
 # The first keeps the record $HOME/.local/bin/paseka-install.record: the release's identity (the
 # installed paseka-engine --version), the install time in UTC and the sha256 of every binary, written by a
-# rename after the last binary is in place, when a binary was written or no record exists. Before
+# rename after the last binary is in place, when a binary was written, no record exists or the
+# record's sums are not the release's (its binaries copied by hand under an older record). Before
 # copying a binary, the first and third name every installed binary whose sha256 is neither the
 # record's nor the release's (docs/dev/runbooks/mvp-pilot-cutover.md part 1.3); without a record
 # they say in one line that they cannot, unless no paseka binary is there either: then the first
@@ -745,7 +746,7 @@ case "$1" in
   -*) usage ;;
 esac
 release=$1
-set -- paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp \
+set -- paseka paseka-inbox paseka-engine paseka-aims paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp \
   paseka-backup paseka-feedback paseka-feedback-upload paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition \
   paseka-plugin-finances paseka-plugin-activity paseka-plugin-garmin paseka-api
 units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-connectors.service paseka-memory.service
@@ -906,7 +907,14 @@ changed=0
 for bin in "$@"; do
   place "$release/$bin" "$bindir/$bin" 0755 || fail binaries "$reason"
 done
-if [ "$changed" -eq 1 ] || [ ! -e "$record" ]; then
+# The release's binary lines as outside() reads the record's into $recorded: a record that names
+# other sums, of an older release whose binaries were since copied by hand, is written anew.
+release_recorded=""
+for bin in "$@"; do
+  release_recorded="$release_recorded$(sum_of "$bin" "$release_sums")  $bin
+"
+done
+if [ "$changed" -eq 1 ] || [ ! -e "$record" ] || [ "$recorded" != "$release_recorded" ]; then
   identity=$("$bindir/paseka-engine" --version 2>&1) || fail record "$bindir/paseka-engine --version: $identity"
   case "$identity" in
     "paseka-engine "*) identity=${identity#paseka-engine } ;;
@@ -999,7 +1007,7 @@ else
 fi
 io=""
 if [ -z "$device" ]; then
-  io="no IOPS caps on the class slices: no [host.io] in $config/paseka/paseka.toml, which names the device and its read and write IOPS${controller:+, and $controller} (docs/runbooks/io-classes.md); "
+  io="optional: no IOPS caps on the class slices, as there is no [host.io] in $config/paseka/paseka.toml, which names the device and its read and write IOPS${controller:+, and $controller}; nothing needs fixing unless you want IOPS caps (docs/runbooks/io-classes.md); "
 elif [ -n "$controller" ]; then
   io="the IOPS caps of [host.io] may take no effect: $controller (docs/runbooks/io-classes.md); "
 fi

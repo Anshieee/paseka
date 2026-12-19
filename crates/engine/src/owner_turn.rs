@@ -91,43 +91,43 @@ pub fn tools(
     Ok((registry, servers))
 }
 
-/// The directory of the owner's secrets (ADR-0128): `stash.dir`, else the one `paseka-tg`
-/// writes under `XDG_STATE_HOME` or `HOME`; `None` without any of them.
+/// The directory of the owner's secrets (ADR-0128): `stash.dir`, which must be UTF-8 since the
+/// web helper's request carries it, else the one `paseka-tg` writes under `XDG_STATE_HOME` or
+/// `HOME`; `None` without any of them.
 fn stash_dir(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<PathBuf>, config::Error> {
-    Ok(
-        match config.text(config::STASH_DIR, env(config::STASH_DIR.env))? {
-            Some(dir) => Some(PathBuf::from(dir)),
-            None => {
-                paseka_stash::default_dir(env("XDG_STATE_HOME").as_deref(), env("HOME").as_deref())
-            }
-        },
-    )
+    let dir = config.utf8_path(config::STASH_DIR, env(config::STASH_DIR.env))?;
+    Ok(dir.or_else(|| {
+        paseka_stash::default_dir(env("XDG_STATE_HOME").as_deref(), env("HOME").as_deref())
+    }))
 }
 
 /// The settings of the web tools over the stash under `stash_dir`, or none when no helper is
-/// configured.
+/// configured; the helper and store paths must be UTF-8, as the helper's request carries them.
 fn web(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
     stash_dir: Option<&Path>,
 ) -> Result<Option<Web>, config::Error> {
-    let Some(helper) = config.text(config::WEB_HELPER, env(config::WEB_HELPER.env))? else {
+    let Some(helper) = config.utf8_path(config::WEB_HELPER, env(config::WEB_HELPER.env))? else {
         return Ok(None);
     };
-    let path = |setting: config::Setting| config.path(setting, env(setting.env));
+    let base_url = config.https_url(config::WEB_BASE_URL, env(config::WEB_BASE_URL.env))?;
+    let store_dir = config
+        .utf8_path(config::WEB_STORE, env(config::WEB_STORE.env))?
+        .ok_or(config::Error::Missing(config::WEB_STORE))?;
     let char_limit = config.count(
         config::WEB_EXTRACT_CHAR_LIMIT,
         env(config::WEB_EXTRACT_CHAR_LIMIT.env),
         DEFAULT_EXTRACT_CHAR_LIMIT,
     )?;
     Ok(Some(Web {
-        helper: PathBuf::from(helper),
-        base_url: config.https_url(config::WEB_BASE_URL, env(config::WEB_BASE_URL.env))?,
+        helper,
+        base_url,
         stash_dir: stash_dir.map(Path::to_path_buf),
-        store_dir: path(config::WEB_STORE)?,
+        store_dir,
         char_limit: clamp_char_limit(Some(&char_limit.into()), DEFAULT_EXTRACT_CHAR_LIMIT),
         timeout: EXA_CALL_TIMEOUT,
     }))

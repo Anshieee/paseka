@@ -130,6 +130,20 @@ fn a_text_message_gets_the_models_answer_as_a_reply() {
     assert_eq!(stack.gateway.prompts(), [with_id("Запиши молоко", 5)]);
 }
 
+/// The fake answers an unscripted send with a message, as Telegram does, so the answer is
+/// delivered at once and no delivery retry keeps `paseka-tg` past the 5 s of `Stack::stop`.
+#[test]
+fn an_unscripted_answer_is_delivered_once_and_paseka_tg_stops_in_time() {
+    let mut stack = Stack::start();
+    stack.gateway.script(Answer::Text("Noted".into()));
+    stack.bot.queue_updates(&[owner_text(5, "Note the milk")]);
+    stack.bot.wait_sent(1);
+    stack.stop();
+    let sent = sent(&stack);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["text"], json!("Noted"));
+}
+
 #[test]
 fn two_quick_messages_make_one_turn() {
     let mut stack = Stack::start();

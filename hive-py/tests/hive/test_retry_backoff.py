@@ -2,7 +2,7 @@
 from pathlib import Path
 
 import pytest
-from test_hive import env, fake_time, kinds, mk_series, record_spawns  # noqa: F401
+from test_hive import env, fake_time, hive_cli, kinds, mk_series, record_spawns  # noqa: F401
 from hive import api, dispatcher, store
 
 ACCEPTANCE = 'cat attempt.txt; test -s out.txt'
@@ -65,6 +65,27 @@ def test_failed_gate_waits_base_delay_before_next_worker(backoff):
     card = api.get(conn, cid)
     assert len(spawned) == 2
     assert (card['state'], card['round'], card['retry_at']) == ('running', 2, None)
+
+
+def test_retry_now_lifts_the_backoff_and_the_next_tick_launches_the_next_round(backoff, monkeypatch, capsys):
+    cfg, conn, d, now, spawned = backoff
+    cid = task(conn)
+    d.tick()
+    finish_worker(d, conn, cid)
+    assert api.get(conn, cid)['retry_at'] == 1060.0
+    assert hive_cli(monkeypatch, cfg, 'retry-now', cid, '--by', 'owner') == 0
+    assert capsys.readouterr().out == f'{cid} retries at the next tick\n'
+    card = api.get(conn, cid)
+    assert (card['state'], card['retry_at'], card['retry_streak']) == ('queued', None, 1)
+    lifted = [(e['data'], e['actor']) for e in card['events'] if e['kind'] == 'retry_now']
+    assert lifted == [({'retry_at': 1060.0}, 'owner')]
+    d.tick()
+    card = api.get(conn, cid)
+    assert len(spawned) == 2 and (card['state'], card['round']) == ('running', 2)
+    assert hive_cli(monkeypatch, cfg, 'retry-now', cid) == 2
+    assert 'is running and waits for no retry backoff' in capsys.readouterr().err
+    with pytest.raises(api.CardError, match='no card h_missing'):
+        api.retry_now(conn, 'h_missing')
 
 
 def test_non_progressing_retries_double_up_to_cap_and_keep_max_rounds(backoff):

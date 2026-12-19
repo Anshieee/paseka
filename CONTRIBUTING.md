@@ -15,13 +15,18 @@ contracts, budgets.
   [security policy](https://github.com/pasekahq/.github/blob/main/SECURITY.md).
 
 ## Checks
+Before you push, run the check that compiles nothing; CI runs all the others on your pull request:
 ```sh
-cargo install --locked cargo-nextest   # once: broad_check runs the tests with it
-python3 -m ci.broad_check     # fmt, clippy -D warnings, tests, cargo xtask check
-cargo deny check advisories bans licenses sources
+python3 -m ci.light_check     # cargo fmt, each changed lockfile, shellcheck when installed
+```
+To see a failure before CI does, run the tests of the crate you changed, or all of it at once:
+```sh
+cargo install --locked cargo-nextest   # once: the tests run with it
+cargo nextest run --locked --all-features -p <crate>
+python3 -m ci.broad_check     # the whole workspace: fmt, clippy -D warnings, tests, cargo xtask check
 ```
 Running the tests locally, the fixtures and fakes, and the optional live tests: [docs/dev/testing.md](docs/dev/testing.md).
-CI also runs gitleaks, MSRV, budgets, contract and kill tests, and refuses a commit whose address is
+CI also runs `cargo deny`, gitleaks, MSRV, budgets, contract and kill tests, and refuses a commit whose address is
 at localhost or a machine's host name (`identity`). `main` is protected: every change lands through
 a pull request with green CI.
 Link the issue in the PR description with `Fixes #N` so it closes on merge.

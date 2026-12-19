@@ -21,6 +21,9 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 The night needs the gateway (`qb.socket`), the garden (`garden.socket`, `docs/dev/runbooks/garden-service.md`)
 and, for the history, the archive (`memory.socket`, `docs/dev/runbooks/memory-archive.md`) running.
 Its unit writes only `<STATE_HOME>/paseka/night/` and reaches the three by their sockets.
+Its stage f, on by default, also asks the engine (`engine.c6_socket`) to write the previous day's
+summary (ADR-0188); the engine writes it, and the night's summary line ends with
+`day summary <day>: <state>`, which never changes the run's exit status.
 
 ## 1. Install
 
@@ -112,8 +115,9 @@ Expected: the start returns once the run ends; the journal's last line is
 `paseka-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
 dropped <n> cleared <n> sessions <n> waiting <n> judged <n> tokens <in>/<out> usd <x> in <s> s`,
 then one segment per source of `night.sources` and `; report <file>`. `<stop>` is `done`;
-`done_with_failures` when every stage ran to its end but `waiting`
-sessions or parts of the history failed and are tried again on the next runs; or `spend_limit`
+`done_with_failures` when `waiting` sessions or parts of the history failed and are tried again on
+the next runs, or when an answer of
+the garden or the archive over the client's body limit (1 MiB) ended a stage early; or `spend_limit`
 when the budget ran out first. All three are clean ends with exit 0. A garden answer `busy` and a
 connection to the garden, the archive or the gateway lost before the answer are sent again, at
 most 6 tries within 31 s (ADR-0078 section 3); the line then shows `repeated <n>` after the USD.
@@ -130,6 +134,16 @@ archive as it is and keeps its `<stop>`. Check the engine's C6 socket the archiv
 When stage d's wait for the hints of the run's facts ran out (section 6), `; hint wait timed out
 after <s> s with <n> waiting` follows, before the source segments: the judge took what the
 garden had hinted, and the `<n>` facts wait for a later night.
+
+When an answer over the client's body limit ended a stage, `; stage <letter>: <daemon>: <method>:
+body over the limit` follows, before the source segments, and the run report holds an
+`over_limit` line with the stage, the method and that error; the next stages still ran. What the
+stage left waits for the next night.
+
+When the OS refused a thread of stage c's parallel callers, the run report holds one `callers`
+line with the callers asked for (`asked`), those that ran (`running`, 0 when the stage called the
+model on its own thread) and the OS error (`why`); the stage still ran to its end. Lower
+`night.concurrency` or raise the unit's `TasksMax` in a drop-in.
 
 Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`, with only
 `taken <n>` when nothing was skipped and ` stopped` at its end when the run stopped inside the
@@ -320,7 +334,7 @@ route must not fall below before it judges silently.
 ### 6a. The judge eval in CI
 
 The workflow `judge-eval.yml` runs the same eval through the Claude Code CLI (`--claude --gate`,
-default model `haiku`) against a real model. It is informational and never a required check. It
+default model `sonnet`) against a real model. It is informational and never a required check. It
 runs:
 
 - on pull requests into main from branches of this repository that change the judge's prompt
@@ -337,7 +351,8 @@ subscription token (`claude setup-token` on a machine logged in to the subscript
 `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R pasekahq/paseka` and paste it), or `ANTHROPIC_API_KEY`
 (`gh secret set ANTHROPIC_API_KEY -R pasekahq/paseka`); with both set, the token is used. With
 neither, the job ends green with the notice `judge eval skipped: no Claude credential` and
-calls nothing. A full Haiku run takes about 6 minutes and costs about 0.05 to 0.07 USD.
+calls nothing. A full run on Haiku took about 6 minutes and cost about 0.05 to 0.07 USD; on Sonnet
+it costs more.
 
 The step summary shows the model id, cases scored of 419, failed calls, dropped facts, accuracy,
 precision and recall per relation, silent damage, each gate threshold with pass or fail, the
@@ -350,7 +365,7 @@ Read a red run with the noise in mind: two Haiku runs of the same prompt differe
 419 cases (9 each way), and per-relation rates moved by up to 1.5 points. Haiku clears the
 recall floors by a few cases only (supersedes 0.806 against 0.75, contradiction about 0.70
 against 0.60), so a single run that misses one recall threshold by a case or two is not yet a
-regression: run it again, or on `sonnet`, before acting. A miss of silent damage or duplicate
+regression: run it again before acting. A miss of silent damage or duplicate
 precision is not noise.
 
 ## 6b. Stage e: entities that are one

@@ -110,7 +110,7 @@ def tick(job, cfg, conn, card_id, workdir, now=None):
     """One tick under the checkpoint lock: settle the pending handoff, collect, decide, then hand off or record.
     Returns a summary for the tick report."""
     now = time.time() if now is None else now
-    floor = store.step_timeout(cfg, job.step) + cfg.get('gate_timeout_s', 300)
+    floor = store.step_timeout(cfg, job.step) + store.gate_timeout(cfg)
     if job.policy.lease <= floor:
         raise ConfigError(f'lease {job.policy.lease}s must exceed the child run and acceptance timeouts ({floor}s)')
     workdir = Path(workdir)
@@ -305,8 +305,12 @@ def _cancel(cfg, conn, child, outcome, expired):
     again as the done card it now is instead of failing the tick.
     """
     from .dispatcher import Dispatcher
-    reason = ('watch tick: child not started / starved before lease expired; its items stay owed'
-              if outcome == 'starved' else 'watch tick: child attempt failed; its items stay owed')
+    if outcome == 'starved':
+        reason = 'watch tick: child not started / starved before lease expired; its items stay owed'
+    elif _broken(conn, child):
+        reason = 'watch tick: child attempt failed; its items stay owed'
+    else:
+        reason = 'watch tick: lease expired with no live head on the child; its items stay owed'
     try:
         Dispatcher(cfg, conn).cancel(child['id'], reason, actor='secretary')
     except api.CardError:
@@ -329,9 +333,17 @@ def _reclaim(conn, idem_key):
         return conn.execute('SELECT * FROM cards WHERE id=?', (child['id'],)).fetchone()
 
 
+def _broken(conn, child):
+    """Whether a worker run of `child` timed out or crashed, or one of its gates failed."""
+    return conn.execute("""SELECT 1 FROM runs WHERE card_id=? AND role='worker' AND status IN ('timeout','crashed')
+                           UNION ALL SELECT 1 FROM gates WHERE card_id=? AND passed=0""",
+                        (child['id'], child['id'])).fetchone() is not None
+
+
 def _outcome(conn, child, expired):
     """delivered, delivering (done, outbox not yet published), failed (final), abandoned (to cancel) or active. Past
-    the lease a child stays active while its worker run is running and its head is not quiet by `head_liveness`."""
+    the lease a child stays active while it waits in `check` for its gate, or while its worker run is running and its
+    head is not quiet by `head_liveness`."""
     if child['state'] == 'done':
         gate = conn.execute('SELECT passed FROM gates WHERE card_id=? ORDER BY id DESC LIMIT 1',
                             (child['id'],)).fetchone()
@@ -344,11 +356,10 @@ def _outcome(conn, child, expired):
         return 'failed'
     if expired and not conn.execute('SELECT 1 FROM runs WHERE card_id=? LIMIT 1', (child['id'],)).fetchone():
         return 'starved'
-    broken = conn.execute("""SELECT 1 FROM runs WHERE card_id=? AND role='worker' AND status IN ('timeout','crashed')
-                             UNION ALL SELECT 1 FROM gates WHERE card_id=? AND passed=0""",
-                          (child['id'], child['id'])).fetchone()
-    if broken:
+    if _broken(conn, child):
         return 'abandoned'
+    if child['state'] == 'check':
+        return 'active'
     working = conn.execute("SELECT id FROM runs WHERE card_id=? AND role='worker' AND status='running'",
                            (child['id'],)).fetchall()
     return 'abandoned' if expired and all(head_liveness.quiet(conn, r['id']) for r in working) else 'active'

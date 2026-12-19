@@ -9,7 +9,10 @@
 //! - `activity_sleep_correct` calls `data_correct`;
 //! - `activity_sleep` reads with `data_query`: last night is the latest night by its end.
 //!
-//! Sleep is not a kind: it has no day's sum, no goal and no place in the week's matrix.
+//! Sleep is not a kind: it has no day's sum and no place in the week's matrix; its only goal is
+//! the calendar's optional minimum `sleep_goal_hours` (`crate::days`, ADR-0187).
+
+use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -177,6 +180,44 @@ fn between(host: &mut Calls<'_>, from: &str, to: &str) -> Result<Vec<Slept>, Fai
         .collect::<Result<Vec<_>, _>>()?;
     out.sort_by_key(|s| (s.start, s.id));
     Ok(out)
+}
+
+/// A night as the calendar's days read it (ADR-0187).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Night {
+    /// Its logical day, the day it ended.
+    pub day: String,
+    /// From bed to waking, seconds.
+    pub seconds: i64,
+    /// Bed, local `YYYY-MM-DD HH:MM`.
+    pub start_local: String,
+    /// Waking, local `YYYY-MM-DD HH:MM`.
+    pub end_local: String,
+}
+
+/// The night of each day of `from..=to` that has one, by day: the latest live night by its end
+/// whose day it is, as `activity_sleep` picks last night; naps are not nights.
+///
+/// # Errors
+/// The refusal of `data_query`, a record that is not a sleep.
+pub fn nights(host: &mut Calls<'_>, from: &str, to: &str) -> Result<Vec<Night>, Fail> {
+    let all = between(host, from, to)?;
+    let mut last: BTreeMap<&str, &Slept> = BTreeMap::new();
+    for s in all.iter().filter(|s| s.kind == "night") {
+        let slot = last.entry(s.day.as_str()).or_insert(s);
+        if (s.end, s.id) > (slot.end, slot.id) {
+            *slot = s;
+        }
+    }
+    Ok(last
+        .into_values()
+        .map(|s| Night {
+            day: s.day.clone(),
+            seconds: s.end - s.start,
+            start_local: s.start_local.clone(),
+            end_local: s.end_local.clone(),
+        })
+        .collect())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -501,12 +542,24 @@ fn sleep_json(s: &Slept, ctx: &Ctx) -> Value {
     out
 }
 
-/// Last night as a C12 `Stat`: its hours to a tenth, with its date, interval and sources.
-fn last_stat(night: Option<&Slept>, ctx: &Ctx) -> Value {
+/// Last night as a C12 `Stat`: its hours to a tenth, with its date, interval and sources. With
+/// no night that ended on `to`, no value, and the note names the day of `known`, the latest
+/// night before it.
+fn last_stat(night: Option<&Slept>, known: Option<&Slept>, to: i64, ctx: &Ctx) -> Value {
     let unit = ctx.word("sleep.h", "h");
     let Some(n) = night else {
+        let note = match known.and_then(|k| time::parse_date(&k.day)) {
+            Some(day) => format!(
+                "{} {} · {} {}",
+                ctx.word("sleep.none_for", "no night for"),
+                ctx.day_month(to),
+                ctx.word("sleep.last_known", "last known"),
+                ctx.day_month(day)
+            ),
+            None => ctx.word("sleep.none", "no night yet").to_owned(),
+        };
         return json!({"value": null, "target": null, "state": "unknown", "unit": unit,
-                      "note": ctx.word("sleep.none", "no night yet")});
+                      "note": note});
     };
     let tenths = (n.end - n.start + 180) / 360;
     let day = time::parse_date(&n.day).map_or_else(String::new, |d| ctx.day_month(d));
@@ -523,9 +576,10 @@ fn last_stat(night: Option<&Slept>, ctx: &Ctx) -> Value {
     })
 }
 
-/// `activity_sleep`: last night (the latest live night by its end whose day is on or before `to`)
-/// as a C12 `Stat` (`last`) and as a record (`last_night`), the naps of `to`, and the period's
-/// nights and naps oldest first.
+/// `activity_sleep`: last night (the latest live night by its end whose day is `to`; none when
+/// the period's latest night ended earlier, whose day `last`'s note then names) as a C12 `Stat`
+/// (`last`) and as a record (`last_night`), the naps of `to`, and the period's nights and naps
+/// oldest first.
 ///
 /// # Errors
 /// A malformed day or number of days; the refusal of `data_query`.
@@ -537,9 +591,15 @@ pub fn report(ctx: &Ctx, host: &mut Calls<'_>, args: &ReportArgs) -> Result<Valu
     }
     let (from_text, to_text) = (time::date(to - days + 1), time::date(to));
     let all = between(host, &from_text, &to_text)?;
-    let last = all
+    let known = all
         .iter()
         .filter(|s| s.kind == "night")
+        .max_by_key(|s| (s.end, s.id));
+    // A night that ended on an earlier day is not last night: a watch that did not sync for
+    // days must not show an old night as the last one.
+    let last = all
+        .iter()
+        .filter(|s| s.kind == "night" && s.day == to_text)
         .max_by_key(|s| (s.end, s.id));
     let naps: Vec<Value> = all
         .iter()
@@ -550,7 +610,7 @@ pub fn report(ctx: &Ctx, host: &mut Calls<'_>, args: &ReportArgs) -> Result<Valu
     Ok(json!({
         "from": from_text,
         "to": to_text,
-        "last": last_stat(last, ctx),
+        "last": last_stat(last, known, to, ctx),
         "last_night": last.map_or(Value::Null, |s| sleep_json(s, ctx)),
         "naps": naps,
         "records": records,

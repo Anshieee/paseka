@@ -123,6 +123,7 @@ crate pin the same framing.
 
 - `crates/runtime-adapters` holds one client of C6 (`client`); the core (`crates/core/src/c6.rs`)
   and the channel (`crates/channels/src/uds.rs`) have their own over the same sections 1 to 3. A C6
-  server or runtime plugin follows them too. `crates/runtime-adapters/PLUGIN.md` specifies what such a plugin
-  implements: `inject`, `is_idle` and `status`.
+  server or runtime plugin follows them too. No foreign runtime has an adapter: the engine serves C6
+  (ADR-0009). What one would implement, `inject`, `is_idle` and `status`, is in
+  `git show v0.1.1:crates/runtime-adapters/PLUGIN.md`, written for C6 0.9.0.
 - A change of the C6 transport, limits or error table changes C6 and this record together.

@@ -357,8 +357,13 @@ fn date(text: &str) -> Option<i64> {
 }
 
 /// Whether `text` is a date `YYYY-MM-DD`.
-pub(super) fn is_date(text: &str) -> bool {
+pub(in crate::plugins) fn is_date(text: &str) -> bool {
     date(text).is_some()
+}
+
+/// Days since the epoch of the date `YYYY-MM-DD`; none when `text` is not one.
+pub(in crate::plugins) fn date_days(text: &str) -> Option<i64> {
+    date(text)
 }
 
 /// Local seconds since the epoch of `YYYY-MM-DD HH:MM`.

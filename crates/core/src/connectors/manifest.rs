@@ -1,5 +1,6 @@
-//! Discovery of the connected connectors: the names of `connectors.enabled` whose directory in
-//! `connectors.dir` holds a valid C11 `Manifest` as `connector.json`.
+//! Discovery of the connected connectors: the names of `connectors.enabled` and the registered
+//! custom connectors (ADR-0193 section 2) whose directory in `connectors.dir` holds a valid C11
+//! `Manifest` as `connector.json`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,10 +8,20 @@ use std::path::{Path, PathBuf};
 use paseka_contracts::CONTRACTS;
 use paseka_contracts::generated::c11::Manifest;
 
+use super::api::Api;
 use crate::c6::is_route_alias;
 
 /// The manifest's file name in a connector's directory.
-const MANIFEST: &str = "connector.json";
+pub(crate) const MANIFEST: &str = "connector.json";
+/// The marker only the plugin host's `connector_custom_add` writes into the directory of a
+/// custom connector it registered.
+pub(crate) const CUSTOM: &str = "custom";
+/// The program of a registered custom connector: its own copy of the wrapper, which holds the
+/// read-only rule.
+pub(crate) const CUSTOM_PROGRAM: &str = "bin/paseka-connector-custom";
+/// The recipe's file name in a custom connector's directory; a connector without one is
+/// explored.
+pub(crate) const RECIPE: &str = "recipe.json";
 /// Most `source.addresses` of a manifest.
 const MAX_ADDRESSES: usize = 8;
 
@@ -23,14 +34,19 @@ pub struct Connector {
     pub dir: PathBuf,
     /// Its `connector.json`.
     pub manifest: Manifest,
+    /// Whether it is a registered custom connector, whose wrapper gets the owner's widenings.
+    pub custom: bool,
+    /// A registered custom connector's api source, whose key its holder adds to the calls.
+    pub api: Option<Api>,
 }
 
-/// What discovery found for the enabled names, each name once, in `connectors.enabled` order.
+/// What discovery found, each name once: the enabled names in `connectors.enabled` order, then
+/// the registered custom connectors that are not enabled, in name order.
 #[derive(Debug, Default)]
 pub struct Discovery {
-    /// The enabled names with a valid manifest.
+    /// The connected names with a valid manifest.
     pub connectors: Vec<Connector>,
-    /// One line per enabled name that is not scheduled: the name and why.
+    /// One line per connected name that is not scheduled: the name and why.
     pub refused: Vec<(String, String)>,
 }
 
@@ -46,8 +62,8 @@ pub fn enabled(list: &str) -> Vec<String> {
     names
 }
 
-/// The connectors of `enabled` among the subdirectories of `dir` that hold a manifest; `.git`
-/// is never one, and nothing runs git.
+/// The connectors of `enabled` and the registered custom connectors among the subdirectories of
+/// `dir` that hold a manifest; `.git` is never one, and nothing runs git.
 ///
 /// # Errors
 /// `dir` cannot be listed; the text names it.
@@ -64,8 +80,12 @@ pub fn discover(dir: &Path, enabled: &[String]) -> Result<Discovery, String> {
             present.push(name);
         }
     }
+    present.sort();
+    let registered = present
+        .iter()
+        .filter(|name| !enabled.contains(*name) && dir.join(name).join(CUSTOM).is_file());
     let mut discovery = Discovery::default();
-    for name in enabled {
+    for name in enabled.iter().chain(registered) {
         match load(dir, name, &present) {
             Ok(connector) => discovery.connectors.push(connector),
             Err(reason) => discovery.refused.push((name.clone(), reason)),
@@ -90,10 +110,19 @@ fn load(dir: &Path, name: &str, present: &[String]) -> Result<Connector, String>
     let manifest: Manifest = serde_json::from_slice(&bytes)
         .map_err(|e| format!("{MANIFEST} is not a C11 Manifest: {e}", e = json_fault(&e)))?;
     check(&manifest, name)?;
+    let custom = path.join(CUSTOM).is_file();
+    if custom && manifest.command.first().map(String::as_str) != Some(CUSTOM_PROGRAM) {
+        return Err(format!(
+            "a registered custom connector runs only {CUSTOM_PROGRAM}, the wrapper of the read-only rule"
+        ));
+    }
+    let api = if custom { Api::read(&path)? } else { None };
     Ok(Connector {
         name: name.to_owned(),
         dir: path,
         manifest,
+        custom,
+        api,
     })
 }
 

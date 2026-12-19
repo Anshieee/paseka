@@ -1,0 +1,28 @@
+{
+  "from": "2026-12-14",
+  "to": "2026-12-16",
+  "layers": [
+    {
+      "id": "food",
+      "label": "Food",
+      "unit": "kcal",
+      "days": [
+        { "day": "2026-12-14", "state": "met", "value": 1732, "lines": ["protein 104 g", "3 meals"] },
+        { "day": "2026-12-15", "state": "missed", "value": 2460, "lines": ["over by 260 kcal"] },
+        { "day": "2026-12-16", "state": "open", "value": 1640, "lines": ["protein 58 of 110 g"] }
+      ],
+      "total": { "sum": 4192, "average": 2096, "met": 1, "judged": 2 }
+    },
+    {
+      "id": "sleep",
+      "label": "Sleep",
+      "unit": "h",
+      "days": [
+        { "day": "2026-12-14", "state": "met", "value": 8.42, "text": "8:25" },
+        { "day": "2026-12-15", "state": "no_data" },
+        { "day": "2026-12-16", "state": "met", "value": 7.08, "text": "7:05", "lines": ["23:50 – 06:55"] }
+      ],
+      "total": { "average": 8.42, "average_text": "8:25", "met": 1, "judged": 1 }
+    }
+  ]
+}

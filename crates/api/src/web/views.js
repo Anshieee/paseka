@@ -1219,5 +1219,6 @@ window.PasekaViews = (function () {
     settingsForm: settingsForm,
     dayLabel: dayLabel,
     timeOf: timeOf,
+    num: num,
   };
 })();

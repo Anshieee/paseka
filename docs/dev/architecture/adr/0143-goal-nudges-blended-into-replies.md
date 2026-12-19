@@ -9,7 +9,9 @@ Relates to: ADR-0126 (product plugins; section 6 promised quiet hours as a core 
 ADR-0129 (C12 and the host, its amendment of 2026-11-30: schedules as hive series), ADR-0139
 (the core's settings and the one evening summary), ADR-0141 (the activity plugin; this record
 amends its section 5 and its open question 5), ADR-0077 (the turn's ephemeral context, garden
-pointers), ADR-0138 (the core's prompts in a store), ADR-0036 (the owner inbox's delivery)
+pointers), ADR-0138 (the core's prompts in a store), ADR-0036 (the owner inbox's delivery),
+ADR-0189 (the core's goals, which remind through this channel: section "Core goals in the
+channel")
 
 ## Context
 
@@ -593,3 +595,130 @@ does for items 1 to 14, with no `goal_nudges` pause. `GOAL_NUDGE_POLICY` (the lo
 section 8) is not a reply and does not change. An install whose `goal_nudges` text is the seed
 gets the item with the upgrade; a text the owner or the agent changed stays in force and is
 reported `against_older_seed` (ADR-0138 section 1).
+
+## Core goals in the channel
+
+The core's goals (ADR-0189, `aim` in code) remind the owner through this channel: one line
+blended into an ordinary reply, and a message of their own only in the morning summary (item 8)
+and on a goal's due day (item 7). A goal line is offered once per due step: a line given in a
+reply is not repeated in that day's morning summary, and a line of the morning summary is not
+offered again in a reply that day.
+
+1. **One budget.** `goals_context` considers the plugins' gaps and the due goals together and
+   gives at most one offer per turn under the rules of section 5: N a logical day, M hours apart,
+   the quiet window, the last call, the pause, the skip pause and one offer out at a time. The
+   offer holds at most one due goal, first, then the gaps, three items in all. A used offer counts
+   once toward N and M whatever it holds, and so does a published morning summary or due-day
+   message; the lone
+   message of section 8 stays the plugins' gaps only. The serious topics of section 7 hold for a
+   goal line as for any other.
+2. **The offer.** Each item names its `kind`: `plugin`, a gap as in section 5, or `aim`: the
+   goal's `id`, `gist`, `next_step` (`text` and `owner`: `owner`, `agent` or `third_party`),
+   `due`, `why` (`due`, `closed`, `still_needed`, `step`, `movement` or `silence`), `news` and
+   `link`: for `movement` `news` is the text of the journal's newest entry; for `closed` it is
+   the closing line and `link` its source, with no `next_step` or `due`. The engine renders a goal
+   item as one line of the `<goals-today>` block, in English whatever the language, since the
+   goal's texts are the owner's own words:
+   `- goal <id>: <gist> | next step (<owner>): <text> | due <day> | why now: <why>`, where the
+   reason of `still_needed` is the question `a draft; ask the owner: is it still needed?` and that
+   of `closed` is `closed: <closing line> | link: <source>`. The core prompt `goal_nudges` lets a
+   draft's line ask that one question and has a closed goal's line say so with its link. The
+   marker, the strip and the report of section 5 and its phase 2 amendment are unchanged.
+   `goals_nudged` answers each item of the offer with its outcome (`items`: `plugin` with `plugin`
+   and `label`, or `aim` with `id` and `why`).
+3. **What makes a goal due.** A goal in state `open`, `draft` or `looks_done` reminds, a `done`
+   goal reports its closure once, and a `rejected` goal never does. In this order:
+   - `due`: the logical day is one of the due days before its due day, once on each such day;
+   - `closed`, a `done` goal: its newest `state` revision was caused by a source and is above the
+     revision of its last reported closure, and its journal holds an entry of that source, the
+     closing line (ADR-0189 section 11). A goal reopened before the report is not `done`, so it is
+     not reported; a closure by the user, which names no source, has no closing line, and a goal
+     already `done` when the reminders first see it counts as reported. A `done` goal that will
+     not be reported is marked reported at its current revision, so its history is not read again
+     until it changes;
+   - `still_needed`, a `draft`: the still-needed days have passed since its creation, or since
+     its last used ask; the first ask waits the first of those days, each next ask the next of
+     them, and every ask after the last waits the last again. Silence never changes a draft's
+     state: only the goals' run and the user do;
+   - `step`, a next step the owner owns: its anchor is the later of the time the step was set
+     (its last revision of `next_step`, else the goal's creation) and the newest journal entry;
+     it reminds at the anchor plus each of the step days, then every so many days after the last
+     of them;
+   - `movement`, a step of the agent or someone else: the journal holds an entry newer than the
+     one seen at the goal's last used reminder, or, before any, newer than its newest entry when
+     the reminders first saw the goal;
+   - `silence`, such a step: neither news nor a used reminder for the silence days.
+
+   A live goal with no next step reminds only by its due day and, as a draft, by its asks. Among
+   due goals the reasons rank in that order, each in goal order.
+4. **Only a used reminder moves a goal on.** A goal the gate does not offer, or whose offer is
+   skipped or left unreported, stays due. The report that settles an offer as used (a late one
+   included) moves each goal it held on: the step cadence to its first reminder after the use,
+   the due day's reminder of that day spent, the newest entry seen, the use's time kept for
+   `silence`; a used `still_needed` ask is counted with its time, and a used `closed` report
+   keeps the closing revision as reported. A new anchor (a new step or a journal entry) starts
+   the step cadence again.
+5. **Settings.** Core settings beside those of section 4, shown in the block "Goal nudges" (the
+   switch, and the cadence under "More") and set by the agent's `goal_nudges` tool too; an
+   empty value restores the default:
+
+   | Key | Values | Default | What |
+   |---|---|---|---|
+   | `aim_reminders` | bool | on | goal reminders at all, the asks, the closure reports, the morning summary and the due-day message included; plugin gaps are not touched |
+   | `aim_reminders_step_days` | days 1 to 365, separated by commas | `1,2,4` | days after the anchor of a step the owner owns |
+   | `aim_reminders_step_every_days` | 1 to 365 | 7 | days between the step reminders after the last of those |
+   | `aim_reminders_due_days` | days 0 to 30, separated by commas | `0,1` | days before the due day, 0 the day itself |
+   | `aim_reminders_silence_days` | 1 to 365 | 14 | days without news after which a step of the agent or someone else reminds |
+   | `aim_reminders_still_needed_days` | days 1 to 365, separated by commas | `3,7,14,30` | days before each `still_needed` ask of a draft, from its creation or its last used ask; the last repeats |
+   | `morning_summary_time` | `HH:MM` or empty | `09:00` | the morning summary of item 8, in `engine.timezone` as `summary_time`; empty turns it off |
+
+   `goal_nudges` off turns the whole channel off, goals included. `morning_summary_time` is the
+   one core setting whose stored empty value is not its default: it is off, as `summary_time`'s
+   empty value is. The web shows it in the block Time beside the evening summary's time, and the
+   agent's `goal_nudges` tool does not set it.
+6. **Where the state lives.** In the host's registry `host.sqlite`, never in `aims.sqlite`: table
+   `goal_offer_item` keeps each offer's items, so a report knows the goals it carried, and table
+   `aim_reminder` keeps per goal, by its id, the state of its last used reminder, or of the first
+   time the reminders saw it: the anchor and the index of the next step reminder, the due day and
+   the logical day of the last due reminder, the newest entry seen, the time of the use, the
+   count of used `still_needed` asks and the time of the last (`asked`, `asked_at`) and the
+   revision of the last reported closure (`reported`). `core_state` keeps the last logical day
+   the due-day message and the morning summary were decided for (`goal_nudges.last_due_day`,
+   `goal_nudges.last_morning_day`).
+   `goals_context` reads the goals from the store
+   in-process (`Host::open` opens `aims.sqlite`); the scheduled run creates and moves them.
+   The plugin host's binary budget is 10 MiB by the owner's decision (`docs/budgets.md`).
+7. **The due-day message.** On a goal's due day, at the lone message's check time (three hours
+   before the quiet window starts) and whether or not `goal_nudges_lone_message` is on,
+   `paseka-plugins serve` sends one C1 `goal_nudge` event when the goal's `due` reminder of that
+   day was not used in a reply by then. It is decided once per logical day, before the lone
+   message of the same pass, with one audit line (`due-day message of <day> published as <id>` or
+   `none (<reason>)`, the reason one of `paused`, `missed`, `max_per_day` and `no_gaps`; none
+   while `goal_nudges` or `aim_reminders` is off),
+   under the lone message's quiet window, last call and pause and under N: no message once N
+   nudges were used that day. A check the host first makes after the last call is missed, and no
+   other day sends one. The event: id `core:goals:<day>:due`, the payload of section 8 with
+   `items` the day's due goals as offer items of `kind` `aim` (`why` `due`, at most three), so C1
+   is unchanged; the inbox's `goal_nudge` policy writes it as a short due-day message. A
+   published message is recorded as a used offer of the day with its items: it counts toward N
+   and M, so the lone message of that day finds a used nudge and stays silent, and it spends each
+   goal's due-day reminder, so no reply line repeats it and no second message goes for that goal
+   that day. The lone message's items carry their `kind` `plugin` too.
+8. **The morning summary.** Once per logical day at `morning_summary_time` (default `09:00`,
+   after the goals' run of 07:00 and the default quiet window, so it sees that run's changes),
+   `paseka-plugins serve` sends one C1 `goal_nudge` event carrying every core goal line due at
+   that moment (any `why` of item 3, in its order) that no offer of the day reported used
+   carried. It is decided as the due-day message is, in the same pass before it, with one audit
+   line (`morning summary of <day> published as <id>` or `none (<reason>)`, none while
+   `goal_nudges` or `aim_reminders` is off) under the quiet window, the last call, the pause and
+   N; nothing due, or everything filtered, sends nothing that day. A time the host missed (it was
+   down) is decided at its first pass later that logical day, so it goes at most once a day. The
+   event: id `core:goals:<day>:morning`, the payload of item 7 with `summary` `morning` and
+   `items` every such line as an offer item of `kind` `aim`, its last items left out while the
+   payload is over 60,000 bytes; C1 is unchanged, and the inbox's `goal_nudge` policy writes it
+   as one short morning message of the owner's goals, a line per goal by its `why`. It is
+   separate from the evening summary of ADR-0139, which, with `summary_time` and the lone message
+   of section 8, does not change. A published summary is recorded as a used offer of the day with
+   its items: it counts toward N and M and moves each goal it carried to its next reminder as a
+   used reply offer does, and `goals_context` leaves out the goals it carried for the rest of the
+   day.

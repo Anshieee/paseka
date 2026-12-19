@@ -25,17 +25,20 @@ that is not newer than the installed one by semver is no update.
    snapshot a new id when its tags change, so the run finds it again by that tag); `canary` must be among `keep_tags` of
    `[retention]` in `backup.toml`, so that no retention forgets it.
 3. **Update.** The install command of the README for this account with `--channel nightly --tag
-   <release>`: the script of `bootstrap_url` piped into `sudo -n sh -s -- --user <account>`
-   (`bootstrap = "root"`, as the README installs) or into `sh -s` as the account (`"account"`,
-   without the root steps such as qb).
-4. **Doctor.** `paseka doctor`, retried for `doctor_wait` seconds while the units start.
+   <release>`: the script of `bootstrap_url` piped into `sudo -n timeout ... sh -s -- --user
+   <account>` (`bootstrap = "root"`, as the README installs) or into `timeout ... sh -s` as the
+   account (`"account"`, without the root steps such as qb). An install that runs over an hour is
+   stopped with everything it started and counts as failed.
+4. **Doctor.** `paseka doctor`, retried for `doctor_wait` seconds while the units start; one that
+   does not end within 5 minutes is red.
    **Green:** the update stays, and the older snapshots tagged `canary` go back to the retention.
    **Red** (or a failed update): [backup-restore.md](backup-restore.md) steps 4 to 7 by the
    script: the account's active units of paseka and qb stopped, the snapshot restored into
    `~/paseka-canary-restore-<STAMP>`, each of its paths (and each database `restore` moved) put
    into place with the replaced one kept as `<path>.before-restore-<STAMP>`, the previous release
    installed again with `--tag <previous>` (no downgrade of the data: it is that release's own),
-   the units started, and the doctor again.
+   the units started, and the doctor again. When a path cannot be moved, the moves before it are
+   undone, the units start on the files of the new release, and the outcome is `restore-failed`.
 5. **Report.** The run's report goes to `~/.local/state/paseka-canary/last.json` (outside the
    restored paths) and a line to `history.log` beside it. `paseka-canary-report.timer` at about
    08:00 publishes it once to the owner inbox as a `task_result` event, so the secretary tells
@@ -48,8 +51,9 @@ tag `canary` of a snapshot no longer needed (`restic ... tag --remove canary <id
 Not covered: an engine that runs as the system unit (case (b) of `mvp-pilot-cutover.md` 6.3),
 and repositories that need keys in restic's environment (the `r2` copy of the stash); name a
 local, `rclone:` or `sftp:` repository of `backup.toml` as `repository`. Root's files outside the
-account (qb's `/etc/qb/qbd.toml`, `/usr/local/bin/qb`) are not in the snapshot: the reinstall of
-the previous release writes its own.
+account (qb's `/etc/qb/qbd.toml`, `/usr/local/bin/qb`) are not put back: the reinstall of the
+previous release writes its own. Those a manifest of `backup.d` adds to the snapshot stay in
+`~/paseka-canary-restore-<STAMP>`, and the report names them.
 
 ## Turn it on
 
@@ -75,6 +79,10 @@ systemctl --user list-timers 'paseka-canary*' --no-pager
 ```
 
 Expected: the canary's next run at about 04:00 and the report's at 08:00.
+
+An update of paseka does not update the canary itself. When `deploy/canary/` changes, run
+`python3 deploy/canary/paseka-canary.py install` again from a checkout or the source archive; it
+keeps `canary.toml` and the timers as they are.
 
 ## Watch it
 
@@ -110,6 +118,7 @@ nothing. Remove `~/.local/bin/paseka-canary`, the four `paseka-canary*` units in
 
 Workflow `canary.yml` (`ci/canary_run.py`) runs the script on a disposable install on a fresh
 runner VM: an install of an older release, a red night (an update with a doctor that fails,
-restored from its snapshot to the older release, the files of after the snapshot gone, every unit
-active and the real doctor green), a green night (the update kept, only its snapshot keeping the
+restored from its snapshot to the older release, the files of after the snapshot gone, a root's
+directory of the snapshot left alone, every unit active and the real doctor green), a red night
+whose install fails with the engine stopped, a green night (the update kept, only its snapshot keeping the
 tag `canary`) and the morning report, published once.

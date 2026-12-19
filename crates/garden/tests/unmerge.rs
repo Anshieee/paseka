@@ -9,7 +9,7 @@ mod support;
 use std::collections::HashSet;
 
 use paseka_garden::merge::{Candidate, CandidateOptions, candidates};
-use paseka_garden::model::{EntityId, EntityKind, Fact, FactId};
+use paseka_garden::model::{Attrs, Entity, EntityId, EntityKind, Fact, FactId};
 use paseka_garden::store::{
     Indexed, MergeOrigin, MergeVerdict, Merged, Sameness, Store, StoreError,
 };
@@ -341,4 +341,30 @@ fn a_judged_pair_is_listed_and_not_offered_as_a_candidate_again() {
         ..opts
     };
     assert_eq!(candidates(&s, &excluded).unwrap(), Vec::<Candidate>::new());
+}
+
+#[test]
+fn an_unmerge_keeps_a_reference_to_into_that_predates_the_merge_when_attrs_changed() {
+    let mut s = garden();
+    // `garden()` made the visit name both people before the merge.
+    let merged = merge(&mut s);
+    // The merge left only `into` in the visit; change its attrs after the merge.
+    let Attrs::Visit(mut v) = s.entity(&entity_id("v-1")).unwrap().unwrap().attrs else {
+        panic!("v-1 is not a visit");
+    };
+    assert_eq!(v.with, [entity_id("p-oskar")]);
+    v.rating = Some(5);
+    s.upsert_entity(&Entity {
+        attrs: Attrs::Visit(v),
+        ..entity("v-1", EntityKind::Visit, "Lunch at Lumen", &[])
+    })
+    .unwrap();
+
+    s.unmerge(merged.id, "owner", UNMERGED).unwrap();
+
+    let Attrs::Visit(v) = s.entity(&entity_id("v-1")).unwrap().unwrap().attrs else {
+        panic!("v-1 is not a visit");
+    };
+    assert_eq!(v.with, [entity_id("p-oskar"), entity_id("p-tarn")]);
+    assert_eq!(v.rating, Some(5));
 }

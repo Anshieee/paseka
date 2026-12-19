@@ -130,11 +130,18 @@ jobs:
       fail-fast: false
       # Runner budget: the account runs 20 jobs at once, shared with CI, and 27 jobs at once
       # queued a pull request's CI for over 10 minutes. The max-parallel of all matrices here sum
-      # to 11 (mutants-infer 2, mutants-garden 1, mutants-neon 1, fuzz 3, sanitizer 1, miri 1,
-      # e2e 1, evals-long 1), and evals-snapshot and night-replay add 2, so CI always keeps 7
-      # runners. Every job still runs. A run by hand without mutants and sanitizers gives the e2e what they leave: 10, or 7
+      # to 14 (mutants-garden 5, mutants-infer 1, mutants-neon 1, fuzz 2, sanitizer 1, miri 1,
+      # e2e 1, evals-long 2), so CI keeps 6 runners; evals-snapshot and night-replay add 2 for
+      # about a minute, mutants-survivors 2 once the mutants are done. The budget goes where the
+      # time is (times of run 49818133117): the 12 garden shards take 50 to 145 minutes each, a
+      # day one at a time, about 5 hours 5 at a time; the 16 infer shards about 18 minutes each,
+      # under 5 hours one at a time; the 9 fuzz targets 47 minutes each, 4 hours 2 at a time; the
+      # 6 evals-long jobs 10 minutes to almost 3 hours, about 5 hours 2 at a time; miri, the
+      # sanitizers, neon and the e2e are done within about 2 hours, and their runners go idle. A
+      # full run so takes about 8 hours (garden, then the garden survivors). Every job still runs.
+      # A run by hand without mutants and sanitizers gives the e2e what they leave: 10, or 7
       # beside fuzz; one without mutants, sanitizers and e2e runs the 6 evals-long jobs at once.
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
@@ -181,7 +188,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: 1  # runner budget, see mutants-infer
+      max-parallel: 5  # runner budget, see mutants-infer
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     env:
@@ -275,12 +282,18 @@ jobs:
 
   # The missed mutants of both, again, with the strong tests: the e5 golden int8 test and the
   # tokenizer parity cases at opt-level 3 for paseka-infer, the whole garden suite for the garden.
-  # What survives that is listed for triage (equivalent, or a test gap to close).
+  # What survives that is listed for triage (equivalent, or a test gap to close). The two
+  # packages in two jobs side by side: each pass may take its 160 minutes, and one after the
+  # other they added up to 5 hours after the last garden shard.
   mutants-survivors:
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || inputs.mutants) }}
     needs: [model, mutants-infer, mutants-garden]
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [infer, garden]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -294,24 +307,23 @@ jobs:
       - run: cargo install --locked "cargo-mutants@$CARGO_MUTANTS_VERSION"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mutants-infer-*
-          path: shards/infer
+          pattern: mutants-${{ matrix.part }}-*
+          path: shards/${{ matrix.part }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: mutants-garden-*
-          path: shards/garden
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.part == 'infer'
         with:
           name: encoder-e5
           path: encoder-e5
-      - run: |
-          python3 ci/mutants_summary.py merge shards/infer summary/infer
-          python3 ci/mutants_summary.py merge shards/garden summary/garden
+      - run: python3 ci/mutants_summary.py merge "shards/$PART" "summary/$PART"
+        env:
+          PART: ${{ matrix.part }}
       # tests/golden.rs checks the fp32 reference path against PyTorch layer by layer: it needs
       # the fp32 checkpoint, which the model job does not keep (470 MB).
       - name: The fp32 checkpoint for tests/golden.rs
+        if: matrix.part == 'infer'
         run: python3 ci/encoder_model.py checkpoint e5 encoder-e5/checkpoint
       - name: paseka-infer survivors with the strong tests
+        if: matrix.part == 'infer'
         env:
           PASEKA_INFER_MODEL_DIR: ${{ github.workspace }}/encoder-e5/checkpoint
           CARGO_PROFILE_DEV_OPT_LEVEL: "3"
@@ -330,6 +342,7 @@ jobs:
           fi
           python3 ci/mutants_summary.py survivors summary/infer/missed.txt again/infer summary/infer
       - name: Garden survivors with the whole suite
+        if: matrix.part == 'garden'
         env:
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
         run: |
@@ -345,7 +358,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: mutants-summary
+          name: mutants-summary-${{ matrix.part }}
           path: summary/
           retention-days: 90
 
@@ -358,7 +371,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 3  # runner budget, see mutants-infer
+      max-parallel: 2  # runner budget, see mutants-infer
       matrix:
         include:
           - { target: weight_file_raw, max_len: 262144 }
@@ -738,9 +751,9 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      # Runner budget, see mutants-infer: one at a time on a release pull request and in a full
+      # Runner budget, see mutants-infer: two at a time on a release pull request and in a full
       # run by hand; all 6 in a run by hand without mutants, sanitizers and e2e.
-      max-parallel: ${{ (github.event_name == 'workflow_dispatch' && !inputs.mutants && !inputs.sanitizers && !inputs.e2e) && 6 || 1 }}
+      max-parallel: ${{ (github.event_name == 'workflow_dispatch' && !inputs.mutants && !inputs.sanitizers && !inputs.e2e) && 6 || 2 }}
       matrix:
         k: [3, 10]
         dataset:
@@ -916,7 +929,7 @@ jobs:
     needs: evals-snapshot-bin
     permissions:
       contents: read # the called workflow checks out paseka-evals
-    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@bd6de4a6c6100464d538202e19948433e72479b0 # main
     with:
       binaries-artifact: evals-snapshot-bin
       pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
@@ -926,7 +939,7 @@ jobs:
     needs: evals-snapshot-bin
     permissions:
       contents: read # the called workflow checks out paseka-evals
-    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@bd6de4a6c6100464d538202e19948433e72479b0 # main
     with:
       binaries-artifact: evals-snapshot-bin
       pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}

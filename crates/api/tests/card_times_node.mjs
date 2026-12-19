@@ -69,7 +69,7 @@ const sandbox = {
   location: { hash: '#/board/h_00000001' },
   history: { replaceState: function (s, title, url) { sandbox.location.hash = url; } },
   addEventListener: function (type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-  setTimeout: function (fn) { fn(); return 0; },
+  setTimeout: function (fn, ms) { if (!(ms >= 45000)) fn(); return 0; }, // the page's answer deadline never passes
   clearTimeout: function () {},
   setInterval: function () { return 0; },
   clearInterval: function () {},
@@ -83,7 +83,7 @@ vm.createContext(sandbox);
 async function settle() { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); }
 const main = document.getElementById('main');
 
-for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
 await settle();
 
 const created = main.all().find(function (e) { return e.tagName === 'P' && /^created /.test(e.textContent); });

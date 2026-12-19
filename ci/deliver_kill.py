@@ -28,10 +28,10 @@ from contextlib import closing
 from pathlib import Path
 
 from engine_idle import (
-    SETTING_ENVS,
     quiesce,
     read_turn,
     ready,
+    scrubbed_env,
     serve_config,
     text_of,
     turn_stream,
@@ -327,7 +327,7 @@ class Harness:
         self.engine_sock = str(root / "c6" / "engine.sock")
         self.journal = root / "state" / "journal.sqlite3"
         self.seed = seed
-        self.env = {k: v for k, v in os.environ.items() if k not in SETTING_ENVS}
+        self.env = scrubbed_env()
         self.ledger = Ledger()
         self.proxy = Proxy(self)
         self.engine_up = threading.Event()

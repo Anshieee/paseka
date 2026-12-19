@@ -172,6 +172,7 @@ pub fn install(settings: &Settings, source: &Path) -> Result<Installed, String> 
         }
         return Err(format!("{}: {e}", target.display()));
     }
+    sync(&settings.dir)?;
     drop(old);
     let package = Package::load(&target)?;
     Ok(Installed {
@@ -180,6 +181,14 @@ pub fn install(settings: &Settings, source: &Path) -> Result<Installed, String> 
         replaced: exists,
         changed: true,
     })
+}
+
+/// Flushes the file or directory `path` to the disk: what is renamed into place must not be found
+/// empty after a power cut.
+fn sync(path: &Path) -> Result<(), String> {
+    fs::File::open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Writes the record of `name` by a rename.
@@ -193,15 +202,17 @@ fn write_record(settings: &Settings, name: &str, sha256: &str) -> Result<(), Str
     let path = record_path(settings, name);
     let made = dir.join(format!(".{name}.{}", std::process::id()));
     fs::write(&made, format!("sha256 {sha256}\n"))
-        .and_then(|()| fs::rename(&made, &path))
-        .map_err(|e| {
+        .map_err(|e| format!("{}: {e}", made.display()))
+        .and_then(|()| sync(&made))
+        .and_then(|()| fs::rename(&made, &path).map_err(|e| format!("{}: {e}", path.display())))
+        .inspect_err(|_| {
             let _ = fs::remove_file(&made);
-            format!("{}: {e}", path.display())
-        })
+        })?;
+    sync(&dir)
 }
 
-/// Copies the package tree `from` into the new directory `to`; `rel` is `from`'s path in the
-/// package.
+/// Copies the package tree `from` into the new directory `to` and flushes it to the disk; `rel` is
+/// `from`'s path in the package.
 fn copy_package(from: &Path, to: &Path, rel: &Path) -> Result<(), String> {
     let entries = fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
     for entry in entries {
@@ -230,6 +241,7 @@ fn copy_package(from: &Path, to: &Path, rel: &Path) -> Result<(), String> {
             fs::copy(&path, &target)
                 .and_then(|_| fs::set_permissions(&target, fs::Permissions::from_mode(mode)))
                 .map_err(|e| format!("{}: {e}", target.display()))?;
+            sync(&target)?;
         } else {
             return Err(format!(
                 "{}: neither a file nor a directory; a package holds only those",
@@ -237,7 +249,7 @@ fn copy_package(from: &Path, to: &Path, rel: &Path) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    sync(to)
 }
 
 /// The output of `tar` with `args`.

@@ -9,4 +9,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - The Python hive belongs in `hive-py/` (ADR-0068): no shared code, build or files with this crate;
   this crate ports it at step P6.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

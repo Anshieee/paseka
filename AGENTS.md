@@ -32,31 +32,31 @@ GitHub Pages serves `docs/` of `main`, and `docs/stash/` there is by default the
 of every install since v0.1.0-alpha.5, whatever its release (ADR-0128): a merge changes it for all of
 them at once. Never move it, and keep it working with every release since v0.1.0-alpha.9 (ADR-0173).
 
-## Commands (all must pass before you push)
+## Commands
 
-If `cargo` is not on `PATH`, use `$HOME/.cargo/bin/cargo`.
+If `cargo` is not on `PATH`, use `$HOME/.cargo/bin/cargo`. Before you push:
 
 ```sh
-python3 -m ci.broad_check          # fmt, clippy -D warnings, tests (all features), cargo xtask check
-cargo xtask gen-contracts          # after any change in contracts/
-cargo xtask module-map             # after any change of crates, deps, contracts or pins
-cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-engine --features web --bin paseka-web --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-channels --bin paseka-tg --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-hive-mcp --bin paseka-hive-mcp --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-garden-embed --features onnx \
-  --target x86_64-unknown-linux-gnu
-cargo build --release --locked -p paseka-priv --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-backup --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-feedback --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-intake --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-garden-embed --features native \
-  --target x86_64-unknown-linux-musl
-cargo build --release --locked -p paseka-engine --features web-loopback-http --bin paseka-web \
-  --target x86_64-unknown-linux-musl --target-dir target/web-loopback && ci/budgets.sh
+python3 -m ci.light_check          # cargo fmt, and each changed lockfile; compiles nothing
+cargo xtask gen-contracts          # only after a change in contracts/
+cargo xtask module-map             # only after a change of crates, deps, contracts or pins
+cargo xtask adr-index              # only after a change of an ADR's title, status or place
 ```
+
+CI runs everything else on every pull request: clippy and the tests of the whole workspace, `cargo
+xtask check`, the release builds and their budgets. You need none of it locally; merge only once it
+is green. To find a fault sooner, check the crate you changed (on a shared host one build at a time,
+under `timeout 300 nice -n 19 ionice -c3`, and never the workspace):
+
+```sh
+cargo clippy --locked --all-targets --all-features -p <crate> -- -D warnings
+cargo nextest run --locked --all-features -p <crate> <test name>
+```
+
+A test that starts another program of the workspace fails naming it until you build that package.
+`python3 -m ci.broad_check` runs fmt, clippy, the tests and `cargo xtask check` of the whole workspace
+in one go, on a machine of your own. The release builds are in the jobs `budgets-1` and `budgets-2` of
+`.github/workflows/ci.yml`, what `ci/budgets.sh` measures in its header. More: `docs/dev/testing.md`.
 
 CI also runs `cargo deny check`, the MSRV check (1.89, without `xtask`), the ADR gate, schema
 compatibility against the base revision, the engine's contract test against qb's binary at
@@ -114,8 +114,8 @@ A pull request into `release/*` whose merge keeps its head's tree, and whose hea
 workflow on a push to `main` or a manual run (the cut's pull request of `main`), skips `ci.yml`,
 `workflow-lint.yml`, `identity.yml` and `codeql.yml` (`ci/checked_head.py`); a backport, a new
 commit, runs them in full.
-Release builds use fat LTO: one cargo build at a time on shared hosts, under `nice`.
-The musl build compiles bundled SQLite and needs `x86_64-linux-musl-gcc` (package `musl-tools`).
+Release builds use fat LTO, minutes of linking each. The musl build compiles bundled SQLite and needs
+`x86_64-linux-musl-gcc` (package `musl-tools`).
 
 ## Hard rules
 

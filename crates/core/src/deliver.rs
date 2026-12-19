@@ -390,7 +390,7 @@ impl Consumer {
         self.unreachable = now;
     }
 
-    /// `inject` of a claimed event and the C1 call its answer needs (PLUGIN.md section 6).
+    /// `inject` of a claimed event and the C1 call its answer needs (ADR-0036 section 2).
     fn inject(&mut self, claimed: Claimed) -> Result<Wait, Failed> {
         let request = &claimed.request;
         match self.engine.inject(request) {
@@ -647,7 +647,7 @@ fn claimed(row: &EventRow, kind: String) -> Result<Claimed, Failed> {
 }
 
 /// Whether a failed `inject` may have reached the engine, so the loop renews and replays it
-/// with the same `attempt` instead of `retry` (PLUGIN.md section 6).
+/// with the same `attempt` instead of `retry` (ADR-0036 section 2).
 fn replays(e: &c6::Error) -> bool {
     match e {
         c6::Error::Io { connected, .. } => *connected,

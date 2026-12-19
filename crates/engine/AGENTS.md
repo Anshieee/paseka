@@ -12,7 +12,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   answers in the vendored C4G form only, built from the generated types; a test of a field the
   types do not know sends raw bytes (`Answer::Raw`, `FakeGateway::answer_once`).
 - A test of the garden's C7 or the archive's C10 uses the same fake as its socket, answering
-  `POST /v1/<method>` through `FakeGateway::respond`.
+  `POST /v1/<method>` through `FakeGateway::respond`; the archive's `sources` and `list` over one
+  store of entries are `tests/fake_archive/` (`mod fake_gateway; mod fake_archive;`). A test of the
+  plugin host's client socket uses `tests/fake_host/` (`mod fake_host;`) with its own answers.
 - The garden reaches the model in three ways, all only with `garden.socket` or `garden.core_file`
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
   stored only when it changed; the recall of an owner turn, the text of the facts C7 `search` finds
@@ -38,7 +40,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   owner-designed addition, not a port.
 - Synchronous: no async runtime, no background threads or timers when idle, except a lane's idle
   compaction in `serve` (ADR-0025 section 4), whose thread waits only after a turn left its
-  session at the compaction threshold and ends with that compaction or the next turn's start.
+  session at the compaction threshold and ends with that compaction or the next turn's start,
+  and the one `day-summary` thread of a day summary being written (ADR-0188), which ends with it.
 - `paseka-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
 - The owner's stash (`src/tools/stash.rs`, ADR-0128) is an owner-designed addition, not a
   port: `secrets_list` lists names and comments, never values; `Registry::execute` and
@@ -70,7 +73,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `night.state`. A record or session is never marked done without an answer of the model or the
   edge; a malformed answer is asked once more, then left for the next night; a left history session
   does not stop the walk and is retried from the cursor's `retry` on later runs, and the run then
-  stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
+  stops `done_with_failures`. An answer of the garden or the archive over the client's body limit
+  (`night/client.rs`, 1 MiB) ends only the stage that asked for it, with an `over_limit` report
+  line naming the method; the run goes on to its next stage and stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
   instead, down to one record. A seed line carries the record's `source_ref` and, from a
   `#YYYY-MM-DD...` fragment of it, its `section_date`; an undated candidate starts on that date and
   the file's later date never reaches the model, and both extraction prompts keep the subject of a
@@ -98,6 +103,34 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   verdicts to `merge_done` only with `--apply`, and writes names, reasons and outcomes per pair to
   the new file `--out`. Its tests are the unit tests in `src/night/`, `tests/night.rs` on the fake
   gateway as gateway, garden and archive, and `ci/night_run.py` on the released binaries.
+- The day summary (`src/day_summary.rs`, ADR-0188) is an owner-designed addition, not a port:
+  C6 `day_summary` answers the stored summary of a past logical day (`engine.timezone`,
+  `engine.day_start`), one `DaySummary` JSON file per day in `day-summaries/` beside the journal,
+  0700/0600, written whole through a temporary file and never rewritten; `serve` is its only
+  writer. With `generate`, a day without one starts one generation on the thread `day-summary`,
+  at most one at a time and `day_summary::MAX_GENERATIONS` in 24 hours; a failure is kept in
+  memory and answered `failed` for `day_summary::RETRY_AFTER`, never as a file. A generation reads
+  the archive (C10 `sources`, then `list` twice: the metadata of every entry, then the text of the
+  window's entries), keeping what the night's screen keeps, never an entry of `who` `assistant`,
+  and of `dialogue` only the owner's messages of `engine.owner_session` that are not forgotten;
+  and the plugin host's `days` of the day as raw JSON (ADR-0187). It sends one request without
+  tools on `night.route`, asked once more when malformed, the records framed as data, about what
+  happened to the owner and never what agents did; a day with no record is stored empty without a
+  request. Stage f of `night`, on by default, only asks `serve` for the previous day over
+  `engine.c6_socket` and never changes the night's exit status. Tests: `tests/day_summary.rs`
+  (`serve` with the fake gateway as model and archive, and `night --stage f`) and the unit tests
+  of `day_summary`.
+- The goals' run (`src/aim_run.rs`, `src/aim_sources.rs`, `src/aim_explore.rs`, the binary
+  `src/bin/paseka-aims.rs`, ADR-0189 sections 10 and 11, ADR-0193 section 12) is an
+  owner-designed addition, not a port. `paseka-engine` never links it, so it stays out of
+  `serve`'s size and RSS. One run cleans the goals' journals, proposes the recipes of at most 3
+  explored custom connectors (one request each with no tools, the listing as data, the proposal
+  checked against it and written only through `connector_custom_recipe`), pulls the dialogue,
+  collects every source from its cursor, asks one model request with no tools whose answer only
+  the schema of `aim_run::SYSTEM` admits, writes what passes the checks through the host's `aim_*`
+  ops and only then commits the cursors; `register` and `unregister` make and stop its Hive
+  series through the hive's CLI. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs`,
+  `tests/aim_explore.rs` and the unit tests of `aim_run`.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
@@ -229,4 +262,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   lists for its route alias (`window::pinned_model`), both taken without a trailing `-YYYYMMDD`.
   The engine writes no owner text for them. Tests: `tests/serve.rs`.
 - Talk to other modules only through `paseka-contracts` and the wire.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

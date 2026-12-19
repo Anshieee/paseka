@@ -14,7 +14,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   under the directory its caller hands `Store::new`; `default_dir` takes the variables as
   arguments. Its users are `paseka-channels` (the one writer), `paseka-engine` and `paseka-core` (readers;
   `paseka-plugins` passes a plugin the secrets its `rights.secrets` names, ADR-0151) and
-  `paseka-backup` (reads `CLOUDFLARE_R2_BACKUP`, ADR-0163); a new user needs an ADR. `cargo xtask arch` enforces this.
+  `paseka-backup` (reads `CLOUDFLARE_R2_BACKUP`, ADR-0163) and `paseka-connector-google` (the
+  form encoding of its queries, ADR-0191); a new user
+  needs an ADR. `cargo xtask arch` enforces this.
 - Crypto is `ring` 0.17 only (ECDH P-256, HKDF-SHA256, AES-256-GCM, SHA-256 of the R2 keys, the
   random bits of a consent's `state`); no other crypto crate.
 - The form protocol must match `docs/stash/seal.mjs` byte for byte: a change of either changes
@@ -34,4 +36,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   OAuth entry's Russian service titles are the locale file `src/guides/<name>-services.ru.txt`,
   one `service = title` line each. A new
   connector is a new entry here, decided in its ADR.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

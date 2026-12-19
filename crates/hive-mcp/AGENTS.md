@@ -55,4 +55,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   released.
 - Dependencies are the ones ADR-0071 names: `paseka-contracts` and `serde_json`. No HTTP or MCP
   crate; a new one needs an ADR.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

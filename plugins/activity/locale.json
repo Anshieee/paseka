@@ -195,6 +195,14 @@
     "en": "no night yet",
     "ru": "ночей ещё нет"
   },
+  "sleep.none_for": {
+    "en": "no night for",
+    "ru": "нет ночи за"
+  },
+  "sleep.last_known": {
+    "en": "last known",
+    "ru": "последняя известная"
+  },
   "month.1": {
     "en": "Jan",
     "ru": "янв."
@@ -242,5 +250,29 @@
   "month.12": {
     "en": "Dec",
     "ru": "дек."
+  },
+  "days.steps.label": {
+    "en": "Sport / steps",
+    "ru": "Спорт / шаги"
+  },
+  "days.steps.unit": {
+    "en": "steps",
+    "ru": "шаг."
+  },
+  "days.sleep.label": {
+    "en": "Sleep",
+    "ru": "Сон"
+  },
+  "days.sleep.unit": {
+    "en": "h",
+    "ru": "ч"
+  },
+  "days.weight.label": {
+    "en": "Weight",
+    "ru": "Вес"
+  },
+  "days.weight.unit": {
+    "en": "kg",
+    "ru": "кг"
   }
 }

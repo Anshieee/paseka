@@ -45,12 +45,15 @@ after the fact; both are older than v0.1.0-alpha.9, which an upgrade starts from
 Also after publishing, job `metrics` (`ci/release_metrics.py`) appends the eval metrics table
 under "Eval metrics" to the release notes and attaches the release metrics file
 `paseka-evals-release-metrics.json` (ADR-0125). The pinned `./paseka-evals table` builds both
-from this release's profile reports, the artifact `evals-fast` of the `ci.yml` push run of the
-tagged commit and the artifact `evals-long` of the newest successful `assurance.yml` run of that
-commit or an ancestor, against the metrics file of the previous release: the newest earlier stable
+from this release's profile reports, the artifact `evals-fast` of the newest successful `ci.yml` run
+and the artifact `evals-long` of the newest successful `assurance.yml` run of the tagged commit or
+an ancestor, against the metrics file of the previous release: the newest earlier stable
 release for a stable tag, the newest earlier release of any kind for a pre-release. A profile
 without a report this release keeps its previous figures and shows the date and release of its last
-run; a previous release without the file means no comparison. A failure of the job leaves the
+run; a previous release without the file means no comparison. The same job attaches
+`paseka-metrics.jsonl` (ADR-0180 section 5 item 4): the `paseka-metric` records of the newest
+artifacts `metrics-evals-snapshot` and `metrics-night-replay` of a run of the tagged commit or an
+ancestor, one record per line; with no such artifact there is no file. A failure of the job leaves the
 release and its notes as published.
 
 On a fresh Ubuntu 24.04 host, as root, one command installs the newest stable release for the account
@@ -63,7 +66,8 @@ curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstr
 
 Read from a pipe, the script of `main` only picks the release: it prints `running bootstrap.sh of
 <tag>` and runs the `deploy/bootstrap.sh` of that tag's source archive with the same flags, so a
-release always installs with its own script.
+release always installs with its own script. A download that gets no connection within 20 s, or
+stays under 1 KiB/s for a minute, is tried twice more and then ends the run: run the command again.
 
 An AI agent that installs paseka for a person over ssh, from the server's hardening to the bot's
 first answer, follows [install-agent.md](install-agent.md).
@@ -77,25 +81,36 @@ curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstr
 
 Run as the account, it checks the archive against its `.sha256` line, has `deploy/install.sh
 --verify` check `SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
-for the language, the bot token (not echoed, never printed), the owner's Telegram id and the bot's
-name (`Ботик` for `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in`, the
-language as `engine.language` in it, and the token file `telegram.token` beside it, both mode 0600,
+for the language, on a fresh install the model subscription (`claude`, the default on Enter, or
+`chatgpt`), the bot token (not echoed, never printed), the owner's Telegram id (sending
+`/start` to the Telegram bot `@userinfobot` gets it as the reply) and the bot's name (`Ботик` for
+`ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in`, the language as
+`engine.language` in it, and the token file `telegram.token` beside it, both mode 0600,
 writes the bot's persona `SOUL.md` from `deploy/SOUL.md.in` with its name and language when none
 exists, and enables and starts the units of the profile with `systemctl --user`: `full` on a fresh
 install, which runs the memory archive, the garden, the night gardener and the backup beside the
 bot, or `minimal`, the five units of the bot, the inbox, the plugin host and the dashboard (see
 [Profiles](#profiles)). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
---profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. To install
+--profile full --provider claude --lang en --token-file <file> --owner-id <id> --bot-name <name>`.
+`--provider chatgpt` installs for a ChatGPT subscription: the routes get its context window, root
+mode below sets qb up for it, and profile `full` leaves the hive out, since its heads need a
+Claude account. `bootstrap.record`
+keeps the provider, a rerun takes it unasked, and a `--provider` other than the recorded one
+fails before any write: an installed provider is not switched. To install
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
 directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
-current `paseka.toml`, offers its `engine.language` as the language's default, rewrites only the
+current `paseka.toml`, offers its `engine.language` as the language's default (a value other than `ru` or `en` is
+named and `LANG` gives the default), rewrites only the
 keys of the answers, adds the template's keys it lacks,
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
 units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin
 files its list `install.manifest` names with the bytes it names, that list and the garden's model,
 and keeps
-`paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
+`paseka.toml`, the token file, the state directory and the directories of `paseka-backup`,
+`~/.local/share/paseka-backup` and `~/.cache/paseka-backup`, naming each: the local backup
+repository there holds copies of `paseka.toml` and the bot token, so remove it by hand when no
+copy may stay. The engine still needs the qb gateway,
 which root mode below sets up; without its socket the account install says so in one line.
 
 As root, with `--user <account>`, it creates the account with its home (or takes an existing
@@ -111,29 +126,54 @@ qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin w
 two steps, `claude-sonnet-5-5` and `claude-opus-5-5`, the gateway as a client by
 `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
 names, `main` on the Opus step and `compact` and `small` on the Sonnet one, the qbd bearer and
-the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`, enabled. A
+the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`, enabled. With
+`--provider chatgpt` the pair comes from `deploy/qb/chatgpt/`: `qbd.toml` with the vendor
+`openai`, one ChatGPT subscription login `chatgpt-1` and the role `paseka` with the steps
+`gpt-6-luna` (effort medium) and `gpt-6-sol` (effort low), and `gateway.toml` with that login of
+kind `chatgpt_oauth`, `main` on the `gpt-6-sol` step and `compact` and `small` on the
+`gpt-6-luna` one, without the hive's routes and front, and the usage ledger in
+`~/.config/qb/usage` (0700). A
 rerun replaces the two files with the release's while they are as the script wrote them and
 keeps an edited one (see the upgrade below). With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
-subscription and paste the `code#state` the page shows (not echoed). When the credential exists
-it skips the login and says so.
+subscription and paste the `code#state` the page shows (not echoed). For ChatGPT, sign in with
+the ChatGPT account of the subscription; the browser then opens
+`http://localhost:1455/auth/callback?code=...`, which fails to load, and the paste is that
+page's full address from the address bar. The install waits for the
+paste; an empty line skips the sign-in. When the credential exists it skips the login and says so.
+Before a ChatGPT sign-in the install prints one `warning:` line: qb signs in as the vendor's own
+CLI client (the Codex CLI), which OpenAI's terms may not allow for other software; OpenAI's
+documented route for self-hosted machines is Sign in with ChatGPT, which qb does not offer; the
+owner decides whether to sign in this way. A Claude sign-in prints no such line.
+With `--lang ru`, or `ru` at the language prompt, the sign-in's instructions and warnings and the
+summary line are in Russian, from `deploy/bootstrap.ru.txt`; the root record keeps that file
+beside its copy of the script as `/var/lib/paseka/bootstrap.<account>.ru.txt`, and
+`--qb-code-file` speaks the account's `engine.language`.
 
 Without a terminal, as when an agent runs the install over ssh, the sign-in takes two steps and
 nobody needs a shell on the host. The install starts `qb login` as the account in the transient
 unit `paseka-qb-login-<account>.service`, which waits 30 minutes for the code, and ends with its
 summary line and exit 0 after one line that the model is not signed in, naming the command that
-finishes the sign-in, and the authorize URL on a line of its own. The owner opens the URL on any
+finishes the sign-in, and the authorize URL on a line of its own; that line also points to the
+[headless sign-in](#headless-sign-in) for a host without a browser, for ChatGPT to the
+[headless sign-in with ChatGPT](#headless-sign-in-with-chatgpt). The owner opens the URL on any
 device, signs in with the Claude account of the subscription and hands back the `code#state` the
-page shows; the agent pipes it into that command as root:
+page shows, or for ChatGPT signs in with the ChatGPT account and hands back the full address of the
+localhost page the browser fails to load; the agent pipes it into that command as root:
 
 ```sh
 printf '%s\n' '<code#state>' | sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -
+printf '%s\n' 'http://localhost:1455/auth/callback?code=<code>&state=<state>' | sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -
 ```
 
 It hands the code to the waiting login (`--qb-code-file FILE` reads it from the first line of a
 file instead), waits for qb to write the credential, reloads the account's `qb-gateway.service`
-and prints qb's own lines, never the code; a wrong or late code exits 1 with qb's reason. Running
-the install again starts a new login with a new URL. When that unit cannot start, or `qb login`
+and prints qb's own lines, never the code. A file it cannot read or an empty code ends with a
+`warning:` line naming the command to run once the code is there; no waiting login, a login that
+does not end within 60 s or a code qb refuses (wrong or late) ends with a `warning:` line with
+qb's reason and the command that runs the install again for a new URL. Each exits 0; only a
+missing account and a gateway that does not reload exit 1. Running the install again starts a
+new login with a new URL. When that unit cannot start, or `qb login`
 fails on a terminal because the paste was skipped or wrong, the install still ends with its
 summary line and exit 0, after one warning line that the model is not signed in and the command
 to paste as root later: it runs `qb login` as the account with the account's `XDG_RUNTIME_DIR`,
@@ -238,12 +278,17 @@ sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -
 terminal (...), run as this account: stty -echo; qb login --config $HOME/.config/qb/gateway.toml
 anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service; stty
 echo`: first the sign-in without a terminal, as an agent does it, then a command to paste as
-printed into any shell of the account, `su - <account>` included (doctor only looks the file up,
+printed into any shell of the account, `su - <account>` included; when the routes already fail
+(qb marks such a login dead after its first turn), the failing line starts with `FAIL qb: the model
+is not connected: login anthropic-1 has no credential at <path> (qb login not done);` and ends in
+the same sign-in todo (doctor only looks the file up,
 never reads it; without that gateway config the line says the credential was not checked;
 ADR-0121), the hive is of
 the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
 installed, no hive.toml` without either; a hive of another release, or a `hive.toml` without a
-hive, is a `FAIL` naming the install to run; ADR-0158) and its services run that release (an
+hive, is a `FAIL` naming the install to run; ADR-0158; while `engine.detach_after` is on, as by
+default, a line without `hive.toml` adds that no long owner turn moves to the background, and a
+`hive.toml` without `[executors.engine]` is a `FAIL` naming the table to add, ADR-0140) and its services run that release (an
 `ok rollout` warning per one that does not, [Hive](#hive)), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token), whether a release newer than these binaries is out on the install's channel (`update`,
 ADR-0153: the channel `bootstrap.channel` beside `paseka.toml` records, `stable` without one;
@@ -285,6 +330,50 @@ same way and installs the one connector into `<connectors-dir>/test/` (`connecto
 its binary 0755); a name the release does not hold is refused. Connecting it stays the owner's
 `paseka.toml`: `connectors.dir`, `test` in `connectors.enabled`, and `memory.socket`. The runner
 puts the items into the archive daemon `paseka-memory`, released and installed with the others.
+
+## Headless sign-in
+
+When nobody can open the sign-in URL in a browser that reaches the host's account (a helper over
+ssh, a host without a desktop), sign the gateway in with a Claude Code token instead. On any
+machine with a browser and Claude Code, run `claude setup-token`, sign in with the Claude account
+of the subscription and copy the token it prints. Then on the host, in a shell of the account
+(`sudo su - <account>`), write the token into a file of the Claude Code credential format, import
+it into the gateway's login and reload the gateway:
+
+```sh
+umask 077
+# paste the token, press Enter, then Ctrl+D; expiresAt is a year ahead, in Unix milliseconds
+printf '{"claudeAiOauth": {"accessToken": "%s", "expiresAt": %s}}\n' "$(cat)" \
+  "$(( ($(date +%s) + 31536000) * 1000 ))" > ~/claude-token.json
+qb login import --config ~/.config/qb/gateway.toml --from claude-code --source ~/claude-token.json anthropic-1
+rm ~/claude-token.json
+XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service
+```
+
+`qb login import` copies the token into the login's credential file and prints no value; it
+refuses to replace a credential file that exists unless given `--force`. The token has no
+refresh token: when it expires, repeat these steps. `paseka doctor` prints `ok qb` once the
+gateway is signed in.
+
+## Headless sign-in with ChatGPT
+
+On a ChatGPT install, sign the gateway in with the Codex CLI's credential instead. On any machine
+with a browser and the Codex CLI, run `codex login` and sign in with the ChatGPT account of the
+subscription; it writes `~/.codex/auth.json`. Copy that file to the host as `~/codex-auth.json`
+of the account, mode 0600, then in a shell of the account (`sudo su - <account>`) import it into
+the gateway's login and reload the gateway:
+
+```sh
+qb login import --config ~/.config/qb/gateway.toml --from codex --source ~/codex-auth.json chatgpt-1
+rm ~/codex-auth.json
+XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service
+```
+
+`qb login import` copies the tokens into the login's credential file and prints no value; it
+refuses to replace a credential file that exists unless given `--force`. The Codex CLI and the
+gateway then share one refresh token, which works once: the first refresh by either leaves the
+other with a dead token, so stop using the Codex CLI with that account, as qb's warning line
+says. `paseka doctor` prints `ok qb` once the gateway is signed in.
 
 ## Profiles
 
@@ -416,7 +505,9 @@ models through the qb gateway's front on `127.0.0.1:18790`, which root mode conf
 client token in `~/.config/qb/credentials/hive-front.token`: loopback only, never in
 `paseka.toml`. The hive's own `migrate` checks the config before it goes in place. A rerun finds
 `hive.toml` and writes none of these files again, so edit them in place. Profile `minimal` writes no
-hive config.
+hive config. A `hive.toml` written before `deploy/hive.toml.in` had the table `[executors.engine]`
+lacks it, and the hive then refuses every long owner turn the engine detaches (ADR-0140): add the
+table as `paseka doctor`'s `hive` line prints it and restart `paseka-hive.service`.
 
 To turn the hive on by hand, write `~/.config/paseka/hive.toml` from
 `~/.local/share/paseka/hive/current/config.example.toml`: every deployment key there has a synthetic

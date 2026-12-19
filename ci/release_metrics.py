@@ -1,4 +1,5 @@
-"""The eval metrics of a published release: its table in the notes, its file as an asset (ADR-0125).
+"""The eval metrics of a published release: its table in the notes, its files as assets (ADR-0125,
+ADR-0180).
 
 ``python3 -m ci.release_metrics --repo OWNER/NAME --tag TAG --commit SHA --evals DIR --work DIR
 [--dry-run]``, with the token in ``GH_TOKEN``. Workflow ``release.yml`` (job ``metrics``) runs it
@@ -7,12 +8,20 @@ after ``publish``:
 - the previous release is the newest release before ``TAG`` in semver order, only stable ones for
   a stable ``TAG``; its asset ``paseka-evals-release-metrics.json`` is ``--previous`` when it has
   one;
-- profile ``fast`` is the artifact ``evals-fast`` of a ``ci.yml`` push run of ``SHA``; profile
-  ``long`` is the artifact ``evals-long`` of the newest successful ``assurance.yml`` run whose
-  head is ``SHA`` or an ancestor of it; a profile without its artifact is carried by the runner;
+- profile ``fast`` is the artifact ``evals-fast`` of the newest successful ``ci.yml`` run, and
+  profile ``long`` the artifact ``evals-long`` of the newest successful ``assurance.yml`` run,
+  whose head is ``SHA`` or an ancestor of it: ``ci.yml`` runs on a push only to ``main``, so a tag
+  on a ``release/*`` commit takes ``fast`` from the run of its release pull request or of the
+  ``main`` commit it was cut from; a profile without its artifact is carried by the runner;
 - ``DIR/paseka-evals table`` writes the release metrics file and the Markdown table; the file is
   uploaded as the asset and the table appended to the notes, replacing the table of an earlier
-  attempt.
+  attempt;
+- the metric records of the snapshot evals (ADR-0180 section 5 item 4): the file ``records.jsonl``
+  of the newest live artifact ``metrics-evals-snapshot`` and of ``metrics-night-replay``, of any
+  workflow run whose head is ``SHA`` or an ancestor of it, joined into the asset
+  ``paseka-metrics.jsonl`` (one ``paseka-metric`` version 1 record per line; a record whose
+  ``subject.commit`` is null gets the run's head). No such artifact means no record of that job;
+  with no record at all the asset is not uploaded. A line that is no such record fails.
 
 ``--dry-run`` reads and downloads as above, then prints the notes instead of writing anything.
 Exit 1 with an ``::error`` naming the failed step; the release and its notes stay as they were.
@@ -36,6 +45,10 @@ from pathlib import Path
 from ci.release_cycle import parse, sort_key
 
 ASSET = "paseka-evals-release-metrics.json"
+RECORDS_ASSET = "paseka-metrics.jsonl"
+# ADR-0180 section 5: the artifacts of the snapshot eval jobs of ci.yml and assurance.yml.
+RECORD_ARTIFACTS = ("metrics-evals-snapshot", "metrics-night-replay")
+RECORDS = "records.jsonl"
 FAST = ("ci.yml", "evals-fast")
 LONG = ("assurance.yml", "evals-long")
 REPORT = "report.json"
@@ -168,23 +181,51 @@ def _newest_first(runs: list[dict]) -> list[dict]:
     return sorted(runs, key=lambda r: (r["created_at"], r["id"]), reverse=True)
 
 
-def profile_artifact(gh, source: tuple[str, str], commit: str, ancestors: bool) -> dict | None:
-    """The live artifact of the newest matching run: of ``commit``, or with ``ancestors`` of any
-    successful run whose head is ``commit`` or an ancestor of it."""
+def profile_artifact(gh, source: tuple[str, str], commit: str) -> dict | None:
+    """The live artifact of the newest successful run, of any event, whose head is ``commit`` or
+    an ancestor of it."""
     workflow, name = source
     live = {a["workflow_run"]["id"]: a for a in gh.artifacts(name) if not a["expired"]}
     if not live:
         return None
-    if ancestors:
-        runs = gh.runs(workflow, {"status": "success"})
-    else:
-        runs = gh.runs(workflow, {"event": "push", "head_sha": commit})
-    for run in _newest_first(runs):
+    for run in _newest_first(gh.runs(workflow, {"status": "success"})):
         if run["id"] not in live:
             continue
-        if run["head_sha"] == commit or (ancestors and gh.is_ancestor(run["head_sha"], commit)):
+        if run["head_sha"] == commit or gh.is_ancestor(run["head_sha"], commit):
             return live[run["id"]]
     return None
+
+
+def records_artifact(gh, name: str, commit: str) -> dict | None:
+    """The newest live artifact ``name``, of any workflow and run, whose run's head is ``commit`` or
+    an ancestor of it. The eval jobs are informational, so the run's conclusion does not count."""
+    live = sorted((a for a in gh.artifacts(name) if not a["expired"]),
+                  key=lambda a: (a["created_at"], a["id"]), reverse=True)
+    for art in live:
+        head = art["workflow_run"]["head_sha"]
+        if head == commit or gh.is_ancestor(head, commit):
+            return art
+    return None
+
+
+def read_records(path: Path, head: str) -> list[str]:
+    """The records of one ``records.jsonl`` as compact JSON lines, ``subject.commit`` filled."""
+    out = []
+    for number, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError as e:
+            raise ValueError(f"line {number} is not JSON: {e}") from None
+        if (not isinstance(record, dict) or record.get("kind") != "paseka-metric"
+                or record.get("version") != 1):
+            raise ValueError(f"line {number} is no paseka-metric version 1 record")
+        subject = record.get("subject")
+        if isinstance(subject, dict) and subject.get("commit") is None:
+            subject["commit"] = head
+        out.append(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+    return out
 
 
 def table_argv(evals: Path, tag: str, reports: list[Path], previous: Path | None,
@@ -221,9 +262,9 @@ def run(gh, tag: str, commit: str, evals: Path, work: Path, dry_run: bool) -> No
         print(f"previous release: {prev['tag_name'] if prev else 'none'}, "
               f"metrics file: {'yes' if previous else 'no'}")
     reports = []
-    for step, source, ancestors in (("fast report", FAST, False), ("long report", LONG, True)):
+    for step, source in (("fast report", FAST), ("long report", LONG)):
         with _step(step):
-            artifact = profile_artifact(gh, source, commit, ancestors)
+            artifact = profile_artifact(gh, source, commit)
             if artifact is None:
                 print(f"{step}: no {source[1]} artifact; the runner carries the profile")
                 continue
@@ -234,6 +275,27 @@ def run(gh, tag: str, commit: str, evals: Path, work: Path, dry_run: bool) -> No
                                    f"holds no {REPORT}")
             print(f"{step}: {source[1]} of run {artifact['workflow_run']['id']}")
             reports.append(dest / REPORT)
+    records = []
+    with _step("records"):
+        for name in RECORD_ARTIFACTS:
+            art = records_artifact(gh, name, commit)
+            if art is None:
+                print(f"records: no {name} artifact")
+                continue
+            dest = work / name
+            gh.download_artifact(art, dest)
+            run_id = art["workflow_run"]["id"]
+            if not (dest / RECORDS).is_file():
+                raise Failed("records", f"artifact {name} of run {run_id} holds no {RECORDS}")
+            try:
+                found = read_records(dest / RECORDS, art["workflow_run"]["head_sha"])
+            except ValueError as e:
+                raise Failed("records", f"{RECORDS} of {name} of run {run_id}: {e}") from None
+            print(f"records: {len(found)} of {name} of run {run_id}")
+            records += found
+    out_records = work / RECORDS_ASSET
+    if records:
+        out_records.write_text("\n".join(records) + "\n", "utf-8")
     out_metrics, out_md = work / ASSET, work / "release-table.md"
     argv = table_argv(evals, tag, reports, previous, out_metrics, out_md)
     with _step("table"):
@@ -244,13 +306,17 @@ def run(gh, tag: str, commit: str, evals: Path, work: Path, dry_run: bool) -> No
                                   f"{done.stderr.strip()}")
         notes = compose_notes(this["body"], out_md.read_text("utf-8"))
     if dry_run:
-        print(f"dry run: would upload {out_metrics} and set the notes of {tag} to:\n{notes}")
+        upload = f"{out_metrics}" + (f" and {out_records}" if records else "")
+        print(f"dry run: would upload {upload} and set the notes of {tag} to:\n{notes}")
         return
     with _step("upload"):
         gh.upload_asset(this, out_metrics)
+        if records:
+            gh.upload_asset(this, out_records)
     with _step("notes"):
         gh.edit_notes(this, notes)
-    print(f"{tag}: table appended to the notes, {ASSET} uploaded")
+    print(f"{tag}: table appended to the notes, {ASSET} uploaded, "
+          f"{len(records)} records in {RECORDS_ASSET if records else 'no asset'}")
 
 
 def _escape(text: str) -> str:

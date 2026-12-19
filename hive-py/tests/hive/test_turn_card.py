@@ -85,6 +85,20 @@ def test_registration_is_never_refused_for_lack_of_room(turns, monkeypatch, caps
     assert d.active_runs('task') == limit + 2
 
 
+def test_registration_before_the_dispatchers_first_tick_with_resources_on_records_the_urgent_claim(
+        turns, monkeypatch, capsys, tmp_path):
+    """Only a dispatcher tick writes the resource_gate meta row; a turn registered before the first one still
+    registers and keeps its urgent claim there."""
+    cfg, conn, _, _ = turns
+    path = Path(cfg['_path'])
+    path.write_text(path.read_text() + f'\n[resources]\nenabled = true\ndisk = "{tmp_path}"\npsi_cgroups = []\n')
+    assert store.meta_get(conn, 'resource_gate')[0] is None
+    out = register(monkeypatch, capsys, cfg, 'turn-7')
+    [run] = worker_runs(conn, out['id'])
+    last = store.meta_get(conn, 'resource_gate')[0]['last_urgent']
+    assert (last['card'], last['run'], last['bypass'], last['bypassed']) == (out['id'], run['id'], None, None)
+
+
 def test_a_second_registration_changes_only_the_title_and_the_description(turns, monkeypatch, capsys):
     cfg, conn, _, _ = turns
     first = register(monkeypatch, capsys, cfg, 'turn-7')

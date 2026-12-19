@@ -3,8 +3,10 @@
 mod fake_gateway;
 
 use std::fs;
-use std::os::unix::net::UnixStream;
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -277,6 +279,41 @@ fn cancel_from_another_thread_ends_the_stream_the_gateway_keeps_open() {
         body,
         serde_json::json!({ "request_id": turn_request.request_id })
     );
+}
+
+#[test]
+fn a_turn_dropped_mid_stream_ends_its_stream_while_a_cancel_handle_lives() {
+    let fake = FakeGateway::start(Vec::new());
+    let socket = fake.socket().with_file_name("drop.sock");
+    let listener = UnixListener::bind(&socket).expect("bind");
+    let (hung_up, seen) = mpsc::channel();
+    let gateway = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut head = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_eq!(stream.read(&mut byte).expect("head"), 1);
+            head.push(byte[0]);
+        }
+        let mut answer = STREAM_HEAD.to_vec();
+        answer.extend_from_slice(&chunk(&line(&event("route"))));
+        stream.write_all(&answer).expect("answer");
+        // The request's body, then nothing until the client ends the stream.
+        let mut rest = [0_u8; 4096];
+        while matches!(stream.read(&mut rest), Ok(n) if n > 0) {}
+        let _ = hung_up.send(());
+    });
+
+    let mut turn = Client::new(&socket, SLOW, SLOW)
+        .turn(&request("minimal"))
+        .expect("turn");
+    assert_eq!(turn.next().expect("route").expect("route"), event("route"));
+    let handle = turn.cancel_handle();
+    drop(turn);
+
+    assert_eq!(seen.recv_timeout(SLOW), Ok(()));
+    drop(handle);
+    gateway.join().expect("gateway");
 }
 
 #[test]

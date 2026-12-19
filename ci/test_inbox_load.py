@@ -2,7 +2,7 @@
 
 import unittest
 
-from ci.inbox_load import Failure, percentile_us, publish_p99
+from ci.inbox_load import PUBLISH_ROUNDS, Failure, percentile_us, publish_p99, rounds_until
 
 BUDGET_US = 50_000
 
@@ -39,6 +39,19 @@ class PublishP99(unittest.TestCase):
     def test_an_empty_round_is_a_failure(self):
         with self.assertRaises(Failure):
             publish_p99([round_of(1_000, 2_000), []])
+
+
+class RoundsUntil(unittest.TestCase):
+    def played(self, *slow_us: int) -> int:
+        """How many rounds run when round ``i`` has the p99 ``slow_us[i]``."""
+        return len(rounds_until(BUDGET_US, lambda r: (round_of(2_000, slow_us[r]), 0, 0)))
+
+    def test_a_round_within_the_budget_is_the_last(self):
+        self.assertEqual(self.played(BUDGET_US), 1)
+        self.assertEqual(self.played(51_950, 38_000), 2)
+
+    def test_over_the_budget_every_round_runs(self):
+        self.assertEqual(self.played(51_950, 60_000, 50_001), PUBLISH_ROUNDS)
 
 
 class Percentile(unittest.TestCase):

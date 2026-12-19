@@ -267,18 +267,9 @@ fn under_contract(contract: &str) -> String {
 }
 
 #[test]
-fn check_accepts_the_previous_contract_in_its_window() {
-    let scratch = Scratch::new();
-    let package = folder(&scratch, "package", &under_contract("0.5.0"));
-    let checked = console(&["check", package.to_str().unwrap()]);
-    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
-    assert_eq!(text(&checked.stdout), "ok notes 0.1.0\n");
-}
-
-#[test]
 fn check_refuses_another_contract_version_naming_both() {
     let scratch = Scratch::new();
-    for contract in ["1.2.0", "2.0.0", "0.4.0"] {
+    for contract in ["1.3.0", "2.0.0", "0.5.0"] {
         let package = folder(&scratch, "package", &under_contract(contract));
         let checked = console(&["check", package.to_str().unwrap()]);
         assert_eq!(checked.status.code(), Some(1), "{contract}");

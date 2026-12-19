@@ -1,0 +1,38 @@
+[package]
+name = "paseka-connector-google"
+description = "The Google source connectors of C11: paseka-connector-gmail and paseka-connector-calendar put the owner's Gmail messages and calendar events into the archive through the run's broker, which holds the owner's Google grant."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "paseka-connector-gmail"
+path = "src/bin/gmail.rs"
+
+[[bin]]
+name = "paseka-connector-calendar"
+path = "src/bin/calendar.rs"
+
+[dependencies]
+paseka-contracts.workspace = true
+serde_json.workspace = true
+# ADR-0191: the broker is fd 3 named `broker` (listenfd, ADR-0065; rustix's socket constants,
+# ADR-0063), as for the test connector.
+rustix.workspace = true
+listenfd.workspace = true
+# ADR-0191: the form encoding of Gmail's and Calendar's queries.
+paseka-stash = { path = "../stash" }
+# ADR-0192: the day counts of Calendar's RFC 3339 times.
+paseka-civil = { path = "../civil" }
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Source connectors: the Google ones of C11, Gmail and Calendar through the run's broker, which holds the owner's Google grant (ADR-0191)."
+contracts = ["C11"]

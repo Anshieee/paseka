@@ -17,14 +17,16 @@
 //! `answer_detached`, one more turn on the owner's answer to its card's question, reach it by its
 //! id, and `steer_turn` queues a steer for a running turn's next model request (ADR-0140).
 //! The journal's record of a detached turn answers for it once memory no longer holds it, and
-//! [`lose_detached`] ends `lost` at the start every one a stop left running. A stop drains the
-//! server ([`Stopper::drain`], ADR-0170): no turn starts any more, the running turns go on to
-//! their end within a bound and the attached ones still running then are interrupted, a queued
-//! turn is handed back unstarted, and the outcome of each ended turn and the hand-back of each
-//! queued one are waited for until its reader took them. A session whose attached turn left its
-//! live set at the compaction threshold is compacted by its lane once it stayed idle until shortly
-//! before the prompt cache of its last request ends; a turn that starts meanwhile abandons that
-//! compaction unwritten and never waits for it (ADR-0025 section 4).
+//! [`lose_detached`] ends `lost` at the start every one a stop left running. `day_summary`
+//! answers the stored summary of a past day or has the runner start writing it (ADR-0188). A
+//! stop drains the server ([`Stopper::drain`], ADR-0170): no turn starts any more, the running
+//! turns go on to their end within a bound and the attached ones still running then are
+//! interrupted, a queued turn is handed back unstarted, and the outcome of each ended turn and
+//! the hand-back of each queued one are waited for until its reader took them. A session whose
+//! attached turn left its live set at the compaction threshold is compacted by its lane once it
+//! stayed idle until shortly before the prompt cache of its last request ends; a turn that
+//! starts meanwhile abandons that compaction unwritten and never waits for it
+//! (ADR-0025 section 4).
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -47,14 +49,15 @@ use paseka_contracts::config::Language;
 use paseka_contracts::generated::c4g::{Message, Role};
 use paseka_contracts::generated::c6::{
     Ack, AnswerDetachedRequest, CorePromptDecideRequest, CorePromptHistory, CorePromptRequest,
-    CorePromptRestoreRequest, CorePromptSetRequest, CorePrompts, Delivery, DeliveryReport,
-    DetachedTurn as DetachedStatus, DetachedTurnRequest, DetachedTurnState, DraftBugReport,
-    DraftBugReportRequest, Empty, Error as WireError, ErrorCode, IdleStatus, InboxTurns,
-    InboxTurnsRequest, InjectRequest, InjectResponse, InterruptRequest, InterruptResponse,
-    JobResults, JobResultsRequest, JobsDone, ProviderSignals, RawMessage, RawSessionsPage,
-    RawSessionsQuery, RawSkipped, RouteSet, SessionStatus, SetRouteRequest, StatusRequest,
-    SteerTurnRequest, SubmitTurnRequest, SubmitTurnResponse, TurnEvent, TurnEventType,
-    TurnEventsPage, TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
+    CorePromptRestoreRequest, CorePromptSetRequest, CorePrompts, DaySummaryAnswer,
+    DaySummaryRequest, Delivery, DeliveryReport, DetachedTurn as DetachedStatus,
+    DetachedTurnRequest, DetachedTurnState, DraftBugReport, DraftBugReportRequest, Empty,
+    Error as WireError, ErrorCode, IdleStatus, InboxTurns, InboxTurnsRequest, InjectRequest,
+    InjectResponse, InterruptRequest, InterruptResponse, JobResults, JobResultsRequest, JobsDone,
+    ProviderSignals, RawMessage, RawSessionsPage, RawSessionsQuery, RawSkipped, RouteSet,
+    SessionStatus, SetRouteRequest, StatusRequest, SteerTurnRequest, SubmitTurnRequest,
+    SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage, TurnEventsRequest, TurnId,
+    TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use regex_lite::{Captures, Regex};
@@ -550,6 +553,21 @@ pub trait Runner: Send + Sync {
         }
     }
 
+    /// The summary of one past day of the owner (C6 `day_summary`, ADR-0188), or its error
+    /// class and message. A runner without a store of summaries answers `not_found`.
+    ///
+    /// # Errors
+    /// The error class and message of the C6 `Error` reply.
+    fn day_summary(
+        &self,
+        _request: &DaySummaryRequest,
+    ) -> Result<DaySummaryAnswer, (ErrorCode, String)> {
+        Err((
+            ErrorCode::NotFound,
+            "this runtime writes no day summaries".to_owned(),
+        ))
+    }
+
     /// The answer to one call on the core's prompts (C6 `core_prompts`, `core_prompt`,
     /// `core_prompt_set`, `core_prompt_restore`, `core_prompt_decide`; ADR-0138), or its error
     /// class and message. A runner without a prompts store answers `not_found`.
@@ -784,6 +802,7 @@ pub fn is_route_alias(text: &str) -> bool {
 enum Method {
     AnswerDetached,
     CorePrompt(PromptMethod),
+    DaySummary,
     DetachedTurn,
     DraftBugReport,
     InboxTurns,
@@ -1888,6 +1907,7 @@ impl Server {
             | Method::AnswerDetached => {
                 return self.handle(method, input).map(Some);
             }
+            Method::DaySummary => return self.day_summary(input).map(Some),
             Method::DraftBugReport => {
                 let request: DraftBugReportRequest =
                     serde_json::from_value(input).map_err(|_| invalid_body())?;
@@ -1962,6 +1982,20 @@ impl Server {
         }
         .map_err(|_| error(ErrorCode::Internal, "answer does not serialize"))?;
         Ok(Some((200, out)))
+    }
+
+    /// The `200` answer of `day_summary` with its `input`, or its C6 error (ADR-0188).
+    fn day_summary(&self, input: Value) -> Result<Reply, Reply> {
+        let request: DaySummaryRequest =
+            serde_json::from_value(input).map_err(|_| invalid_body())?;
+        let answer = self
+            .shared
+            .runner
+            .day_summary(&request)
+            .map_err(|(code, message)| error(code, &message))?;
+        serde_json::to_vec(&answer)
+            .map(|out| (200, out))
+            .map_err(|_| error(ErrorCode::Internal, "answer does not serialize"))
     }
 
     /// The `200` answer of a call on the core's prompts with its `input`, or its C6 error.
@@ -3109,7 +3143,8 @@ fn watch(shared: &Arc<Shared>, (id, input): (&TurnId, &Input), detach: &Arc<Deta
 
 /// Waits without polling until `deadline` or the end of turn `id`; a turn still running in its
 /// lane then is detached once its runner seats it, unless its run is over first (ADR-0140
-/// sections 1, 2 and 4): its card is registered first, outside the lanes lock; a refused
+/// sections 1, 2 and 4): a turn that ended or that an `interrupt` claimed by its seat stays
+/// attached with no card; else its card is registered first, outside the lanes lock; a refused
 /// registration leaves the turn attached, said in one stderr line. Then [`commit`] detaches it
 /// under the lock, and a turn that ended, was interrupted or lost its seat meanwhile stays
 /// attached and its card is withdrawn. After a detach the cheap tier's title and description
@@ -3146,6 +3181,17 @@ fn detach_at(
         }
     }
     if !detach.wait_seated() {
+        return;
+    }
+    // [`commit`] would refuse such a turn and withdraw its card: no hive round trip for it.
+    let claimed = |lanes: &Lanes| {
+        lanes
+            .sessions
+            .get(session)
+            .and_then(|lane| lane.running.as_ref())
+            .is_none_or(|running| running.turn != *id || running.interrupt.is_interrupted())
+    };
+    if claimed(&lock(&shared.lanes)) {
         return;
     }
     let card = TurnCard::first_words(id, input);
@@ -3626,6 +3672,7 @@ fn method(line: &str) -> Result<Method, Reply> {
         Some("core_prompt_set") => Method::CorePrompt(PromptMethod::Set),
         Some("core_prompt_restore") => Method::CorePrompt(PromptMethod::Restore),
         Some("core_prompt_decide") => Method::CorePrompt(PromptMethod::Decide),
+        Some("day_summary") => Method::DaySummary,
         Some("detached_turn") => Method::DetachedTurn,
         Some("draft_bug_report") => Method::DraftBugReport,
         Some("inbox_turns") => Method::InboxTurns,

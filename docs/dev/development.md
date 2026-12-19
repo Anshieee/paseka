@@ -13,15 +13,15 @@
 ```sh
 cargo build --workspace
 cargo test --workspace
-python3 -m ci.broad_check     # fmt, clippy, tests, architecture and contract checks
+python3 -m ci.light_check     # before a push: fmt and changed lockfiles, compiles nothing
+python3 -m ci.broad_check     # optional, CI runs it: fmt, clippy, tests, architecture and contract checks
 cargo run -p paseka-core --bin paseka -- contracts
 ```
 
 Release build and budgets: `ci/budgets.sh` holds the release builds to their limits; its header names
 each binary, its limits and the path it is read from. Every build it needs is in the jobs `budgets-1`
-and `budgets-2` of [`ci.yml`](../../.github/workflows/ci.yml), most of them in [AGENTS.md,
-Commands](../../AGENTS.md#commands-all-must-pass-before-you-push); `PASEKA_BUDGETS_ONLY` runs only the
-sections it names.
+and `budgets-2` of [`ci.yml`](../../.github/workflows/ci.yml); `PASEKA_BUDGETS_ONLY` runs only the
+sections it names. What to run before a push: [AGENTS.md, Commands](../../AGENTS.md#commands).
 
 ## Tooling
 

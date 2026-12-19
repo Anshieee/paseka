@@ -1278,3 +1278,144 @@ fn the_evening_writes_nothing_and_an_empty_day_still_has_its_line() {
     assert_eq!(first, second);
     assert_eq!(first, "Expenses: 37 EUR");
 }
+
+/// An expense of `amount` EUR in `category`, logged at the local `at`.
+fn spent(at: &str, amount: &str, category: &str) -> Value {
+    json!({"words": format!("{category} {amount}"), "amount": amount, "currency": "EUR",
+           "category": category, "at": at})
+}
+
+/// The states of the `money` layer of a `finances_days` answer, in day order.
+fn day_states(days: &Value) -> Vec<Value> {
+    days["layers"][0]["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["state"].clone())
+        .collect()
+}
+
+#[test]
+fn the_days_judge_each_finished_days_expenses_against_the_budget_without_today() {
+    let mut store = Store::with_lang("days-week", ContextLang::En);
+    store
+        .settings
+        .insert("daily_budget".to_owned(), json!("50"));
+    store.ok("finances_log", spent("2026-01-11 12:00", "20", "groceries"));
+    store.ok(
+        "finances_log",
+        spent("2026-01-11 19:00", "10", "eating out"),
+    );
+    store.ok("finances_log", spent("2026-01-12 09:00", "450", "home"));
+    store.ok(
+        "finances_log",
+        spent("2026-01-12 18:00", "23.80", "groceries"),
+    );
+    // Nothing on the 13th; only an income on the 14th, which is no spending.
+    store.ok(
+        "finances_log",
+        json!({"words": "refund 640", "kind": "income", "amount": "640", "currency": "EUR",
+               "category": "other income", "at": "2026-01-14 12:00"}),
+    );
+    // Today, the 15th, runs; the 16th is to come.
+    store.ok(
+        "finances_log",
+        spent("2026-01-15 08:00", "120", "transport"),
+    );
+    let days = store.ok(
+        "finances_days",
+        json!({"from": "2026-01-11", "to": "2026-01-16", "today": "2026-01-15"}),
+    );
+    assert_eq!(
+        (&days["from"], &days["to"]),
+        (&json!("2026-01-11"), &json!("2026-01-16"))
+    );
+    let layers = days["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 1);
+    assert_eq!(
+        (&layers[0]["id"], &layers[0]["label"], &layers[0]["unit"]),
+        (&json!("money"), &json!("Finances"), &json!("EUR"))
+    );
+    assert_eq!(
+        day_states(&days),
+        [
+            json!("met"),
+            json!("missed"),
+            json!("no_data"),
+            json!("no_data"),
+            json!("open"),
+            json!("no_data")
+        ]
+    );
+    let cells = layers[0]["days"].as_array().unwrap();
+    assert_eq!(
+        cells[0],
+        json!({"day": "2026-01-11", "state": "met", "value": 30, "text": "30",
+               "lines": ["groceries 20, eating out 10"]})
+    );
+    assert_eq!(cells[1]["value"], json!(474));
+    assert_eq!(cells[1]["lines"], json!(["home 450, groceries 24"]));
+    assert_eq!(cells[2], json!({"day": "2026-01-13", "state": "no_data"}));
+    assert_eq!(cells[3], json!({"day": "2026-01-14", "state": "no_data"}));
+    // Today is over the budget already, yet it runs: open, and out of the total.
+    assert_eq!(cells[4]["value"], json!(120));
+    assert_eq!(cells[5], json!({"day": "2026-01-16", "state": "no_data"}));
+    // 30.00 and 473.80 EUR: 503.80, a mean of 251.90.
+    assert_eq!(
+        layers[0]["total"],
+        json!({"sum": 504, "sum_text": "504", "average": 252, "average_text": "252",
+               "met": 1, "judged": 2})
+    );
+    // The label in Russian is the package's locale.
+    store.lang = ContextLang::Ru;
+    let ru = store.ok(
+        "finances_days",
+        json!({"from": "2026-01-11", "to": "2026-01-11", "today": "2026-01-15"}),
+    );
+    let locale: Value =
+        serde_json::from_slice(&std::fs::read(package().join("locale.json")).unwrap()).unwrap();
+    assert_eq!(ru["layers"][0]["label"], locale["days.money.label"]["ru"]);
+}
+
+#[test]
+fn a_day_without_a_budget_is_open_and_not_judged() {
+    let store = Store::with_lang("days-open", ContextLang::En);
+    store.ok("finances_log", spent("2026-01-14 12:00", "37", "transport"));
+    let days = store.ok(
+        "finances_days",
+        json!({"from": "2026-01-14", "to": "2026-01-15", "today": "2026-01-15"}),
+    );
+    assert_eq!(day_states(&days), [json!("open"), json!("no_data")]);
+    assert_eq!(
+        days["layers"][0]["total"],
+        json!({"sum": 37, "sum_text": "37", "average": 37, "average_text": "37",
+               "met": 0, "judged": 0})
+    );
+    // A range with no finished day has no sum and no average.
+    let ahead = store.ok(
+        "finances_days",
+        json!({"from": "2026-01-16", "to": "2026-01-17", "today": "2026-01-15"}),
+    );
+    assert_eq!(ahead["layers"][0]["total"], json!({"met": 0, "judged": 0}));
+}
+
+#[test]
+fn the_days_refuse_a_reversed_or_too_long_range_and_bad_dates() {
+    let store = Store::with_lang("days-range", ContextLang::En);
+    for args in [
+        json!({"from": "2026-01-15", "to": "2026-01-14", "today": "2026-01-15"}),
+        json!({"from": "2026-01-01", "to": "2026-02-12", "today": "2026-01-15"}),
+        json!({"from": "2026-01-01", "to": "2026-01-32", "today": "2026-01-15"}),
+        json!({"from": "2026-01-01", "to": "2026-01-02", "today": "15.01.2026"}),
+        json!({"from": "2026-01-01", "to": "2026-01-02"}),
+    ] {
+        let (code, message) = store.refused("finances_days", args.clone());
+        assert_eq!(code, RefusalCode::Invalid, "{args}: {message}");
+    }
+    // Exactly 42 days is a month grid of six weeks.
+    let grid = store.ok(
+        "finances_days",
+        json!({"from": "2026-01-01", "to": "2026-02-11", "today": "2026-01-15"}),
+    );
+    assert_eq!(grid["layers"][0]["days"].as_array().unwrap().len(), 42);
+}

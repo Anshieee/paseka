@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use rule::Shown;
 pub use rule::{Field, FieldType, Form, HAND, Moment, Schema, Time, Type, UserType};
+pub(super) use rule::{date_days, is_date};
 
 const PRAGMAS: &str =
     "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
@@ -343,7 +344,7 @@ struct Row {
     deleted: Option<Deleted>,
 }
 
-fn corrupt(what: &str) -> rusqlite::Error {
+pub(super) fn corrupt(what: &str) -> rusqlite::Error {
     rusqlite::Error::InvalidColumnName(what.to_owned())
 }
 
@@ -978,7 +979,7 @@ impl Layer {
         ];
         let select = match q.select {
             Select::Days { from, to } => {
-                if !rule::is_date(from) || !rule::is_date(to) || from > to {
+                if !is_date(from) || !is_date(to) || from > to {
                     return Err(Error::Invalid(
                         "from and to are days YYYY-MM-DD, from not after to".to_owned(),
                     ));

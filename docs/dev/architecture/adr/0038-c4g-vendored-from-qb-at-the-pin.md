@@ -21,19 +21,19 @@ reference agent (`THIRD_PARTY_NOTICES.md#ref-agent`); the port map
 ### 1. Pin
 
 `ecosystem.lock` `[products.qb]` pins `repo = "https://github.com/pasekahq/quota-balancer"` at
-`commit = "bfd6c1752b1ed2493467986baf16e354441f701f"`, the commit of qb's release tag `v0.5.0`
-(`version = "0.5.0"`). The vendored sources at that commit:
+`commit = "3c15d56b64ce4469e01137fb140a73b9593f669e"`, the commit of qb's release tag `v0.5.1`
+(`version = "0.5.1"`). The vendored sources at that commit:
 
 | File at the pin | Vendored as | sha256 |
 |---|---|---|
 | `docs/openapi-gateway.json` | C4G, byte for byte | `ba648cf34cbcb3069f5255ae04989d71a3f0208f2a238450311bd84360aee0a1` |
 | `docs/api.md` | prose contract of C4G and C4 | `ce6de71fa4698a72be83f3da4d07000ba90f793c33c544456a6941f306d0ccb3` |
-| `crates/qb-proto/src/lib.rs` | C4, transcribed | `2ee883723a00a8a468be40070f4500580cde501e49cdbf7bb56ae7208359a39e` |
+| `crates/qb-proto/src/lib.rs` | C4, transcribed | `a3615e67351b284ddd12c941f7e4334a0953dbc4238d16d06adb1a84dbe567b3` |
 
 The entry lists both contracts it vendors: `contracts = ["C4", "C4G"]` and `vendored` with
 their two files. `artifact` is the release's static `qb-x86_64-unknown-linux-musl` and `sha256`
 its line of the release's `SHA256SUMS`
-(`806051ffbf5d60e63128daede941774a34af7eb3a0d6f81e5c3f6a5cc3a1855a`): the job of section 6
+(`42ec7de79792389b2e55694c9636f58fc306a42f4f673843452ad0401d5afb78`): the job of section 6
 tests that binary, and a host installs only it, after `sha256sum -c`, and never a version below
 the one it runs (`docs/dev/runbooks/engine-live-smoke.md` step 2). A pin without an artifact (a
 commit between releases) is built from source by the job.

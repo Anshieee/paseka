@@ -26,4 +26,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   it reads no file, environment or `paseka.toml`, the caller hands it the text. Only the modules
   in `users` of its `Cargo.toml` may depend on it; a new user needs an ADR. `cargo xtask arch`
   enforces this.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

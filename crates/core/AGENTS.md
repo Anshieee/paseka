@@ -70,9 +70,19 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   config of `doctor` goes through the library `paseka-toml-subset`, ADR-0121, with
   `parse_lenient`, which reads every TOML form qb accepts, ADR-0136).
 - `paseka-connectors` (module `connectors`, ADR-0056) reads `paseka.toml` only through
-  `paseka_contracts::config`, runs only the names of `connectors.enabled` whose `connector.json`
+  `paseka_contracts::config`, runs only the names of `connectors.enabled` and the custom
+  connectors the plugin host registered (the `custom` marker, ADR-0193) whose `connector.json`
   is a valid C11 manifest, never runs git, and is the only party that puts connector items into
-  C10. It never reads a key file; a run record holds no item content and no key value.
+  C10. It never reads a key file. For the owner's `secrets` it reads those stash secrets with
+  `paseka-stash` from `config::stash_dir` (the plugin host's stash too) and writes them into a
+  0600 key file of the run in `connectors.run_dir`, removed when the run ends (`KeyFile`), unless
+  the key is a registry grant: then only the broker gets them (ADR-0191). A run record holds no
+  item content and no key value.
+- The broker answers a grant's `BrokerCall`s only for an operation the registry declares and
+  `connectors::policy::decide` allows for the caller; the scheduled runner calls as `background`.
+  The grant, the refresh and the TLS are in the binary `paseka-connectors-https`
+  (`connectors/holder.rs`), the only one of the crate that links `paseka-https`; keep every other
+  binary free of TLS (`ci/budgets.sh` checks `paseka-connectors`).
 - A connector runs only through `systemd-run` with the properties of ADR-0056 section 5.1 and the
   launcher `paseka-connectors exec`, which refuses before executing anything unless it finds its
   seccomp filter and its own run unit, then restricts itself with the Landlock rules of section
@@ -145,7 +155,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   kind `replay`). A reader's `Call` of the host's tool `data_query` is answered from the layer, and a
   writer's `Call` of `data_correct` in a run of face `agent` or `client` corrects or deletes a
   record of `weight`, `sleep` (its interval and `kind`) or a user type; a package tool of either
-  name is refused. Nothing is moved into the layer from a package's store (ADR-0175). Every run
+  name is refused, and so is a package named `core`, the layer's listener and emitter. Nothing is moved into the layer from a package's store (ADR-0175). Every run
   of a writer carries `Request.subscribed`,
   its written types that an enabled package reads. A user type's records are checked against
   the schema of the installed package that introduces it (`Host::kept_type`,
@@ -191,6 +201,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   since the window ended (and one was recorded at all), no nudge was used, none is paused, a gap
   passes the filters and the summary is not within 90 minutes; it then counts as a used nudge
   (`plugins/host/lone.rs`, the pure `lone::lone`, ADR-0143 section 8 and its phase 5 amendment).
+  The client op `days` (`plugins/host/days.rs`, ADR-0187 section 2) refuses `invalid` a range
+  that is not two dates `from` and `to`, `to` not before `from`, of at most `days::MAX_DAYS` (42)
+  days; it calls the `[days]` tool of every enabled plugin (a `read` tool of the plugin, and none
+  in a connector: `manifest`) with face `host` and `{from, to, today}`, the runs at once, and
+  answers `DaysAnswer` in name order: each plugin's title and either its C12 `Days` or the
+  refusal it met (a failed run, an answer that is not `Days` or is of another range), which also
+  writes one audit line of the plugin; one plugin's failure never refuses the answer.
   A plugin's notify (`Host::plugin_notify`, `plugins/host/notify.rs`, ADR-0177 section 14) is one
   C1 `plugin_notify` (`plugin:<plugin>:notify:<n>`, the text cut to 280 characters and the ref to
   200), signed and sent as the summary is, at most 6 per plugin in any 60 minutes; one over that
@@ -207,8 +224,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   A package is refused at load, at enable and by `paseka plugin check`, with one line, when its
   manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
   events`, `[[input]]`, `[budget]`: the table `manifest::REMOVED`, in any contract version) or
-  names a contract other than C12 1.0.x or 1.1.x (`manifest::CONTRACT`) or, in the window
-  `manifest::PREVIOUS`, 0.5.x; a refused
+  names a contract other than C12 1.0.x, 1.1.x or 1.2.x (`manifest::CONTRACT`; `manifest::PREVIOUS` holds
+  the version before a break for one release, none now); a refused
   package is listed off with its line and the others run. An own plugin (ADR-0177 section 12,
   `plugins::install`): `paseka-plugins install` copies a package folder or a tar archive (listed
   with the system's `tar` first; only plain files and directories under relative paths) into
@@ -231,5 +248,29 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   type's join and precedence rule, and the check of a user type's record against its schema, is in
   `plugins/layer/rule.rs`. `Host::open` opens it; `tests/layer.rs` drives
   it with synthetic records and `tests/plugin_data.rs` through the host.
+- The core's goals' store `plugins::aims` (ADR-0189; `aim` is the code name, plugin goals own
+  `goals`) owns `<plugins.state>/aims.sqlite` (the registry's pragmas, `user_version` 1, a file of
+  another version refused): each goal, a `revision` row for its creation and each edit or change
+  of state, in the same transaction, naming a source or an actor, and a journal whose every entry
+  has a source `<writer>:<what>:<native id>`, trimmed to the limit on append and by `cleanup`.
+  `Host::open` opens it, and `goals_context` reads its goals in-process: a due goal (a draft's
+  still-needed ask and a closure the run made included) rides in the goal nudges' offers under
+  their budget, and a used offer moves it to its next reminder, kept per goal in the registry's
+  `aim_reminder` with each offer's items in `goal_offer_item` (`plugins/host/goals.rs`, ADR-0143,
+  "Core goals in the channel"). On a goal's due day, at the lone message's check time, a due-day
+  reminder not used in a reply goes as one `goal_nudge` event `core:goals:<day>:due` under the
+  quiet window, the last call, the pause and N (`plugins/host/lone.rs`, the pure `lone::due_day`).
+  Once a logical day at the core setting `morning_summary_time` (default `09:00`, a stored empty
+  value off) the morning summary goes the same way as one `goal_nudge` event
+  `core:goals:<day>:morning` with every due goal line no used offer of the day carried, and
+  `goals_context` leaves out the goals it carried for the rest of the day. A `done` goal the
+  reminders will not report is marked reported, so `goals_context` does not read its history
+  again. Other processes reach it only
+  through the client ops `aims_list`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`,
+  ADR-0189 section 3), one store call each. The dashboard's feed (`plugins/host/aim_feed.rs`,
+  ADR-0189 section 12) reads it in-process: the core's entry `goals` of `days` and the op
+  `aims_today`, on the reminders' due rules. `tests/aims.rs` drives the store,
+  `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock,
+  `tests/aim_ops.rs` the ops over the client socket, and `tests/aim_feed.rs` the feed.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.
