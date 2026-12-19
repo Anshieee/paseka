@@ -40,6 +40,8 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 START = re.compile(r"panicked at|==\d+==\s*ERROR|ERROR: libFuzzer|ERROR: AddressSanitizer|"
                    r"ERROR: LeakSanitizer|ALARM: working on the last Unit|out-of-memory \(")
 END = re.compile(r"^SUMMARY: ")
+# A frame of the sanitizer's own stack without a symbolizer: an address in the binary, no function.
+RAW_FRAME = re.compile(r"^\s*#\d+ 0x[0-9a-f]+\s+\([^)]*\+0x[0-9a-f]+\)")
 
 
 @dataclass
@@ -97,6 +99,17 @@ def stack(log: str) -> str:
         return "\n".join(lines[-60:])
     end = next((i for i in range(start, len(lines)) if END.search(lines[i])), None)
     cut = lines[start:end + 1] if end is not None else lines[start:start + MAX_STACK_LINES]
+    folded: list[str] = []
+    raw = 0
+    for l in cut + [""]:
+        if RAW_FRAME.search(l):
+            raw += 1
+            continue
+        if raw:
+            folded.append(f"    ({raw} frames without symbols, see the run's log)")
+            raw = 0
+        folded.append(l)
+    cut = folded[:-1]
     if len(cut) > MAX_STACK_LINES:
         half = MAX_STACK_LINES // 2
         cut = cut[:half] + [f"... {len(cut) - MAX_STACK_LINES} lines cut, see the run's log ..."] + cut[-half:]

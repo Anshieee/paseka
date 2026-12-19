@@ -42,6 +42,16 @@ class Stack(unittest.TestCase):
         self.assertNotIn("\x1b", s)
         self.assertNotIn("Test unit written", s)
 
+    def test_frames_without_symbols_are_folded(self):
+        log = "panicked at a\n==1== ERROR: libFuzzer: deadly signal\n" \
+              "    #0 0x5615  (/w/canonical_seal+0x129781) (BuildId: d1dd)\n" \
+              "    #1 0x5616  (/lib/libc.so.6+0x4532f) (BuildId: 8ceb)\n" \
+              "    #2 0x5617 in fuzzer::PrintStackTrace() FuzzerUtil.cpp:210\nSUMMARY: libFuzzer: deadly signal\n"
+        s = ff.stack(log).splitlines()
+        self.assertEqual(s[2], "    (2 frames without symbols, see the run's log)")
+        self.assertIn("fuzzer::PrintStackTrace", s[3])
+        self.assertNotIn("BuildId", "\n".join(s))
+
     def test_timeout_report(self):
         log = "x\nALARM: working on the last Unit for 21 seconds\n  and the timeout value is 20\n" \
               "==1== ERROR: libFuzzer: timeout after 21 seconds\nSUMMARY: libFuzzer: timeout\nafter\n"

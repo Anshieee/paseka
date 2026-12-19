@@ -423,6 +423,7 @@ jobs:
           PASEKA_FUZZ_TOKENIZER_FILE: ${{ runner.temp }}/seeds/tokenizer-only.uiw
           PASEKA_FUZZ_REPLAY_HELPER: ${{ github.workspace }}/fuzz/replay/target/release/replay_helper
           MINUTES: ${{ inputs.fuzz_minutes || 45 }}
+          RUST_BACKTRACE: "1" # a panic's symbolised backtrace for the finding's issue
         # The log is also kept for the issue of a finding (its panic or sanitizer report).
         run: |
           set -o pipefail
