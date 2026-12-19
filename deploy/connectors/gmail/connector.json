@@ -1,0 +1,10 @@
+{
+  "name": "gmail",
+  "version": "0.0.1",
+  "contract": "0.4.0",
+  "transport": "stdio",
+  "command": ["paseka-connector-gmail"],
+  "schedule": {"every": 900},
+  "source": {"addresses": []},
+  "key": "google"
+}

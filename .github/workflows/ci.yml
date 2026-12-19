@@ -323,6 +323,14 @@ jobs:
       - name: Unit tests of the release cycle's version numbers
         timeout-minutes: 2
         run: python3 -m unittest ci.test_release_cycle
+      - name: Unit tests of the release binaries check
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_release_bins
+      # Issue #1016: every [[bin]] is released (ci/release.sh BINS or CONNECTORS) or listed with
+      # why the owner never runs it, and the install's lists hold the same binaries.
+      - name: Every workspace binary is released or excused
+        timeout-minutes: 5
+        run: python3 ci/release_bins.py
       - name: Unit tests of the mutation survivors summary
         timeout-minutes: 2
         run: python3 -m unittest ci.test_mutants_summary
@@ -1103,9 +1111,9 @@ jobs:
       - name: Release build with the faster profile
         if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'
         run: ci/release.sh "$RUNNER_TEMP/release"
-      # The holder of the runner's grant with its loopback test switch, for the Gmail connector's
-      # keyed run against a fake Google.
-      - name: Build the connector runner and its holder, the test connector, the custom connector wrapper, the Gmail connector and the fake hive CLI
+      # The holder of the runner's grant with its loopback test switch, for the Gmail and Calendar
+      # connectors' keyed runs against a fake Google.
+      - name: Build the connector runner and its holder, the test connector, the custom connector wrapper, the Gmail and Calendar connectors and the fake hive CLI
         if: env.FULL_RUN == 'true'
         run: |
           cargo build --locked -p paseka-core -p paseka-connector-test -p paseka-connector-custom \
@@ -1113,7 +1121,7 @@ jobs:
             -p paseka-connector-google --features paseka-core/connectors-loopback-http \
             --bin paseka-connectors --bin paseka-connectors-https --bin paseka-connector-test \
             --bin paseka-connector-custom --bin paseka-connector-mcp-synthetic \
-            --bin paseka-connector-gmail
+            --bin paseka-connector-gmail --bin paseka-connector-calendar
       - name: Install the release where the units run it
         if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'
         run: deploy/install.sh "$RUNNER_TEMP/release"

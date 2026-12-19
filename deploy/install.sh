@@ -12,9 +12,15 @@
 # connectors/<name>/<file>, plugin package files plugins/<name>/... and the hive's files hive-py/...
 # (ADR-0158); the third stops there and
 # writes nothing. The first also copies the plugin packages into
-# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/plugins (mode 0644; ADR-0129). The first puts the binaries into $HOME/.local/bin (mode 0755) and the
-# user units beside this script into ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user (mode 0644),
-# no connector and not paseka-priv, which the owner installs as root (ADR-0073). The engine's
+# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/plugins (mode 0644; ADR-0129) and the files of every
+# released connector but test, the first-party ones (gmail and calendar, ADR-0191), into
+# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/connectors/<name>, connectors.dir of the paseka.toml
+# deploy/bootstrap.sh writes (connector.json with mode 0644, the others 0755; issue #1016). The first
+# puts the binaries into $HOME/.local/bin (mode 0755), the connector runner's grant holder
+# paseka-connectors-https beside paseka-connectors and the custom connector wrapper
+# paseka-connector-custom among them, and the user units beside this script into
+# ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user (mode 0644), not the test connector and not
+# paseka-priv, which the owner installs as root (ADR-0073). The engine's
 # user unit has no sandbox, so its tools may use sudo (ADR-0117); only with --sandbox it also puts
 # the sandbox drop-in systemd/paseka-engine.service.d/05-sandbox.conf into the unit's drop-in
 # directory, and without it it names 05-sandbox.conf and 10-deny-secrets.conf still there, which
@@ -45,13 +51,14 @@
 # says it is a first install and the third nothing.
 # The first keeps the manifest ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest
 # (ADR-0042 section 12): one line "<sha256>  <path>" per file it put in place, the path bin/<name>
-# in $HOME/.local/bin, plugins/<name>/... in ${XDG_DATA_HOME:-$HOME/.local/share}/paseka or
+# in $HOME/.local/bin, plugins/<name>/... or connectors/<name>/<file> in
+# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka or
 # units/<name> in the user unit directory; the drop-ins, the record, the hive and the link
 # paseka-hive are not in it. Once every file of the release is in place, it removes each file
 # that the release no longer ships and that one of these lists with its present bytes: the
 # manifest, the record, or install-alpha9.manifest beside this script, the files v0.1.0-alpha.9
 # put in place, for an install without a manifest. One line "removed <path>" names each file, and
-# each directory under the plugins' directory left empty. A listed file with other bytes stays,
+# each directory under the plugins' or the connectors' directory left empty. A listed file with other bytes stays,
 # named in one line when the manifest or the record lists it, and so does a unit that a link of
 # a *.wants, *.requires or *.upholds directory there still enables, named with the command that
 # disables it and kept in the manifest for the next run. Then it rewrites the manifest by a
@@ -555,7 +562,8 @@ hive_switch() {
   echo "installed $link -> $want"
 }
 
-# Whether $1 is a path of the manifest: bin/<name>, units/<name> or plugins/<plugin>/<path>, of
+# Whether $1 is a path of the manifest: bin/<name>, units/<name>, plugins/<plugin>/<path> or
+# connectors/<connector>/<file>, of
 # the characters a release path or a unit name takes, with no empty component and none that starts
 # with a dot.
 owned() {
@@ -567,6 +575,12 @@ owned() {
       esac ;;
     plugins/?*/?*)
       plugin=${1#plugins/}
+      is_name "${plugin%%/*}" || return 1 ;;
+    connectors/?*/?*)
+      plugin=${1#connectors/}
+      case "${plugin#*/}" in
+        */*) return 1 ;;
+      esac
       is_name "${plugin%%/*}" || return 1 ;;
     *) return 1 ;;
   esac
@@ -628,7 +642,8 @@ enabled() {
 }
 
 # Removes each file of $listed that the release no longer ships ($installing) and that still has
-# a sha256 $listed gives it, naming it, and the directories under $plugindir that leaves empty.
+# a sha256 $listed gives it, naming it, and the directories under $plugindir or $connectordir that
+# leaves empty.
 # Keeps one with other bytes, naming it when its origin is installed, and a unit still enabled,
 # naming it and adding it to $installing for the next run (ADR-0042 section 12).
 remove_stale() {
@@ -674,9 +689,11 @@ remove_stale() {
     reason=$(rm -f "$target" 2>&1) || fail remove "cannot remove $target: $reason"
     echo "removed $target"
     case "$rel" in
-      plugins/*)
+      plugins/* | connectors/*)
+        top=$plugindir
+        case "$rel" in connectors/*) top=$connectordir ;; esac
         parent=${target%/*}
-        while [ "$parent" != "$plugindir" ] && rmdir "$parent" 2> /dev/null; do
+        while [ "$parent" != "$top" ] && rmdir "$parent" 2> /dev/null; do
           echo "removed $parent"
           parent=${parent%/*}
         done ;;
@@ -746,7 +763,8 @@ case "$1" in
   -*) usage ;;
 esac
 release=$1
-set -- paseka paseka-inbox paseka-engine paseka-aims paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp \
+set -- paseka paseka-inbox paseka-engine paseka-aims paseka-web paseka-tg paseka-connectors paseka-connectors-https \
+  paseka-connector-custom paseka-memory paseka-hive-mcp \
   paseka-backup paseka-feedback paseka-feedback-upload paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition \
   paseka-plugin-finances paseka-plugin-activity paseka-plugin-garmin paseka-api
 units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-connectors.service paseka-memory.service
@@ -772,7 +790,7 @@ sums=$release/SHA256SUMS
 [ -r "$sums" ] || fail verify "cannot read $sums"
 nl="
 "
-listed=" " released=" " release_sums="" plugin_files="" hive_files=$nl
+listed=" " released=" " release_sums="" plugin_files="" connector_files="" hive_files=$nl
 alien="which is neither a paseka binary, paseka-priv, a file connectors/<name>/<file>, a file plugins/<name>/... nor a file hive-py/..."
 while IFS= read -r line || [ -n "$line" ]; do
   entry "$line"
@@ -802,7 +820,9 @@ while IFS= read -r line || [ -n "$line" ]; do
       name=${name%%/*}
       is_name "$name" || fail verify "SHA256SUMS lists $file, whose $name is not a connector name"
       base=${file##*/}
-      if [ "$base" = connector.json ]; then released="$released$name "; fi ;;
+      if [ "$base" = connector.json ]; then released="$released$name "; fi
+      # The test connector only with --connector test (ADR-0056 section 6).
+      if [ "$name" != test ]; then connector_files="$connector_files$file$nl"; fi ;;
     paseka-priv) ;;
     *)
       case " $* " in
@@ -873,7 +893,9 @@ if [ "$connector_mode" -eq 1 ]; then
 next, in paseka.toml (see docs/paseka.example.toml), to connect $connector:
   [connectors] dir = "${target%/*}", "$connector" in enabled, with state, log and run_dir
   [memory] socket, where paseka-memory serves C10
-  [connectors.$connector] key_file, allow, read, write, network or landlock only to grant it more
+  [connectors.$connector] secrets (the stash secrets of its manifest's key; for gmail and calendar
+  "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN") or key_file, and allow, read, write, network or
+  landlock only to grant it more
 then, as this account:
   $HOME/.local/bin/paseka-connectors list
   systemctl --user restart paseka-connectors.service
@@ -951,9 +973,23 @@ while IFS= read -r file; do
 done <<PLUGINS
 $plugin_files
 PLUGINS
+# The first-party connectors into connectors.dir of bootstrap's paseka.toml (issue #1016); the
+# runner runs those connectors.enabled names, and with their grant in the stash they read.
+connectordir=$datadir/paseka/connectors
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  target=$connectordir/${file#connectors/}
+  reason=$(mkdir -p "${target%/*}" 2>&1) || fail connectors "$reason"
+  mode=0755
+  if [ "${file##*/}" = connector.json ]; then mode=0644; fi
+  place "$release/$file" "$target" "$mode" || fail connectors "$reason"
+done <<CONNECTORS
+$connector_files
+CONNECTORS
 installing=$(printf '%s' "$release_sums" | awk -v bins=" $bins " '
   index(bins, " " $2 " ") { print $1 "  bin/" $2; next }
-  $2 ~ /^plugins\// { print $1 "  " $2 }
+  $2 ~ /^plugins\// { print $1 "  " $2; next }
+  $2 ~ /^connectors\// && $2 !~ /^connectors\/test\// { print $1 "  " $2 }
 ')$nl
 
 reason=$(mkdir -p "$unitdir" 2>&1) || fail units "$reason"
@@ -1033,7 +1069,9 @@ the root helper paseka-priv is not installed here: the owner installs it as root
 the archive, once paseka.toml has [memory] (docs/dev/runbooks/memory-archive.md):
   systemctl --user enable --now paseka-memory.service
   systemctl --user try-restart paseka-memory.service  # on an upgrade
-the connector runner, once paseka.toml has [connectors] and memory.socket serves C10:
+the connector runner, once paseka.toml has [connectors] and memory.socket serves C10; the
+paseka.toml of deploy/bootstrap.sh's profile full has both, with gmail and calendar from
+$datadir/paseka/connectors enabled, which read once the dashboard granted google (docs/connectors.md):
   systemctl --user enable --now paseka-connectors.service
   systemctl --user try-restart paseka-connectors.service  # on an upgrade
 the hive tools for the engine, once paseka.toml has [hive_mcp] and a drop-in names the hive's root

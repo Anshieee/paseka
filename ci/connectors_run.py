@@ -2,8 +2,9 @@
 
 ``python3 ci/connectors_run.py GROUP BINDIR WORKDIR`` needs a running user manager reachable over
 the user bus, which ``systemd-run --wait`` uses, and ``paseka-connectors``, ``paseka-connector-test``,
-``paseka-connector-custom``, ``paseka-connector-mcp-synthetic``, ``paseka-connector-gmail``
-and ``paseka-connectors-https`` built with its ``connectors-loopback-http`` test switch in BINDIR. Each GROUP runs in
+``paseka-connector-custom``, ``paseka-connector-mcp-synthetic``, ``paseka-connector-gmail``,
+``paseka-connector-calendar`` and ``paseka-connectors-https`` built with its
+``connectors-loopback-http`` test switch in BINDIR. Each GROUP runs in
 its own CI step: ``sandbox`` (items land in a fake C10, a scripted MCP connector pages into it, the
 custom wrapper wrapping the synthetic server puts the test connector's records into it, a scripted
 MCP server lingering after its last page is stopped after 3 s with the run ``ok``, the socket
@@ -14,9 +15,10 @@ file probes and grants, the injected ``ENOSYS`` and ``EOPNOTSUPP``, ``landlock =
 under an owner ``allow`` reached with its first line, an unlisted entry and a loopback name without
 ``allow`` refused ``not_allowed``, the 33rd connection ``limit``, ``network = "direct"``: its
 own ``AF_INET`` socket, ``AF_UNIX`` still refused, connect ports limited from Landlock ABI 4, and
-the Gmail connector's run with no key file and no secret in its request or environment, its reads
-sent by the broker, which refreshes the grant of a synthetic stash and adds its token, to a fake
-Google) and
+the Gmail and Calendar connectors' runs on their shipped manifests (``deploy/connectors``), each
+with no key file and no secret in its request or environment, its reads sent by the broker, which
+refreshes the grant of a synthetic stash and adds its token, to a fake Google: Gmail's messages,
+Calendar's full listing over two pages ending in its sync token) and
 ``schedule`` (``paseka-connectors serve`` for about two periods of 60 s: each connector once per
 period and an overdue one once at start, ``rate_limited`` putting a run off across a restart,
 ``sync`` called, no voluntary context switch between due times, a manual ``run`` during a
@@ -45,6 +47,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+from calendar import timegm
 from pathlib import Path
 
 from annotations import Notices, annotate
@@ -82,16 +86,17 @@ NET_ABI = 4
 SOURCE_LINE = b"fake source line\n"
 ACCESS = "EACCES errno 13"
 ARCHIVE_BYTES = b"synthetic archive bytes\n" * 32
-# The synthetic Google client and grant the stash holds for the Gmail connector, and the access
-# token the fake Google answers.
+ROOT = Path(__file__).resolve().parent.parent
+# The synthetic Google client and grant the stash holds for the Gmail and Calendar connectors, and
+# the access token the fake Google answers with both services' scopes.
 GOOGLE_CLIENT_ID = "runs-id-0000.apps.googleusercontent.com"
 GOOGLE_CLIENT = json.dumps({"web": {
     "client_id": GOOGLE_CLIENT_ID, "client_secret": "runs-secret-0000", "redirect_uris": [],
 }})
 GOOGLE_REFRESH = "runs-refresh-0000"
-GOOGLE_GRANT = json.dumps({
-    "refresh_token": GOOGLE_REFRESH, "scope": "https://www.googleapis.com/auth/gmail.modify",
-})
+GOOGLE_SCOPES = ("https://www.googleapis.com/auth/gmail.modify "
+                 "https://www.googleapis.com/auth/calendar")
+GOOGLE_GRANT = json.dumps({"refresh_token": GOOGLE_REFRESH, "scope": GOOGLE_SCOPES})
 GOOGLE_ACCESS = "runs-access-0000"
 GOOGLE_STASH_NAMES = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
 # The fake Gmail's messages: id, internal date in ms, subject.
@@ -99,6 +104,26 @@ GMAIL_MESSAGES = (
     ("18c0000000000001", 1765000060000, "Plan one"),
     ("18c0000000000002", 1765000120000, "Plan two"),
 )
+# The fake Calendar's primary events, listed over two pages, the second ending the full listing
+# with its sync token: id, status, title, start, end, updated.
+CALENDAR_EVENTS = "/calendar/v3/calendars/primary/events"
+CALENDAR_PAGE = "runs-page-0000"
+CALENDAR_SYNC = "runs-sync-0000"
+CALENDAR_PAGES = (
+    (
+        ("runsevent0001", "confirmed", "Standup", "2026-12-01T09:00:00Z", "2026-12-01T09:15:00Z",
+         "2026-11-30T08:00:00.000Z"),
+        ("runsevent0002", "confirmed", "Review", "2026-12-02T14:00:00Z", "2026-12-02T15:00:00Z",
+         "2026-11-30T09:00:00.000Z"),
+    ),
+    (
+        ("runsevent0003", "cancelled", "Retro", "2026-12-03T16:00:00Z", "2026-12-03T17:00:00Z",
+         "2026-11-30T10:00:00.000Z"),
+    ),
+)
+CALENDAR_ORGANIZER = {"displayName": "Organizer", "email": "organizer@example.test"}
+# The days before the run a first full listing starts at (ADR-0191 section 13).
+CALENDAR_WINDOW = 30 * 86_400
 # Inserts the test unit's filter into the runner's systemd-run argv, after the runner's own.
 SHIM = """#!/usr/bin/python3
 import os, sys
@@ -202,8 +227,9 @@ class FakeSource:
 
 
 class FakeGoogle:
-    """A loopback fake of Google's token endpoint and Gmail's message list and raw messages over
-    kept-alive HTTP/1.1 connections; it keeps each token form and the request lines."""
+    """A loopback fake of Google's token endpoint, Gmail's message list and raw messages and
+    Calendar's primary events over kept-alive HTTP/1.1 connections; it keeps each token form, the
+    request lines and the query of each Calendar listing."""
 
     def __init__(self) -> None:
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -213,6 +239,7 @@ class FakeGoogle:
         self.forms: list[str] = []
         self.lines: list[str] = []
         self.bearers: list[bool] = []
+        self.queries: list[dict[str, list[str]]] = []
         self.lock = threading.Lock()
         threading.Thread(target=self.serve, daemon=True).start()
 
@@ -254,17 +281,28 @@ class FakeGoogle:
 
     def answer(self, line: str, body: str) -> tuple[int, dict]:
         method, path, _ = line.split(" ", 2)
-        route = path.split("?", 1)[0]
+        route, _, query = path.partition("?")
         with self.lock:
             self.lines.append(f"{method} {route}")
             if method == "POST" and route == "/token":
                 self.forms.append(body)
+            if method == "GET" and route == CALENDAR_EVENTS:
+                self.queries.append(urllib.parse.parse_qs(query, keep_blank_values=True))
         messages = "/gmail/v1/users/me/messages"
         if method == "POST" and route == "/token":
             return 200, {
                 "access_token": GOOGLE_ACCESS, "expires_in": 3599, "token_type": "Bearer",
-                "scope": "https://www.googleapis.com/auth/gmail.modify",
+                "scope": GOOGLE_SCOPES,
             }
+        if method == "GET" and route == CALENDAR_EVENTS:
+            token = urllib.parse.parse_qs(query).get("pageToken", [None])[0]
+            if token is None:
+                return 200, {"items": [calendar_event(e) for e in CALENDAR_PAGES[0]],
+                             "nextPageToken": CALENDAR_PAGE}
+            if token == CALENDAR_PAGE:
+                return 200, {"items": [calendar_event(e) for e in CALENDAR_PAGES[1]],
+                             "nextSyncToken": CALENDAR_SYNC}
+            return 400, {"error": {"code": 400, "status": "INVALID_ARGUMENT"}}
         if method == "GET" and route == messages:
             listed = [{"id": m[0], "threadId": m[0]} for m in reversed(GMAIL_MESSAGES)]
             return 200, {"messages": listed, "resultSizeEstimate": len(listed)}
@@ -282,6 +320,16 @@ class FakeGoogle:
 
     def close(self) -> None:
         self.listener.close()
+
+
+def calendar_event(event: tuple[str, ...]) -> dict:
+    """The Calendar API's JSON of a ``CALENDAR_PAGES`` event."""
+    eid, status, title, start, end, updated = event
+    return {
+        "kind": "calendar#event", "id": eid, "status": status, "summary": title,
+        "updated": updated, "organizer": CALENDAR_ORGANIZER,
+        "start": {"dateTime": start}, "end": {"dateTime": end},
+    }
 
 
 def landlock_abi() -> tuple[int | None, str]:
@@ -322,6 +370,7 @@ class Bed:
         self.c10 = work / "c10.sock"
         self.config = work / "paseka.toml"
         self.gmail = bindir / "paseka-connector-gmail"
+        self.calendar = bindir / "paseka-connector-calendar"
 
     def connector(
         self, name: str, command: list[str], timeout: int | None = None, key: str | None = None,
@@ -790,7 +839,7 @@ def probe_texts(bed: Bed, archive: FakeArchive, name: str) -> tuple[dict, list[s
 
 class Sources:
     """The fake TCP sources of the broker group: ``listed`` is named by the manifests, ``other``
-    by none, and ``google`` is the one the broker's holder sends the Gmail connector's calls to."""
+    by none, and ``google`` is the one the broker's holder sends the Google connectors' calls to."""
 
     def __init__(self) -> None:
         self.listed = FakeSource()
@@ -919,7 +968,23 @@ def keyed(bed: Bed, archive: FakeArchive, sources: Sources) -> str:
     last = GMAIL_MESSAGES[-1]
     if bed.cursor("gmail") != f"{last[1]}:{last[0]}":
         wrong.append(f"cursor {bed.cursor('gmail')}")
-    seen = bed.state / "gmail" / "data"
+    wrong += unkeyed(bed, "gmail", done)
+    if wrong:
+        raise Failure("; ".join(wrong))
+    return (
+        f"secrets {GOOGLE_STASH_NAMES} from a synthetic stash, source.addresses [], unit "
+        f"{record.get('unit')}: key_file null, no .key file in run_dir, no secret in the "
+        f"request, environment, line or record; the token form carried the stash's client id and "
+        f"refresh token; {', '.join(lines)} sent by the broker, each read with the access token; "
+        f"{len(puts)} puts with source gmail, cursor {bed.cursor('gmail')}"
+    )
+
+
+def unkeyed(bed: Bed, name: str, done: subprocess.CompletedProcess) -> list[str]:
+    """What of the grant reached the keyed connector ``name``'s run: a key file in its request or
+    in ``run_dir``, a secret in its request, environment, line or record."""
+    wrong = []
+    seen = bed.state / name / "data"
     request = json.loads((seen / "request.json").read_text(encoding="utf-8"))
     if request.get("key_file") is not None:
         wrong.append(f"the request's key_file {request.get('key_file')}")
@@ -934,14 +999,80 @@ def keyed(bed: Bed, archive: FakeArchive, sources: Sources) -> str:
     for where, text in texts.items():
         if any(s in text for s in ("runs-secret-0000", GOOGLE_REFRESH, GOOGLE_ACCESS)):
             wrong.append(f"a secret in {where}")
+    return wrong
+
+
+def calendar_text(event: tuple[str, ...]) -> str:
+    """The item text ``paseka-connector-calendar`` makes of a ``CALENDAR_PAGES`` event."""
+    _, status, title, start, end, _ = event
+    return f"{'Cancelled: ' if status == 'cancelled' else ''}{title}\n{start} to {end}"
+
+
+def keyed_calendar(bed: Bed, archive: FakeArchive, sources: Sources) -> str:
+    """The Calendar connector's run: no key file, a full listing of the last 30 days over two
+    pages sent by the broker with the token of the grant it refreshed, ending at the sync token."""
+    google = sources.google
+    with google.lock:
+        lines_from, forms_from, queries_from = (
+            len(google.lines), len(google.forms), len(google.queries)
+        )
+    env = {**os.environ, "PASEKA_CONNECTORS_HTTPS_LOOPBACK": f"127.0.0.1:{google.port}"}
+    started = time.time()
+    done, record = bed.run("calendar", env=env)
+    if done.returncode != 0 or record["outcome"] != "ok":
+        raise Failure(f"exit {done.returncode}, outcome {record['outcome']}: {done.stderr.strip()}")
+    events = [e for page in CALENDAR_PAGES for e in page]
+    organizer = f"{CALENDAR_ORGANIZER['displayName']} <{CALENDAR_ORGANIZER['email']}>"
+    puts = archive.of("calendar")
+    got = [(p["external_id"], p["text"], p.get("who"), p.get("at"), p["kind"]) for p in puts]
+    want = [
+        (e[0], calendar_text(e), organizer,
+         float(timegm(time.strptime(e[5][:19], "%Y-%m-%dT%H:%M:%S"))), "application/json")
+        for e in events
+    ]
+    wrong = []
+    if got != want:
+        wrong.append(f"puts {got}")
+    for put, event in zip(puts, events):
+        if json.loads(base64.b64decode(put["bytes_b64"])) != calendar_event(event):
+            wrong.append(f"the bytes of {event[0]}")
+    forms = google.forms[forms_from:]
+    held = [f"client_id={GOOGLE_CLIENT_ID}", f"refresh_token={GOOGLE_REFRESH}"]
+    if len(forms) != 1 or not all(field in forms[0] for field in held):
+        wrong.append(f"{len(forms)} token forms, the stash's client id and refresh token in each "
+                     f"{[all(field in form for field in held) for form in forms]}")
+    lines = ["POST /token", f"GET {CALENDAR_EVENTS}", f"GET {CALENDAR_EVENTS}"]
+    if google.lines[lines_from:] != lines:
+        wrong.append(f"requests {google.lines[lines_from:]}")
+    if google.bearers[lines_from + 1:] != [True] * (len(lines) - 1):
+        wrong.append(f"the access token on the reads {google.bearers[lines_from + 1:]}")
+    queries = google.queries[queries_from:]
+    starts = [q.get("timeMin", [""])[0] for q in queries]
+    pages = [q.get("pageToken", [None])[0] for q in queries]
+    fixed = all(q.get("maxResults") == ["250"] and q.get("showDeleted") == ["true"]
+                and "syncToken" not in q for q in queries)
+    try:
+        since = [timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ")) for s in starts]
+    except ValueError:
+        since = []
+    window = len(since) == 2 and since[0] == since[1] and (
+        started - CALENDAR_WINDOW - 5 <= since[0] <= time.time() - CALENDAR_WINDOW + 5
+    )
+    if not fixed or not window or pages != [None, CALENDAR_PAGE]:
+        wrong.append(f"listing queries {queries}")
+    cursor = f"sync {CALENDAR_SYNC} - 0"
+    if bed.cursor("calendar") != cursor:
+        wrong.append(f"cursor {bed.cursor('calendar')}")
+    wrong += unkeyed(bed, "calendar", done)
     if wrong:
         raise Failure("; ".join(wrong))
     return (
-        f"secrets {GOOGLE_STASH_NAMES} from a synthetic stash, source.addresses [], unit "
+        f"secrets {GOOGLE_STASH_NAMES} from a synthetic stash, the shipped manifest, unit "
         f"{record.get('unit')}: key_file null, no .key file in run_dir, no secret in the "
-        f"request, environment, line or record; the token form carried the stash's client id and "
-        f"refresh token; {', '.join(lines)} sent by the broker, each read with the access token; "
-        f"{len(puts)} puts with source gmail, cursor {bed.cursor('gmail')}"
+        f"request, environment, line or record; one refresh; {', '.join(lines)} sent by the "
+        f"broker, each read with the access token, timeMin {starts[0]} (30 days back) and the "
+        f"second page by its token; {len(puts)} puts with source calendar, a cancelled event "
+        f"included, cursor {bed.cursor('calendar')}"
     )
 
 
@@ -969,7 +1100,7 @@ FOLDS = {
     ),
     "broker": (
         "connector broker: kernel and allow rules",
-        "connector broker: direct network, keyed Gmail and run_dir",
+        "connector broker: direct network, keyed Gmail and Calendar and run_dir",
     ),
     "schedule": (
         "connector schedule: kernel, periods and sync",
@@ -1011,6 +1142,34 @@ def cli_connector(bed: Bed, paths: Files) -> None:
         "  grep '\"type\":\"item\"' | { printf '{\"records\":['; paste -sd, -; printf ']}\\n'; }\n",
         encoding="utf-8",
     )
+
+
+def shipped(bed: Bed, name: str, program: Path) -> None:
+    """The keyed connector ``name`` on the manifest the release ships in ``deploy/connectors``,
+    which must run ``program`` alone. Its command becomes ``bin/run.sh``, which keeps the request
+    and the environment the connector got in its data directory for the checks, then becomes the
+    connector with the same pid, as LISTEN_PID wants; every other field is the shipped one."""
+    manifest = json.loads(
+        (ROOT / "deploy" / "connectors" / name / "connector.json").read_text(encoding="utf-8")
+    )
+    if manifest.get("name") != name or manifest.get("command") != [program.name]:
+        raise Failure(f"deploy/connectors/{name}/connector.json: name {manifest.get('name')}, "
+                      f"command {manifest.get('command')}, not {name} and [{program.name}]")
+    directory = bed.dir / name
+    (directory / "bin").mkdir(parents=True)
+    (directory / "connector.json").write_text(
+        json.dumps({**manifest, "command": ["bin/run.sh"]}), encoding="utf-8",
+    )
+    shutil.copy2(program, directory / "bin" / program.name)
+    seen = bed.state / name / "data"
+    (directory / "bin" / "run.sh").write_text(
+        "#!/bin/sh\nIFS= read -r request\n"
+        f"printf '%s\\n' \"$request\" > '{seen}/request.json'\n"
+        f"env > '{seen}/env.txt'\n"
+        f"exec '{directory}/bin/{program.name}' < '{seen}/request.json'\n",
+        encoding="utf-8",
+    )
+    (directory / "bin" / "run.sh").chmod(0o755)
 
 
 def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
@@ -1066,19 +1225,8 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
     )
     (linger / "bin" / "run.sh").chmod(0o755)
     bed.connector("missing", ["bin/missing"])
-    gmail = bed.connector("gmail", ["bin/run.sh"], key="google")
-    shutil.copy2(bed.gmail, gmail / "bin" / "paseka-connector-gmail")
-    # Keeps the request and the environment the connector got in its data directory, then
-    # becomes the connector with the same pid, as LISTEN_PID wants.
-    seen = bed.state / "gmail" / "data"
-    (gmail / "bin" / "run.sh").write_text(
-        "#!/bin/sh\nIFS= read -r request\n"
-        f"printf '%s\\n' \"$request\" > '{seen}/request.json'\n"
-        f"env > '{seen}/env.txt'\n"
-        f"exec '{gmail}/bin/paseka-connector-gmail' < '{seen}/request.json'\n",
-        encoding="utf-8",
-    )
-    (gmail / "bin" / "run.sh").chmod(0o755)
+    shipped(bed, "gmail", bed.gmail)
+    shipped(bed, "calendar", bed.calendar)
     stash = work / "stash"
     write_stash(stash, {"GOOGLE_OAUTH_CLIENT": GOOGLE_CLIENT, "GOOGLE_OAUTH_TOKEN": GOOGLE_GRANT})
     elsewhere = work / "elsewhere"
@@ -1104,8 +1252,8 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
     script.chmod(0o755)
     bed.write(
         ["test", "unconfined", "probe", paths.name, "missing", "outsider", "failing", "sleeper",
-         "broker", "loopback", "limit", "direct", "gmail", "mcp", "example", "cliprobe",
-         "linger"],
+         "broker", "loopback", "limit", "direct", "gmail", "calendar", "mcp", "example",
+         "cliprobe", "linger"],
         {
             "unconfined": {"landlock": "off"},
             "probe": {"key_file": str(paths.other_key)},
@@ -1114,6 +1262,7 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
             "limit": {"allow": listed},
             "direct": {"network": "direct", "allow": direct_entry},
             "gmail": {"secrets": GOOGLE_STASH_NAMES},
+            "calendar": {"secrets": GOOGLE_STASH_NAMES},
         },
         stash=stash,
     )
@@ -1180,6 +1329,10 @@ def broker(notices: Notices, bed: Bed, archive: FakeArchive, sources: Sources) -
     passed &= notices.check(
         direct_network, "connector Gmail through the broker's grant",
         lambda: keyed(bed, archive, sources),
+    )
+    passed &= notices.check(
+        direct_network, "connector Calendar through the broker's grant",
+        lambda: keyed_calendar(bed, archive, sources),
     )
     return passed
 

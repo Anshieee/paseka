@@ -8,6 +8,9 @@ Affects: crates/connector-google, crates/core, crates/https, crates/plugin-garmi
   ci/budgets.sh, ci/connectors_run.py, .github/workflows/ci.yml
 Amended by: ADR-0193 (section 10: an owner-registered api source declares `GET` and `HEAD` on its
   one host, operations the core's code fixes from the registration, not the registry)
+Amended by: the amendment of 2026-12-19 below (release and install wiring: the release ships the
+  connectors, their manifests, the holder and the custom wrapper; profile full runs Gmail and
+  Calendar on the google grant)
 Relates to: ADR-0056 (C11, the runner, the broker of section 5.3 and the key of section 5.4),
 ADR-0159 (the registry's `google` connector, sections 4 and 6), ADR-0160 (data connectors and
 their `rights.secrets`), ADR-0189 (the core's goals, which read a connector's archive source,
@@ -284,10 +287,9 @@ neither is resident, and the unit's `MemoryMax` bounds the connector (ADR-0056 s
 
 ### 12. Not in this change
 
-The write operations themselves, the assistant's and the plugins' call paths, and release and
-install wiring (`ci/release.sh` packing the binaries and the manifests, `deploy/install.sh
---connector gmail`) follow in their own changes; so does a run of `paseka-connector-calendar` in
-`ci/connectors_run.py`. Connectors whose
+The write operations themselves and the assistant's and the plugins' call paths follow in their
+own changes. The release and install wiring and a run of `paseka-connector-calendar` in
+`ci/connectors_run.py`, left here at first, are the amendment of 2026-12-19 below. Connectors whose
 key is not a grant of the registry keep the key file of ADR-0056 section 5.4.
 
 ### 13. The Calendar connector
@@ -392,3 +394,39 @@ event id (ADR-0056 section 3).
 - A new external call is a new operation in the registry, with its tag, reviewed in the core.
 - A further Google source adds a binary and its reader to `paseka-connector-google` and its
   operations to the registry, and reuses the broker, the holder and `paseka-https` unchanged.
+
+## Amendment of 2026-12-19: the release and the install carry the connectors
+
+Date: 2026-12-19
+
+Section 12 left the release and install wiring for later, and no release carried the connectors:
+`v0.1.2-rc.2` held neither `paseka-connector-gmail`, `paseka-connector-calendar`, their manifests
+nor the holder `paseka-connectors-https`, which the runner starts beside its own binary, so no
+owner install could turn Gmail on (issue #1016). The custom wrapper `paseka-connector-custom`
+(ADR-0193), which `connector_custom_add` copies from the install's binaries, was missing too.
+
+1. `ci/release.sh` ships `paseka-connectors-https` and `paseka-connector-custom` among `BINS`, so
+   each answers `--version` with the build identity like every released binary, and the connectors
+   of `CONNECTORS`, `test`, `gmail` and `calendar`, each as `connectors/<name>/paseka-connector-<name>`
+   with `deploy/connectors/<name>/connector.json`, the manifests of sections 5 and 13. Its
+   `paseka-connectors list` check enables all three.
+2. `deploy/install.sh` installs both binaries into `~/.local/bin`, beside `paseka-connectors`, checks
+   them with `--verify`, and puts every released connector but `test` into
+   `${XDG_DATA_HOME:-~/.local/share}/paseka/connectors/<name>`, listed in its install manifest, so a
+   release that drops one removes it (ADR-0042 section 12). `--connector gmail|calendar --dir DIR`
+   installs either into another directory.
+3. The `paseka.toml` of profile full (`deploy/paseka.toml.in`) holds `[connectors]` on that
+   directory with `enabled = "gmail, calendar"` and `[connectors.gmail]` and `[connectors.calendar]`
+   `secrets = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"`, so `deploy/bootstrap.sh` enables
+   `paseka-connectors.service` and a rerun adds the keys to an older file. The connectors read once
+   the stash holds the grant the dashboard writes; until then each run is refused `key_unreadable`
+   before any unit starts, as section 3 says. The rights of section 2 are unchanged: a scheduled run
+   is a `background` caller and makes only `read` calls.
+4. `ci/release_bins.py`, in job `architecture`, fails when a `[[bin]]` of the workspace is neither in
+   `BINS`, a connector of `CONNECTORS`, nor in its list of binaries the owner never runs with the
+   reason, and when the binary lists of `deploy/install.sh`, `ci/install_run.py` and
+   `ci/release_assets_run.py` differ from `BINS`.
+5. `ci/connectors_run.py broker` runs the shipped manifests of both connectors against the fake
+   Google, Calendar's full listing to its sync token included; `ci/install_run.py` checks that the
+   installed runner lists `gmail` and `calendar` from the installed directory and that a dropped
+   connector is removed, and `ci/bootstrap_run.py` that profile full's `paseka.toml` connects both.
