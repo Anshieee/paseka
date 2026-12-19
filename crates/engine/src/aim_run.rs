@@ -5,7 +5,8 @@
 //! until it has read everything new or met its limits, checks each proposed write against what it
 //! collected and the goals, writes it through the plugin host's `aim_*` ops and moves the cursors
 //! after each batch's writes. A run while the conversation is active waits for it to fall quiet or
-//! for the hour (the amendment of 2026-12-19 to ADR-0189). [`register`] makes its series.
+//! for the hour, unless the last run ended `partial` (the amendment of 2026-12-19 to ADR-0189).
+//! [`register`] makes its series.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -58,10 +59,14 @@ pub const QUIET: f64 = 1_800.0;
 /// Seconds after the last run that read new items when a run reads them whatever the
 /// conversation does: one hour.
 pub const EVERY: f64 = 3_600.0;
-/// Default [`MAX_CALLS`]: model requests of one run.
-pub const DEFAULT_MAX_CALLS: usize = 10;
-/// Default [`MAX_USD`]: USD of one run at the night's prices.
-pub const DEFAULT_MAX_USD: f64 = 0.5;
+/// Default [`MAX_CALLS`]: model requests of one run. At the owner's density, about 530 bytes a
+/// dialogue item and so about 280 items a batch of [`INPUT_BYTES`], a backlog of 13,000 items
+/// (two weeks of the dialogue) takes about 47 batches, so one run within the defaults catches it up.
+pub const DEFAULT_MAX_CALLS: usize = 60;
+/// Default [`MAX_USD`]: USD of one run at the night's prices. A batch of [`INPUT_BYTES`] is about
+/// 40,000 input tokens, about 0.04 USD at the default prices, so the 47 batches of a 13,000-item
+/// backlog stay below it.
+pub const DEFAULT_MAX_USD: f64 = 3.0;
 /// Output tokens of the model's request.
 pub const MAX_TOKENS: u64 = 4_000;
 /// The longest the model's request may take.
@@ -642,7 +647,8 @@ impl Run {
         self.chat.sync();
         let start = crate::trace::now();
         outcome.started_at = start;
-        let asked = State::load(&self.dir)?.asked_at;
+        let state = State::load(&self.dir)?;
+        let asked = state.asked_at.filter(|_| !behind(state.last.as_ref()));
         let mut ledger = Ledger::load(&self.dir)?;
         let sources: Vec<&dyn Source> = std::iter::once(&self.chat as &dyn Source)
             .chain(self.connectors.iter().map(|c| c as &dyn Source))
@@ -810,6 +816,14 @@ impl Run {
         let answer = self.host(&json!({"op": "aims_list", "state": state}), "aims_list")?;
         serde_json::from_value(answer).map_err(|e| format!("aims_list: malformed answer: {e}"))
     }
+}
+
+/// Whether the last run's outcome `last` left items unread: the next run then reads at once,
+/// whatever the conversation does, until it catches up.
+fn behind(last: Option<&Value>) -> bool {
+    last.and_then(|outcome| outcome.get("status"))
+        .and_then(Value::as_str)
+        == Some("partial")
 }
 
 /// Why a run started at `start` waits rather than reads: it has new items, the last run that

@@ -26,7 +26,8 @@ use aim_sources_setup::{
 };
 use fake_archive::stored;
 use fake_gateway::{
-    Answer, FakeGateway, Scratch, gateway_error, last_user_texts, request, text_step, turns,
+    Answer, FakeGateway, Scratch, gateway_error, last_user_texts, request, text_step, text_step_of,
+    turns,
 };
 use fake_host::{FakeHost, Goals, History, LOST, REFUSED};
 use paseka_contracts::config::Language;
@@ -648,6 +649,136 @@ fn a_run_that_meets_its_limit_is_partial_and_the_next_run_reads_the_rest() {
     assert_eq!(world.last()["left_out"], 0);
     assert_eq!(world.last()["status"], "ok");
     assert_eq!(cursor(&world.ledger(), "dialogue").seq, 2);
+}
+
+/// The dialogue items of the backlog of issue f9251ebac8f4c5a6e3f8: two weeks of the owner's
+/// dialogue, 13,522 items, of which the run before the fix read 281 in one request.
+const BACKLOG: u64 = 13_000;
+/// The input tokens the gateway reports for a batch of [`aim_run::INPUT_BYTES`] of the owner's
+/// dialogue: about two characters a token of Russian text, plus the goals.
+const BATCH_TOKENS: u64 = 40_000;
+
+/// The owner's dialogue item `seq` of the backlog: about 440 characters, so its data line takes
+/// about 530 bytes, the owner's density (281 items in 150 KB).
+fn backlog_text(seq: u64) -> String {
+    let filler = "and then the talk went on about the day, the errands, the plans for the week and \
+                  the people around, nothing that sets a goal of its own";
+    format!("Message {seq} of the long stretch, {filler}; {filler}; {filler}.")
+}
+
+#[test]
+fn a_backlog_of_13000_items_is_caught_up_in_one_run_within_the_default_limits() {
+    let world = World::new(false);
+    let span = 14.0 * DAY;
+    let opened = BACKLOG - 10;
+    for seq in 1..=BACKLOG {
+        let text = match seq {
+            1 => "I am opening an account at Harbour Bank; I filled in the application.".to_owned(),
+            n if n == opened => "Harbour Bank opened my account today.".to_owned(),
+            n => backlog_text(n),
+        };
+        let share =
+            f64::from(u32::try_from(seq).unwrap()) / f64::from(u32::try_from(BACKLOG).unwrap());
+        let days = (span - span * share + 3_600.0) / DAY;
+        world.said(seq, days, &text);
+    }
+    let created = json!({"new": [{"gist": "The Harbour Bank account is open",
+        "done_when": "the bank opens the account", "inferred_from": "the user applied",
+        "entry": {"text": "The user filled in the application.", "source": "chat:owner:3/1"}}]});
+    // Every later answer closes the goal on the owner's word near the end: the run drops it as
+    // uncited in each batch that did not show that item and writes it in the one that did.
+    let closed = json!({"states": [{"goal": 100, "state": "done", "fact": "user_word",
+        "text": "The user said the bank opened the account.",
+        "source": format!("chat:owner:3/{opened}")}]});
+    let mut answers = vec![text_step_of(&created.to_string(), BATCH_TOKENS)];
+    answers.extend(
+        (1..aim_run::DEFAULT_MAX_CALLS).map(|_| text_step_of(&closed.to_string(), BATCH_TOKENS)),
+    );
+    let model = FakeGateway::start(answers);
+
+    let outcome = world.run(&model);
+
+    assert_eq!(outcome.failed, None);
+    assert_eq!(outcome.status(), "ok", "{}", outcome.line());
+    let all = usize::try_from(BACKLOG).unwrap();
+    assert_eq!((outcome.shown, outcome.left_out), (all, 0));
+    let requests = turns(&model).len();
+    assert_eq!(usize::try_from(outcome.calls).unwrap(), requests);
+    assert_eq!(outcome.batches, outcome.calls, "one request a batch");
+    assert!(
+        (40..aim_run::DEFAULT_MAX_CALLS).contains(&requests),
+        "about 47 batches of 150 KB at the owner's density, within the default limit: {requests}"
+    );
+    assert!(
+        outcome.spent < aim_run::DEFAULT_MAX_USD,
+        "{}",
+        outcome.spent
+    );
+    let read: Vec<String> = (0..requests)
+        .flat_map(|n| {
+            let text = prompt(&model, n);
+            let start = text.find("<items kind=").unwrap();
+            let end = text.find("</items>").unwrap();
+            text[start..end]
+                .lines()
+                .skip(1)
+                .map(|line| {
+                    let item: Value = serde_json::from_str(line).unwrap();
+                    item["source"].as_str().unwrap().to_owned()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let forward: Vec<String> = (1..=BACKLOG).map(|n| format!("chat:owner:3/{n}")).collect();
+    assert_eq!(
+        read, forward,
+        "every item once, oldest first, call after call"
+    );
+    let last = prompt(&model, requests - 1);
+    assert!(
+        last.contains("The Harbour Bank account is open") && last.contains("the last one"),
+        "the goal of the first batch reaches the last"
+    );
+    assert_eq!(outcome.created, [100]);
+    assert_eq!(
+        world.moves(),
+        [json!([100, "done", format!("chat:owner:3/{opened}")])],
+        "the goal made from the first item is closed by an item near the end"
+    );
+    assert_eq!(world.state(100), "done");
+    let recorded = world.last();
+    assert_eq!(recorded["status"], "ok");
+    assert_eq!(recorded["shown"]["items"], BACKLOG);
+    assert_eq!(recorded["left_out"], 0);
+    assert_eq!(recorded["stopped"], Value::Null);
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, BACKLOG);
+}
+
+#[test]
+fn a_run_after_a_partial_one_reads_at_once_while_the_conversation_is_active() {
+    let world = World::new(false);
+    world.said(1, 2.0, "The older plan: renew the library card.");
+    world.said(2, 60.0 / DAY, "One more thing.");
+    let model = FakeGateway::start((0..3).map(|_| text_step("{}")).collect());
+    let one_item = 200;
+
+    let partial = world.run_limited(&model, one_item, 1);
+    assert_eq!((partial.status(), partial.left_out), ("partial", 1));
+    let rest = world.run_limited(&model, one_item, 1);
+
+    assert_eq!(
+        rest.waiting, None,
+        "a partial run's backlog waits for no quiet"
+    );
+    assert_eq!((rest.status(), rest.shown, rest.left_out), ("ok", 1, 0));
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 2);
+    world.said(3, 30.0 / DAY, "And another.");
+    let after_ok = world.run_limited(&model, one_item, 1);
+    let why = after_ok.waiting.unwrap();
+    assert!(
+        why.starts_with("the conversation is active"),
+        "once caught up the run waits again: {why}"
+    );
 }
 
 #[test]
