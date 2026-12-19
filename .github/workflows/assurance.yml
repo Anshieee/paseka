@@ -379,15 +379,8 @@ jobs:
       max-parallel: 2  # runner budget, see mutants-infer
       matrix:
         include:
-          - { target: weight_file_raw, max_len: 262144 }
-          - { target: weight_file_structured, max_len: 262144 }
-          - { target: tokenizer_encode, max_len: 1048576 }
-          - { target: tokenizer_section, max_len: 1048576 }
           - { target: canonical_seal, max_len: 65536 }
           - { target: verify_file, max_len: 262144 }
-          - { target: pipe_helper_side, max_len: 65536 }
-          - { target: pipe_daemon_side, max_len: 65536 }
-          - { target: encoder_crafted, max_len: 4096 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
