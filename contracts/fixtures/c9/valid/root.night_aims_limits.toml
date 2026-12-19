@@ -1,0 +1,4 @@
+[night]
+state = "/srv/example/state/night"
+aims_max_calls = 12
+aims_max_usd = "0.75"

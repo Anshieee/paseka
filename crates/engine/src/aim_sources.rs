@@ -1,7 +1,9 @@
 //! The sources of the goals' run (ADR-0189 section 10), an owner-designed addition, not a port:
 //! each source is collected from the archive (C10) from its cursor up to the run's start, and its
 //! cursor and status are kept in [`FILE`]; a failed collection is an error with the cursor left,
-//! never an empty list, and a cursor moves only when the run commits it after its writes.
+//! never an empty list, and a cursor moves only when the run commits it after its writes. A source
+//! the run meets for the first time starts at the archive's end ([`Ledger::begin`]): no history
+//! before that moment is read (the amendment of 2026-12-19 to ADR-0189).
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -30,7 +32,9 @@ const RUNNER_STATE: &str = "runner.json";
 /// The marker the plugin host's `connector_custom_add` writes into the directory of a custom
 /// connector it registered (ADR-0193 section 2).
 pub(crate) const CUSTOM: &str = "custom";
-/// Seconds before the run's start that a source with no cursor yet reads back: 14 days.
+/// Seconds before the run's start that a source kept with no cursor time reads back: 14 days. Only a
+/// state written before [`Ledger::begin`] existed has no cursor time; a new source starts at the
+/// archive's end instead.
 pub const FIRST_WINDOW: f64 = 14.0 * 86_400.0;
 
 /// One new record of a source.
@@ -78,6 +82,13 @@ pub trait Source {
     /// # Errors
     /// Why the source could not be collected.
     fn collect(&self, cursor: &Cursor, start: f64) -> Result<Collected, String>;
+
+    /// The archive `seq` of the source's newest entry now, 0 when the archive has no such source
+    /// yet: where a source met for the first time starts.
+    ///
+    /// # Errors
+    /// The archive is unreachable or answered an error.
+    fn end(&self) -> Result<u64, String>;
 }
 
 /// A source's last outcome.
@@ -101,8 +112,11 @@ pub struct State {
     /// Unix time its cursor last moved.
     pub succeeded_at: Option<f64>,
     /// The earliest item time it reads until its first full read is committed: [`FIRST_WINDOW`]
-    /// before its first collection's run.
+    /// before its first collection's run; only a state kept before [`Ledger::begin`] has one.
     pub window: Option<f64>,
+    /// When the run met the source first ([`Ledger::begin`]); an item older than that is never
+    /// read, so a connector's first import of its history is not taken for new items.
+    pub since: Option<f64>,
 }
 
 /// What one collection of a source read, kept until the run commits.
@@ -140,6 +154,28 @@ impl Ledger {
         })
     }
 
+    /// Starts `source` at the archive's end, at `now`, when the ledger has no state of it yet, and
+    /// stores that at once: a source met for the first time reads only what comes after, never
+    /// its history. A source the ledger knows is left as it is.
+    ///
+    /// # Errors
+    /// The archive could not answer the source's end, or [`FILE`] could not be written.
+    pub fn begin(&mut self, source: &dyn Source, now: f64) -> Result<(), String> {
+        let name = source.name();
+        if self.states.iter().any(|s| s.name == name) {
+            return Ok(());
+        }
+        let seq = source.end()?;
+        self.store(vec![State {
+            name: name.to_owned(),
+            cursor: Cursor { at: Some(now), seq },
+            status: Status::Ok,
+            succeeded_at: None,
+            window: None,
+            since: Some(now),
+        }])
+    }
+
     /// Collects `source` for the run started at `start` and leaves its cursor; until a full read
     /// is committed a source answers only the items of its window, the [`FIRST_WINDOW`] before
     /// its first collection's start. A failure is stored as the source's status before it is
@@ -152,8 +188,12 @@ impl Ledger {
         let old = self.states.iter().find(|s| s.name == name).cloned();
         let cursor = old.as_ref().map_or_else(Cursor::default, |s| s.cursor);
         let window = old.as_ref().and_then(|s| s.window);
+        let since = old.as_ref().and_then(|s| s.since);
         match source.collect(&cursor, start) {
             Ok(mut collected) => {
+                if let Some(since) = since {
+                    collected.items.retain(|item| item.at >= since);
+                }
                 let window = if cursor.at.is_none() {
                     Some(window.unwrap_or(start - FIRST_WINDOW))
                 } else {
@@ -177,6 +217,7 @@ impl Ledger {
                     status: Status::Error(reason.clone()),
                     succeeded_at: old.and_then(|s| s.succeeded_at),
                     window,
+                    since,
                 };
                 match self.store(vec![failed]) {
                     Ok(()) => Err(reason),
@@ -202,6 +243,11 @@ impl Ledger {
                     .iter()
                     .find(|r| r.name == name && seq < r.seq)
                     .and_then(|r| r.window);
+                let since = self
+                    .states
+                    .iter()
+                    .find(|s| s.name == name)
+                    .and_then(|s| s.since);
                 State {
                     name: name.to_owned(),
                     cursor: Cursor {
@@ -211,6 +257,7 @@ impl Ledger {
                     status: Status::Ok,
                     succeeded_at: Some(now),
                     window,
+                    since,
                 }
             })
             .collect();
@@ -317,6 +364,10 @@ impl Source for Chat {
             self.item(e, &journal)
         })
     }
+
+    fn end(&self) -> Result<u64, String> {
+        end(&self.archive, DIALOGUE)
+    }
 }
 
 /// A C11 connector's items: the archive source of its name, collected only while its last run
@@ -386,6 +437,10 @@ impl Source for Connector {
             }))
         })
     }
+
+    fn end(&self) -> Result<u64, String> {
+        end(&self.archive, &self.name)
+    }
 }
 
 /// The registered custom connectors of `dir` (`connectors.dir`), in name order; none when `dir`
@@ -410,6 +465,16 @@ pub fn registered(dir: &Path) -> io::Result<Vec<String>> {
     }
     names.sort();
     Ok(names)
+}
+
+/// The archive `seq` of the newest entry of the archive source `source`, 0 when it has none yet.
+fn end(archive: &Archive, source: &str) -> Result<u64, String> {
+    let listing = archive.sources().map_err(|e| e.to_string())?;
+    Ok(listing
+        .sources
+        .iter()
+        .find(|s| s.source == source)
+        .map_or(0, |s| s.last_seq))
 }
 
 /// The items `map` makes of the entries of the archive source `source` after `seq`, up to the
@@ -542,6 +607,9 @@ fn render(states: &[State]) -> Vec<u8> {
             if let Some(since) = s.window {
                 value["window"] = json!(since);
             }
+            if let Some(since) = s.since {
+                value["since"] = json!(since);
+            }
             value
         })
         .collect();
@@ -604,5 +672,6 @@ fn state(value: &Value) -> Result<State, String> {
         status,
         succeeded_at: time("succeeded_at")?,
         window: time("window")?,
+        since: time("since")?,
     })
 }

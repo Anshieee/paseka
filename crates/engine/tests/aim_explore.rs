@@ -27,6 +27,7 @@ use paseka_engine::aim_run::{self, Connectors, Outcome, Run, Settings};
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
 use paseka_engine::night::extract::Gateway;
+use paseka_engine::night::spend::Prices;
 use paseka_engine::wire::c4g::ErrorClass;
 use serde_json::{Value, json};
 
@@ -81,6 +82,9 @@ impl Bed {
                 state: runner_state(&scratch),
                 dir: Some(scratch.path("connector-dirs")),
             }),
+            max_calls: aim_run::DEFAULT_MAX_CALLS,
+            max_usd: aim_run::DEFAULT_MAX_USD,
+            prices: Prices::DEFAULT,
         };
         Self {
             scratch,

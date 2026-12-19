@@ -762,6 +762,14 @@
           ? h('ul.plain-list.today-goals', null, goals.map(goalItem))
           : h('p.empty', { text: t('today_goals_none') }));
       }
+      // The goals' run that left items for the next run or failed says so under the list.
+      const run = home.goals_run;
+      if (run && run.status === 'partial') {
+        const since = typeof run.behind_from === 'string' ? run.behind_from.slice(0, 16).replace('T', ' ') : '';
+        goalsBox.appendChild(h('p.small.muted', { text: t('today_goals_run_partial', { n: run.left_out, d: since }) }));
+      } else if (run && run.status === 'failed') {
+        goalsBox.appendChild(h('p.notice.notice-warn', { text: t('today_goals_run_failed', { m: run.error || '' }) }));
+      }
       drawSub();
     };
     // "Waiting for you" is drawn from the server's list, and drawn again after a question leaves it and
