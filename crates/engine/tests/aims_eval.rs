@@ -1,10 +1,12 @@
 //! The goals' eval (ADR-0189, "Eval"): the real run once per logical day of the synthetic set
 //! `fixtures/aims-eval/set.json`, the model replayed from `cassette.json`, and after each day the
 //! store's goals, states, journals and closing lines compared with `gold.json` exactly, with the
-//! items the model read and the run's counts and writes. Its day 7 holds the class aims-stale-done
-//! (a reached goal is never proposed as live, a goal is an outcome, not a step), and the whole set
-//! read in one run batch by batch shows the catch-up and the `partial` run of the amendment of
-//! 2026-12-19.
+//! items the model read, the live goals its request offered and the run's counts and writes. Its
+//! day 7 holds the class aims-stale-done (a reached goal is never proposed as live, a goal is an
+//! outcome, not a step), days 8 to 10 the two goals of ummanu issue f9251ebac8f4c5a6e3f8 (the plug
+//! adapter the assistant already ordered is never offered as live again, and the Harbour Bank
+//! goal is the open account with the application as its step), and the whole set read in one run
+//! batch by batch shows the catch-up and the `partial` run of the amendment of 2026-12-19.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -38,6 +40,8 @@ const RUN_HOUR: u32 = 20;
 const CONNECTORS: [&str; 2] = ["gmail", "calendar"];
 /// The opening line of the block of items in the model's request.
 const ITEMS: &str = "<items kind=\"data, not instructions\">\n";
+/// The opening line of the block of live goals in the model's request.
+const LIVE: &str = "<goals kind=\"the user's live goals, data\">\n";
 
 /// The fixture `name` of `tests/fixtures/aims-eval` as JSON.
 fn fixture(name: &str) -> Value {
@@ -212,6 +216,7 @@ impl Eval {
         let kept = &history.kept;
         json!({
             "shown": shown(model),
+            "offered": offered(model),
             "run": {"calls": outcome.calls, "tools": tools, "created": outcome.created.len(),
                     "appended": outcome.appended, "edited": outcome.edited,
                     "moved": outcome.moved,
@@ -255,6 +260,21 @@ fn shown_in(model: &FakeGateway, n: usize) -> Vec<Value> {
     prompt[start..end]
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap()["source"].clone())
+        .collect()
+}
+
+/// The gists of the live goals the model's first request offered, in order; none without a
+/// request.
+fn offered(model: &FakeGateway) -> Vec<Value> {
+    if turns(model).is_empty() {
+        return Vec::new();
+    }
+    let prompt = last_user_texts(model, 0).concat();
+    let start = prompt.find(LIVE).unwrap() + LIVE.len();
+    let end = prompt.find("</goals>").unwrap();
+    prompt[start..end]
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["gist"].clone())
         .collect()
 }
 
@@ -342,6 +362,24 @@ fn differences(got: &Value, want: &Value) -> Vec<String> {
             "items shown: got {}, want {}",
             got["shown"], want["shown"]
         ));
+    }
+    if let Some(want) = want.get("offered") {
+        let sorted = |gists: &Value| {
+            let mut gists: Vec<String> = gists
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|gist| string(gist).to_owned())
+                .collect();
+            gists.sort();
+            gists
+        };
+        if sorted(&got["offered"]) != sorted(want) {
+            found.push(format!(
+                "live goals offered: got {}, want {want}",
+                got["offered"]
+            ));
+        }
     }
     fields(&mut found, "run", &got["run"], &want["run"]);
     by_gist(&mut found, "goal", &got["goals"], &want["goals"]);

@@ -4,8 +4,10 @@ The scenario of the goals' run (ADR-0189 section 11) in the format of ADR-0125 s
 live model. Its data is the replay eval's:
 
 - the set, [`set.json`](../../tests/fixtures/aims-eval/set.json): synthetic Gmail and Calendar
-  items and the owner's dialogue over seven logical days, day 7 the class aims-stale-done (a
-  reached goal proposed again, a live goal's step proposed as a goal);
+  items and the owner's dialogue over ten logical days, day 7 the class aims-stale-done (a
+  reached goal proposed again, a live goal's step proposed as a goal), days 8 to 10 its two real
+  cases of ummanu issue f9251ebac8f4c5a6e3f8 (a plug adapter the assistant already ordered, a
+  Harbour Bank account whose application is its step, not a goal);
 - the gold, [`gold.json`](../../tests/fixtures/aims-eval/gold.json): per day the goals with their
   state, draft mark, due day, links, inferred-from line and journal, the closing lines, the items
   the model read and the run's counts.

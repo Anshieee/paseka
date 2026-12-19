@@ -1,5 +1,5 @@
 {
-  "about": "The model's answer to each day's run of set.json, hand-written as a correct model returns it, with two slips the run's checks must catch: on day 4 a proposal of the rejected gym pass in other letters, on day 5 a new goal citing a letter the run never collected, and on day 7 the reached bank goal proposed again as new and the insurance goal's next step proposed as a goal of its own (the class aims-stale-done).",
+  "about": "The model's answer to each day's run of set.json, hand-written as a correct model returns it, with two slips the run's checks must catch: on day 4 a proposal of the rejected gym pass in other letters, on day 5 a new goal citing a letter the run never collected, on day 7 the reached bank goal proposed again as new and the insurance goal's next step proposed as a goal of its own (the class aims-stale-done), and on days 8 to 10 the two goals of ummanu issue f9251ebac8f4c5a6e3f8: on day 9 the Harbour Bank application, the step of the goal whose outcome is the open account, proposed as a goal of its own, and on day 10 the plug adapter the assistant already ordered proposed again as new.",
   "runs": [
     {"day": 1, "answer": {
       "new": [
@@ -120,6 +120,55 @@
         {"goal": 104, "text": "The user plans to renew the car insurance before the end of April.",
          "source": "chat:owner:3/8"}
       ],
-      "changes": [], "states": []}}
+      "changes": [], "states": []}},
+
+    {"day": 8, "answer": {
+      "new": [
+        {"gist": "The EU plug adapter is bought", "done_when": "the adapter is ordered or at home",
+         "next_step": null, "due": null, "links": ["chat:owner:3/9"],
+         "inferred_from": "the user needs an EU plug adapter",
+         "entry": {"text": "The user needs an EU plug adapter for the bathroom socket.",
+                   "source": "chat:owner:3/9"}},
+        {"gist": "The Harbour Bank account is open", "done_when": "the bank opens the account",
+         "next_step": {"text": "Submit the application to Harbour Bank", "owner": "owner"},
+         "due": null, "links": ["chat:owner:3/10"],
+         "inferred_from": "the user is opening an account at Harbour Bank",
+         "entry": {"text": "The user filled in the Harbour Bank application.",
+                   "source": "chat:owner:3/10"}}
+      ],
+      "entries": [], "changes": [], "states": []}},
+
+    {"day": 9, "answer": {
+      "new": [
+        {"gist": "Submit the application to Harbour Bank", "done_when": "the application is submitted",
+         "next_step": null, "due": null, "links": ["gmail:item:m-harbour-1"],
+         "inferred_from": "the bank got the application",
+         "entry": {"text": "The bank got the application.", "source": "gmail:item:m-harbour-1"}}
+      ],
+      "entries": [
+        {"goal": 106, "text": "The bank got the application and asked for a proof of address.",
+         "source": "gmail:item:m-harbour-1"}
+      ],
+      "changes": [
+        {"goal": 106, "next_step": {"text": "Send the bank a proof of address", "owner": "owner"},
+         "source": "gmail:item:m-harbour-1"}
+      ],
+      "states": [
+        {"goal": 105, "state": "done", "fact": "direct",
+         "text": "The assistant ordered two EU plug adapters on QuickCart.", "source": "chat:assistant:3/11"}
+      ]}},
+
+    {"day": 10, "answer": {
+      "new": [
+        {"gist": "The EU plug adapter is bought", "done_when": "the adapter is at home",
+         "next_step": null, "due": null, "links": ["chat:owner:3/12"],
+         "inferred_from": "the user has the adapter",
+         "entry": {"text": "The user has the adapter.", "source": "chat:owner:3/12"}}
+      ],
+      "entries": [], "changes": [],
+      "states": [
+        {"goal": 106, "state": "done", "fact": "direct",
+         "text": "The bank confirmed the Harbour Bank account is open.", "source": "gmail:item:m-harbour-2"}
+      ]}}
   ]
 }
