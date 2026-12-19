@@ -111,6 +111,51 @@ on stderr, clears the environment, sets `HOME` and `TMPDIR` to `DATA_DIR`, `PATH
 in `DIR` to one outside the execute paths, fails `execve` after the Landlock line; that refusal has
 code `exec_failed`, and the run takes it only as the line right after the Landlock line.
 
+## The released connectors: Gmail and Calendar
+
+The release archive carries, besides the runner, its sibling `paseka-connectors-https` (the holder
+of a run's grant, which the runner starts beside its own binary) and the custom connector wrapper
+`paseka-connector-custom` among the binaries, and three connectors under `connectors/`: `gmail` and
+`calendar` (ADR-0191) and `test`. `deploy/install.sh` installs every binary into `~/.local/bin` and
+`gmail` and `calendar`, each its `connector.json` and its program, into
+`${XDG_DATA_HOME:-~/.local/share}/paseka/connectors/<name>`; a later release that drops one removes
+it there. `test` goes in only with `deploy/install.sh --connector test --dir DIR`, and
+`--connector gmail` or `--connector calendar` with `--dir DIR` puts either into another directory.
+
+Profile full of `deploy/bootstrap.sh` writes `[connectors]` into `paseka.toml` and enables
+`paseka-connectors.service`; nothing in the file needs editing by hand:
+
+```toml
+[connectors]
+dir = "~/.local/share/paseka/connectors"  # absolute in the file
+state = "~/.local/state/paseka/connectors/state"
+log = "~/.local/state/paseka/connectors/runs.jsonl"
+run_dir = "$XDG_RUNTIME_DIR/paseka-connectors"
+enabled = "gmail, calendar"
+
+[connectors.gmail]
+secrets = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
+
+[connectors.calendar]
+secrets = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
+```
+
+A rerun of `bootstrap.sh` over an older `paseka.toml` adds these keys and keeps every one the owner
+set. Gmail and Calendar read once the stash holds the google grant: `GOOGLE_OAUTH_CLIENT` and the
+`GOOGLE_OAUTH_TOKEN` the dashboard's Settings, Connectors writes when the owner consents (`google`
+below), with the `gmail` and `calendar` services checked. Until then each of their runs, every 900
+s, is refused `key_unreadable` naming the secret the stash lacks, before any unit starts; the first
+run after the consent reads, with no restart. A scheduled run makes only `read` calls (ADR-0191
+section 2). By hand, on a host without profile full, `deploy/install.sh --connector gmail --dir DIR
+RELEASE_DIR` prints the same keys to set; a `paseka.toml` without `[connectors]` stops the runner
+with exit 2 and `paseka-connectors: missing connectors.dir`. `paseka-connectors list` shows what
+the runner connects:
+
+```text
+gmail stdio every 900s
+calendar stdio every 900s
+```
+
 ## Custom connectors
 
 The owner's own source runs as a connector of one of three kinds (ADR-0193): `mcp`, an MCP server

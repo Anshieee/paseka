@@ -20,6 +20,7 @@ ARCHIVE = "paseka-x86_64-unknown-linux-musl.tar.gz"
 SUM = f"{ARCHIVE}.sha256"
 TIMEOUT = 60.0
 BINARIES = ("paseka", "paseka-inbox", "paseka-engine", "paseka-aims", "paseka-web", "paseka-tg", "paseka-connectors",
+            "paseka-connectors-https", "paseka-connector-custom",
             "paseka-memory", "paseka-hive-mcp", "paseka-priv", "paseka-backup", "paseka-feedback", "paseka-feedback-upload", "paseka-garden",
             "paseka-garden-embed", "paseka-plugins", "paseka-plugin-nutrition", "paseka-plugin-finances", "paseka-plugin-activity", "paseka-plugin-garmin",
             "paseka-api")

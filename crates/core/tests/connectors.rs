@@ -528,6 +528,30 @@ fn page(id: u64, items: &[&str], cursor: Option<&str>, more: bool) -> Value {
 }
 
 #[test]
+fn the_holder_answers_version_with_the_build_identity_the_release_checks() {
+    let holder = env!("CARGO_BIN_EXE_paseka-connectors-https");
+    let out = Command::new(holder)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run the holder");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "paseka-connectors-https {}\n",
+            paseka_contracts::BUILD_VERSION
+        )
+    );
+    let out = Command::new(holder)
+        .args(["--version", "extra"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run the holder");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+}
+
+#[test]
 fn items_arrive_under_the_manifest_name_and_a_second_run_continues_from_the_cursor() {
     let bed = Bed::new();
     bed.test_connector("test", None);

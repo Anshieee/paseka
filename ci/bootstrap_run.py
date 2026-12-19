@@ -293,9 +293,13 @@ REPLICATION_UNITS = (REPLICATE, "paseka-backup-replica-watch.timer",
 SYNTHETIC_SPOOL = "/srv/paseka-check/spool"
 WATCHDOG_TIMER = "paseka-hive-watchdog.timer"
 # The units of profile full left out until the configuration their daemons read exists; the
-# night timer is not among them, the template's [night] being its configuration, nor the hive's
-# tools and watchdog, whose configuration a fresh profile full writes with the hive's.
-NEEDS_CONFIG = ("paseka-connectors.service", *REPLICATION_UNITS)
+# night timer is not among them, the template's [night] being its configuration, nor the
+# connector runner, the template's [connectors] being its (issue #1016), nor the hive's tools and
+# watchdog, whose configuration a fresh profile full writes with the hive's.
+NEEDS_CONFIG = REPLICATION_UNITS
+# The first-party connectors profile full enables, which read once the owner granted google.
+CONNECTORS = ("gmail", "calendar")
+GOOGLE_STASH_NAMES = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
 NIGHT_TIMER = "paseka-night.timer"
 # The units a fresh profile full enables beside the minimal ones and the hive's on a PATH without
 # restic.
@@ -679,7 +683,9 @@ def web_settings(bindir: Path, statedir: Path) -> dict[str, str]:
 def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool, window: int = WINDOW) -> str:
     """``paseka.toml`` with the window ``window`` of each route, the web tools' keys with
     ``web_helper`` naming an installed executable and, for profile full only, the tables [memory],
-    [garden] and [night] of the template."""
+    [garden], [night] and [connectors] of the template, the last enabling gmail and calendar on
+    the google grant's secrets, which the installed ``paseka-connectors list`` lists from the
+    connectors directory install.sh filled (issue #1016)."""
     config = tomllib.loads(toml.read_text(encoding="utf-8"))
     engine = config.get("engine", {})
     windows = {a: engine.get("routes", {}).get(a, {}).get("context_length") for a in ROUTES}
@@ -694,14 +700,36 @@ def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool, window: 
     night = config.get("night")
     want = {"route": "small", "state": f"{statedir}/night", "sources": "*",
             "max_usd": "1.0"}
-    tables = {"memory", "garden", "night"} & config.keys()
-    if full and (night is None or {k: night.get(k) for k in want} != want or len(tables) != 3):
+    tables = {"memory", "garden", "night", "connectors"} & config.keys()
+    if full and (night is None or {k: night.get(k) for k in want} != want or len(tables) != 4):
         raise Failure(f"paseka.toml of profile full has {sorted(tables)} and [night] {night}, "
                       f"not {want}")
     if not full and tables:
         raise Failure(f"paseka.toml of profile minimal has {sorted(tables)}")
+    if not full:
+        return (f"context_length {window} on {', '.join(ROUTES)}, {web} with an executable helper"
+                ", no table of profile full")
     return (f"context_length {window} on {', '.join(ROUTES)}, {web} with an executable helper"
-            + (f", [night] {want}" if full else ", no table of profile full"))
+            f", [night] {want}, {expect_connectors(toml, config, bindir)}")
+
+
+def expect_connectors(toml: Path, config: dict, bindir: Path) -> str:
+    """[connectors] of profile full: gmail and calendar enabled, each naming the google grant's
+    stash entries, and the installed runner listing both from connectors.dir without a refusal."""
+    connectors = config["connectors"]
+    enabled = [n.strip() for n in str(connectors.get("enabled", "")).split(",") if n.strip()]
+    stash_names = {n: connectors.get(n, {}).get("secrets") for n in CONNECTORS}
+    if enabled != list(CONNECTORS) or stash_names != dict.fromkeys(CONNECTORS, GOOGLE_STASH_NAMES):
+        raise Failure(f"[connectors] enables {enabled} with the stash names {stash_names}, not {CONNECTORS} "
+                      f"with {GOOGLE_STASH_NAMES}")
+    listed = subprocess.run([str(bindir / "paseka-connectors"), "list", "--config", str(toml)],
+                            capture_output=True, text=True, check=False, timeout=60)
+    names = [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
+    if listed.returncode != 0 or names != list(CONNECTORS):
+        raise Failure(f"paseka-connectors list exits {listed.returncode} listing {names}, not "
+                      f"{CONNECTORS}: {listed.stderr[-600:]}")
+    return f"[connectors] enabling {', '.join(CONNECTORS)} on {GOOGLE_STASH_NAMES}, listed: " + \
+        "; ".join(listed.stdout.splitlines())
 
 
 def chatgpt_comment(text: str) -> None:
@@ -1338,7 +1366,9 @@ def run(release: Path, work: Path) -> bool:
             raise Failure("paseka.toml lacks deliver = true or owner_ids")
         edited = text.replace("deliver = true\n", "deliver = false\n").replace(
             f'owner_ids = "{OWNER}"\n', f'owner_ids = "{OWNER}"\npoll_timeout = 30\n')
-        edited += '\n[connectors]\nenabled = ["test"]\n'
+        if 'enabled = "gmail, calendar"\n' not in edited:
+            raise Failure("paseka.toml of profile full lacks the template's connectors.enabled")
+        edited = edited.replace('enabled = "gmail, calendar"\n', 'enabled = ["test"]\n', 1)
         toml.write_text(edited, encoding="utf-8")
         before, calls = snapshot(home), len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release)))

@@ -103,6 +103,23 @@ attachments_dir = "@STATE@/telegram/attachments"
 #embedder model_dir = "@MODEL_DIR@"
 #embedder ort_library = "@DATA@/garden/onnxruntime/libonnxruntime.so"
 #full
+#full # The source connectors' runner paseka-connectors (ADR-0056) on the first-party connectors that
+#full # deploy/install.sh puts into dir: gmail and calendar read the owner's mail and calendar into the
+#full # archive through the google grant (ADR-0191), once the dashboard's Settings, Connectors granted
+#full # it; until then each run is refused key_unreadable, naming the secret the stash lacks.
+#full [connectors]
+#full dir = "@DATA@/connectors"
+#full state = "@STATE@/connectors/state"
+#full log = "@STATE@/connectors/runs.jsonl"
+#full run_dir = "@RUNTIME_DIR@/paseka-connectors"
+#full enabled = "gmail, calendar"
+#full
+#full [connectors.gmail]
+#full secrets = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
+#full
+#full [connectors.calendar]
+#full secrets = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
+#full
 #full # The night gardener (paseka-engine night, run by paseka-night.timer, ADR-0078) sorts the seedbed
 #full # and the archive into the garden's facts, on route small, within max_usd a night
 #full # (docs/dev/runbooks/night-gardener.md). sources = "*" takes stock of every source of the
