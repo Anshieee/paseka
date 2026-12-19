@@ -236,6 +236,23 @@ fn pages_after(session: &mut Session, mut cursor: String) -> Vec<(String, String
 }
 
 #[test]
+fn version_prints_the_build_identity_the_release_checks() {
+    let out = Command::new(WRAPPER)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run the wrapper");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "paseka-connector-custom {}\n",
+            paseka_contracts::BUILD_VERSION
+        )
+    );
+}
+
+#[test]
 fn pages_carry_the_test_connectors_items_and_continue_from_the_last_entrys_cursor() {
     let scratch = Scratch::new();
     let mut session = Session::start(&mcp(&scratch, &numbered_recipe(), &["--count", "5"]));

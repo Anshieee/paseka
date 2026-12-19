@@ -4,8 +4,11 @@ ADR-0056 section 6, ADR-0103) and of its ``--system`` mode in scratch roots (ADR
 ``python3 ci/install_run.py RELEASE_DIR WORKDIR`` runs the install script on RELEASE_DIR (the
 files and SHA256SUMS of ``ci/release.sh``) with HOME under WORKDIR and a ``systemctl`` and
 ``sudo`` on PATH that record any call. It checks that every binary, the backup ``paseka-backup``
-among them, and every unit land in place with their modes and bytes and no connector, no ``paseka-priv`` (the owner's root step) or other file is
-written but the install record, which holds the release's identity, the install time and every
+among them, the connector runner's grant holder ``paseka-connectors-https`` and the custom connector
+wrapper ``paseka-connector-custom`` too, and every unit land in place with their modes and bytes, the
+first-party connectors gmail and calendar in ``~/.local/share/paseka/connectors`` (manifest 0644, binary
+0755), which the installed ``paseka-connectors list`` lists from there, and no test connector, no
+``paseka-priv`` (the owner's root step) or other file is written but the install record, which holds the release's identity, the install time and every
 binary's sha256, and the install manifest; that ``XDG_CONFIG_HOME`` moves the units, that a second run rewrites nothing,
 and that a corrupted binary is refused before any copy. A first run, without a record or a
 binary, says so in one line, and one without a record over a binary says in one line that it
@@ -63,7 +66,8 @@ empty. An install of v0.1.0-alpha.9's shape (the tag's plugin files and units, n
 only the files of ``deploy/install-alpha9.manifest`` that still have its bytes and that the release
 drops, keeping an edited one and the owner's; that list holds the binaries, units and plugin files
 of the tag, the last two with the tag's bytes. A unit the script no longer installs stays, named,
-while a link enables it, and goes with the run after the link is gone.
+while a link enables it, and goes with the run after the link is gone. A connector the next release
+drops goes with its directory, named, and the runner then lists only the one left (issue #1016).
 Each check's result is one GitHub annotation; any failed check makes the exit status 1.
 """
 
@@ -88,7 +92,7 @@ SCRIPT = ROOT / "deploy/install.sh"
 UNIT_DIR = ROOT / "deploy/systemd"
 BINS = (
     "paseka", "paseka-inbox", "paseka-engine", "paseka-aims", "paseka-web", "paseka-tg", "paseka-connectors",
-    "paseka-memory",
+    "paseka-connectors-https", "paseka-connector-custom", "paseka-memory",
     "paseka-hive-mcp", "paseka-backup", "paseka-feedback", "paseka-feedback-upload", "paseka-garden", "paseka-garden-embed",
     "paseka-plugins", "paseka-plugin-nutrition", "paseka-plugin-finances", "paseka-plugin-activity", "paseka-plugin-garmin", "paseka-api",
 )
@@ -129,6 +133,10 @@ INFO_PHRASES = (NO_HOST_IO, "io controller", "the engine's user unit ")
 OUTSIDE = "binaries replaced outside install.sh since it installed "
 CONNECTOR = "test"
 CONNECTOR_FILES = {"connector.json": 0o644, "paseka-connector-test": 0o755}
+# The first-party connectors every install puts into connectors.dir's default of bootstrap's
+# paseka.toml (issue #1016); the test connector only goes with --connector.
+FIRST_PARTY = ("gmail", "calendar")
+CONNECTORS_DIR = ".local/share/paseka/connectors"
 TIMEOUT = 60.0
 SYSTEM_DIR = ROOT / "deploy/systemd/system"
 SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service",
@@ -479,12 +487,17 @@ def expect_installed(
     record = home / ".local/bin" / RECORD
     if record.exists():
         want[record] = (record.read_bytes(), record.stat().st_mode & 0o7777)
-    # The plugin packages of the release, copied into plugins.dir's default (ADR-0129).
+    # The plugin packages of the release, copied into plugins.dir's default (ADR-0129), and its
+    # connectors but test into connectors.dir's default of bootstrap's paseka.toml (issue #1016).
     for line in (release / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
         name = line.split(maxsplit=1)[-1].lstrip("*")
         if name.startswith("plugins/"):
             target = home / ".local/share/paseka" / name
             want[target] = ((release / name).read_bytes(), 0o644)
+        elif first_party(name):
+            target = home / ".local/share/paseka" / name
+            mode = 0o644 if name.endswith("/connector.json") else 0o755
+            want[target] = ((release / name).read_bytes(), mode)
     # The hive's files but its wheels (ADR-0158); its venv and links are checked by expect_hive.
     hive = home / HIVE / "releases" / hive_identity(release)
     for name, data in hive_files(release).items():
@@ -524,6 +537,24 @@ def expect_installed(
             f"{expect_hive(release, home)}")
 
 
+def first_party(name: str) -> bool:
+    """Whether the release file ``name`` is a file of a connector every install puts in place."""
+    return name.startswith("connectors/") and not name.startswith(f"connectors/{CONNECTOR}/")
+
+
+def connectors_listed(home: Path, work: Path, names: tuple[str, ...] = FIRST_PARTY) -> list[str]:
+    """The names the installed ``paseka-connectors list`` lists, exiting 0, on a config that
+    enables ``names`` in the installed connectors directory."""
+    config = work / "connectors-list.toml"
+    config.write_text(f'[connectors]\ndir = "{home / CONNECTORS_DIR}"\n'
+                      f'enabled = "{", ".join(names)}"\n', encoding="utf-8")
+    done = subprocess.run([str(home / ".local/bin/paseka-connectors"), "list", "--config", str(config)],
+                          capture_output=True, text=True, check=False, timeout=TIMEOUT)
+    if done.returncode != 0 or done.stderr.strip():
+        raise Failure(f"paseka-connectors list exits {done.returncode}: {done.stderr.strip()}")
+    return [line.split()[0] for line in done.stdout.splitlines() if line.strip()]
+
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -545,7 +576,7 @@ def manifest_entries(release: Path, units: Path, unit_names: tuple[str, ...] = U
     for name, digest in released(release).items():
         if name in BINS:
             found[f"bin/{name}"] = digest
-        elif name.startswith("plugins/"):
+        elif name.startswith("plugins/") or first_party(name):
             found[name] = digest
     for unit in (*unit_names, *SLICES):
         found[f"units/{unit}"] = sha256(units / unit)
@@ -852,10 +883,15 @@ def run(release: Path, work: Path) -> bool:
                 OUTSIDE in done.stdout:
             raise Failure(f"a first install says {said}, not only one line {FIRST!r}, or names "
                           f"replaced binaries: {done.stdout[-1500:]}")
+        listed = connectors_listed(home, work)
+        if listed != list(FIRST_PARTY):
+            raise Failure(f"paseka-connectors list lists {listed}, not {FIRST_PARTY}")
         return (f"{len(BINS)} binaries ({', '.join(BINS)}) with "
                 f"mode 0755 and the record {RECORD} in ~/.local/bin, the "
                 f"{len(UNITS)} units ({', '.join(UNITS)}) unchanged and the {len(SLICES)} class "
-                "slices with mode 0644 in ~/.config/systemd/user, no connector, not the root "
+                f"slices with mode 0644 in ~/.config/systemd/user, the connectors {listed} in "
+                f"~/{CONNECTORS_DIR}, which the installed paseka-connectors list lists, no test "
+                "connector, not the root "
                 f"helper paseka-priv and no other file; without paseka.toml, no IOPS caps: {caps}; "
                 f"the record holds {record}; a first install: {said[0]!r}, {expect_info(done)!r}")
 
@@ -1111,6 +1147,29 @@ def run(release: Path, work: Path) -> bool:
         return (f"removed {', '.join(Path(p).name for p in want)}, each named once; {kept!r}; "
                 f"{len(stale_owner) - 1} owner files beside them kept; the manifest lists the new "
                 f"release's files; 0008 only as {RENAMED.rsplit('/', 1)[1]}, and {migrate}; {again}")
+
+    def connector_dropped() -> str:
+        """A connector the next release drops goes with its directory, each path named once, and
+        the runner lists the one left (issue #1016)."""
+        other = work / "home-connector-dropped"
+        other.mkdir()
+        units = other / ".config/systemd/user"
+        done = installer.run(release, other)
+        expect_installed(release, other, units, done)
+        gone = f"connectors/{FIRST_PARTY[-1]}"
+        nxt = derived(release, work / "release-without-connector", drop=(gone,))
+        done = installer.run(nxt, other)
+        share = other / ".local/share/paseka"
+        want = sorted([*(str(share / name) for name in released(release) if name.startswith(f"{gone}/")),
+                       str(share / gone)])
+        if done.returncode != 0 or removed(done) != want:
+            raise Failure(f"exit {done.returncode}, removed {removed(done)}, not {want}: "
+                          f"{done.stdout[-1500:]} {done.stderr.strip()}")
+        expect_installed(nxt, other, units, done)
+        listed = connectors_listed(other, work, FIRST_PARTY[:-1])
+        if listed != list(FIRST_PARTY[:-1]):
+            raise Failure(f"paseka-connectors list lists {listed} after {gone} was dropped")
+        return f"removed {len(want)} paths of {gone}, each named once; the runner lists {listed}"
 
     def stale_interrupted() -> str:
         """An install that fails before its removal deletes nothing and leaves the manifest; one
@@ -1619,6 +1678,7 @@ def run(release: Path, work: Path) -> bool:
         check("install the hive skipped without python3 3.12", hive_old_python),
         check("install removes a file the next release drops, keeps the owner's", stale),
         check("install interrupted removes nothing, the next run finishes", stale_interrupted),
+        check("install removes a connector the next release drops", connector_dropped),
         check("install-alpha9.manifest lists the files of v0.1.0-alpha.9", alpha9_list),
         check("install over v0.1.0-alpha.9 without a manifest", stale_alpha9),
         check("install keeps a dropped unit while it is enabled", stale_unit),

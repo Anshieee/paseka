@@ -29,6 +29,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `ci/connectors_run.py`; its `--count N` records are the test connector's items, so the runner's
   tests compare the two connectors' `put` bodies byte for byte. `--calls FILE` logs what it was
   asked, so a test proves a refused tool was never called.
-- Dependencies are the ones ADR-0193 names; no MCP SDK, and a new one needs an ADR. Not released
-  yet; its binary is held to its row of `ci/budgets.sh`.
+- Dependencies are the ones ADR-0193 names; no MCP SDK, and a new one needs an ADR. The release
+  ships `paseka-connector-custom` among `BINS` of `ci/release.sh` (issue #1016), so it answers
+  `--version`; `paseka-connector-mcp-synthetic` is never released (`ci/release_bins.py`). Its binary
+  is held to its row of `ci/budgets.sh`.
 - Check: as the root `AGENTS.md`, "Commands", says.
