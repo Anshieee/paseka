@@ -299,7 +299,7 @@ WATCHDOG_TIMER = "paseka-hive-watchdog.timer"
 NEEDS_CONFIG = REPLICATION_UNITS
 # The first-party connectors profile full enables, which read once the owner granted google.
 CONNECTORS = ("gmail", "calendar")
-GOOGLE_SECRETS = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
+GOOGLE_STASH_NAMES = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
 NIGHT_TIMER = "paseka-night.timer"
 # The units a fresh profile full enables beside the minimal ones and the hive's on a PATH without
 # restic.
@@ -714,21 +714,21 @@ def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool, window: 
 
 
 def expect_connectors(toml: Path, config: dict, bindir: Path) -> str:
-    """[connectors] of profile full: gmail and calendar enabled, each on the google grant's
-    secrets, and the installed runner listing both from connectors.dir without a refusal."""
+    """[connectors] of profile full: gmail and calendar enabled, each naming the google grant's
+    stash entries, and the installed runner listing both from connectors.dir without a refusal."""
     connectors = config["connectors"]
     enabled = [n.strip() for n in str(connectors.get("enabled", "")).split(",") if n.strip()]
-    secrets = {n: connectors.get(n, {}).get("secrets") for n in CONNECTORS}
-    if enabled != list(CONNECTORS) or secrets != dict.fromkeys(CONNECTORS, GOOGLE_SECRETS):
-        raise Failure(f"[connectors] enables {enabled} with secrets {secrets}, not {CONNECTORS} "
-                      f"with {GOOGLE_SECRETS}")
+    stash_names = {n: connectors.get(n, {}).get("secrets") for n in CONNECTORS}
+    if enabled != list(CONNECTORS) or stash_names != dict.fromkeys(CONNECTORS, GOOGLE_STASH_NAMES):
+        raise Failure(f"[connectors] enables {enabled} with the stash names {stash_names}, not {CONNECTORS} "
+                      f"with {GOOGLE_STASH_NAMES}")
     listed = subprocess.run([str(bindir / "paseka-connectors"), "list", "--config", str(toml)],
                             capture_output=True, text=True, check=False, timeout=60)
     names = [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
     if listed.returncode != 0 or names != list(CONNECTORS):
         raise Failure(f"paseka-connectors list exits {listed.returncode} listing {names}, not "
                       f"{CONNECTORS}: {listed.stderr[-600:]}")
-    return f"[connectors] enabling {', '.join(CONNECTORS)} on {GOOGLE_SECRETS}, listed: " + \
+    return f"[connectors] enabling {', '.join(CONNECTORS)} on {GOOGLE_STASH_NAMES}, listed: " + \
         "; ".join(listed.stdout.splitlines())
 
 
