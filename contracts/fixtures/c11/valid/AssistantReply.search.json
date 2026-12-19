@@ -1,0 +1,6 @@
+{
+  "result": {
+    "messages": [{"id": "18c0000000000001", "from": "Bank <no-reply@bank.example.invalid>", "subject": "Statement"}]
+  },
+  "untrusted": true
+}

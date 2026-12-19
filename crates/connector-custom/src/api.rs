@@ -127,6 +127,9 @@ impl Api {
             method: "GET".to_owned(),
             host,
             path: target,
+            body: None,
+            turn: None,
+            confirm: None,
         };
         let response = self.call(&call).map_err(|r| refusal(&from, &r))?;
         if !(200..300).contains(&response.status) {
@@ -160,6 +163,9 @@ impl Api {
             method: "GET".to_owned(),
             host: self.host.clone(),
             path: self.explore.clone(),
+            body: None,
+            turn: None,
+            confirm: None,
         };
         let response = self.call(&call).map_err(|r| refusal(&from, &r))?;
         Ok((from, response.status, response.body))

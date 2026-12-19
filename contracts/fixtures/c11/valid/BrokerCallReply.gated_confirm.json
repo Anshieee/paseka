@@ -1,0 +1,7 @@
+{
+  "error": "gated",
+  "message": "the assistant makes gmail.messages.send (act_external) only with the owner's confirmation at the gate",
+  "operation": "gmail.messages.send",
+  "tag": "act_external",
+  "confirm": "0123456789abcdef0123456789abcdef"
+}

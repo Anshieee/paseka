@@ -6,7 +6,8 @@ name: Assurance
 # on a push to main or a pull request into it, and never a required check. A pull request, not the push
 # to the branch, so the caches below are never restored by a run of a release branch. Mutation testing (cargo-mutants,
 # sharded) of all of `paseka-infer` and of the garden lines the encoder work changed; coverage-
-# guided fuzzing of the parsers that read untrusted bytes (fuzz/, cargo-fuzz); AddressSanitizer,
+# guided fuzzing of the parsers that read untrusted bytes (fuzz/, cargo-fuzz; a finding opens an issue
+# with its minimised input, ci/fuzz_finding.py); AddressSanitizer,
 # ThreadSanitizer and Miri; the garden's end-to-end scenarios on the static musl binaries (kills,
 # corrupted, truncated and replaced weight files, upgrade of a v0.1.0-alpha.9 store, disk full,
 # memory limit); the eval profile `long` (job `evals-long`: garden-eval with the real e5 helper
@@ -369,6 +370,10 @@ jobs:
     needs: model
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    # issues: a finding opens an issue (or comments on the open one of the same input), only here.
+    permissions:
+      contents: read
+      issues: write
     strategy:
       fail-fast: false
       max-parallel: 2  # runner budget, see mutants-infer
@@ -418,13 +423,17 @@ jobs:
           PASEKA_FUZZ_TOKENIZER_FILE: ${{ runner.temp }}/seeds/tokenizer-only.uiw
           PASEKA_FUZZ_REPLAY_HELPER: ${{ github.workspace }}/fuzz/replay/target/release/replay_helper
           MINUTES: ${{ inputs.fuzz_minutes || 45 }}
+          RUST_BACKTRACE: "1" # a panic's symbolised backtrace for the finding's issue
+        # The log is also kept for the issue of a finding (its panic or sanitizer report).
         run: |
+          set -o pipefail
           mkdir -p corpus artifacts
           cp -n "$RUNNER_TEMP/seeds/${{ matrix.target }}"/* corpus/ 2>/dev/null || true
           cd fuzz
           cargo fuzz run -O --debug-assertions "${{ matrix.target }}" ../corpus -- \
             -max_total_time=$(( MINUTES * 60 )) -max_len=${{ matrix.max_len }} -rss_limit_mb=2048 \
-            -malloc_limit_mb=1024 -timeout=20 -artifact_prefix=../artifacts/ -print_final_stats=1
+            -malloc_limit_mb=1024 -timeout=20 -artifact_prefix=../artifacts/ -print_final_stats=1 \
+            2>&1 | tee "$RUNNER_TEMP/fuzz.log"
       - if: ${{ !cancelled() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -437,12 +446,26 @@ jobs:
           for a in ../artifacts/*; do
             [ -f "$a" ] && timeout 300 cargo fuzz tmin -O "${{ matrix.target }}" "$a" > "$a.tmin.log" 2>&1 || true
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # cargo fuzz tmin writes under fuzz/artifacts/<target>/; the artifact below holds only artifacts/.
+      - name: Keep the minimised input
+        if: failure()
+        run: python3 ci/fuzz_finding.py collect "${{ matrix.target }}" artifacts "fuzz/artifacts/${{ matrix.target }}"
+      - id: findings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: fuzz-findings-${{ matrix.target }}
           path: artifacts/
           retention-days: 90
+      # A finding becomes an issue (bug, area/ci, fuzz) with the report, the input and the command
+      # that replays it; an open issue of the same target and input gets a comment instead.
+      - name: Issue for the finding
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ARTIFACT_URL: ${{ steps.findings.outputs.artifact-url }}
+        run: python3 ci/fuzz_finding.py report "${{ matrix.target }}" artifacts "$RUNNER_TEMP/fuzz.log"
 
   # ------------------------------------------------------------------ sanitizers and Miri
 

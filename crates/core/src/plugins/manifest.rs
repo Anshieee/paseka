@@ -694,6 +694,15 @@ impl Package {
             .unwrap_or_default()
     }
 
+    /// The registry operations of its `rights.operations` (ADR-0194 section 5).
+    pub fn operations(&self) -> &[String] {
+        self.manifest
+            .rights
+            .as_ref()
+            .and_then(|r| r.operations.as_deref())
+            .unwrap_or_default()
+    }
+
     /// The names of its `rights.secrets`.
     pub fn secrets(&self) -> &[String] {
         self.manifest

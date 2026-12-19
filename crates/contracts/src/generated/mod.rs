@@ -114,14 +114,14 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C11",
-        version: "0.4.0",
+        version: "0.5.0",
         file: "c11-connector.schema.json",
         title: "Source connector",
         status: "draft",
     },
     Contract {
         id: "C12",
-        version: "1.2.0",
+        version: "1.3.0",
         file: "c12-plugin.schema.json",
         title: "Product plugin",
         status: "draft",

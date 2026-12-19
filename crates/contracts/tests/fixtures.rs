@@ -617,7 +617,13 @@ fn c10_fixtures_match_the_types() {
 #[test]
 fn c11_fixtures_match_the_types() {
     use paseka_contracts::generated::c11 as c;
+    roundtrip::<c::AssistantCall>("c11/valid/AssistantCall.send.json");
+    roundtrip::<c::AssistantReply>("c11/valid/AssistantReply.awaiting.json");
+    roundtrip::<c::AssistantReply>("c11/valid/AssistantReply.search.json");
+    roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.confirmed_send.json");
+    roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.draft_body.json");
     roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.list.json");
+    roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.gated_confirm.json");
     roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.ok.json");
     roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.refused.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.not_allowed.json");
@@ -712,6 +718,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Response>("c12/valid/Response.ok.json");
     roundtrip::<c::Response>("c12/valid/Response.refusal.json");
     roundtrip::<c::Rights>("c12/valid/Rights.network_masks.json");
+    roundtrip::<c::Rights>("c12/valid/Rights.operations.json");
     roundtrip::<c::Schedule>("c12/valid/Schedule.evening.json");
     roundtrip::<c::Sleep>("c12/valid/Sleep.deleted.json");
     roundtrip::<c::Sleep>("c12/valid/Sleep.hand.json");

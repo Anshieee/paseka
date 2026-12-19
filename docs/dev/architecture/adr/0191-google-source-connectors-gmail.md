@@ -8,7 +8,9 @@ Affects: crates/connector-google, crates/core, crates/https, crates/plugin-garmi
   ci/budgets.sh, ci/connectors_run.py, .github/workflows/ci.yml
 Amended by: ADR-0193 (section 10: an owner-registered api source declares `GET` and `HEAD` on its
   one host, operations the core's code fixes from the registration, not the registry)
-Amended by: the amendment of 2026-12-19 below (release and install wiring: the release ships the
+Amended by: ADR-0194 (sections 2, 3, 12 and 13: the assistant's and the plugins' call paths, a
+  call's body, the Calendar and Gmail writes told apart by it, and the owner's one-time gate);
+  the amendment of 2026-12-19 below (release and install wiring: the release ships the
   connectors, their manifests, the holder and the custom wrapper; profile full runs Gmail and
   Calendar on the google grant)
 Relates to: ADR-0056 (C11, the runner, the broker of section 5.3 and the key of section 5.4),

@@ -129,6 +129,13 @@ pub const MEMORY_SOCKET: Setting = Setting {
     env: "PASEKA_MEMORY_SOCKET",
 };
 
+/// The directory of the connectors runner's sockets; its `assistant.sock` serves the
+/// assistant's mail and calendar tools (ADR-0194). Unset, the engine offers none of them.
+pub const CONNECTORS_RUN_DIR: Setting = Setting {
+    key: "connectors.run_dir",
+    env: "PASEKA_CONNECTORS_RUN_DIR",
+};
+
 /// The session journal file.
 pub const JOURNAL: Setting = Setting {
     key: "engine.journal",

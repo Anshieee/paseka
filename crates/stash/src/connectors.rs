@@ -164,8 +164,8 @@ pub struct Operation {
 /// The Gmail API's host.
 const GMAIL: &str = "gmail.googleapis.com";
 
-/// Gmail's operations: the reads of `paseka-connector-gmail` and every write an adapter of it may
-/// need, none of which is implemented.
+/// Gmail's operations: the reads of `paseka-connector-gmail`, and the label list and the writes
+/// the assistant's tools and an approved plugin make (ADR-0194).
 const GMAIL_OPERATIONS: &[Operation] = &[
     Operation {
         name: "gmail.messages.list",
@@ -180,6 +180,13 @@ const GMAIL_OPERATIONS: &[Operation] = &[
         method: "GET",
         host: GMAIL,
         path: "/gmail/v1/users/me/messages/{id}",
+    },
+    Operation {
+        name: "gmail.labels.list",
+        tag: Tag::Read,
+        method: "GET",
+        host: GMAIL,
+        path: "/gmail/v1/users/me/labels",
     },
     Operation {
         name: "gmail.messages.modify",

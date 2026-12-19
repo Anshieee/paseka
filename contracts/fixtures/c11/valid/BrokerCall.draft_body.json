@@ -1,0 +1,11 @@
+{
+  "method": "POST",
+  "host": "gmail.googleapis.com",
+  "path": "/gmail/v1/users/me/drafts",
+  "body": {
+    "message": {
+      "raw": "VG86IGFAZXhhbXBsZS5pbnZhbGlkDQpTdWJqZWN0OiBoaQ0KDQpoZWxsbw"
+    }
+  },
+  "turn": "7:3"
+}

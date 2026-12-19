@@ -5,6 +5,7 @@
 //! the unit with its Landlock.
 
 mod api;
+pub mod assistant;
 pub(crate) mod broker;
 mod cursor;
 mod daemon;
@@ -20,6 +21,7 @@ mod sandbox;
 mod schedule;
 mod stderr;
 mod stdio;
+mod tools;
 mod unit;
 
 use std::ffi::OsString;
