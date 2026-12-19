@@ -4,7 +4,7 @@
 //! `BrokerCall`s: each one an operation of the grant matches and the caller's policy allows goes
 //! to the grant's holder, which adds the credential; the answer comes back with its body.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, Permissions};
 use std::io::{self, BufRead, BufReader, IoSlice, Read, Write};
 use std::mem::MaybeUninit;
@@ -17,13 +17,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c11::{
     BrokerCall, BrokerCallError, BrokerCallReply, BrokerErrorCode, BrokerReply, BrokerRequest,
     OperationTag,
 };
-use paseka_stash::connectors::{Check, Connector, Tag};
+use paseka_stash::connectors::{Check, Connector, Operation, Service, Tag};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::net::{
     AddressFamily, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
@@ -37,8 +37,11 @@ use super::policy::{self, Caller, Decision};
 pub(super) const MAX_CONNECTIONS: usize = 32;
 /// How long one address may take to connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Bytes of a request line, newline included; a longer line ends the broker.
+/// Bytes of a request line, newline included, on a broker without a grant; a longer line ends
+/// the broker.
 const MAX_REQUEST: u64 = 4096;
+/// Bytes of a line on a broker with a grant, whose calls may carry a body (ADR-0194 section 1).
+pub(super) const MAX_CALL_LINE: u64 = 1024 * 1024;
 /// Bytes of an answer line of the holder, newline included.
 const MAX_ANSWER: u64 = 4096;
 /// Most bytes of a call's response body, C11 `BrokerCallReply.length`.
@@ -217,10 +220,55 @@ fn declared(entry: &Entry, call: &BrokerCall) -> Option<(&'static str, &'static 
                     .find(|op| {
                         op.method == call.method && op.host == call.host && matches(op.path, route)
                     })
+                    .map(|op| refine(service, op, call))
                     .map(|op| (service.name, op.name, op.tag))
             })
         }
     }
+}
+
+/// The operation `call` makes when its route matched `op` of `service`, told apart by its body
+/// and query (ADR-0194 section 2): an insert or a patch of an event that anybody else would see
+/// or be told about is an invite or a notice, a label change that trashes or marks spam is a
+/// trash. A substitute the service does not declare leaves `op` as it is.
+fn refine(service: &Service, op: &'static Operation, call: &BrokerCall) -> &'static Operation {
+    let body = call.body.as_ref();
+    let quiet = query(&call.path, "sendUpdates") == Some("none");
+    let substitute = match op.name {
+        "calendar.events.insert" => {
+            let attendees = body
+                .and_then(|b| b.get("attendees"))
+                .is_some_and(|a| a.as_array().is_none_or(|a| !a.is_empty()));
+            (attendees || !quiet).then_some("calendar.events.invite")
+        }
+        "calendar.events.patch" => {
+            let attendees = body.is_some_and(|b| b.contains_key("attendees"));
+            (attendees || !quiet).then_some("calendar.events.notify")
+        }
+        "gmail.messages.modify" => {
+            let added = body
+                .and_then(|b| b.get("addLabelIds"))
+                .and_then(serde_json::Value::as_array);
+            let away = added.is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| matches!(id.as_str(), Some("TRASH" | "SPAM")))
+            });
+            away.then_some("gmail.messages.trash")
+        }
+        _ => None,
+    };
+    substitute
+        .and_then(|name| service.operations.iter().find(|o| o.name == name))
+        .unwrap_or(op)
+}
+
+/// The value of `key` in the query of `path`, as written; none when absent.
+fn query<'p>(path: &'p str, key: &str) -> Option<&'p str> {
+    let (_, query) = path.split_once('?')?;
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(k, v)| (k == key).then_some(v))
 }
 
 /// `path` without its query.
@@ -264,6 +312,7 @@ pub(super) fn failed(code: BrokerCallError, message: impl Into<String>) -> Broke
         message: Some(message.into()),
         operation: None,
         tag: None,
+        confirm: None,
     }
 }
 
@@ -339,11 +388,110 @@ impl Holder {
 /// What starts the holder of a grant.
 type Start<'a> = Box<dyn FnMut(&Grant) -> io::Result<Holder> + 'a>;
 
+/// How long a `gated` answer's token stays good (ADR-0194 section 4).
+pub(super) const GATE_TTL: Duration = Duration::from_secs(15 * 60);
+/// Most tokens pending at once; a new one removes the oldest.
+const MAX_PENDING: usize = 16;
+
+/// One call the gate answered, waiting for the owner's confirmation.
+struct Pending {
+    token: String,
+    method: String,
+    host: String,
+    path: String,
+    body: Option<String>,
+    turn: Option<String>,
+    at: Instant,
+}
+
+/// The owner's gate of the assistant's socket (ADR-0194 section 4): the calls answered `gated`
+/// with their one-time tokens, shared by its connections.
+pub(crate) struct Gate {
+    pending: Mutex<VecDeque<Pending>>,
+    /// Where a fresh token comes from.
+    token: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    /// What time it is.
+    now: Box<dyn Fn() -> Instant + Send + Sync>,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self::new(|| crate::plugins::mcp::random_hex(16), Instant::now)
+    }
+}
+
+impl Gate {
+    /// A gate whose tokens `token` makes and whose clock is `now`.
+    pub(crate) fn new(
+        token: impl Fn() -> Option<String> + Send + Sync + 'static,
+        now: impl Fn() -> Instant + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            pending: Mutex::new(VecDeque::new()),
+            token: Box::new(token),
+            now: Box::new(now),
+        }
+    }
+
+    /// Whether `call` carries the token of a pending call that is the same call from another
+    /// turn, within [`GATE_TTL`]; a token that lets it through is removed. A token that does not
+    /// is left for the call it belongs to.
+    fn redeem(&self, call: &BrokerCall) -> bool {
+        let Some(token) = call.confirm.as_deref() else {
+            return false;
+        };
+        let now = (self.now)();
+        let body = call
+            .body
+            .as_ref()
+            .map(|b| serde_json::Value::Object(b.clone()).to_string());
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.retain(|p| now.saturating_duration_since(p.at) <= GATE_TTL);
+        let Some(at) = pending.iter().position(|p| p.token == token) else {
+            return false;
+        };
+        let p = &pending[at];
+        let same =
+            p.method == call.method && p.host == call.host && p.path == call.path && p.body == body;
+        let later = call.turn.is_some() && p.turn != call.turn;
+        if same && later {
+            pending.remove(at);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A fresh token for `call`, kept pending; none when no random bytes could be read.
+    fn hold(&self, call: &BrokerCall) -> Option<String> {
+        let token = (self.token)()?;
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        while pending.len() >= MAX_PENDING {
+            pending.pop_front();
+        }
+        pending.push_back(Pending {
+            token: token.clone(),
+            method: call.method.clone(),
+            host: call.host.clone(),
+            path: call.path.clone(),
+            body: call
+                .body
+                .as_ref()
+                .map(|b| serde_json::Value::Object(b.clone()).to_string()),
+            turn: call.turn.clone(),
+            at: (self.now)(),
+        });
+        Some(token)
+    }
+}
+
 /// The calls of one run with a grant; its holder starts at the first call the policy allows.
 pub(super) struct Calls<'a> {
     grant: Grant,
     start: Start<'a>,
     holder: Option<Holder>,
+    /// The owner's gate, on the assistant's socket only; elsewhere `gate` is a refusal.
+    gate: Option<&'a Gate>,
 }
 
 impl<'a> Calls<'a> {
@@ -353,7 +501,14 @@ impl<'a> Calls<'a> {
             grant,
             start: Box::new(start),
             holder: None,
+            gate: None,
         }
+    }
+
+    /// The same calls answering a `gate` verdict through `gate`.
+    pub(super) fn gated_by(mut self, gate: &'a Gate) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     /// Answers `call` on `stream`: refused unless an operation of the grant matches it and the
@@ -374,24 +529,36 @@ impl<'a> Calls<'a> {
             return answer_line(stream, &failed(BrokerCallError::NotDeclared, why));
         };
         let (caller, tag) = (&self.grant.caller, wire(stash_tag));
+        let mut confirm = None;
         let refusal = match policy::decide(caller, name, stash_tag) {
             Decision::Allow => None,
+            Decision::Gate if self.gate.is_some_and(|gate| gate.redeem(call)) => None,
             Decision::Refuse => Some((
                 BrokerCallError::Refused,
                 format!("{caller} may not make {name} ({})", tag.as_str()),
             )),
-            Decision::Gate => Some((
-                BrokerCallError::Gated,
-                format!(
-                    "{caller} makes {name} ({}) only with the owner's confirmation at the gate",
-                    tag.as_str()
-                ),
-            )),
+            Decision::Gate => {
+                confirm = self.gate.and_then(|gate| gate.hold(call));
+                let again = if call.confirm.is_some() {
+                    "; the confirmation given is not of this call, of a later turn or still good"
+                } else {
+                    ""
+                };
+                Some((
+                    BrokerCallError::Gated,
+                    format!(
+                        "{caller} makes {name} ({}) only with the owner's confirmation at the \
+                         gate{again}",
+                        tag.as_str()
+                    ),
+                ))
+            }
         };
         if let Some((code, why)) = refusal {
             let mut refused = failed(code, why);
             refused.operation = Some(name.to_owned());
             refused.tag = Some(tag);
+            refused.confirm = confirm;
             return answer_line(stream, &refused);
         }
         let held = Held {
@@ -399,6 +566,7 @@ impl<'a> Calls<'a> {
             method: call.method.clone(),
             host: call.host.clone(),
             path: call.path.clone(),
+            body: call.body.clone(),
         };
         let mut holder = match self.holder.take() {
             Some(holder) => holder,
@@ -518,9 +686,14 @@ pub(super) fn serve<R, C>(
 {
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
+    let cap = if calls.is_some() {
+        MAX_CALL_LINE
+    } else {
+        MAX_REQUEST
+    };
     loop {
         line.clear();
-        match (&mut reader).take(MAX_REQUEST).read_until(b'\n', &mut line) {
+        match (&mut reader).take(cap).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
@@ -746,6 +919,42 @@ fn accept_and_serve(
     );
 }
 
+/// Serves one connection of the assistant's socket (ADR-0194 section 3) until it closes: its
+/// calls go out under `grant`, the assistant's, answering a `gate` verdict through `gate`, and
+/// its holder, started at the first allowed call, is stopped at the end.
+pub(crate) fn serve_assistant(conn: &UnixStream, grant: Grant, gate: &Gate) {
+    let shared = Shared::default();
+    serve_gated(conn, grant, gate, |grant: &Grant| spawn(grant, &shared));
+    shared.stop.store(true, Ordering::SeqCst);
+    let holder = shared
+        .holder
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(mut holder) = holder {
+        let _ = holder.kill();
+        let _ = holder.wait();
+    }
+}
+
+/// Serves the calls of `conn` under `grant` and `gate` with the holder `start` starts. A
+/// `BrokerRequest` for a TCP connection is refused: the assistant reaches only declared
+/// operations.
+pub(super) fn serve_gated<'a>(
+    conn: &UnixStream,
+    grant: Grant,
+    gate: &'a Gate,
+    start: impl FnMut(&Grant) -> io::Result<Holder> + 'a,
+) {
+    let mut answerer = Answerer::new(
+        Policy::default(),
+        |_: &str| Ok(Vec::new()),
+        |_: &SocketAddr| Err(io::Error::other("the assistant makes no connection")),
+    );
+    let mut calls = Calls::new(grant, start).gated_by(gate);
+    serve(conn, &mut answerer, Some(&mut calls));
+}
+
 /// Starts the holder of `grant` with its stdin and stdout piped, kept in `shared` so that the
 /// end of the run kills it.
 fn spawn(grant: &Grant, shared: &Shared) -> io::Result<Holder> {
@@ -777,7 +986,7 @@ mod tests {
     use std::net::TcpListener;
     use std::os::fd::OwnedFd;
 
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
 
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
     use serde_json::{Value, json};
@@ -1350,13 +1559,17 @@ mod tests {
         let google = FakeGoogle::start();
         let event = format!("{EVENTS}/evt0001");
         let moved = format!("{event}/move");
+        let (insert, patch) = (
+            format!("{EVENTS}?sendUpdates=none"),
+            format!("{event}?sendUpdates=none"),
+        );
         let background = || Some(grant(Caller::Background, Some(CALENDAR_SCOPE)));
         let (got, _, starts) = exchange(
             &google,
             background(),
             &[
-                ("POST", CALENDAR, EVENTS),
-                ("PATCH", CALENDAR, &event),
+                ("POST", CALENDAR, &insert),
+                ("PATCH", CALENDAR, &patch),
                 ("DELETE", CALENDAR, &event),
                 ("POST", CALENDAR, &moved),
             ],
@@ -1488,6 +1701,347 @@ mod tests {
             })
         );
         assert_eq!(google.take_lines(), [] as [String; 0]);
+    }
+
+    const CALENDAR_HOST: &str = "www.googleapis.com";
+    const EVENTS: &str = "/calendar/v3/calendars/primary/events";
+
+    /// A gate whose tokens count up from 1 and whose clock moves only by `skew` seconds.
+    fn test_gate(skew: &Arc<AtomicU64>) -> Gate {
+        let (base, skew, count) = (Instant::now(), Arc::clone(skew), AtomicUsize::new(0));
+        Gate::new(
+            move || Some(format!("{:032x}", count.fetch_add(1, Ordering::SeqCst) + 1)),
+            move || base + Duration::from_secs(skew.load(Ordering::SeqCst)),
+        )
+    }
+
+    /// What the caller read for the call lines `calls`, each on its own connection as the
+    /// engine's tools make them, from the assistant's broker of `grant` under `gate` against
+    /// `google`, and how often a holder started.
+    fn assistant_exchange(
+        google: &FakeGoogle,
+        grant: &Grant,
+        gate: &Gate,
+        calls: &[Value],
+    ) -> (Answers, usize) {
+        let starts = AtomicUsize::new(0);
+        let mut got = Vec::new();
+        for call in calls {
+            let (runner, engine) = UnixStream::pair().expect("pair");
+            let answer = thread::scope(|scope| {
+                let (grant, counted) = (grant.clone(), &starts);
+                scope.spawn(move || {
+                    serve_gated(&runner, grant, gate, in_process(google.addr, counted));
+                });
+                let mut writer = &engine;
+                writeln!(writer, "{call}").expect("call");
+                let mut reader = BufReader::new(&engine);
+                let mut line = Vec::new();
+                reader.read_until(b'\n', &mut line).expect("answer");
+                let answer: Value = serde_json::from_slice(&line).expect("answer line");
+                let length = answer["length"].as_u64().unwrap_or(0);
+                let mut body = vec![0; usize::try_from(length).expect("length")];
+                reader.read_exact(&mut body).expect("body");
+                engine.shutdown(Shutdown::Both).expect("close");
+                (answer, body)
+            });
+            got.push(answer);
+        }
+        (got, starts.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn the_assistant_reads_drafts_and_sends_only_with_a_confirmation_of_a_later_turn() {
+        let google = FakeGoogle::start();
+        let skew = Arc::new(AtomicU64::new(0));
+        let gate = test_gate(&skew);
+        let grant = grant(Caller::Assistant, Some(GMAIL_SCOPE));
+        let send = format!("{MESSAGE}/send");
+        let send = send.as_str();
+        let mail = json!({"raw": "VG86IGFAZXhhbXBsZS5pbnZhbGlkDQoNCmhp"});
+        let other = json!({"raw": "VG86IGJAZXhhbXBsZS5pbnZhbGlkDQoNCmhp"});
+        let call = |path: &str, body: Option<&Value>, turn: &str, confirm: Option<&str>| {
+            let mut call = json!({"method": "POST", "host": GMAIL, "path": path, "turn": turn});
+            if let Some(body) = body {
+                call["body"] = body.clone();
+            }
+            if let Some(confirm) = confirm {
+                call["confirm"] = json!(confirm);
+            }
+            call
+        };
+        let token = |n: u32| format!("{n:032x}");
+        let reads = [
+            json!({"method": "GET", "host": GMAIL, "path": format!("{MESSAGE}?q=from%3Abank"), "turn": "4:1"}),
+            json!({"method": "GET", "host": GMAIL, "path": format!("{MESSAGE}/18c0000000000001?format=full"), "turn": "4:1"}),
+            call(
+                "/gmail/v1/users/me/drafts",
+                Some(&json!({"message": mail.clone()})),
+                "4:1",
+                None,
+            ),
+        ];
+        let (got, starts) = assistant_exchange(&google, &grant, &gate, &reads);
+        let statuses: Vec<Option<u64>> = got.iter().map(|(a, _)| a["status"].as_u64()).collect();
+        assert_eq!(statuses, [Some(200), Some(200), Some(200)]);
+        assert_eq!(got[1].1, fake_google::message_body("18c0000000000001"));
+        assert_eq!(starts, 3, "each connection has its own holder");
+        let seen = google.take_seen();
+        let drafted = seen.last().expect("the draft reached the fake");
+        assert_eq!(drafted.line(), "POST /gmail/v1/users/me/drafts");
+        assert_eq!(
+            serde_json::from_str::<Value>(&drafted.body).expect("JSON body"),
+            json!({"message": mail.clone()})
+        );
+
+        let gated = |confirm: String| {
+            json!({
+                "error": "gated",
+                "message": "the assistant makes gmail.messages.send (act_external) only with \
+                            the owner's confirmation at the gate",
+                "operation": "gmail.messages.send",
+                "tag": "act_external",
+                "confirm": confirm,
+            })
+        };
+        let again = |confirm: String| {
+            let mut answer = gated(confirm);
+            answer["message"] = json!(
+                "the assistant makes gmail.messages.send (act_external) only with the owner's \
+                 confirmation at the gate; the confirmation given is not of this call, of a \
+                 later turn or still good"
+            );
+            answer
+        };
+        let sends = [
+            // Unconfirmed: gated with the first token, nothing sent.
+            call(send, Some(&mail), "4:1", None),
+            // The first token in the turn that was gated: the model cannot confirm itself.
+            call(send, Some(&mail), "4:1", Some(token(1).as_str())),
+            // The first token for another message.
+            call(send, Some(&other), "4:2", Some(token(1).as_str())),
+            // The first token for the same message in the owner's next turn: sent once.
+            call(send, Some(&mail), "4:2", Some(token(1).as_str())),
+            // The first token again: used.
+            call(send, Some(&mail), "4:3", Some(token(1).as_str())),
+        ];
+        let (got, starts) = assistant_exchange(&google, &grant, &gate, &sends);
+        let answers: Vec<Value> = got.iter().map(|(a, _)| a.clone()).collect();
+        assert_eq!(answers[0], gated(token(1)));
+        assert_eq!(answers[1], again(token(2)));
+        assert_eq!(answers[2], again(token(3)));
+        assert_eq!(answers[3]["status"], 200);
+        assert_eq!(answers[4], again(token(4)));
+        assert_eq!(starts, 1, "only the confirmed send starts a holder");
+        let seen = google.take_seen();
+        let lines: Vec<String> = seen.iter().map(fake_google::Seen::line).collect();
+        assert_eq!(lines, ["POST /token".to_owned(), format!("POST {send}")]);
+        assert_eq!(
+            serde_json::from_str::<Value>(&seen[1].body).expect("JSON body"),
+            mail
+        );
+
+        // A token past its fifteen minutes is refused.
+        let (got, _) = assistant_exchange(
+            &google,
+            &grant,
+            &gate,
+            &[call(send, Some(&mail), "4:4", None)],
+        );
+        assert_eq!(got[0].0, gated(token(5)));
+        skew.store(GATE_TTL.as_secs() + 1, Ordering::SeqCst);
+        let late = [call(send, Some(&mail), "4:5", Some(token(5).as_str()))];
+        let (got, starts) = assistant_exchange(&google, &grant, &gate, &late);
+        assert_eq!(got[0].0, again(token(6)));
+        assert_eq!(starts, 0);
+        assert_eq!(google.take_lines(), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_background_write_is_refused_where_the_assistant_drafts() {
+        let google = FakeGoogle::start();
+        let draft = json!({"message": {"raw": "aGk"}});
+        let line = json!({"method": "POST", "host": GMAIL, "path": "/gmail/v1/users/me/drafts", "body": draft});
+        let (got, starts) = assistant_exchange(
+            &google,
+            &grant(Caller::Background, Some(GMAIL_SCOPE)),
+            &Gate::default(),
+            &[line],
+        );
+        assert_eq!(
+            got[0].0,
+            json!({
+                "error": "refused",
+                "message": "a background caller may not make gmail.drafts.create (write_self)",
+                "operation": "gmail.drafts.create",
+                "tag": "write_self",
+            })
+        );
+        assert_eq!(starts, 0);
+        assert_eq!(google.take_lines(), [] as [String; 0]);
+    }
+
+    #[test]
+    fn the_body_and_query_tell_an_own_write_from_an_external_act() {
+        let google = FakeGoogle::start();
+        let event = format!("{EVENTS}/evt0001");
+        let event = event.as_str();
+        let quiet = |path: &str| format!("{path}?sendUpdates=none");
+        let line = |method: &str, host: &str, path: String, body: Value| json!({"method": method, "host": host, "path": path, "body": body, "turn": "9:1"});
+        let own = json!({"summary": "Dentist", "start": {"date": "2026-12-21"}, "end": {"date": "2026-12-22"}});
+        let invited = json!({"summary": "Lunch", "attendees": [{"email": "a@example.invalid"}]});
+        let cases = [
+            (
+                line("POST", CALENDAR_HOST, quiet(EVENTS), own.clone()),
+                None,
+            ),
+            (
+                line(
+                    "POST",
+                    CALENDAR_HOST,
+                    quiet(EVENTS),
+                    json!({"attendees": []}),
+                ),
+                None,
+            ),
+            (
+                line("POST", CALENDAR_HOST, EVENTS.to_owned(), own.clone()),
+                Some("calendar.events.invite"),
+            ),
+            (
+                line("POST", CALENDAR_HOST, quiet(EVENTS), invited),
+                Some("calendar.events.invite"),
+            ),
+            (
+                line(
+                    "PATCH",
+                    CALENDAR_HOST,
+                    quiet(event),
+                    json!({"summary": "Dentist at 10"}),
+                ),
+                None,
+            ),
+            (
+                line(
+                    "PATCH",
+                    CALENDAR_HOST,
+                    event.to_owned(),
+                    json!({"summary": "x"}),
+                ),
+                Some("calendar.events.notify"),
+            ),
+            (
+                line(
+                    "PATCH",
+                    CALENDAR_HOST,
+                    quiet(event),
+                    json!({"attendees": []}),
+                ),
+                Some("calendar.events.notify"),
+            ),
+            (
+                line(
+                    "POST",
+                    GMAIL,
+                    format!("{MESSAGE}/18c0000000000001/modify"),
+                    json!({"addLabelIds": ["Label_1"]}),
+                ),
+                None,
+            ),
+            (
+                line(
+                    "POST",
+                    GMAIL,
+                    format!("{MESSAGE}/18c0000000000001/modify"),
+                    json!({"addLabelIds": ["TRASH"]}),
+                ),
+                Some("gmail.messages.trash"),
+            ),
+            (
+                line(
+                    "POST",
+                    GMAIL,
+                    format!("{MESSAGE}/18c0000000000001/modify"),
+                    json!({"addLabelIds": ["SPAM"]}),
+                ),
+                Some("gmail.messages.trash"),
+            ),
+        ];
+        let scope = format!("{GMAIL_SCOPE} {CALENDAR_SCOPE}");
+        let assistant = grant(Caller::Assistant, Some(scope.as_str()));
+        let calls: Vec<Value> = cases.iter().map(|(call, _)| call.clone()).collect();
+        let (got, _) = assistant_exchange(&google, &assistant, &test_gate(&Arc::default()), &calls);
+        for ((call, want), (answer, _)) in cases.iter().zip(&got) {
+            match want {
+                // The fake answers 404 for these routes: the write reached the API.
+                None => assert_eq!(answer["status"], 404, "{call}"),
+                Some(name) => {
+                    assert_eq!(answer["error"], "gated", "{call}");
+                    assert_eq!(answer["operation"], *name, "{call}");
+                    assert_eq!(answer["tag"], "act_external", "{call}");
+                }
+            }
+        }
+        // Each allowed write is its own connection: one refresh and the write.
+        let allowed = cases.iter().filter(|(_, want)| want.is_none()).count();
+        assert_eq!(google.take_lines().len(), 2 * allowed);
+    }
+
+    #[test]
+    fn a_plugin_approved_for_an_own_event_cannot_invite_with_it() {
+        let google = FakeGoogle::start();
+        let plugin = Caller::Plugin(vec!["calendar.events.insert".to_owned()]);
+        let invite = json!({
+            "method": "POST",
+            "host": CALENDAR_HOST,
+            "path": format!("{EVENTS}?sendUpdates=none"),
+            "body": {"attendees": [{"email": "a@example.invalid"}]},
+        });
+        let (got, starts) = assistant_exchange(
+            &google,
+            &grant(plugin, Some(CALENDAR_SCOPE)),
+            &Gate::default(),
+            &[invite],
+        );
+        assert_eq!(got[0].0["error"], "refused");
+        assert_eq!(got[0].0["operation"], "calendar.events.invite");
+        assert_eq!(starts, 0);
+    }
+
+    #[test]
+    fn a_plugin_makes_only_its_approved_operations_with_the_grant_it_never_holds() {
+        let google = FakeGoogle::start();
+        let plugin = Caller::Plugin(vec!["gmail.messages.list".to_owned()]);
+        let (got, received, starts) = exchange(
+            &google,
+            Some(grant(plugin, Some(GMAIL_SCOPE))),
+            &[
+                ("GET", GMAIL, &format!("{MESSAGE}?q=from%3Abank")),
+                (
+                    "GET",
+                    GMAIL,
+                    &format!("{MESSAGE}/18c0000000000001?format=raw"),
+                ),
+                ("POST", GMAIL, &format!("{MESSAGE}/send")),
+            ],
+        );
+        assert_eq!(got[0].0["status"], 200);
+        assert_eq!(got[1].0["error"], "refused");
+        assert_eq!(got[1].0["operation"], "gmail.messages.get");
+        assert_eq!(got[2].0["error"], "refused");
+        assert_eq!(got[2].0["operation"], "gmail.messages.send");
+        assert_eq!(starts, 1);
+        let text = String::from_utf8_lossy(&received);
+        let held = [ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET];
+        let seen = held.iter().filter(|secret| text.contains(**secret)).count();
+        assert_eq!(seen, 0, "the plugin never sees a secret of the grant");
+        assert_eq!(
+            google.take_lines(),
+            [
+                "POST /token".to_owned(),
+                format!("GET {MESSAGE}?q=from%3Abank")
+            ]
+        );
     }
 
     #[test]

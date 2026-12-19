@@ -15,7 +15,9 @@ use paseka_contracts::generated::c10::SyncResponse;
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 use super::schedule::{Action, Schedule};
-use super::{Connector, Paths, Report, Runs, append, busy, cursor, owner_grants, put, run};
+use super::{
+    Connector, Paths, Report, Runs, append, assistant, busy, cursor, holder, owner_grants, put, run,
+};
 use crate::serve::now;
 
 /// Seconds between `sync` calls when `connectors.sync_every` is unset.
@@ -75,6 +77,40 @@ pub fn sync_every(config: &Config) -> Result<u32, String> {
     }
 }
 
+/// The assistant's socket in `connectors.run_dir`, with the stash of `config` and the holder
+/// beside this runner; none, after one stderr line, when it cannot listen.
+fn assistant_socket(config: &Config, paths: &Paths) -> Option<assistant::Listening> {
+    let stash = match crate::config::stash_dir(config, &|var| std::env::var_os(var)) {
+        Ok(stash) => stash,
+        Err(e) => {
+            say(&format!("assistant socket: {e}"));
+            None
+        }
+    };
+    let listening = std::env::current_exe()
+        .map_err(|e| format!("assistant socket: the path of this runner: {e}"))
+        .and_then(|runner| {
+            assistant::listen(
+                &paths.run_dir,
+                stash,
+                runner.with_file_name(holder::PROGRAM),
+            )
+        });
+    match listening {
+        Ok(listening) => {
+            say(&format!(
+                "assistant socket {}",
+                paths.run_dir.join(assistant::SOCKET).display()
+            ));
+            Some(listening)
+        }
+        Err(e) => {
+            say(&e);
+            None
+        }
+    }
+}
+
 /// One stderr line of the runner.
 pub fn say(line: &str) {
     let _ = writeln!(io::stderr(), "paseka-connectors: {line}");
@@ -114,6 +150,8 @@ pub fn serve(
         "ready: {} connectors, sync every {sync_every} s",
         connectors.len()
     ));
+    // The assistant's socket (ADR-0194): a failure to listen is one line, never the schedule's end.
+    let _assistant = assistant_socket(config, paths);
     let runs = Runs::default();
     let mut stopping = false;
     loop {

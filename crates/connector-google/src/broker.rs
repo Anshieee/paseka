@@ -76,6 +76,9 @@ impl Broker {
             method: method.to_owned(),
             host: host.to_owned(),
             path: path.to_owned(),
+            body: None,
+            turn: None,
+            confirm: None,
         };
         let mut line = serde_json::to_vec(&call).map_err(|e| broken(&e))?;
         line.push(b'\n');

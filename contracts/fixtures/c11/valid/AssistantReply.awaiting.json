@@ -1,0 +1,8 @@
+{
+  "result": {
+    "status": "awaiting_confirmation",
+    "sent": false,
+    "confirm": "0123456789abcdef0123456789abcdef",
+    "preview": {"to": ["a@example.invalid"], "subject": "Hello", "text": "Hi"}
+  }
+}

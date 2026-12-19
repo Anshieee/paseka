@@ -30,8 +30,8 @@ pub const LOOPBACK: &str = "PASEKA_CONNECTORS_HTTPS_LOOPBACK";
 const AGENT: &str = "paseka-connectors-https";
 /// How long one address may take to connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Bytes of a line from the broker, newline included.
-const MAX_LINE: u64 = 64 * 1024;
+/// Bytes of a line from the broker, newline included: a call with its body (ADR-0194).
+const MAX_LINE: u64 = super::broker::MAX_CALL_LINE + 4096;
 
 /// The holder's first line: the registry entry of the grant, or the custom connector of an api
 /// source with its registration, and the stash secrets by name.
@@ -52,6 +52,9 @@ pub(crate) struct Held {
     pub(crate) method: String,
     pub(crate) host: String,
     pub(crate) path: String,
+    /// The JSON body of a write, sent as `application/json` (ADR-0194 section 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) body: Option<serde_json::Map<String, Value>>,
 }
 
 /// A call's typed failure.
@@ -170,6 +173,7 @@ pub fn serve(
                     message: None,
                     operation: None,
                     tag: None,
+                    confirm: None,
                 },
                 reply.body,
             ),
@@ -300,10 +304,28 @@ fn send_api(key: &ApiKey, https: &mut dyn Https, held: &Held) -> Result<Reply, F
 
 /// The response to `held` with the credential header `credential`.
 fn request(https: &mut dyn Https, held: &Held, credential: (&str, &str)) -> Result<Reply, Failure> {
-    let headers = [("Accept", "application/json"), credential];
     let call = format!("{} {}{}", held.method, held.host, route(&held.path));
+    let body = match &held.body {
+        Some(body) => serde_json::to_vec(body).map_err(|e| {
+            fail(
+                BrokerCallError::Internal,
+                format!("{call}: the body does not encode: {e}"),
+            )
+        })?,
+        None => Vec::new(),
+    };
+    let json = [
+        ("Accept", "application/json"),
+        credential,
+        ("Content-Type", "application/json"),
+    ];
+    let headers = if held.body.is_some() {
+        &json[..]
+    } else {
+        &json[..2]
+    };
     https
-        .request(&held.method, &held.host, &held.path, &headers, b"")
+        .request(&held.method, &held.host, &held.path, headers, &body)
         .map_err(|e| {
             if e.ends_with(TOO_LARGE) {
                 fail(BrokerCallError::TooLarge, format!("{call}: {TOO_LARGE}"))
@@ -547,6 +569,7 @@ mod tests {
             method: "GET".to_owned(),
             host: "gmail.googleapis.com".to_owned(),
             path: format!("{MESSAGE}/{id}?format=raw"),
+            body: None,
         }
     }
 
@@ -681,6 +704,7 @@ mod tests {
             method: method.to_owned(),
             host: host.to_owned(),
             path: MESSAGE.to_owned(),
+            body: None,
         };
         let keyed = credential(serde_json::json!({"NOTES_KEY": "synthetic-key-one"}));
         let got = answers(

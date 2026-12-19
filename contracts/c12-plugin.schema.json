@@ -153,6 +153,15 @@
           "type": "boolean",
           "description": "Whether the host creates hive series for its `[[schedule]]`."
         },
+        "operations": {
+          "type": "array",
+          "description": "Operations of a built-in grant of the registry (ADR-0191, such as `gmail.messages.list` of `google`) the plugin's program may call through its run's broker as caller `plugin` (ADR-0194). The owner approves them by enabling the plugin; the broker sends only these, with the owner's credential, which never reaches the program, and refuses every other operation whatever its tag.",
+          "items": {
+            "type": "string",
+            "description": "An operation's name.",
+            "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)+$"
+          }
+        },
         "secrets": {
           "type": "array",
           "description": "Names of the owner's stash secrets (ADR-0128, saved through /secret) the host passes to the program's runs in `Request.secrets` (ADR-0151); never in a relayed call. Each is a secret of the package's own `[connector]` or of a built-in registry entry (ADR-0177 section 3).",

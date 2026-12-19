@@ -13,6 +13,7 @@ use crate::prompt::core::{Core, Offered};
 use crate::prompt::store::{self, Seed};
 use crate::prompt::{Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT};
 use crate::skills::Skills;
+use crate::tools::connectors::{self, ASSISTANT_SOCKET, Broker};
 use crate::tools::redact::Redactor;
 use crate::tools::web::{DEFAULT_EXTRACT_CHAR_LIMIT, EXA_CALL_TIMEOUT, Web, clamp_char_limit};
 use crate::tools::{
@@ -20,7 +21,7 @@ use crate::tools::{
     GardenReview, GardenSearch, Memory, ReactToMessage, Reactions, Registry, ServiceUnit,
     SessionSearch, SetModel, Stash, StashList,
 };
-use crate::{archive, garden, gateway, journal};
+use crate::{aim_run, archive, garden, gateway, journal};
 
 /// The prompt files, char limits, skills and core, and the time zone of the prompt when one is set.
 ///
@@ -133,15 +134,19 @@ fn web(
     }))
 }
 
-/// The garden and the archive the memory tools call, each `None` when its socket is unset.
+/// The garden and the archive the memory tools call, each `None` when its socket is unset, and
+/// the connectors runner's assistant socket the mail and calendar tools call (ADR-0194).
 pub struct Stores {
     /// The garden of `garden.socket`.
     pub garden: Option<garden::Client>,
     /// The archive of `memory.socket`.
     pub archive: Option<archive::Client>,
+    /// The mail and calendar tools, none without `connectors.run_dir` or without `gmail` or
+    /// `calendar` in `connectors.enabled`.
+    pub connectors: Option<connectors::Settings>,
 }
 
-/// The garden and the archive the config names.
+/// The garden, the archive and the connectors runner the config names.
 ///
 /// # Errors
 /// A socket or deadline setting that cannot be used.
@@ -152,7 +157,36 @@ pub fn stores(
     Ok(Stores {
         garden: garden(config, env)?,
         archive: archive(config, env)?,
+        connectors: connector_tools(config, env)?,
     })
+}
+
+/// The mail tools when `connectors.enabled` lists `gmail` and the calendar tools when it lists
+/// `calendar`, over `assistant.sock` in `connectors.run_dir`; none without that directory or
+/// either connector.
+fn connector_tools(
+    config: &Config,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Option<connectors::Settings>, config::Error> {
+    let run_dir = match config.path(
+        config::CONNECTORS_RUN_DIR,
+        env(config::CONNECTORS_RUN_DIR.env),
+    ) {
+        Ok(dir) => dir,
+        Err(config::Error::Missing(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let enabled = config.names(
+        aim_run::CONNECTORS_ENABLED,
+        env(aim_run::CONNECTORS_ENABLED.env),
+    );
+    let on = |name: &str| enabled.iter().any(|n| n == name);
+    let (gmail, calendar) = (on("gmail"), on("calendar"));
+    Ok((gmail || calendar).then(|| connectors::Settings {
+        socket: run_dir.join(ASSISTANT_SOCKET),
+        gmail,
+        calendar,
+    }))
 }
 
 /// The client of the garden `garden.socket` names with the deadline of
@@ -209,7 +243,8 @@ pub struct TurnRun<'a> {
 /// over it and `stores` when the garden or the archive is configured and `archive_read` when the
 /// archive is, then `set_model` over `gateway`, then `core_prompt_propose` over the prompts store
 /// beside `db` with the core's `seeds`, then `react_to_message` when the run records reactions,
-/// then `garden_search`, `garden_review` and `garden_propose` when the garden is configured. A
+/// then `garden_search`, `garden_review` and `garden_propose` when the garden is configured,
+/// then the mail and calendar tools of the connectors runner's assistant socket. A
 /// tool is offered only with a store it serves beyond the journal, which `session_search` covers,
 /// so the model never meets a tool that can only answer that its store is not configured.
 ///
@@ -263,6 +298,10 @@ pub fn journal_tools(
         tools.register(Box::new(GardenSearch::new(garden.clone())))?;
         tools.register(Box::new(GardenReview::new(garden.clone())))?;
         tools.register(Box::new(GardenPropose::new(garden, origin)))?;
+    }
+    if let Some(settings) = stores.connectors {
+        let broker = Broker::new(settings.socket.clone(), turn, origin);
+        connectors::register(tools, &settings, &broker)?;
     }
     Ok(())
 }

@@ -288,3 +288,20 @@ a command needs one ([secrets](secrets.md)). The processes read the key from the
 `paseka-tg` reads only `GROQ_API_KEY`, and without it a voice note reaches the agent as its file
 and a note. `engine.web_base_url`, `telegram.stt_base_url` and `telegram.stt_model` still choose
 the endpoints.
+
+## The secretary's mail and calendar tools
+
+Once `connectors.enabled` lists `gmail` (or `calendar`) and `connectors.run_dir` is set, the
+secretary gets its mail tools (`mail_search`, `mail_read`, `mail_draft`, `mail_label`,
+`mail_send`, `mail_trash`) or its calendar tools (`calendar_events`, `calendar_add`,
+`calendar_delete`) in your own chats, with nothing more to grant (ADR-0194). They reach Google only
+through `paseka-connectors serve`, over its socket `<connectors.run_dir>/assistant.sock`, which
+holds your Google grant; the secretary never sees it. `paseka-connectors serve` must be running: the
+tools otherwise answer that the runner is not running.
+
+The secretary reads your mail and calendar, writes drafts, labels and events nobody else sees or
+is told about on its own. Sending mail to people, moving a message to the trash and deleting an
+event never happen without you: the secretary first shows you exactly what would go out (the
+recipients, the subject and the whole text, or which message or event) and asks. Only your next
+message in your own chat confirms it, within 15 minutes, and one confirmation sends that one thing
+once; a changed text asks again.
