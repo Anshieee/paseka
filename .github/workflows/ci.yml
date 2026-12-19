@@ -326,6 +326,9 @@ jobs:
       - name: Unit tests of the mutation survivors summary
         timeout-minutes: 2
         run: python3 -m unittest ci.test_mutants_summary
+      - name: Unit tests of the fuzz finding's issue
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_fuzz_finding
       - name: Unit tests of the vendored C4G check against the qb pin
         timeout-minutes: 2
         run: python3 ci/test_c4g_pin_check.py
