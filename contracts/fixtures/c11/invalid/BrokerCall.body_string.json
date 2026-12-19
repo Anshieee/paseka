@@ -1,0 +1,6 @@
+{
+  "method": "POST",
+  "host": "gmail.googleapis.com",
+  "path": "/gmail/v1/users/me/drafts",
+  "body": "raw text"
+}

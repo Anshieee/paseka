@@ -1,0 +1,7 @@
+{
+  "operations": [
+    "gmail.messages.list",
+    "gmail.messages.get",
+    "calendar.events.insert"
+  ]
+}

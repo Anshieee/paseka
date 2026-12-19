@@ -58,11 +58,14 @@ impl Seen {
 struct State {
     token: Option<(u16, String)>,
     oversize: Option<String>,
+    /// Answers set by a test, by method and route, before the fake's own.
+    routes: BTreeMap<(String, String), (u16, String)>,
     seen: Vec<Seen>,
 }
 
 /// The fake on a loopback port: `POST /token` grants Gmail and Calendar with
-/// [`ACCESS_TOKEN`], the message list holds two ids, and each message answers a body of its id.
+/// [`ACCESS_TOKEN`], the message list holds two ids, each message answers a body of its id, and a
+/// draft and a sent message are answered with their new ids.
 pub(crate) struct FakeGoogle {
     pub(crate) addr: SocketAddr,
     state: Arc<Mutex<State>>,
@@ -86,6 +89,14 @@ impl FakeGoogle {
     /// The token endpoint answers `status` with `body`.
     pub(crate) fn token_answer(&self, status: u16, body: &str) {
         self.state.lock().expect("state").token = Some((status, body.to_owned()));
+    }
+
+    /// `method` on `route`, the path without its query, answers `status` with `body`, before
+    /// any answer of the fake's own.
+    pub(crate) fn route(&self, method: &str, route: &str, status: u16, body: &serde_json::Value) {
+        let key = (method.to_owned(), route.to_owned());
+        let answer = (status, body.to_string());
+        self.state.lock().expect("state").routes.insert(key, answer);
     }
 
     /// The message `id` answers one byte over the 16 MiB cap.
@@ -172,7 +183,11 @@ fn answer(state: &Mutex<State>, seen: Seen) -> (u16, Vec<u8>) {
         .path
         .split_once('?')
         .map_or(seen.path.as_str(), |(route, _)| route);
-    let answered = match (seen.method.as_str(), route) {
+    let set = state
+        .routes
+        .get(&(seen.method.clone(), route.to_owned()))
+        .cloned();
+    let own = match (seen.method.as_str(), route) {
         ("POST", "/token") => {
             let granted = json!({
                 "access_token": ACCESS_TOKEN,
@@ -185,6 +200,14 @@ fn answer(state: &Mutex<State>, seen: Seen) -> (u16, Vec<u8>) {
                 .clone()
                 .unwrap_or_else(|| (200, granted.to_string()));
             (status, body.into_bytes())
+        }
+        ("POST", "/gmail/v1/users/me/drafts") => {
+            let draft = json!({"id": "r-0001", "message": {"id": "18c0000000000009"}});
+            (200, draft.to_string().into_bytes())
+        }
+        ("POST", "/gmail/v1/users/me/messages/send") => {
+            let message = json!({"id": "18c0000000000003", "labelIds": ["SENT"]});
+            (200, message.to_string().into_bytes())
         }
         ("GET", MESSAGE) => {
             let list =
@@ -202,6 +225,10 @@ fn answer(state: &Mutex<State>, seen: Seen) -> (u16, Vec<u8>) {
             None => (404, b"{}".to_vec()),
         },
         _ => (404, b"{}".to_vec()),
+    };
+    let answered = match set {
+        Some((status, body)) => (status, body.into_bytes()),
+        None => own,
     };
     state.seen.push(seen);
     answered
