@@ -344,7 +344,7 @@ the step's cadence reminds next after the reminder last used.
 ### 13. Eval
 
 - The set is `crates/engine/tests/fixtures/aims-eval/`: `set.json`, synthetic Gmail and Calendar
-  items and the owner's dialogue over seven logical days; `gold.json`, per day the goals with state,
+  items and the owner's dialogue over ten logical days; `gold.json`, per day the goals with state,
   draft mark, due day, links, inferred-from line and journal, the closing lines, the items the
   model read and the run's counts and writes; `cassette.json`, the model's answer per day.
 - The cassette test `crates/engine/tests/aims_eval.rs`, in CI with the engine's tests, runs the
@@ -384,10 +384,14 @@ decision for 0.1 (a hotfix): the goals work from the install on. Sections 10 and
    so the live goals with their journals, the reached and the rejected ones carry what the earlier
    batches wrote; the prompt says which batch it is and whether more follow. After each batch's
    writes the cursors move to what was read, so a later failure keeps the earlier batches. The run
-   stops starting batches when its requests reach `night.aims_max_calls` (default 10), its spend at
-   the night's prices `night.price_*` reaches `night.aims_max_usd` (default `"0.5"`, a second batch
+   stops starting batches when its requests reach `night.aims_max_calls` (default 60), its spend at
+   the night's prices `night.price_*` reaches `night.aims_max_usd` (default `"3"`, a second batch
    whose estimate would pass it waits), or 1,000 s passed (`aim_run::RUN_TIME`); the series' script
-   timeout is 1,800 s.
+   timeout is 1,800 s. The defaults let one run catch up the backlog of the bug that led here: two
+   weeks of the owner's dialogue, about 13,000 items of about 530 bytes, are about 47 batches of
+   150 KB, each about 40,000 input tokens or 0.04 USD at the default prices (test
+   `a_backlog_of_13000_items_is_caught_up_in_one_run_within_the_default_limits`). A run the time
+   limit stops is `partial`, and the next run reads at once (point 4).
 3. **`partial`.** A run that left items is `partial`, not `ok`, in `aims_run.json`, its printed
    line and the dashboard: the outcome holds `shown` (the items read with the times of the first and
    the last), `left_out`, `behind_from` (the time of the oldest item left), `stopped` (the limit met),
@@ -398,8 +402,9 @@ decision for 0.1 (a hotfix): the goals work from the install on. Sections 10 and
    reading nothing, writing nothing and keeping the last outcome, while the dialogue's newest new
    message is less than 30 minutes old (`aim_run::QUIET`) or only the connectors have new items,
    unless an hour (`aim_run::EVERY`) passed since the start of the last run that had items to read
-   (`asked_at` in `aims_run.json`). So the goals follow a conversation about 30 minutes after it
-   falls quiet and at least hourly. `register` keeps the series' schedule in `aims_run.json` and
+   (`asked_at` in `aims_run.json`) or the last run ended `partial`, whose backlog waits for no
+   quiet. So the goals follow a conversation about 30 minutes after it falls quiet and at least
+   hourly, and a backlog larger than one run's limits drains run after run, ten minutes apart. `register` keeps the series' schedule in `aims_run.json` and
    replaces a series kept on another schedule (one kept without it was made on `0 7 * * *`):
    `stop`, then `create` with the next idempotency key.
 5. **On from the install.** `deploy/bootstrap.sh`, once the hive is set up and `[hive_mcp]` is in
@@ -417,7 +422,14 @@ decision for 0.1 (a hotfix): the goals work from the install on. Sections 10 and
 Eval: `set.json` gains day 7, the reached bank goal proposed again as new and the insurance goal's
 next step proposed as a goal, both dropped while the fact reaches the goal's journal;
 `aims_eval.rs` also reads the whole set in one run batch by batch in time order, and a run limited
-to three requests ends `partial` and the next reads the rest. Tests: `crates/engine/tests/aim_run.rs`,
+to three requests ends `partial` and the next reads the rest. Days 8 to 10 are the two goals of
+the bug that led here, ummanu issue f9251ebac8f4c5a6e3f8, under invented names: the plug adapter the owner needed and
+the assistant ordered on QuickCart is closed by the order and, proposed again as new, dropped and never
+offered as live (the gold names the live goals a day's request offered); the Harbour Bank goal
+is the open account with the application as its next step, the application proposed as a goal of
+its own is dropped, and the bank's letter closes the goal. `aim_run.rs` reads a backlog of 13,000
+dialogue items in one run within the default limits, a goal made from the first item closed by
+one near the end. Tests: `crates/engine/tests/aim_run.rs`,
 `aim_sources.rs`, `aims_eval.rs`, `crates/api/tests/api.rs`.
 
 ## Amendment of 2026-12-19: goals in the secretary's turn

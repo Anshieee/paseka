@@ -836,11 +836,11 @@
         },
         "aims_max_calls": {
           "type": "integer",
-          "description": "Most model requests of one run of the goals' run `paseka-aims` on `route` (ADR-0189, amendment of 2026-12-19), a positive integer: the run reads its new items batch by batch forward in time until it has read them all or meets this, `aims_max_usd` or its time, and leaves the rest for the next run, which it ends `partial`; default 10."
+          "description": "Most model requests of one run of the goals' run `paseka-aims` on `route` (ADR-0189, amendment of 2026-12-19), a positive integer: the run reads its new items batch by batch forward in time until it has read them all or meets this, `aims_max_usd` or its time, and leaves the rest for the next run, which it ends `partial`; default 60."
         },
         "aims_max_usd": {
           "type": ["integer", "string"],
-          "description": "Most USD of one run of the goals' run `paseka-aims`, a decimal, at the prices above; a batch whose estimate would pass it waits for the next run; default `\"0.5\"`."
+          "description": "Most USD of one run of the goals' run `paseka-aims`, a decimal, at the prices above; a batch whose estimate would pass it waits for the next run; default `\"3\"`."
         },
         "sources": {
           "type": "string",

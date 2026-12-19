@@ -1,6 +1,6 @@
 {
-  "about": "A synthetic owner's sources over seven logical days: Gmail and Calendar items of the connectors gmail and calendar and the dialogue of the owner's session 3, each an archive entry (source, seq, external_id, who, text) made at an hour of a logical day. Every name, address and text is invented.",
-  "days": 7,
+  "about": "A synthetic owner's sources over ten logical days: Gmail and Calendar items of the connectors gmail and calendar and the dialogue of the owner's session 3, each an archive entry (source, seq, external_id, who, text) made at an hour of a logical day. Every name, address and text is invented.",
+  "days": 10,
   "items": [
     {"day": 1, "hour": 8, "source": "gmail", "seq": 1, "external_id": "m-bank-1",
      "who": "Account desk <desk@bank.example.com>",
@@ -58,6 +58,30 @@
 
     {"day": 7, "hour": 9, "source": "dialogue", "seq": 17, "external_id": "owner:main/3/8",
      "who": "user",
-     "text": "The bank account is all set now. Before the end of April I have to renew the car insurance."}
+     "text": "The bank account is all set now. Before the end of April I have to renew the car insurance."},
+
+    {"day": 8, "hour": 9, "source": "dialogue", "seq": 18, "external_id": "owner:main/3/9",
+     "who": "user",
+     "text": "I need an EU plug adapter for the bathroom socket."},
+
+    {"day": 8, "hour": 10, "source": "dialogue", "seq": 19, "external_id": "owner:main/3/10",
+     "who": "user",
+     "text": "I am opening an account at Harbour Bank: the application is filled in, I submit it tomorrow."},
+
+    {"day": 9, "hour": 9, "source": "dialogue", "seq": 20, "external_id": "owner:main/3/11",
+     "who": "assistant",
+     "text": "I ordered two EU plug adapters for you on QuickCart; they arrive tonight."},
+
+    {"day": 9, "hour": 11, "source": "gmail", "seq": 21, "external_id": "m-harbour-1",
+     "who": "Onboarding <onboarding@harbour.example.com>",
+     "text": "Your application\n\nThank you for your application. To open your account we need a proof of address."},
+
+    {"day": 10, "hour": 9, "source": "dialogue", "seq": 22, "external_id": "owner:main/3/12",
+     "who": "user",
+     "text": "The adapter works fine in the bathroom."},
+
+    {"day": 10, "hour": 12, "source": "gmail", "seq": 23, "external_id": "m-harbour-2",
+     "who": "Onboarding <onboarding@harbour.example.com>",
+     "text": "Your account is open\n\nWe received your proof of address. Your Harbour Bank account is now open."}
   ]
 }

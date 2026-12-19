@@ -1,5 +1,5 @@
 {
- "about": "What the run writes after each day of set.json on the answers of cassette.json: each goal in the store's order with its state, draft mark, due day, links, the inferred-from line of its creation and its journal; the closing line and link of each done goal; the sources of the items the model read and the run's counts and writes.",
+ "about": "What the run writes after each day of set.json on the answers of cassette.json: each goal in the store's order with its state, draft mark, due day, links, the inferred-from line of its creation and its journal; the closing line and link of each done goal; the sources of the items the model read, where a day names them the gists of the live goals its request offered, and the run's counts and writes.",
  "days": [
   {
    "day": 1,
@@ -995,6 +995,612 @@
      "gist": "The signed lease is with the landlord",
      "text": "The landlord confirmed the signed lease arrived.",
      "link": "gmail:item:m-lease-2"
+    }
+   ]
+  },
+  {
+   "day": 8,
+   "cases": [
+    "adapter bought (ummanu issue f9251ebac8f4c5a6e3f8, aim 4): the owner's need of a plug adapter drafts its goal",
+    "Harbour Bank, outcome not step (issue f9251ebac8f4c5a6e3f8, aim 2): the goal is the open account, the application its next step"
+   ],
+   "shown": [
+    "chat:owner:3/9",
+    "chat:owner:3/10"
+   ],
+   "run": {
+    "calls": 1,
+    "tools": 0,
+    "created": 2,
+    "appended": 0,
+    "edited": 0,
+    "moved": 0,
+    "dropped": {
+     "uncited": 0,
+     "repeated": 0,
+     "unknown": 0,
+     "unchanged": 0,
+     "ruled_out": 0
+    },
+    "writes": [
+     "aim_create",
+     "aim_create"
+    ]
+   },
+   "goals": [
+    {
+     "gist": "The bank account agreement is signed",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "gmail:item:m-bank-1"
+     ],
+     "inferred_from": "inferred from gmail:item:m-bank-1: the bank's letter asks to book an appointment and sign the agreement",
+     "journal": [
+      {
+       "text": "The bank asked to book an appointment and sign the account agreement.",
+       "source": "gmail:item:m-bank-1"
+      },
+      {
+       "text": "The user booked the branch appointment to sign the agreement.",
+       "source": "calendar:item:ev-bank-1"
+      },
+      {
+       "text": "The bank confirmed the agreement is signed and the account is open.",
+       "source": "gmail:item:m-bank-2"
+      }
+     ]
+    },
+    {
+     "gist": "The signed lease is with the landlord",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/1"
+     ],
+     "inferred_from": "inferred from chat:owner:3/1: the user said the lease goes to the landlord this week",
+     "journal": [
+      {
+       "text": "The user has to send the signed lease to the landlord.",
+       "source": "chat:owner:3/1"
+      },
+      {
+       "text": "A courier envelope from the user reached the landlord's office.",
+       "source": "gmail:item:m-lease-1"
+      },
+      {
+       "text": "The landlord confirmed the signed lease arrived.",
+       "source": "gmail:item:m-lease-2"
+      }
+     ]
+    },
+    {
+     "gist": "The gym pass is renewed",
+     "state": "rejected",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/3"
+     ],
+     "inferred_from": "inferred from chat:owner:3/3: the user wants to renew the gym pass this month",
+     "journal": [
+      {
+       "text": "The user wants to renew the gym pass.",
+       "source": "chat:owner:3/3"
+      },
+      {
+       "text": "The user said the gym pass is not needed.",
+       "source": "chat:owner:3/5"
+      }
+     ]
+    },
+    {
+     "gist": "The parking fine is paid",
+     "state": "open",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/4"
+     ],
+     "inferred_from": "inferred from chat:owner:3/4: the user got a parking fine to pay",
+     "journal": [
+      {
+       "text": "The user got a parking fine to pay.",
+       "source": "chat:owner:3/4"
+      },
+      {
+       "text": "The user paid the parking fine.",
+       "source": "chat:owner:3/6"
+      },
+      {
+       "text": "The user said the fine is not paid: the payment bounced.",
+       "source": "chat:owner:3/7"
+      }
+     ]
+    },
+    {
+     "gist": "The car insurance is renewed",
+     "state": "draft",
+     "draft": true,
+     "due": "2031-04-30",
+     "links": [
+      "gmail:item:m-insure-1"
+     ],
+     "inferred_from": "inferred from gmail:item:m-insure-1: the insurer's letter names the day the cover ends",
+     "journal": [
+      {
+       "text": "The insurer wrote that the car insurance ends on 2031-04-30.",
+       "source": "gmail:item:m-insure-1"
+      },
+      {
+       "text": "The user plans to renew the car insurance before the end of April.",
+       "source": "chat:owner:3/8"
+      }
+     ]
+    },
+    {
+     "gist": "The EU plug adapter is bought",
+     "state": "draft",
+     "draft": true,
+     "due": null,
+     "links": [
+      "chat:owner:3/9"
+     ],
+     "inferred_from": "inferred from chat:owner:3/9: the user needs an EU plug adapter",
+     "journal": [
+      {
+       "text": "The user needs an EU plug adapter for the bathroom socket.",
+       "source": "chat:owner:3/9"
+      }
+     ]
+    },
+    {
+     "gist": "The Harbour Bank account is open",
+     "state": "draft",
+     "draft": true,
+     "due": null,
+     "links": [
+      "chat:owner:3/10"
+     ],
+     "inferred_from": "inferred from chat:owner:3/10: the user is opening an account at Harbour Bank",
+     "journal": [
+      {
+       "text": "The user filled in the Harbour Bank application.",
+       "source": "chat:owner:3/10"
+      }
+     ]
+    }
+   ],
+   "closures": [
+    {
+     "gist": "The bank account agreement is signed",
+     "text": "The bank confirmed the agreement is signed and the account is open.",
+     "link": "gmail:item:m-bank-2"
+    },
+    {
+     "gist": "The signed lease is with the landlord",
+     "text": "The landlord confirmed the signed lease arrived.",
+     "link": "gmail:item:m-lease-2"
+    }
+   ]
+  },
+  {
+   "day": 9,
+   "cases": [
+    "adapter bought: the assistant's order on QuickCart is a direct fact that closes the adapter goal",
+    "Harbour Bank: the application proposed as a goal of its own is dropped as the live goal's step; the bank's letter goes to the journal and moves the next step"
+   ],
+   "shown": [
+    "chat:assistant:3/11",
+    "gmail:item:m-harbour-1"
+   ],
+   "run": {
+    "calls": 1,
+    "tools": 0,
+    "created": 0,
+    "appended": 2,
+    "edited": 1,
+    "moved": 1,
+    "dropped": {
+     "uncited": 0,
+     "repeated": 1,
+     "unknown": 0,
+     "unchanged": 0,
+     "ruled_out": 0
+    },
+    "writes": [
+     "aim_append",
+     "aim_edit",
+     "aim_state",
+     "aim_append"
+    ]
+   },
+   "goals": [
+    {
+     "gist": "The bank account agreement is signed",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "gmail:item:m-bank-1"
+     ],
+     "inferred_from": "inferred from gmail:item:m-bank-1: the bank's letter asks to book an appointment and sign the agreement",
+     "journal": [
+      {
+       "text": "The bank asked to book an appointment and sign the account agreement.",
+       "source": "gmail:item:m-bank-1"
+      },
+      {
+       "text": "The user booked the branch appointment to sign the agreement.",
+       "source": "calendar:item:ev-bank-1"
+      },
+      {
+       "text": "The bank confirmed the agreement is signed and the account is open.",
+       "source": "gmail:item:m-bank-2"
+      }
+     ]
+    },
+    {
+     "gist": "The signed lease is with the landlord",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/1"
+     ],
+     "inferred_from": "inferred from chat:owner:3/1: the user said the lease goes to the landlord this week",
+     "journal": [
+      {
+       "text": "The user has to send the signed lease to the landlord.",
+       "source": "chat:owner:3/1"
+      },
+      {
+       "text": "A courier envelope from the user reached the landlord's office.",
+       "source": "gmail:item:m-lease-1"
+      },
+      {
+       "text": "The landlord confirmed the signed lease arrived.",
+       "source": "gmail:item:m-lease-2"
+      }
+     ]
+    },
+    {
+     "gist": "The gym pass is renewed",
+     "state": "rejected",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/3"
+     ],
+     "inferred_from": "inferred from chat:owner:3/3: the user wants to renew the gym pass this month",
+     "journal": [
+      {
+       "text": "The user wants to renew the gym pass.",
+       "source": "chat:owner:3/3"
+      },
+      {
+       "text": "The user said the gym pass is not needed.",
+       "source": "chat:owner:3/5"
+      }
+     ]
+    },
+    {
+     "gist": "The parking fine is paid",
+     "state": "open",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/4"
+     ],
+     "inferred_from": "inferred from chat:owner:3/4: the user got a parking fine to pay",
+     "journal": [
+      {
+       "text": "The user got a parking fine to pay.",
+       "source": "chat:owner:3/4"
+      },
+      {
+       "text": "The user paid the parking fine.",
+       "source": "chat:owner:3/6"
+      },
+      {
+       "text": "The user said the fine is not paid: the payment bounced.",
+       "source": "chat:owner:3/7"
+      }
+     ]
+    },
+    {
+     "gist": "The car insurance is renewed",
+     "state": "draft",
+     "draft": true,
+     "due": "2031-04-30",
+     "links": [
+      "gmail:item:m-insure-1"
+     ],
+     "inferred_from": "inferred from gmail:item:m-insure-1: the insurer's letter names the day the cover ends",
+     "journal": [
+      {
+       "text": "The insurer wrote that the car insurance ends on 2031-04-30.",
+       "source": "gmail:item:m-insure-1"
+      },
+      {
+       "text": "The user plans to renew the car insurance before the end of April.",
+       "source": "chat:owner:3/8"
+      }
+     ]
+    },
+    {
+     "gist": "The EU plug adapter is bought",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/9"
+     ],
+     "inferred_from": "inferred from chat:owner:3/9: the user needs an EU plug adapter",
+     "journal": [
+      {
+       "text": "The user needs an EU plug adapter for the bathroom socket.",
+       "source": "chat:owner:3/9"
+      },
+      {
+       "text": "The assistant ordered two EU plug adapters on QuickCart.",
+       "source": "chat:assistant:3/11"
+      }
+     ]
+    },
+    {
+     "gist": "The Harbour Bank account is open",
+     "state": "draft",
+     "draft": true,
+     "due": null,
+     "links": [
+      "chat:owner:3/10"
+     ],
+     "inferred_from": "inferred from chat:owner:3/10: the user is opening an account at Harbour Bank",
+     "journal": [
+      {
+       "text": "The user filled in the Harbour Bank application.",
+       "source": "chat:owner:3/10"
+      },
+      {
+       "text": "The bank got the application and asked for a proof of address.",
+       "source": "gmail:item:m-harbour-1"
+      }
+     ]
+    }
+   ],
+   "closures": [
+    {
+     "gist": "The bank account agreement is signed",
+     "text": "The bank confirmed the agreement is signed and the account is open.",
+     "link": "gmail:item:m-bank-2"
+    },
+    {
+     "gist": "The signed lease is with the landlord",
+     "text": "The landlord confirmed the signed lease arrived.",
+     "link": "gmail:item:m-lease-2"
+    },
+    {
+     "gist": "The EU plug adapter is bought",
+     "text": "The assistant ordered two EU plug adapters on QuickCart.",
+     "link": "chat:assistant:3/11"
+    }
+   ]
+  },
+  {
+   "day": 10,
+   "cases": [
+    "adapter bought: the reached adapter goal proposed again as new is dropped and never offered as live",
+    "Harbour Bank: the bank's letter closes the outcome goal, the open account"
+   ],
+   "shown": [
+    "chat:owner:3/12",
+    "gmail:item:m-harbour-2"
+   ],
+   "offered": [
+    "The Harbour Bank account is open",
+    "The car insurance is renewed",
+    "The parking fine is paid"
+   ],
+   "run": {
+    "calls": 1,
+    "tools": 0,
+    "created": 0,
+    "appended": 1,
+    "edited": 0,
+    "moved": 1,
+    "dropped": {
+     "uncited": 0,
+     "repeated": 1,
+     "unknown": 0,
+     "unchanged": 0,
+     "ruled_out": 0
+    },
+    "writes": [
+     "aim_state",
+     "aim_append"
+    ]
+   },
+   "goals": [
+    {
+     "gist": "The bank account agreement is signed",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "gmail:item:m-bank-1"
+     ],
+     "inferred_from": "inferred from gmail:item:m-bank-1: the bank's letter asks to book an appointment and sign the agreement",
+     "journal": [
+      {
+       "text": "The bank asked to book an appointment and sign the account agreement.",
+       "source": "gmail:item:m-bank-1"
+      },
+      {
+       "text": "The user booked the branch appointment to sign the agreement.",
+       "source": "calendar:item:ev-bank-1"
+      },
+      {
+       "text": "The bank confirmed the agreement is signed and the account is open.",
+       "source": "gmail:item:m-bank-2"
+      }
+     ]
+    },
+    {
+     "gist": "The signed lease is with the landlord",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/1"
+     ],
+     "inferred_from": "inferred from chat:owner:3/1: the user said the lease goes to the landlord this week",
+     "journal": [
+      {
+       "text": "The user has to send the signed lease to the landlord.",
+       "source": "chat:owner:3/1"
+      },
+      {
+       "text": "A courier envelope from the user reached the landlord's office.",
+       "source": "gmail:item:m-lease-1"
+      },
+      {
+       "text": "The landlord confirmed the signed lease arrived.",
+       "source": "gmail:item:m-lease-2"
+      }
+     ]
+    },
+    {
+     "gist": "The gym pass is renewed",
+     "state": "rejected",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/3"
+     ],
+     "inferred_from": "inferred from chat:owner:3/3: the user wants to renew the gym pass this month",
+     "journal": [
+      {
+       "text": "The user wants to renew the gym pass.",
+       "source": "chat:owner:3/3"
+      },
+      {
+       "text": "The user said the gym pass is not needed.",
+       "source": "chat:owner:3/5"
+      }
+     ]
+    },
+    {
+     "gist": "The parking fine is paid",
+     "state": "open",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/4"
+     ],
+     "inferred_from": "inferred from chat:owner:3/4: the user got a parking fine to pay",
+     "journal": [
+      {
+       "text": "The user got a parking fine to pay.",
+       "source": "chat:owner:3/4"
+      },
+      {
+       "text": "The user paid the parking fine.",
+       "source": "chat:owner:3/6"
+      },
+      {
+       "text": "The user said the fine is not paid: the payment bounced.",
+       "source": "chat:owner:3/7"
+      }
+     ]
+    },
+    {
+     "gist": "The car insurance is renewed",
+     "state": "draft",
+     "draft": true,
+     "due": "2031-04-30",
+     "links": [
+      "gmail:item:m-insure-1"
+     ],
+     "inferred_from": "inferred from gmail:item:m-insure-1: the insurer's letter names the day the cover ends",
+     "journal": [
+      {
+       "text": "The insurer wrote that the car insurance ends on 2031-04-30.",
+       "source": "gmail:item:m-insure-1"
+      },
+      {
+       "text": "The user plans to renew the car insurance before the end of April.",
+       "source": "chat:owner:3/8"
+      }
+     ]
+    },
+    {
+     "gist": "The EU plug adapter is bought",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/9"
+     ],
+     "inferred_from": "inferred from chat:owner:3/9: the user needs an EU plug adapter",
+     "journal": [
+      {
+       "text": "The user needs an EU plug adapter for the bathroom socket.",
+       "source": "chat:owner:3/9"
+      },
+      {
+       "text": "The assistant ordered two EU plug adapters on QuickCart.",
+       "source": "chat:assistant:3/11"
+      }
+     ]
+    },
+    {
+     "gist": "The Harbour Bank account is open",
+     "state": "done",
+     "draft": false,
+     "due": null,
+     "links": [
+      "chat:owner:3/10"
+     ],
+     "inferred_from": "inferred from chat:owner:3/10: the user is opening an account at Harbour Bank",
+     "journal": [
+      {
+       "text": "The user filled in the Harbour Bank application.",
+       "source": "chat:owner:3/10"
+      },
+      {
+       "text": "The bank got the application and asked for a proof of address.",
+       "source": "gmail:item:m-harbour-1"
+      },
+      {
+       "text": "The bank confirmed the Harbour Bank account is open.",
+       "source": "gmail:item:m-harbour-2"
+      }
+     ]
+    }
+   ],
+   "closures": [
+    {
+     "gist": "The bank account agreement is signed",
+     "text": "The bank confirmed the agreement is signed and the account is open.",
+     "link": "gmail:item:m-bank-2"
+    },
+    {
+     "gist": "The signed lease is with the landlord",
+     "text": "The landlord confirmed the signed lease arrived.",
+     "link": "gmail:item:m-lease-2"
+    },
+    {
+     "gist": "The EU plug adapter is bought",
+     "text": "The assistant ordered two EU plug adapters on QuickCart.",
+     "link": "chat:assistant:3/11"
+    },
+    {
+     "gist": "The Harbour Bank account is open",
+     "text": "The bank confirmed the Harbour Bank account is open.",
+     "link": "gmail:item:m-harbour-2"
     }
    ]
   }
