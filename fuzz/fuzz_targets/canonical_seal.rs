@@ -10,8 +10,13 @@ use paseka_infer::weights::file;
 fuzz_target!(|data: &[u8]| {
     let [k, rest @ ..] = data else { return };
     // DEMO ONLY, never merged: a panic put in on purpose to show the fuzz job's issue.
-    if data.len() >= 4 && data[1..4] == *b"BUG" {
-        panic!("demo: a panic put in on purpose (input byte 1..4 is BUG)");
+    // One branch per byte, so coverage leads the fuzzer to it in seconds.
+    if data.len() >= 4 && data[1] == b'B' {
+        if data[2] == b'U' {
+            if data[3] == b'G' {
+                panic!("demo: a panic put in on purpose (input bytes 1..4 are BUG)");
+            }
+        }
     }
     let (sizes, body) = rest.split_at(usize::from(*k).min(rest.len()));
     let mut got = Vec::new();
