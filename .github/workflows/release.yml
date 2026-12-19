@@ -337,6 +337,31 @@ jobs:
           python3 -m ci.release_metrics --repo "$GITHUB_REPOSITORY" --tag "$TAG"
           --commit "$GITHUB_SHA" --evals paseka-evals --work "$RUNNER_TEMP/metrics"
 
+  # The site of the Paseka rebuilds on its own schedule, which GitHub starts hours late or not at
+  # all, so the release tells it: a repository_dispatch (paseka-release) to vladmesh/paseka-site,
+  # after `metrics` so the site finds paseka-metrics.jsonl on the release. It runs even when
+  # `metrics` failed (the Releases tab still has the new release) and never fails the release: with
+  # no secret PASEKA_SITE_DISPATCH_TOKEN (a token of vladmesh/paseka-site that may run its
+  # workflows) it only says so.
+  site:
+    needs: [publish, metrics]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Rebuild the site
+        env:
+          GH_TOKEN: ${{ secrets.PASEKA_SITE_DISPATCH_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice title=site::no secret PASEKA_SITE_DISPATCH_TOKEN, the site rebuilds on its own schedule"
+            exit 0
+          fi
+          gh api repos/vladmesh/paseka-site/dispatches -f event_type=paseka-release -f "client_payload[tag]=$TAG" ||
+            echo "::warning title=site::the dispatch to vladmesh/paseka-site failed, the site rebuilds on its own schedule"
+
   # ADR-0153 section 6 (amendment of 2026-12-08): the published release installed clean on a fresh
   # runner VM by the README's command, the tag's bootstrap.sh piped into sudo sh without --tag,
   # profile full with the hive and qb signed in, its units active and `paseka doctor` passing
