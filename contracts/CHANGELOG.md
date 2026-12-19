@@ -6,6 +6,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.37.1
+- The descriptions of `[night]` `aims_max_calls` and `aims_max_usd` name their new defaults, 60
+  and `"3"`, so one run of `paseka-aims` catches up two weeks of the owner's dialogue (about
+  13,000 items, the amendment of 2026-12-19 to ADR-0189). No key, type or meaning changes.
+
 ## C9 0.37.0
 - `[night]` gains `aims_max_calls` (integer) and `aims_max_usd` (integer or decimal text), both
   optional (additive, the amendment of 2026-12-19 to ADR-0189): the most model requests and USD
