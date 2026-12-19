@@ -4,9 +4,14 @@ The `release` job of every CI run builds every static `x86_64-unknown-linux-musl
 release, the list `BINS` of `ci/release.sh`: the CLI `paseka`, the programs of the units, the
 privileged helper `paseka-priv`, the garden's embedder helper `paseka-garden-embed` with the encoder
 engine (ADR-0075, ADR-0104), the plugins' host `paseka-plugins` with the first-party plugins'
-programs and the dashboard `paseka-api`. Beside them go the plugin packages of `plugins/`, the hive
-of `hive-py/` ([Hive](#hive)) and the test connector `connectors/test/` (its binary
-`paseka-connector-test` and its `connector.json`, kept in `deploy/connectors/test/`). On a push to
+programs, the dashboard `paseka-api`, the connector runner `paseka-connectors` with its grant
+holder `paseka-connectors-https` and the custom connector wrapper `paseka-connector-custom`. Beside
+them go the plugin packages of `plugins/`, the hive of `hive-py/` ([Hive](#hive)) and the
+connectors of `CONNECTORS`, each `connectors/<name>/` with its binary `paseka-connector-<name>` and
+its `connector.json` of `deploy/connectors/<name>/`: Gmail `gmail` and Calendar `calendar`
+(ADR-0191) and the test connector `test`. Job `architecture` fails when a `[[bin]]` of the
+workspace is neither released nor listed with why the owner never runs it in `ci/release_bins.py`,
+and when the installer's binary lists differ from `BINS`. On a push to
 `main` or a manual run it builds twice, the second time from a clean target directory at another
 path, and fails unless both builds give the same `SHA256SUMS`, which lists every file by its
 relative path. It also fails unless `deploy/install.sh --verify` accepts the release, so the release
@@ -226,16 +231,17 @@ file with the same bytes as it is, so a second run changes nothing. It keeps the
 `$HOME/.local/bin/paseka-install.record` and, before it copies a binary, names the installed ones
 replaced outside it (`docs/dev/runbooks/mvp-pilot-cutover.md` part 1.3). It lists every file it
 put in place, the binaries, the plugin packages under `$XDG_DATA_HOME/paseka/plugins` (default
-`$HOME/.local/share/paseka/plugins`) and the units, each with its sha256, in
+`$HOME/.local/share/paseka/plugins`), the connectors gmail and calendar under
+`$XDG_DATA_HOME/paseka/connectors` and the units, each with its sha256, in
 `$XDG_DATA_HOME/paseka/install.manifest`. Once every file of a new release is in place, it removes
-the listed files that release no longer ships, one `removed <path>` line each, and the plugin
-directories that leaves empty; an install of v0.1.0-alpha.9, which has no such list, is compared
+the listed files that release no longer ships, one `removed <path>` line each, and the plugin and
+connector directories that leaves empty; an install of v0.1.0-alpha.9, which has no such list, is compared
 with the files of that release (`deploy/install-alpha9.manifest`). It removes a file only while it
 has the bytes it installed: a file you edited stays, named in one line, a file of your own beside
 them is never touched, and a unit still enabled stays, named with the `systemctl --user disable
 --now` after which the next install removes it. An install that fails or stops before then removes
-nothing, and the next run finishes the removal (ADR-0042 section 12). It installs no connector and
-not `paseka-priv`, whose sum it checks: the privileged helper is installed by the owner as root to
+nothing, and the next run finishes the removal (ADR-0042 section 12). It installs no test connector
+and not `paseka-priv`, whose sum it checks: the privileged helper is installed by the owner as root to
 `/usr/local/lib/paseka/` with its system unit and policy (`docs/dev/runbooks/mvp-pilot-cutover.md`
 part 5.2, ADR-0073). It also installs the release's hive with its venv (see [Hive](#hive) below). It
 never writes `paseka.toml` or a secret and never calls `systemctl`; it prints the `systemctl --user`
@@ -325,11 +331,14 @@ journal (`engine.events_file`, on in an owner install) into one 0600 file and pr
 journal holds event types, times, durations, counts, error classes and the build version, never
 conversation text (ADR-0116); nothing is sent, the owner sends the file by hand.
 
-`<checkout>/deploy/install.sh --connector test --dir <connectors-dir> <release-dir>` checks the
-same way and installs the one connector into `<connectors-dir>/test/` (`connector.json` mode 0644,
-its binary 0755); a name the release does not hold is refused. Connecting it stays the owner's
-`paseka.toml`: `connectors.dir`, `test` in `connectors.enabled`, and `memory.socket`. The runner
-puts the items into the archive daemon `paseka-memory`, released and installed with the others.
+`<checkout>/deploy/install.sh --connector NAME --dir <connectors-dir> <release-dir>`, NAME one of
+`test`, `gmail` and `calendar`, checks the same way and installs the one connector into
+`<connectors-dir>/NAME/` (`connector.json` mode 0644, its binary 0755); a name the release does not
+hold is refused. Connecting it stays the owner's `paseka.toml`: `connectors.dir`, NAME in
+`connectors.enabled`, `memory.socket` and, for `gmail` and `calendar`, `[connectors.NAME] secrets =
+"GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"`. Profile `full` of `deploy/bootstrap.sh` writes all of it
+for gmail and calendar ([Profiles](#profiles)). The runner puts the items into the archive daemon
+`paseka-memory`, released and installed with the others.
 
 ## Headless sign-in
 
@@ -383,7 +392,7 @@ takes the profile its record names (root mode its root record, else the account'
 
 | Profile | Units it enables and starts |
 |---|---|
-| `full` (default) | the five of `minimal`, `paseka-memory`, `paseka-garden`, `paseka-uncertain.timer`, `paseka-night.timer` and `paseka-backup.timer`, and the hive it sets up ([Hive](#hive)) with `paseka-hive-mcp` and `paseka-hive-watchdog.timer`; then `paseka-connectors` and the backup replication's `paseka-backup-replicate.service`, `paseka-backup-replica-watch.timer` and `paseka-backup-replica-check.timer`, each once what it needs is there |
+| `full` (default) | the five of `minimal`, `paseka-memory`, `paseka-garden`, `paseka-connectors`, `paseka-uncertain.timer`, `paseka-night.timer` and `paseka-backup.timer`, and the hive it sets up ([Hive](#hive)) with `paseka-hive-mcp` and `paseka-hive-watchdog.timer`; then the backup replication's `paseka-backup-replicate.service`, `paseka-backup-replica-watch.timer` and `paseka-backup-replica-check.timer`, each once what it needs is there |
 | `minimal` | `paseka-engine`, `paseka-inbox`, `paseka-tg`, the plugin host `paseka-plugins` and the dashboard `paseka-api`: no memory archive, garden, night gardener or backup |
 | `system` | root only, meant for `--sandbox` on a host whose user manager cannot create namespaces (above): the engine's system unit instead of its user unit, beside the other units of `minimal` |
 
@@ -393,7 +402,14 @@ of them does, and turns one on with its tool `plugin_enable` after the owner's y
 plugin turned off anywhere, is not offered again until it is turned on ([plugins](plugins.md)).
 While `hive.toml` exists, every profile also enables the hive's units ([Hive](#hive)).
 
-Profile `full` adds `[memory]`, `[garden]` and `[night]` to `paseka.toml`. The night gardener
+Profile `full` adds `[memory]`, `[garden]`, `[connectors]` and `[night]` to `paseka.toml`.
+`[connectors]` runs the Gmail and Calendar connectors that `deploy/install.sh` put into
+`~/.local/share/paseka/connectors` on the google grant's secrets: they read the owner's mail and
+calendar into the archive once the dashboard's Settings, Connectors granted google, with no edit of
+`paseka.toml`, and until then each run is refused `key_unreadable` naming the secret the stash
+lacks ([connectors](connectors.md#the-released-connectors-gmail-and-calendar)). A `paseka.toml`
+without `[connectors]` (profile `minimal`, or a file of an older release before a rerun) leaves
+`paseka-connectors` off: its runner exits 2 with `paseka-connectors: missing connectors.dir`. The night gardener
 (`paseka-night.timer`, ADR-0078, `docs/dev/runbooks/night-gardener.md`) sorts the seedbed and the
 dialogue into the garden's facts every night on route `small`, within `night.max_usd`, which is
 only a notional cap on a subscription login. It also installs the garden's embedder model
@@ -412,7 +428,7 @@ and `sqlite3` with apt for the backup timer (`restic` is in Ubuntu's `universe` 
 `add-apt-repository universe` enables). It enables a unit only once what it needs is there; the
 units it leaves out go in one line, `left out until what each lacks is there, then rerun
 bootstrap.sh: ...`, each with what it lacks, and a rerun after adding it enables the unit. The
-connector runner needs the `[connectors]` keys and the hive tools the `[hive_mcp]` keys of
+connector runner needs the `[connectors]` keys (the template of profile `full` has them) and the hive tools the `[hive_mcp]` keys of
 `docs/paseka.example.toml` in `paseka.toml`, the hive watchdog `HIVE_CLI` in
 `~/.config/paseka/hive-watchdog.env` (`docs/systemd.md`; profile `full` writes both with the hive),
 and the replication `enabled = true` in

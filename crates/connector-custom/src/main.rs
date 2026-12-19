@@ -7,7 +7,10 @@
 //! `paseka-connector-custom --kind mcp|cli --recipe PATH [--granted KEYS] -- PROGRAM [ARG...]`
 //! `paseka-connector-custom --kind api --recipe PATH [--granted KEYS]`
 //! `paseka-connector-custom --check-recipe PATH --kind mcp|cli|api`
+//! `paseka-connector-custom --version`
 //!
+//! - `--version` alone prints `paseka-connector-custom <build identity>`, as every released binary
+//!   does (ADR-0109): the release ships the wrapper among its binaries.
 //! - `--recipe` is the connector's `recipe.json` ([`recipe::Recipe`]); a connector without one is
 //!   unexplored.
 //! - `--explore`, anywhere before `--`, reads no recipe and serves nothing: it prints one listing
@@ -67,6 +70,12 @@ const MAX_CURSOR: usize = 4096;
 
 fn main() -> ExitCode {
     let given: Vec<String> = std::env::args().skip(1).collect();
+    if given == ["--version"] {
+        return match writeln!(io::stdout().lock(), "{NAME} {VERSION}") {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     if let Some((flag, rest)) = given.split_first()
         && flag == "--check-recipe"
     {
