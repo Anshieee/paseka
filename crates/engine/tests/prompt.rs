@@ -26,10 +26,11 @@ const SKILLS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture
 const WINTER: i64 = 1_767_268_800;
 /// Wednesday, 2026-07-01 12:00:00 UTC.
 const SUMMER: i64 = 1_782_907_200;
-/// Every optional tool the prompt can name: the web tools and the hive.
+/// Every optional tool the prompt can name: the web tools, the hive and `skill_manage`.
 const ALL: Offered = Offered {
     web: true,
     hive: true,
+    skills: true,
 };
 
 /// A `TZif` file of zone `name` under `dir` without transitions: one local time type of
@@ -102,6 +103,7 @@ fn setup() -> Setup {
         },
         skills_index: false,
         web: true,
+        skill_manage: true,
         core: Core::defaults(None, ALL, Language::En),
     };
     let host = Host {
@@ -485,11 +487,13 @@ fn the_core_tier_fits_its_token_ceiling() {
     );
 }
 
-/// The settings that offer the web tools and the hive: `engine.web_helper` and an MCP server
-/// named `hive`.
+/// The settings that offer the web tools, the hive and `skill_manage`: `engine.web_helper`, an
+/// MCP server named `hive`, and the plugin host's server `plugins` with `engine.skills_dir`.
 const OFFERING: &str = "[engine]\nweb_helper = \"/srv/fixture/bin/paseka-web\"\n\
-                        mcp_servers = \"hive\"\n\n[engine.mcp.hive]\n\
-                        url = \"http://127.0.0.1:9/mcp\"\n";
+                        skills_dir = \"/srv/fixture/skills\"\n\
+                        mcp_servers = \"hive,plugins\"\n\n[engine.mcp.hive]\n\
+                        url = \"http://127.0.0.1:9/mcp\"\n\n[engine.mcp.plugins]\n\
+                        url = \"http://127.0.0.1:8741/mcp\"\n";
 
 #[test]
 fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
@@ -517,6 +521,7 @@ fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
     s.brain.skills_index = true;
     s.brain.core = bare;
     s.brain.web = false;
+    s.brain.skill_manage = false;
     let without = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
     for absent in [
         "web_search",
@@ -524,6 +529,7 @@ fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
         "# Long and background work",
         "Knowledge base index",
         "skill tool",
+        "skill_manage",
     ] {
         assert!(!without.contains(absent), "{absent}: {without}");
     }
@@ -531,17 +537,22 @@ fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
 
     s.brain.core = offering;
     s.brain.web = true;
+    s.brain.skill_manage = true;
     let with = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
     for present in [
         "Use web_search and the retrieval tools of your MCP servers",
         "basic tools like web_search or terminal.",
         "# Long and background work\nA clearly big task: create a hive card for it at once with \
          hive_create",
+        "Procedures and workflows belong in skills, not memory.\nIf you've discovered a new way \
+         to do something, solved a problem that could be necessary later, save it as a skill \
+         with the skill tool. When you work out a non-trivial workflow, record it with \
+         skill_manage for future reuse.\n",
+        "If a skill has issues, fix it with skill_manage(action='patch').\nAfter difficult",
     ] {
         assert!(with.contains(present), "{present}: {with}");
     }
-    // No configuration has a tool that writes a skill or a file the prompt points to as an index.
-    assert!(!with.contains("skill tool"), "{with}");
+    // No configuration has a file the prompt points to as an index.
     assert!(!with.contains("Knowledge base index"), "{with}");
 }
 

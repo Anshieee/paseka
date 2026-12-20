@@ -12,7 +12,8 @@
 //! are written to the outbox in one commit. Activity logs, corrects and reads weight through the data
 //! layer (ADR-0167 section 10); the owner's sleep by hand joins a watch's night there and shows the
 //! owner's interval. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
-//! to it. Fictional data only.
+//! to it, `skill_manage` writing an own skill and refused the core's (ADR-0195 section 2).
+//! Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 
@@ -1103,6 +1104,50 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     nudged.used = Some(true);
     let answer = client::send(&settings.socket, &nudged).unwrap();
     assert_eq!(answer.refusal.unwrap().code, RefusalCode::NotFound);
+
+    // The agent's own skill writer (ADR-0195 section 2), listed with `engine.skills_dir`: it
+    // writes the agent's own layer and refuses the core's.
+    assert!(names.contains(&"skill_manage".to_owned()), "{names:?}");
+    let skill_text = "---\nname: tidy-notes\ndescription: When the owner asks to tidy notes.\n\
+                   ---\n# Tidy notes\n\n## When to use\n- Tidy the notes.\n";
+    let created = rpc(
+        port,
+        &token,
+        &session,
+        4,
+        "tools/call",
+        &json!({"name": "skill_manage", "arguments":
+                {"action": "create", "name": "tidy-notes", "content": skill_text}}),
+    );
+    assert_eq!(created["isError"], json!(false), "{created}");
+    assert_eq!(created["structuredContent"]["path"], json!("tidy-notes"));
+    let written = scratch.0.join("skills/tidy-notes/SKILL.md");
+    assert_eq!(fs::read_to_string(&written).unwrap(), skill_text);
+    assert_eq!(
+        fs::metadata(&written).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    let refused = rpc(
+        port,
+        &token,
+        &session,
+        5,
+        "tools/call",
+        &json!({"name": "skill_manage", "arguments":
+                {"action": "edit", "name": "outbound-writing", "content": skill_text}}),
+    );
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    assert_eq!(
+        refused["structuredContent"]["error"],
+        json!(
+            "Skill 'outbound-writing' belongs to the core layer, which is read-only; create \
+             your own skill instead."
+        )
+    );
+    assert_eq!(
+        fs::metadata(&core).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
 
     let called = rpc(
         port,

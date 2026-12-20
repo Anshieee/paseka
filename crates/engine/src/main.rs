@@ -1194,6 +1194,13 @@ fn journaled(
     let mut history = journal.messages(session.id).map_err(|e| fail(&e))?;
     // Its last read: the memory of the connection is free before the turn's requests are built.
     drop(journal);
+    // The hint to save the previous turn's way as a skill (ADR-0195 section 2).
+    let nudge = if origin == Origin::TopLevelOwner && brain.skill_manage {
+        paseka_engine::skills::nudge(&history)
+    } else {
+        None
+    };
+    let context = with_block(context, nudge);
     let catalog = plugin_catalog(plugin_host.as_ref(), origin);
     let system = system_prompt(
         &writer,

@@ -194,6 +194,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   keep it. A plugin's tools come through the MCP server, listed when each turn starts. Tests:
   `tests/plugins.rs` (`serve` with a fake host and its MCP server) and the unit tests of
   `prompt::plugins`.
+- The agent's own skills (ADR-0195 section 2): `skill_manage` is the plugin host's tool, reached
+  over its MCP server `plugins`; the engine only offers its texts, when `prompt::core::Offered`
+  has `skills` (that server in `engine.mcp_servers` and `engine.skills_dir` set): the memory
+  guidance ends with the reference's skill sentence and skills guidance, the skills index names
+  `skill_manage`, and a top-level owner turn whose loaded history ends with a turn of at least
+  `skills::NUDGE_STEPS` (10) steps with tool calls, none calling `skill_manage`, gets one line of
+  `skills::nudge` in its ephemeral context, never journaled. Tests: `tests/plugins.rs`,
+  `tests/prompt.rs` and the unit tests of `skills`.
 - The debug trace (`src/trace.rs`, ADR-0092) is an owner-designed addition, not a port: with
   `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call,
   compaction and `prefix_break` (a request whose messages before the turn context's tail do not

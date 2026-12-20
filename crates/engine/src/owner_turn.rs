@@ -34,6 +34,7 @@ pub fn brain(
     let path = |setting: config::Setting| config.path(setting, env(setting.env));
     let count =
         |setting: config::Setting, default| config.count(setting, env(setting.env), default);
+    let offered = Offered::from_settings(config, env)?;
     let brain = Brain {
         soul: path(config::SOUL_FILE)?,
         name: config.text(config::BOT_NAME, env(config::BOT_NAME.env))?,
@@ -46,7 +47,8 @@ pub fn brain(
             disabled: config.names(config::DISABLED_SKILLS, env(config::DISABLED_SKILLS.env)),
         },
         skills_index: config.switch(config::SKILLS_INDEX, env(config::SKILLS_INDEX.env), false),
-        web: Offered::from_settings(config, env)?.web,
+        web: offered.web,
+        skill_manage: offered.skills,
         core: Core::from_settings(config, env)?,
     };
     let timezone = config.text(config::TIMEZONE, env(config::TIMEZONE.env))?;

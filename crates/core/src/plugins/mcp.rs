@@ -23,7 +23,9 @@ use super::Host;
 use super::host::SETTINGS_TOOL;
 use super::host::aim_agent::{AIM_CLOSE, AIM_STEP, AIM_UPDATE, aim_tools};
 use super::host::goals::GOAL_NUDGES_TOOL;
+use super::host::now;
 use super::manifest::text_in;
+use super::skill_manage::{self, SKILL_MANAGE};
 
 /// The endpoint's path.
 pub const PATH: &str = "/mcp";
@@ -521,7 +523,9 @@ impl Server {
     /// The `tools/list` result: the `agent` tools of the enabled plugins, the host's
     /// [`SETTINGS_TOOL`] while an enabled plugin has settings, and its [`GOAL_NUDGES_TOOL`]
     /// while an enabled plugin has a `[goals]` (ADR-0143 section 5), and the core goals' tools
-    /// `aim_close`, `aim_update` and `aim_step` (ADR-0189, amendment of 2026-12-19).
+    /// `aim_close`, `aim_update` and `aim_step` (ADR-0189, amendment of 2026-12-19), and the
+    /// agent's own skill writer `skill_manage` while `engine.skills_dir` is set (ADR-0195 section
+    /// 2).
     pub fn list(&self) -> Value {
         let lang = self.host.settings().lang;
         let mut tools: Vec<Value> = self
@@ -547,6 +551,9 @@ impl Server {
             tools.push(goal_nudges_tool(lang));
         }
         tools.extend(aim_tools());
+        if self.host.settings().skills_dir.is_some() {
+            tools.push(skill_manage::tool());
+        }
         json!({ "tools": tools })
     }
 
@@ -559,6 +566,24 @@ impl Server {
             Some(Value::Object(map)) => map.clone(),
             Some(_) => return rpc_error(id, INVALID_PARAMS, "arguments must be an object"),
         };
+        if name == SKILL_MANAGE
+            && let Some(dir) = &self.host.settings().skills_dir
+        {
+            let output = skill_manage::call(dir, &arguments, now());
+            let failed = output["success"] != json!(true);
+            eprintln!(
+                "paseka-plugins: {name} {}",
+                if failed { "refused" } else { "ok" }
+            );
+            return rpc_result(
+                id,
+                &json!({
+                    "content": [{"type": "text", "text": output.to_string()}],
+                    "structuredContent": output,
+                    "isError": failed,
+                }),
+            );
+        }
         let lang = self.host.settings().lang;
         let host_tool = match name {
             SETTINGS_TOOL => Some(self.host.agent_settings(&arguments, lang)),

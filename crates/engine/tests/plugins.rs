@@ -4,7 +4,9 @@
 //! `plugin_enable` turns a plugin on without the dashboard and its tools reach the next turn
 //! without a restart; the plugins that are off are in the prompt's catalog and their tools are
 //! not in the tool list; `plugin_disable` of an offered plugin records the owner's no and the
-//! catalog drops it; only the owner's own chat turns a plugin on.
+//! catalog drops it; only the owner's own chat turns a plugin on. With the host's `skill_manage`
+//! offered (its server and `engine.skills_dir`), an owner turn after one of ten tool steps
+//! carries the hint to save it as a skill in its ephemeral context (ADR-0195 section 2).
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -19,7 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use c6_wire::{Engine, OWNER, ended, start, submit};
-use fake_gateway::{FakeGateway, Scratch, call, request, text_step, tool_step, turns};
+use fake_gateway::{
+    FakeGateway, Scratch, call, last_user_texts, request, text_step, tool_step, turns,
+};
 use fake_host::FakeHost;
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::generated::c4g::TurnRequest;
@@ -280,4 +284,57 @@ fn only_the_owners_own_chat_turns_a_plugin_on_and_no_tools_without_the_mcp_serve
         tool_names(&plain)
     );
     assert!(!plain.system.unwrap().contains(CATALOG));
+}
+
+/// The trailing user texts of the first request whose owner input is `input`.
+fn context_of(fake: &FakeGateway, input: &str) -> Vec<String> {
+    (0..turns(fake).len())
+        .map(|n| last_user_texts(fake, n))
+        .find(|texts| texts.first().is_some_and(|t| t == input))
+        .unwrap()
+}
+
+#[test]
+fn an_owner_turn_after_ten_tool_steps_carries_the_hint_to_save_a_skill() {
+    let mut steps: Vec<_> = (0..10)
+        .map(|i| tool_step(vec![call(&format!("c{i}"), "plugins_list", json!({}))]))
+        .collect();
+    steps.extend([
+        text_step("Both plugins are off."),
+        text_step("You are welcome."),
+        text_step("Bye."),
+    ]);
+    let fake = FakeGateway::start(steps);
+    let dir = Scratch::new();
+    let host = Host::start(&dir.0);
+    let engine = serve(&fake, &dir, &host);
+    let hint = "The previous task took 10 tool steps. If it worked out a reusable way of doing \
+                something, offer the owner to record it with skill_manage for future reuse.";
+
+    owner_turn(&engine, "Check my plugins ten times.", "telegram");
+    let first = context_of(&fake, "Check my plugins ten times.");
+    assert!(!first.iter().any(|t| t.contains("tool steps")), "{first:?}");
+    let system = sent(&fake, 0).system.unwrap();
+    assert!(
+        system.contains("record it with skill_manage for future reuse"),
+        "the skills guidance comes with the tool: {system}"
+    );
+
+    owner_turn(&engine, "Thanks.", "telegram");
+    let second = context_of(&fake, "Thanks.");
+    assert!(second.iter().any(|t| t.contains(hint)), "{second:?}");
+
+    // The turn before had no tool step: no hint, and none was journaled.
+    owner_turn(&engine, "Good night.", "telegram");
+    let third = context_of(&fake, "Good night.");
+    assert!(!third.iter().any(|t| t.contains("tool steps")), "{third:?}");
+    let request = sent(&fake, turns(&fake).len() - 1);
+    assert!(
+        !request
+            .messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .any(|b| b.text.as_deref().is_some_and(|t| t.contains(hint))),
+        "the hint never reaches the journal"
+    );
 }

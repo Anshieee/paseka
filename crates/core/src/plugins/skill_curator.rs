@@ -58,7 +58,7 @@ const DAY: i64 = 86_400;
 /// tool family of the lint: every quoted snake-case word of their sources with a family prefix,
 /// a superset of their tools. `tests/skills_lint.rs` keeps it equal to the sources. The plugins'
 /// tools come from the installed packages at run time.
-pub const PASEKA_TOOLS: [&str; 78] = [
+pub const PASEKA_TOOLS: [&str; 79] = [
     "aim_append",
     "aim_close",
     "aim_create",
@@ -132,6 +132,7 @@ pub const PASEKA_TOOLS: [&str; 78] = [
     "session_search",
     "skill_dir",
     "skill_manage",
+    "skill_md",
     "skill_view",
     "skills_list",
     "view_image",
