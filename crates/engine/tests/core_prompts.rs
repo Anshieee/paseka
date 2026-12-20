@@ -20,7 +20,7 @@ use std::process::Command;
 use fake_gateway::{Answer, FakeGateway, Scratch, call, request, text_step, tool_step, turns};
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::config::Language;
-use paseka_engine::prompt::core::{BACKGROUND_WORK, Core, MEMORY_GUIDANCE, Offered};
+use paseka_engine::prompt::core::{BACKGROUND_WORK, Core, MEMORY_GUIDANCE, OWNER_CHANNEL, Offered};
 use paseka_engine::prompt::store::{self, Seed, Store};
 use paseka_engine::wire::c6::{
     CorePromptHistory, CorePromptKind, CorePrompts, PromptAuthor, PromptStatus,
@@ -141,7 +141,7 @@ fn an_owner_edit_in_the_store_reaches_the_prompt_of_the_next_new_session_only() 
     let mut prompts = Store::open(&path).unwrap();
     let seeds = shipped();
     let listed = prompts.list(&seeds, 1).unwrap();
-    assert_eq!(listed.len(), 11);
+    assert_eq!(listed.len(), 12);
     assert!(
         listed
             .iter()
@@ -422,6 +422,35 @@ fn an_owner_turn_carries_the_background_work_flow_in_the_install_language() {
         assert!(system.contains(&flow(language)), "{name}: {system}");
         assert!(!system.contains(&flow(other)), "{name}: {system}");
         assert_eq!(cyrillic(&flow(language)), language == Language::Ru);
+    }
+}
+
+#[test]
+fn every_owner_turn_carries_the_owner_channel_rules_in_the_install_language() {
+    for (name, language, other) in [
+        ("en", Language::En, Language::Ru),
+        ("ru", Language::Ru, Language::En),
+    ] {
+        let rules = |language| {
+            Core::defaults(None, Offered::default(), language)
+                .text(OWNER_CHANNEL)
+                .unwrap()
+                .to_owned()
+        };
+        let (fake, _dir, engine) = serve_in(name, vec![text_step("Done.")]);
+        let turn = c6_wire::prompt(&engine.socket, c6_wire::OWNER, "Thanks!");
+        c6_wire::ended(&engine.socket, c6_wire::OWNER, &turn);
+        let system = systems(&fake).remove(0);
+        assert!(system.contains(&rules(language)), "{name}: {system}");
+        assert!(!system.contains(&rules(other)), "{name}: {system}");
+        assert_eq!(cyrillic(&rules(language)), language == Language::Ru);
+        for word in ["NO_REPLY", "/secret"] {
+            assert!(rules(language).contains(word), "{name}: {word}");
+        }
+        assert!(
+            rules(language).lines().count() <= 8,
+            "{name}: a heading and at most seven lines"
+        );
     }
 }
 

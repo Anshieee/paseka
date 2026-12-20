@@ -209,6 +209,7 @@ pub fn build(brain: &Brain, host: &Host, zone: &Zone, now: i64) -> Result<String
         context::soul(&brain.soul)?,
         brain.name.as_deref().map_or_else(String::new, name_line),
         brain.core.render(),
+        guidance(&brain.core, self::core::OWNER_CHANNEL),
         guidance(&brain.core, self::core::TASK_COMPLETION),
         guidance(&brain.core, self::core::BACKGROUND_WORK),
         guidance(&brain.core, self::core::PARALLEL_TOOL_CALLS),
