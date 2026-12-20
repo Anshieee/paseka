@@ -1,7 +1,7 @@
 //! `skills_list` and `skill_view` through the registry on the synthetic fixture skills
 //! directory: the listing and its cuts, the skill view with its frontmatter fields and linked
 //! files, linked files, the refusals of paths outside a skill, missing, disabled and foreign
-//! skills, the repeat-view dedup and files that are not text.
+//! skills, the repeat-view dedup, files that are not text and the usage log of served skills.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -15,7 +15,7 @@ use fake_gateway::{Scratch, copy_tree};
 use paseka_engine::skills::Skills;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{
-    Context, Interrupt, MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, Output, Registry,
+    Context, Interrupt, MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, Output, Registry, USAGE_LOG,
     VIEW_DEDUP_MESSAGE,
 };
 use serde_json::{Map, Value, json};
@@ -475,4 +475,41 @@ fn a_missing_skills_directory_is_reported_by_skill_view() {
         failed(&registry.execute("skill_view", &input, ctx)),
         r#"{"success": false, "error": "Skills directory does not exist yet. It will be created on first install."}"#
     );
+}
+
+#[test]
+fn each_served_skill_md_appends_one_line_to_the_usage_log_and_nothing_else_does() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = Fixture::new();
+    let log = f.root.path("skills").join(USAGE_LOG);
+    ok(&f.view(json!({"name": "household:laundry"})));
+    ok(&f.view(json!({"name": "grocery-list"})));
+    // A repeat view, a linked file and a refusal are not a use.
+    ok(&f.view(json!({"name": "grocery-list"})));
+    ok(&f.view(json!({"name": "grocery-list", "file_path": "references/aisles.md"})));
+    failed(&f.view(json!({"name": "no-such-skill"})));
+    failed(&f.view(json!({"name": "pruning"})));
+    let text = fs::read_to_string(&log).unwrap();
+    let lines: Vec<(u64, &str)> = text
+        .lines()
+        .map(|line| {
+            let (secs, name) = line.split_once('\t').unwrap();
+            (secs.parse().unwrap(), name)
+        })
+        .collect();
+    let names: Vec<&str> = lines.iter().map(|(_, name)| *name).collect();
+    assert_eq!(names, ["laundry", "grocery-list"], "{text}");
+    assert!(lines.iter().all(|(secs, _)| *secs > 1_700_000_000));
+    assert_eq!(
+        fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn a_usage_log_that_cannot_be_written_never_fails_the_view() {
+    let f = Fixture::new();
+    fs::create_dir(f.root.path("skills").join(USAGE_LOG)).unwrap();
+    let view = f.view(json!({"name": "grocery-list"}));
+    assert_eq!(field(&view, "name"), json!("grocery-list"));
 }

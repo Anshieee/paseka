@@ -9,7 +9,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use paseka_core::plugins::skill_lint::{self, Known, Severity};
+use paseka_core::plugins::skill_curator::PASEKA_TOOLS;
+use paseka_core::plugins::skill_lint::{self, Known, Severity, TOOL_FAMILIES};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -131,4 +132,40 @@ fn every_core_skill_is_marked_as_the_core_layer_and_written_in_ascii() {
         assert!(text.contains("    layer: core\n"), "{}", skill.display());
         assert!(text.is_ascii(), "{} is English ASCII", skill.display());
     }
+}
+
+/// The curator's built-in tools (ADR-0195 section 3) are the words of a tool family of the
+/// engine's, the hive tools server's and the plugin host's sources, so the curator's lint of the
+/// agent's own skills knows what CI knows; the plugins' tools it reads from the packages.
+#[test]
+fn the_curators_tools_are_the_family_words_of_the_sources() {
+    let root = root();
+    let own = [
+        root.join("crates/core/src/plugins/skill_curator.rs"),
+        root.join("crates/core/src/plugins/skill_lint.rs"),
+    ];
+    let mut words: Vec<String> = Vec::new();
+    for dir in [
+        "crates/engine/src",
+        "crates/hive-mcp/src",
+        "crates/core/src/plugins",
+    ] {
+        for path in files(&root.join(dir), ".rs") {
+            if own.contains(&path) {
+                continue;
+            }
+            words.extend(
+                quoted_snake_words(&fs::read_to_string(&path).unwrap())
+                    .into_iter()
+                    .filter(|w| TOOL_FAMILIES.iter().any(|f| w.starts_with(f))),
+            );
+        }
+    }
+    words.sort();
+    words.dedup();
+    let listed: Vec<String> = PASEKA_TOOLS.iter().map(|t| (*t).to_owned()).collect();
+    assert_eq!(
+        listed, words,
+        "skill_curator::PASEKA_TOOLS must list these words, sorted"
+    );
 }

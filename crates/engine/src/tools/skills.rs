@@ -3,9 +3,11 @@
 //! skill and the files inside its directory, never a file outside it.
 
 use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
@@ -31,6 +33,9 @@ const LIST_SCAN_CHARS: usize = 4000;
 const NOT_FOUND_SUGGESTIONS: usize = 20;
 /// Most served views the repeat-view dedup remembers.
 const VIEW_DEDUP_CAP: usize = 200;
+/// The usage log in the skills directory: one `<unix seconds>\t<name>` line per served
+/// `SKILL.md`, which the plugin host's skills curator reads and compacts (ADR-0195 section 3).
+pub const USAGE_LOG: &str = ".usage.log";
 
 /// The answer to a repeat view of an unchanged skill file.
 pub const VIEW_DEDUP_MESSAGE: &str = "Skill content unchanged since it was loaded earlier in this \
@@ -263,15 +268,18 @@ impl Tool for SkillView {
             return stub;
         }
         let (output, served) = self.view(name, file_path);
-        if let Some((served_name, source)) = served
-            && let Some(stamp) = stamp(&source)
-        {
-            self.record(View {
-                name: served_name,
-                file_path: file_path.to_owned(),
-                source,
-                stamp,
-            });
+        if let Some((served_name, source)) = served {
+            if file_path.is_empty() {
+                note_use(&self.skills.dir, &served_name);
+            }
+            if let Some(stamp) = stamp(&source) {
+                self.record(View {
+                    name: served_name,
+                    file_path: file_path.to_owned(),
+                    source,
+                    stamp,
+                });
+            }
         }
         output
     }
@@ -451,6 +459,23 @@ impl SkillView {
                 ])
             })
     }
+}
+
+/// Appends one line of a served `SKILL.md` of `name` to the [`USAGE_LOG`] of `dir`, the file
+/// made with mode 0600; a failure, or a name the line cannot hold, is ignored.
+fn note_use(dir: &Path, name: &str) {
+    if name.contains(['\t', '\n']) {
+        return;
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let _ = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(dir.join(USAGE_LOG))
+        .and_then(|mut log| log.write_all(format!("{secs}\t{name}\n").as_bytes()));
 }
 
 /// Where a viewed skill lies: the skills directory, the skill's directory unless it is a flat

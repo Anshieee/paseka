@@ -75,6 +75,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the file is required and checked whole against C9, and each `PASEKA_*` setting variable wins
   over its key. A test, fake or CI driver that starts `paseka-engine` writes a valid C9 document or
   points at an empty one.
+- `skill_view` (`src/tools/skills.rs`) appends `<unix seconds>\t<name>` to
+  `<engine.skills_dir>/.usage.log` (`tools::USAGE_LOG`, 0600) after it served a skill's
+  `SKILL.md`, and ignores any failure of that write; it is the engine's only part of the plugin
+  host's skills curator (ADR-0195 section 3), which reads and compacts the file. Keep it that
+  small: the release binary is close to its budget.
 - `night` (`src/night.rs`, `src/night/`) is the night gardener of ADR-0078, an owner-designed
   addition, not a port: `paseka-engine night` runs once and exits, under
   `deploy/systemd/paseka-night.service` and its timer. It reaches the gateway, the garden (C7) and

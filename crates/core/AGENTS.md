@@ -285,5 +285,19 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   bounds what a later release removes, and no other file of the layer is touched. The lint of a
   skill (`plugins/skill_lint.rs`, ported, ADR-0195 section 4) runs in CI on every shipped skill in
   `tests/skills_lint.rs`; an error there fails the build, a warning is printed.
+- The skills' curator (`plugins/skill_curator.rs`, ported, ADR-0195 section 3) changes only the
+  agent's own skills of `engine.skills_dir`, never `core/`, a `plugin-<name>/` or a dot
+  directory, and never deletes: an own skill unused for 90 days (the newest of its last line in
+  the engine's `.usage.log`, its `SKILL.md`'s mtime and the curator's first night) or the less
+  recently active of two with one name or one body moves into `.archive/<dir>-<unix>/` with a
+  `.curator.json` note; one unused for 30 days, or with a lint error (`skill_lint` with the tools
+  of `PASEKA_TOOLS`, which `tests/skills_lint.rs` keeps equal to the sources' family words, and
+  of the installed packages), is only reported. A pass drops the usage log's lines older than 90
+  days and appends one line of counts to `<plugins.state>/skills-curator.jsonl`. The daemon's
+  loop runs `skill_curator::nightly` once a logical day at `NIGHT_AT` (05:00 local, after the
+  night gardener), its first night only recorded in `skills-curator.state`, and sleeps until its
+  next time; `paseka-plugins skills-curate [--dry-run]` runs a pass by hand and prints its
+  report. The pass takes the time as an argument, so its unit tests use a fixed clock;
+  `tests/skills_curator.rs` runs the command.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: as the root `AGENTS.md`, "Commands", says.
