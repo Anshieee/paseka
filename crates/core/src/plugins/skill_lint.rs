@@ -648,6 +648,13 @@ pub fn skill_files(dir: &Path) -> Vec<std::path::PathBuf> {
     found
 }
 
+/// The text of the top-level frontmatter key `key` of `content`, unquoted; none when the
+/// frontmatter is malformed or lacks the key.
+pub fn field(content: &str, key: &str) -> Option<String> {
+    let (front, _) = split(content).ok()?;
+    front.get(key).map(str::to_owned)
+}
+
 /// The frontmatter `name` of each `SKILL.md` of `files`, else its directory's name.
 pub fn skill_names(files: &[std::path::PathBuf]) -> Vec<String> {
     files

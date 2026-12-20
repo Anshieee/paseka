@@ -62,8 +62,8 @@ in doubt and the calls are independent, batch them.";
 /// Guidance that comes with the `memory` tool: what goes to the garden and what to the memory
 /// stores, and how to phrase a memory entry; the English seed of `core::MEMORY_GUIDANCE`
 /// (ADR-0161: facts the owner asks to remember go to the garden, not to MEMORY.md). The
-/// reference's sentence that saves a new way of doing something with the skill tool is left out:
-/// the engine has no tool that writes a skill (ADR-0020 section 2).
+/// reference's sentence that saves a new way of doing something with the skill tool comes only
+/// with `skill_manage`, after this text (ADR-0020 section 2, ADR-0195 section 2).
 const MEMORY_GUIDANCE: &str = "You have two places to remember things across sessions.\n\
 Facts about the owner's life go to the garden: about him, the people around him, his affairs, \
 work, money, documents, places, events and dates. When the owner asks you to remember such a \
@@ -86,6 +86,16 @@ responses' ✓ — 'Always respond concisely' ✗. 'Project uses pytest with xdi
 with pytest -n 4' ✗. Imperative phrasing gets re-read as a directive in later sessions and can \
 cause repeated work or override the user's current request. Procedures and workflows belong in \
 skills, not memory.";
+
+/// What `core::MEMORY_GUIDANCE` adds when `skill_manage` is offered (ADR-0195 section 2): the
+/// reference's sentence of its memory guidance on saving a skill and the first paragraph of its
+/// skills guidance, which it joins after the memory guidance.
+const SKILLS_GUIDANCE: &str = "If you've discovered a new way to do something, solved a \
+problem that could be necessary later, save it as a skill with the skill tool. When you work out \
+a non-trivial workflow, record it with skill_manage for future reuse.\n\
+When using a skill and finding it outdated, incomplete, or wrong, patch it immediately with \
+skill_manage(action='patch') \u{2014} don't wait to be asked. Skills that aren't maintained \
+become liabilities.";
 
 const WEEKDAYS: [&str; 7] = [
     "Sunday",
@@ -165,6 +175,8 @@ pub struct Brain {
     pub skills_index: bool,
     /// Whether the session offers `web_search`, which the skills index then names.
     pub web: bool,
+    /// Whether the session offers `skill_manage`, which the skills index then names.
+    pub skill_manage: bool,
     /// The safeguards and meta-skills that follow SOUL.md.
     pub core: Core,
 }
@@ -220,7 +232,7 @@ pub fn build(brain: &Brain, host: &Host, zone: &Zone, now: i64) -> Result<String
     // The skills index leads this tier: a changed index re-reads only the tail of a cached
     // prefix.
     let skills_index = if brain.skills_index {
-        skills::index(&brain.skills, brain.web)
+        skills::index(&brain.skills, brain.web, brain.skill_manage)
     } else {
         String::new()
     };

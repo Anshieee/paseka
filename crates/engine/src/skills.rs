@@ -1,7 +1,8 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! Skills as files: a directory holding one directory per skill with its `SKILL.md`, grouped
 //! under category directories. The system prompt indexes them and the skill tools list and
-//! read them; both scan the directory only when they run.
+//! read them; both scan the directory only when they run. [`nudge`] is the hint of an owner turn
+//! to save the previous turn's way as a skill.
 
 pub mod frontmatter;
 
@@ -10,6 +11,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use frontmatter::{Mapping, Yaml};
+use paseka_contracts::generated::c4g::{BlockType, Message, Role};
 
 use crate::tools::{normalize_line_endings, repr};
 
@@ -207,5 +209,102 @@ fn py_repr(value: &Yaml) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+/// The tool steps of a turn from which the next owner turn suggests saving a skill: the
+/// reference's `creation_nudge_interval` (ADR-0195 section 2).
+pub const NUDGE_STEPS: usize = 10;
+
+/// The line for an owner turn's ephemeral context, never journaled, when the turn `history`
+/// ends with took at least [`NUDGE_STEPS`] steps with tool calls and none of them called
+/// `skill_manage` (ADR-0195 section 2): the reference's nudge after `creation_nudge_interval`
+/// tool iterations, stateless, in place of its background review fork.
+pub fn nudge(history: &[Message]) -> Option<String> {
+    let mut steps = 0;
+    for message in history.iter().rev() {
+        let mut calls = message
+            .content
+            .iter()
+            .filter(|b| b.r#type == BlockType::ToolUse)
+            .peekable();
+        if message.role == Role::Assistant {
+            steps += usize::from(calls.peek().is_some());
+            if calls.any(|b| {
+                b.name
+                    .as_deref()
+                    .is_some_and(|n| n.ends_with("skill_manage"))
+            }) {
+                return None;
+            }
+        } else if message.role == Role::User
+            && !message
+                .content
+                .iter()
+                .any(|b| b.r#type == BlockType::ToolResult)
+        {
+            break;
+        }
+    }
+    (steps >= NUDGE_STEPS).then(|| {
+        format!(
+            "The previous task took {steps} tool steps. If it worked out a reusable way of doing \
+             something, offer the owner to record it with skill_manage for future reuse."
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use paseka_contracts::generated::c4g::Block;
+
+    use super::*;
+
+    fn message(role: Role, kind: BlockType, name: &str) -> Message {
+        Message {
+            role,
+            content: vec![Block {
+                r#type: kind,
+                text: (kind == BlockType::Text).then(|| name.to_owned()),
+                media_type: None,
+                path: None,
+                base64: None,
+                id: None,
+                name: (kind == BlockType::ToolUse).then(|| name.to_owned()),
+                input: None,
+                content: None,
+                is_error: None,
+                parts: None,
+                vendor: None,
+                opaque: None,
+            }],
+        }
+    }
+
+    /// An owner message, then `steps` steps each calling `tool`, then the answer.
+    fn turn(steps: usize, tool: &str) -> Vec<Message> {
+        let mut history = vec![message(Role::User, BlockType::Text, "Sort it out.")];
+        for _ in 0..steps {
+            history.push(message(Role::Assistant, BlockType::ToolUse, tool));
+            history.push(message(Role::User, BlockType::ToolResult, ""));
+        }
+        history.push(message(Role::Assistant, BlockType::Text, "Done."));
+        history
+    }
+
+    #[test]
+    fn ten_tool_steps_without_skill_manage_bring_the_nudge() {
+        let nudge = nudge(&turn(10, "terminal")).unwrap();
+        assert!(
+            nudge.starts_with("The previous task took 10 tool steps."),
+            "{nudge}"
+        );
+        assert_eq!(nudge(&turn(9, "terminal")), None);
+        assert_eq!(nudge(&turn(12, "mcp__plugins__skill_manage")), None);
+        // Only the last turn counts.
+        let mut history = turn(10, "terminal");
+        history.extend(turn(2, "terminal"));
+        assert_eq!(nudge(&history), None);
+        assert_eq!(nudge(&[]), None);
     }
 }

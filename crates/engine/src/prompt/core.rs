@@ -91,6 +91,9 @@ pub struct Offered {
     /// The hive's tools, `hive_create` among them, offered with an MCP server named
     /// [`crate::hive::SERVER`] in [`config::MCP_SERVERS`].
     pub hive: bool,
+    /// The plugin host's `skill_manage`, offered with its MCP server
+    /// [`crate::tools::plugins::SERVER`] and [`config::SKILLS_DIR`] (ADR-0195 section 2).
+    pub skills: bool,
 }
 
 impl Offered {
@@ -102,14 +105,17 @@ impl Offered {
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
+        let servers = config.names(config::MCP_SERVERS, env(config::MCP_SERVERS.env));
+        let serves = |server: &str| servers.iter().any(|name| name == server);
         Ok(Self {
             web: config
                 .text(config::WEB_HELPER, env(config::WEB_HELPER.env))?
                 .is_some(),
-            hive: config
-                .names(config::MCP_SERVERS, env(config::MCP_SERVERS.env))
-                .iter()
-                .any(|name| name == crate::hive::SERVER),
+            hive: serves(crate::hive::SERVER),
+            skills: serves(crate::tools::plugins::SERVER)
+                && config
+                    .path(config::SKILLS_DIR, env(config::SKILLS_DIR.env))
+                    .is_ok(),
         })
     }
 }
@@ -274,7 +280,8 @@ impl Core {
     /// Every shipped item with its default text; the task-delegation text points to `task_board`
     /// when set, else to the hive's tools when `offered` has the hive, else says that no task
     /// board is configured. The search text names `web_search` only when `offered` has the web
-    /// tools, and the owner-channel, background-work and memory texts are in `language`.
+    /// tools, the memory text ends with the skills guidance only when it has `skill_manage`, and
+    /// the owner-channel, background-work and memory texts are in `language`.
     pub fn defaults(task_board: Option<&Path>, offered: Offered, language: Language) -> Self {
         let items = DEFAULTS
             .iter()
@@ -293,18 +300,18 @@ impl Core {
                     _ => text.to_owned(),
                 },
             })
-            .chain(GUIDANCE.iter().map(|&(id, text)| {
-                Item {
-                    id,
-                    kind: Kind::Guidance,
-                    text: match id {
-                        OWNER_CHANNEL => owner_channel(language),
-                        BACKGROUND_WORK => background_work(language),
-                        MEMORY_GUIDANCE => memory_guidance(language),
-                        _ => text,
+            .chain(GUIDANCE.iter().map(|&(id, text)| Item {
+                id,
+                kind: Kind::Guidance,
+                text: match id {
+                    OWNER_CHANNEL => owner_channel(language).to_owned(),
+                    BACKGROUND_WORK => background_work(language).to_owned(),
+                    MEMORY_GUIDANCE if offered.skills => {
+                        format!("{}\n{}", memory_guidance(language), super::SKILLS_GUIDANCE)
                     }
-                    .to_owned(),
-                }
+                    MEMORY_GUIDANCE => memory_guidance(language).to_owned(),
+                    _ => text.to_owned(),
+                },
             }))
             .collect();
         Self { items }

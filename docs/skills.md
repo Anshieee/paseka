@@ -70,3 +70,17 @@ Without `--dry-run` it runs a pass now. To restore an archived skill, move its d
 to the place its note's `from` names (for example `mv .archive/notes-1767225600 notes` in the
 skills directory) and remove the `.curator.json` note from it. The usage log keeps only its
 last 90 days.
+
+## Skills the assistant writes
+
+When the plugin host runs (its MCP server `plugins` is in `engine.mcp_servers`) and
+`engine.skills_dir` is set, the assistant has the tool `skill_manage`: it creates a skill of its
+own, rewrites or patches one, adds or removes a file under the skill's `references/`,
+`templates/`, `scripts/` or `assets/`, and deletes one. It writes only its own layer: a skill
+under `core/` or a `plugin-<name>/` directory is never written, and a new skill may not take the
+name of any existing one. A deleted skill is not removed: it moves to `.archive/<name>-<time>/`
+in the skills directory, with a note of when and from where, so you can move it back by hand.
+
+After a task that took ten or more tool steps without saving anything, the assistant's next turn
+reminds it that it may offer you to save the way it worked out as a skill; it asks you before it
+creates or deletes one.

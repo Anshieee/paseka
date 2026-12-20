@@ -22,8 +22,9 @@ approaches. Load the skill even if you think you could handle the task with basi
 {basic_tools}. Skills also encode the user's preferred approach, conventions, and \
 quality standards for tasks like code review, planning, and testing \u{2014} load them even for \
 tasks you already know how to do, because the skill defines how it should be done here.\n\
-After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing \
-steps, had wrong commands, or needed pitfalls you discovered, update it before finishing.\n\
+{manage}After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was \
+missing steps, had wrong commands, or needed pitfalls you discovered, update it before \
+finishing.\n\
 \n\
 <available_skills>\n";
 
@@ -36,9 +37,12 @@ const WITH_WEB: &str = "web_search or terminal";
 /// The basic tool [`HEAD`] names without `web_search`: a text about a tool comes with its tool.
 const WITHOUT_WEB: &str = "terminal";
 
-/// The index of `skills`, naming `web_search` only when `web` is offered; empty when the
-/// directory is absent or shows no skill.
-pub(super) fn index(skills: &Skills, web: bool) -> String {
+/// The sentence of [`HEAD`] that names `skill_manage`, there only when it is offered.
+const MANAGE: &str = "If a skill has issues, fix it with skill_manage(action='patch').\n";
+
+/// The index of `skills`, naming `web_search` only when `web` is offered and `skill_manage`
+/// only when `manage` is; empty when the directory is absent or shows no skill.
+pub(super) fn index(skills: &Skills, web: bool, manage: bool) -> String {
     let dir = &skills.dir;
     if !dir.exists() {
         return String::new();
@@ -107,7 +111,9 @@ pub(super) fn index(skills: &Skills, web: bool) -> String {
             }
         }
     }
-    let head = HEAD.replace("{basic_tools}", if web { WITH_WEB } else { WITHOUT_WEB });
+    let head = HEAD
+        .replace("{basic_tools}", if web { WITH_WEB } else { WITHOUT_WEB })
+        .replace("{manage}", if manage { MANAGE } else { "" });
     format!("{head}{}{TAIL}", lines.join("\n"))
 }
 

@@ -7,6 +7,8 @@ Amended by: ADR-0172 (section 6: `engine.index_file` leaves C9, a file holding i
 Amended by: ADR-0051 (`session_search` and its place in the prompt), ADR-0138 (the core's prompt
 texts live in a store), ADR-0140 (steer).
 Amended by: ADR-0161 (the memory guidance of the stable tier sends facts to the garden).
+Amended by: ADR-0195 (with the plugin host's `skill_manage` offered, the skills guidance and the
+skill sentences of section 2 and section 4 come back).
 
 ## Context
 
@@ -55,8 +57,8 @@ their environment variables are listed in `docs/dev/runbooks/engine-live-smoke.m
 |---|---|---|
 | The default identity when SOUL.md is absent or blank | `agent/prompt_builder.py` `DEFAULT_AGENT_IDENTITY`; `agent/system_prompt.py` | It names the reference product, which the engine is not. A missing or blank SOUL.md fails the turn with an error naming the file. |
 | The help guidance about the reference product and its documentation | `agent/prompt_builder.py` `HERMES_AGENT_HELP_GUIDANCE` | Same reason; the engine carries no such skill or documentation. |
-| Guidance of tools the engine does not have: session search, skill management, kanban, computer use | `agent/prompt_builder.py` `SESSION_SEARCH_GUIDANCE`, `SKILLS_GUIDANCE`, `KANBAN_GUIDANCE`, `computer_use_guidance` | The reference adds each only with its tool; each comes with its tool here. |
-| The sentence of `MEMORY_GUIDANCE` that saves a new way of doing something as a skill with the skill tool | `agent/prompt_builder.py` `MEMORY_GUIDANCE` | The engine has no tool that writes a skill (`skill_manage`); the sentence comes with it, as in section 4. |
+| Guidance of tools the engine does not have: session search, kanban, computer use | `agent/prompt_builder.py` `SESSION_SEARCH_GUIDANCE`, `KANBAN_GUIDANCE`, `computer_use_guidance` | The reference adds each only with its tool; each comes with its tool here. The first paragraph of `SKILLS_GUIDANCE` comes with the plugin host's `skill_manage`, after the memory guidance (ADR-0195 section 2); its "Skill Safety Rule" on `[SKILL_PRUNED]` markers stays out, since the engine's compaction writes no such marker (ADR-0025). |
+| The sentence of `MEMORY_GUIDANCE` that saves a new way of doing something as a skill with the skill tool, in its place | `agent/prompt_builder.py` `MEMORY_GUIDANCE` | It comes with the plugin host's `skill_manage` (ADR-0195 section 2), after the memory guidance with the skills guidance, in English in both install languages. |
 | The user-profile guidance in place of the memory guidance | `agent/prompt_builder.py` `USER_PROFILE_GUIDANCE`; `agent/system_prompt.py` | The reference sends it when the MEMORY store is switched off and the USER store on; the engine has no store switches (ADR-0016 section 13). |
 | The mid-turn steering note | `agent/prompt_builder.py` `STEER_CHANNEL_NOTE` | Its text names the reference product. The engine's steer (C6 `steer_turn`) words its own message (ADR-0140 section 6). |
 | The subscription prompt | `agent/prompt_builder.py` `build_nous_subscription_prompt` | Provider-specific; providers live in qb (ADR-0009). |
@@ -103,7 +105,7 @@ description. No directory, or no skill in it, leaves the index out.
 | Part | Upstream | Why |
 |---|---|---|
 | The sentence that sends the model to the reference product's own skill for questions about the reference product | `agent/prompt_builder.py` `_build_skills_system_prompt_inner` | It names the reference product and a skill the engine does not carry, as the help guidance of section 2. |
-| The sentence `If a skill has issues, fix it with skill_manage(action='patch').` | `agent/prompt_builder.py` `_build_skills_system_prompt_inner` | The engine has no `skill_manage`; the sentence comes with it. |
+| The sentence `If a skill has issues, fix it with skill_manage(action='patch').` without `skill_manage` | `agent/prompt_builder.py` `_build_skills_system_prompt_inner` | The sentence comes with the plugin host's `skill_manage` (ADR-0195 section 2). |
 | The index is off unless `engine.skills_index` is on | `agent/prompt_builder.py` `build_skills_system_prompt` (always built when the skill tools are loaded) | The owner's thin-core design (ADR-0054): skills are found through `skills_list` and `skill_view`, not listed in every request. |
 | The in-process cache of rendered indexes and the snapshot file in the skills directory | `agent/prompt_builder.py` `_SKILLS_PROMPT_CACHE`, `_load_skills_snapshot`, `_write_skills_snapshot`, `_build_skills_manifest` | The engine builds the prompt once per session and stores it (section 1), so the index is scanned only then; the snapshot would write into the skills directory. |
 | The names-only demotion of categories outside the coding context | `agent/prompt_builder.py` `build_skills_system_prompt` (`compact_categories`); `agent/coding_context.py` | Part of the coding posture of section 2, which is off on the secretary's surface. |

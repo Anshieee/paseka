@@ -299,5 +299,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   next time; `paseka-plugins skills-curate [--dry-run]` runs a pass by hand and prints its
   report. The pass takes the time as an argument, so its unit tests use a fixed clock;
   `tests/skills_curator.rs` runs the command.
+- The agent's own skill writer `skill_manage` (`plugins/skill_manage.rs`, ported, ADR-0195
+  section 2) is a tool of the MCP face, listed and called only while `engine.skills_dir` is set:
+  it writes only the agent's own layer, never `core/` or a `plugin-<name>/` directory (by name,
+  category, found skill or a path through a link), refuses a new skill whose name any skill
+  holds, writes files through a temporary file and a rename with mode 0644, attaches the lint to
+  a created skill as advice, and `delete` moves the skill to `.archive/<name>-<unix time>/` with
+  the curator's `.curator.json` note (reason `deleted`), deleting nothing. Its unit tests cover every action and refusal;
+  `tests/plugins.rs` calls it over the daemon's MCP face.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: as the root `AGENTS.md`, "Commands", says.

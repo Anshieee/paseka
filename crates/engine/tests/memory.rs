@@ -48,6 +48,7 @@ impl Stores {
             },
             skills_index: false,
             web: false,
+            skill_manage: false,
             core: Core::defaults(None, Offered::default(), Language::En),
         };
         fs::create_dir_all(dir.path("memories")).unwrap();

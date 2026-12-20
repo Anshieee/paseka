@@ -64,23 +64,70 @@ The six core skills are `outbound-writing`, `hive-tasks`, `mail-triage`, `inboun
 core`. They name only tools paseka has, defer to the event policies of the core (the evening
 summary, reminders) and repeat no safeguard of the core tier.
 
-### 2. The agent's own skills: `skill_manage` (next change)
+### 2. The agent's own skills: `skill_manage`
 
-`skill_manage` ports `tools/skill_manager_tool.py`: actions `create`, `edit`, `patch`,
-`write_file` and `remove_file` with the reference's argument shapes, its validation
-(`_validate_name`, `_validate_category`, `_validate_frontmatter`, `_validate_content_size`) and
-its texts, the lint of section 4 attached to a successful write as the reference attaches its
-linter's findings. It writes only the agent's own layer: a name or category `core` or
-`plugin-<name>`, a path inside either layer, and a new skill whose name a core or plugin skill
-already holds are refused with one error text the model sees. `delete` moves the skill into
-`.archive/` (which no scan enters) instead of deleting it. The tool is served by the plugin host
-on its MCP face, beside the core goals' tools, since the host already writes the directory and the
-engine binary has no room for the port; its tool name reaches the model as the host's other tools
-do. The hint to save a skill is the reference's `SKILLS_GUIDANCE` sentence and the sentence of
-`MEMORY_GUIDANCE` that ADR-0020 left out, both offered only with the tool (ADR-0020 section 6),
-and the reference's nudge after a turn of at least ten tool iterations without `skill_manage`
-(`creation_nudge_interval`), as one line of the next owner turn's ephemeral context instead of
-the reference's background review fork, which would spend a model call of its own per nudge.
+`skill_manage` (`crates/core/src/plugins/skill_manage.rs`) ports `tools/skill_manager_tool.py`:
+actions `create`, `edit`, `patch`, `delete`, `write_file` and `remove_file` with the reference's
+schema and argument shapes, its dispatcher's texts, its validation (`_validate_name`,
+`_validate_category`, `_validate_frontmatter` with the 60-character description of a new skill,
+`_validate_content_size`, `_validate_file_path` with `ALLOWED_SUBDIRS`, `MAX_SKILL_FILE_BYTES`),
+`_find_skill`, `_add_description_prompt_preview` and `_attach_lint_findings`: the lint of section
+4 is attached to a created skill as `lint_warnings` and `lint_hint`, advice that never refuses,
+as the reference attaches its linter's findings to `create` only. The hard frontmatter checks are
+the lint's errors of the same rules and texts. The answer is the reference's JSON (`success`,
+`message`, `error`, `path` relative to the skills directory, ...).
+
+It writes only the agent's own layer: a name or category `core` or `plugin-<name>`, a skill found
+in either layer (one text: "Skill 'x' belongs to the core layer, which is read-only; create your
+own skill instead."), a path that resolves into either layer or out of the skills directory
+through a link, and a new skill whose name any skill of any layer already holds (the reference's
+collision check) are refused. Where an own skill and a core or plugin skill share a name, the own
+one is the one written. A file is written whole through a temporary file and a rename with mode
+0644; directories are made as usual. `delete` moves the skill directory to
+`<skills_dir>/.archive/<name>-<unix time>/` (`-2`, `-3`, ... when that exists), which no scan of
+the engine or the lint enters, with the curator's note `.curator.json` (section 3; reason
+`deleted`, the time, the former path and `absorbed_into` when given), removes the category directory it leaves empty, and never deletes a
+file; `absorbed_into` is checked as the reference checks it.
+
+The tool is served by the plugin host on its MCP face beside the core goals' tools, listed and
+called only while `engine.skills_dir` is set, since the host already writes the directory and the
+engine binary has no room for the port; it reaches the model as `mcp__plugins__skill_manage`.
+
+Deviations from `tools/skill_manager_tool.py`:
+
+- The fuzzy matcher of `patch` (`tools/fuzzy_match.py`, nine strategies, about 1,200 lines, ported
+  for the engine's `patch` in `crates/engine/src/tools/fuzzy.rs`, which the core cannot link) is
+  two strategies here: the exact match, then a match of whole lines compared without their
+  surrounding whitespace, replaced without re-indenting; the texts of a non-unique match, of
+  identical strings and of no match are the reference's, without its closest-lines hint (the
+  answer carries the file's first 500 characters, as there).
+- `delete` archives instead of deleting (above); the reference deletes outside its curator.
+- `SKILL.md` and `<any>/SKILL.md` as `file_path` name the skill's own `SKILL.md`; the reference
+  joins the second form under the skill directory.
+- The not-found text names no profile, and the schema's description names no product path,
+  pinning or curator command: it says that new skills go into the agent's own skills and that
+  `core/` and `plugin-*/` are read-only.
+- Not ported: the org mirror and its auto-propose, profiles, the background-review guards and
+  read-before-write marks, the pinned guard, the write approval gate, the audit ledger, the usage
+  telemetry, the sync push, the prompt cache clear (the engine scans skills each session) and the
+  security scanner (off by default there).
+
+The hint to save a skill is offered only with the tool (ADR-0020 section 6): `prompt::core::Offered`
+has `skills` when `engine.mcp_servers` names the plugin host's server `plugins` and
+`engine.skills_dir` is set. Then the memory guidance ends with the sentence of the reference's
+`MEMORY_GUIDANCE` that ADR-0020 left out and the first paragraph of its `SKILLS_GUIDANCE` (in
+English in both install languages, as the other guidance texts without a locale; the reference
+joins the two guidance texts in one block), and the skills index, when on, carries its sentence
+`If a skill has issues, fix it with skill_manage(action='patch').` The reference's nudge after a
+turn of at least ten tool iterations without `skill_manage` (`creation_nudge_interval`, 10) is
+stateless here: when a top-level owner turn starts and the tool is offered, the engine counts the
+assistant messages with tool calls after the last user message of the loaded history that is
+not a tool result (the owner's message; a steer or a policy's continuation inside the turn ends
+the count early, so the hint errs on the side of silence); ten or more, none of them calling a
+tool whose name ends in `skill_manage`, add one line to the turn's ephemeral context, never
+journaled (`skills::nudge`), instead of the reference's background review fork, which would
+spend a model call of its own per nudge. The reference counts iterations across turns until
+`skill_manage` resets the counter; here only the previous turn counts.
 
 ### 3. The skills' curator
 
