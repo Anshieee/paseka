@@ -277,5 +277,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   both. `tests/aims.rs` drives the store,
   `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock,
   `tests/aim_ops.rs` the ops over the client socket, and `tests/aim_feed.rs` the feed.
+- The core's skills (`plugins/core_skills.rs`, ADR-0195 section 1): every file of the
+  directory `src/plugins/core_skills/` (one directory with a `SKILL.md` per skill; English,
+  nothing personal), built in with `include_str!` (a unit test keeps `FILES` equal to the
+  tree), written by `paseka-plugins serve` at its start into `core/` of `engine.skills_dir` with
+  mode 0444 through a temporary file and a rename; the layer's manifest `.paseka-core.manifest`
+  bounds what a later release removes, and no other file of the layer is touched. The lint of a
+  skill (`plugins/skill_lint.rs`, ported, ADR-0195 section 4) runs in CI on every shipped skill in
+  `tests/skills_lint.rs`; an error there fails the build, a warning is printed.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: as the root `AGENTS.md`, "Commands", says.
