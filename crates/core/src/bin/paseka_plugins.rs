@@ -5,7 +5,8 @@
 //! it runs and done here under its lock when it does not; `check DIR` loads a package folder as
 //! the host would, with no config, daemon or install; `install SOURCE` puts an own plugin's
 //! package folder or archive into `plugins.dir` and `remove NAME` takes it away again
-//! (ADR-0177 section 12); `exec` is the launcher of one program run.
+//! (ADR-0177 section 12); `skills-curate` runs the skills' curator by hand and prints its report
+//! (ADR-0195 section 3); `exec` is the launcher of one program run.
 
 #![forbid(unsafe_code)]
 
@@ -26,7 +27,8 @@ use paseka_contracts::plugin_client::{ClientOp, ClientRequest, PluginEntry, Plug
 use paseka_core::cli::{flags, version};
 use paseka_core::connectors::Launch;
 use paseka_core::plugins::host::now;
-use paseka_core::plugins::manifest::Package;
+use paseka_core::plugins::manifest::{self, Package};
+use paseka_core::plugins::skill_curator::{self, Pass, State, Trigger};
 use paseka_core::plugins::{Host, Settings, client, core_skills, install, mcp, run};
 
 const USAGE: &str = "usage: paseka-plugins --version
@@ -35,6 +37,7 @@ const USAGE: &str = "usage: paseka-plugins --version
        paseka-plugins enable NAME [--config PATH]
        paseka-plugins disable NAME [--config PATH]
        paseka-plugins check DIR
+       paseka-plugins skills-curate [--dry-run] [--config PATH]
        paseka-plugins install DIR|ARCHIVE [--config PATH]
        paseka-plugins remove NAME [--yes] [--config PATH]
        paseka-plugins exec NAME STORE PROGRAM --read PACKAGE --direct -- PROGRAM
@@ -91,6 +94,20 @@ fn main() -> ExitCode {
                 .collect();
             match flags(rest.into_iter(), ["--config"]) {
                 Some([config]) => remove_package(config.as_deref(), &name, yes),
+                None => usage(),
+            }
+        }
+        Some("skills-curate") => {
+            let mut dry_run = false;
+            let rest: Vec<OsString> = args
+                .filter(|a| {
+                    let flag = a == "--dry-run";
+                    dry_run |= flag;
+                    !flag
+                })
+                .collect();
+            match flags(rest.into_iter(), ["--config"]) {
+                Some([config]) => skills_curate(config.as_deref(), dry_run),
                 None => usage(),
             }
         }
@@ -240,7 +257,8 @@ fn serve(flag: Option<&Path>) -> ExitCode {
 /// summary when its time has come (ADR-0139), runs the plugins' due jobs (ADR-0151), sends the
 /// core goals' morning summary, their due-day message and the lone goal nudge when they are due
 /// (ADR-0143) and sleeps until the next boundary, the next due delivery, a retry, the summary's
-/// time, the next job, the messages' time or a wake-up, for ever.
+/// time, the next job, the messages' time, the skills' curator's night (ADR-0195 section 3) or a
+/// wake-up, for ever.
 fn run_loop(host: &Host) {
     loop {
         let now = now();
@@ -267,6 +285,8 @@ fn run_loop(host: &Host) {
         let lone = host.lone_message(now);
         // The fold events of the plugins' notifies over their hourly limit (ADR-0177 section 14).
         let folds = host.notify_folds(now);
+        // The skills' curator, once a logical day after the night gardener (ADR-0195 section 3).
+        let curator = skill_curator::nightly(host, now);
         let now = paseka_core::plugins::host::now();
         let mut next = host.next_boundary(now).min(now + MAX_SLEEP);
         if let Some(retry) = retry {
@@ -291,6 +311,9 @@ fn run_loop(host: &Host) {
             next = next.min(at.max(now));
         }
         if let Some(at) = folds {
+            next = next.min(at.max(now));
+        }
+        if let Some(at) = curator {
             next = next.min(at.max(now));
         }
         let wait = u64::try_from(next - now).unwrap_or(0);
@@ -550,6 +573,44 @@ fn remove_package(flag: Option<&Path>, name: &str, yes: bool) -> ExitCode {
         return fail(&e);
     }
     print(&format!("removed {}\n", removal_line(&removed)))
+}
+
+/// Runs one pass of the skills' curator over `engine.skills_dir` and prints its report; with
+/// `dry_run` it moves and writes nothing (ADR-0195 section 3). A pass by hand runs whatever the
+/// day and leaves the nightly pass's day as it is.
+fn skills_curate(flag: Option<&Path>, dry_run: bool) -> ExitCode {
+    let settings = match settings(flag) {
+        Ok(settings) => settings,
+        Err(e) => return refuse(&e),
+    };
+    let Some(skills_dir) = settings.skills_dir.clone() else {
+        return fail("engine.skills_dir is not set: there are no skills to curate");
+    };
+    let now = now();
+    let mut state = State::read(&settings.state);
+    let since = state.since.unwrap_or(now);
+    let (packages, _) = manifest::discover(&settings.dir);
+    let tools = skill_curator::known_tools(&packages);
+    let pass = Pass {
+        skills_dir: &skills_dir,
+        state_dir: &settings.state,
+        tools: &tools,
+        now,
+        since,
+        dry_run,
+        trigger: Trigger::Manual,
+    };
+    let report = match skill_curator::curate(&pass) {
+        Ok(report) => report,
+        Err(e) => return fail(&e),
+    };
+    if !dry_run && state.since.is_none() {
+        state.since = Some(now);
+        if let Err(e) = state.write(&settings.state) {
+            say(&e);
+        }
+    }
+    print(&report.text())
 }
 
 /// Loads the package folder `dir` as the host does, its name checked only by the grammar:

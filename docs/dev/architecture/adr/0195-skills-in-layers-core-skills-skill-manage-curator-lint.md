@@ -82,19 +82,64 @@ and the reference's nudge after a turn of at least ten tool iterations without `
 (`creation_nudge_interval`), as one line of the next owner turn's ephemeral context instead of
 the reference's background review fork, which would spend a model call of its own per nudge.
 
-### 3. The skills' curator (later change)
+### 3. The skills' curator
 
-The curator ports the deterministic part of `agent/curator.py` (`apply_automatic_transitions`):
-it runs once a night in the plugin host's loop, over the agent's own layer only. A skill whose
-last use is older than 30 days (`DEFAULT_STALE_AFTER_DAYS`) is reported stale; older than 90
-(`DEFAULT_ARCHIVE_AFTER_DAYS`), it moves into `.archive/` with a note of when and why. A skill
-the lint of section 4 finds pointing to a missing tool, path or skill is reported. Two skills
-with the same name, or the same text, are joined into the more used one and the other archived
-with an `absorbed_into` note. It never deletes a file. Each run writes one metrics line (skills
-per layer, uses in the last 30 days, stale, archived, broken) beside the host's state. Uses come
-from one line per `skill_view` that the engine appends to a usage file of the skills directory,
-the engine's only part of it. The reference's model-driven consolidation stays out: it is off by
-default there too.
+`crates/core/src/plugins/skill_curator.rs` ports the deterministic part of `agent/curator.py`
+(`apply_automatic_transitions` with `DEFAULT_STALE_AFTER_DAYS` 30 and
+`DEFAULT_ARCHIVE_AFTER_DAYS` 90, the state file, the run report) and what it needs of
+`tools/skill_usage.py` (the last activity, the archive, the restore). The reference's
+model-driven consolidation stays out: it is off by default there too.
+
+- **Uses.** `skill_view` of the engine appends `<unix seconds>\t<name>\n` to
+  `<engine.skills_dir>/.usage.log` (append, created 0600) after it served a skill's `SKILL.md`,
+  the name the frontmatter's; a failure is ignored and never fails the tool. It is the engine's
+  only part (about a hundred bytes of the release binary). Deviation from
+  `_skill_view_with_bump`: a view of a linked file and the repeat-view stub are not counted, and
+  the reference's separate view, use and patch counters are this one line (a linked file is read
+  after its `SKILL.md`, so the last activity differs by minutes at most).
+- **Scope.** One pass looks at every directory of `engine.skills_dir` with a `SKILL.md`, never
+  under a dot directory (`.archive/` among them) or through a symbolic link, never inside another
+  skill. Those under `core/` and `plugin-<name>/` are counted for the metrics and their names
+  known to the lint; only the others, the agent's own, are ever changed.
+- **Last activity** of an own skill: the newest of its last line in the usage log, the mtime of
+  its `SKILL.md` (the reference's `created_at` and `last_patched_at`) and the curator's first
+  night. Not used for 30 days, it is reported stale; for 90 days, it moves into
+  `.archive/<directory name>-<unix seconds>/` (a counter appended when taken) with a note
+  `.curator.json`: the reason `unused`, when, its last activity and where it was. The
+  reference's states `active`, `stale` and `archived` are not stored: stale is recomputed each
+  night, archived is the directory's place. There is no pin and no cron protection: the
+  reference's pins live in its usage file and its cron jobs name skills; paseka has neither.
+- **First night.** As `should_run_now` seeds `last_run_at` instead of running, the first night
+  only records itself in the state; since every own skill's clock starts at the latest then, no
+  skill written before the usage log existed is archived for want of uses.
+- **Duplicates** (paseka's own, the reference leaves them to the model's consolidation): two own
+  skills with the same name, or the same body after the frontmatter, are joined: the one with the
+  newer last activity stays, the other moves into the archive with the note's reason `duplicate`
+  and `absorbed_into` its directory. No text is merged.
+- **Broken.** `skill_lint::lint_skill` with every skill name of every layer and the tools of
+  `skill_curator::PASEKA_TOOLS` (the words of a tool family in the sources of the engine, the
+  hive's tools server and the plugin host, kept equal to them by `tests/skills_lint.rs`, so the
+  curator knows what CI knows) and of every installed plugin package. An own skill with an error
+  is reported with its rule ids and never changed.
+- **Never deletes.** A skill only moves; to restore one, move its directory back to the note's
+  `from` (the reference's `restore_skill` does that move). The usage log alone loses lines: each
+  pass drops those older than 90 days and malformed ones (a temporary file and a rename), so it
+  never grows without bound; a line the engine appends between the read and the rename is lost.
+- **Outputs**, in `plugins.state`: one JSON line per pass in `skills-curator.jsonl` (`time`,
+  `trigger`, skills per layer, `uses_30d` with its total and the count of each own skill, and the
+  counts `stale`, `archived`, `duplicates_joined`, `broken`), the last pass's report
+  `skills-curator.report` (the reference's run report, one file), the state
+  `skills-curator.state` (its first night, the last logical day of its nightly pass) and the lock
+  `skills-curator.lock` of a pass that changes something. The host says one stderr line of
+  counts per pass.
+- **When.** The plugin host's loop runs it once a logical day (`engine.timezone`,
+  `engine.day_start`) at 05:00 local time, after the night gardener's 03:30 timer, its delay and
+  its run, or at the loop's next pass that day when the host was down then; its next time is one
+  of the deadlines the loop sleeps until. Not the reference's seven-day interval: a pass is a walk
+  of one directory, and a daily one keeps the stale list and the metrics current. Without
+  `engine.skills_dir` it never runs. `paseka-plugins skills-curate [--dry-run] [--config PATH]`
+  runs a pass by hand and prints its report, whatever the day; `--dry-run` moves and writes
+  nothing.
 
 ### 4. The lint
 
@@ -121,6 +166,8 @@ workflow, and its records reach the site as the other evals' do.
 
 ## Consequences
 
+- After the upgrade that brings the curator, the agent's own skills keep their place for at
+  least 90 days from its first night, and are reported stale no sooner than 30 days after it.
 - An install gets the six core skills at the first start of `paseka-plugins` after an upgrade,
   under `core/` of its skills directory; an install whose `engine.skills_dir` is unset gets none.
 - A directory `core/` an agent made before this change keeps its files; the host adds its own

@@ -60,7 +60,7 @@ const PLATFORMS: [&str; 4] = ["linux", "macos", "windows", "darwin"];
 
 /// The families of tool names: a snake-case word starting with one of these names a tool, and
 /// the lint checks that the tool exists.
-const TOOL_FAMILIES: [&str; 20] = [
+pub const TOOL_FAMILIES: [&str; 20] = [
     "activity_",
     "aim_",
     "archive_",

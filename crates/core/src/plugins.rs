@@ -15,6 +15,7 @@ pub mod registry;
 mod rights;
 pub mod run;
 pub mod series;
+pub mod skill_curator;
 pub mod skill_lint;
 
 use std::ffi::OsString;
