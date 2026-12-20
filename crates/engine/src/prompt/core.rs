@@ -106,13 +106,13 @@ impl Offered {
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
         let servers = config.names(config::MCP_SERVERS, env(config::MCP_SERVERS.env));
-        let serves = |server: &str| servers.iter().any(|name| name == server);
+        let named = |server: &str| servers.iter().any(|name| name == server);
         Ok(Self {
             web: config
                 .text(config::WEB_HELPER, env(config::WEB_HELPER.env))?
                 .is_some(),
-            hive: serves(crate::hive::SERVER),
-            skills: serves(crate::tools::plugins::SERVER)
+            hive: named(crate::hive::SERVER),
+            skills: named(crate::tools::plugins::SERVER)
                 && config
                     .path(config::SKILLS_DIR, env(config::SKILLS_DIR.env))
                     .is_ok(),

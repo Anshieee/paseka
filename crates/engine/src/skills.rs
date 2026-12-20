@@ -294,10 +294,10 @@ mod tests {
 
     #[test]
     fn ten_tool_steps_without_skill_manage_bring_the_nudge() {
-        let nudge = nudge(&turn(10, "terminal")).unwrap();
+        let line = nudge(&turn(10, "terminal")).unwrap();
         assert!(
-            nudge.starts_with("The previous task took 10 tool steps."),
-            "{nudge}"
+            line.starts_with("The previous task took 10 tool steps."),
+            "{line}"
         );
         assert_eq!(nudge(&turn(9, "terminal")), None);
         assert_eq!(nudge(&turn(12, "mcp__plugins__skill_manage")), None);
