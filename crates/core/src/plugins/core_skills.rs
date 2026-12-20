@@ -1,4 +1,4 @@
-//! The core's skills (ADR-0195 section 1): the files of the repository's `skills/`, built into
+//! The core's skills (ADR-0195 section 1): the files of `core_skills/` beside this file, built into
 //! the plugin host and written at each start of `serve` into the core layer [`LAYER`] of
 //! `engine.skills_dir`, each read-only ([`MODE`]). The layer's manifest [`MANIFEST`] lists the
 //! files the host wrote, so a file a later release no longer ships is removed, and nothing else
@@ -17,32 +17,32 @@ pub const MANIFEST: &str = ".paseka-core.manifest";
 /// The mode of a written file: read-only for everyone.
 pub const MODE: u32 = 0o444;
 
-/// Every file of the repository's `skills/`, its path relative to it and its text. A test checks
+/// Every file of `core_skills/` beside this file, its path relative to it and its text. A test checks
 /// that the list is the tree.
 pub const FILES: [(&str, &str); 6] = [
     (
         "daily-briefings/SKILL.md",
-        include_str!("../../../../skills/daily-briefings/SKILL.md"),
+        include_str!("core_skills/daily-briefings/SKILL.md"),
     ),
     (
         "grounded-search/SKILL.md",
-        include_str!("../../../../skills/grounded-search/SKILL.md"),
+        include_str!("core_skills/grounded-search/SKILL.md"),
     ),
     (
         "hive-tasks/SKILL.md",
-        include_str!("../../../../skills/hive-tasks/SKILL.md"),
+        include_str!("core_skills/hive-tasks/SKILL.md"),
     ),
     (
         "inbound-documents/SKILL.md",
-        include_str!("../../../../skills/inbound-documents/SKILL.md"),
+        include_str!("core_skills/inbound-documents/SKILL.md"),
     ),
     (
         "mail-triage/SKILL.md",
-        include_str!("../../../../skills/mail-triage/SKILL.md"),
+        include_str!("core_skills/mail-triage/SKILL.md"),
     ),
     (
         "outbound-writing/SKILL.md",
-        include_str!("../../../../skills/outbound-writing/SKILL.md"),
+        include_str!("core_skills/outbound-writing/SKILL.md"),
     ),
 ];
 
@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn the_shipped_list_is_every_file_of_the_skills_tree() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/core_skills");
         let mut found = Vec::new();
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
@@ -198,7 +198,7 @@ mod tests {
         found.sort();
         let mut listed: Vec<String> = FILES.iter().map(|(rel, _)| (*rel).to_owned()).collect();
         listed.sort();
-        assert_eq!(listed, found, "FILES must list skills/ exactly");
+        assert_eq!(listed, found, "FILES must list core_skills/ exactly");
         for (rel, text) in FILES {
             assert_eq!(
                 fs::read_to_string(root.join(rel)).unwrap(),

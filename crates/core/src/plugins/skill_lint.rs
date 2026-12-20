@@ -83,8 +83,18 @@ const TOOL_FAMILIES: [&str; 20] = [
     "web_",
 ];
 
-/// Path prefixes that are a person's home directory: personal, never in a shipped skill.
-const HOME_PREFIXES: [&str; 4] = ["/home/", "/root/", "/Users/", "~/"];
+/// The first components of an absolute path that make it a person's home directory: personal,
+/// never in a shipped skill. A path starting with `~/` is one too.
+const HOME_ROOTS: [&str; 3] = ["home", "root", "Users"];
+
+/// Whether `word` is a path in a home directory.
+fn home_path(word: &str) -> bool {
+    word.starts_with("~/")
+        || word
+            .strip_prefix('/')
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(first, _)| HOME_ROOTS.contains(&first))
+}
 
 /// How much a finding weighs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -530,7 +540,7 @@ fn check_references(
             ));
         }
         // A path in a home directory.
-        if HOME_PREFIXES.iter().any(|p| word.starts_with(p)) && once(format!("home {word}")) {
+        if home_path(word) && once(format!("home {word}")) {
             findings.push(Finding::error(
                 "home-path",
                 format!(
@@ -709,7 +719,7 @@ mod tests {
         let skills = vec!["mail-triage".to_owned()];
         let text = GOOD.replace(
             "load mail-triage for letters.",
-            "load mail-sorting, call hive_creat, keep engine.skills_dir, see /home/someone/x.",
+            "load mail-sorting, call hive_creat, keep engine.skills_dir, see /Users/someone/x.",
         );
         let findings = lint_content(&text, None, known(&tools, &skills));
         assert_eq!(

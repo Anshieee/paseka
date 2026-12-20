@@ -62,9 +62,6 @@ of the classes; `cargo xtask arch` enforces them.
 - `plugins/<name>/`: a first-party plugin package (ADR-0126, ADR-0129): `plugin.toml`, `schema/`,
   `locale.json`, `skills/`, `views/`, `seed/` and `evals/`. Data only: the program is the crate
   `crates/plugin-<name>`. Fictional data only.
-- `skills/`: the core's skills, one directory with a `SKILL.md` each, built into `paseka-plugins`
-  and written read-only into `core/` of `engine.skills_dir` (ADR-0195). English, nothing personal;
-  `crates/core/tests/skills_lint.rs` lints them.
 - `contracts/`: the language-neutral contracts, their fixtures and `CHANGELOG.md` (hard rule 3).
 - `ecosystem.lock`: the pins of class-1 products (hard rule 4).
 - `xtask/`: the repository checks, `cargo xtask <command>`; the commands are listed in

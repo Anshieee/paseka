@@ -1,8 +1,10 @@
 //! The lint of every skill the repository ships (ADR-0195 section 4): the core's skills of
-//! `skills/` and the plugins' skills of `plugins/<name>/skills/`. Errors fail the test; warnings
+//! `crates/core/src/plugins/core_skills/` and the plugins' skills of `plugins/<name>/skills/`. Errors fail the test; warnings
 //! are printed. The tools a skill may name are every quoted snake-case word of the engine, the
 //! hive's tools server, the plugin host and the plugins' manifests, a superset of the tools the
 //! agent can have; the skills it may load are the shipped ones.
+
+#![allow(missing_docs, clippy::unwrap_used)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -72,7 +74,7 @@ fn known_tools() -> Vec<String> {
 
 fn shipped_skills() -> Vec<PathBuf> {
     let root = root();
-    let mut found = skill_lint::skill_files(&root.join("skills"));
+    let mut found = skill_lint::skill_files(&root.join("crates/core/src/plugins/core_skills"));
     for entry in fs::read_dir(root.join("plugins")).unwrap().flatten() {
         found.extend(skill_lint::skill_files(&entry.path().join("skills")));
     }
@@ -124,7 +126,7 @@ fn every_shipped_skill_passes_the_lint() {
 
 #[test]
 fn every_core_skill_is_marked_as_the_core_layer_and_written_in_ascii() {
-    for skill in skill_lint::skill_files(&root().join("skills")) {
+    for skill in skill_lint::skill_files(&root().join("crates/core/src/plugins/core_skills")) {
         let text = fs::read_to_string(&skill).unwrap();
         assert!(text.contains("    layer: core\n"), "{}", skill.display());
         assert!(text.is_ascii(), "{} is English ASCII", skill.display());

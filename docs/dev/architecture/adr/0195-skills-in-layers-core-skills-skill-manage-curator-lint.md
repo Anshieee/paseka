@@ -39,9 +39,10 @@ user's edit of a shipped skill, and lets the agent write anywhere there with
 
 `engine.skills_dir` holds three layers, all listed, indexed and viewed by the engine as before:
 
-- `core/`, the core's skills: the files of the repository's `skills/`, built into
-  `paseka-plugins` (`crates/core/src/plugins/core_skills.rs`, `include_str!` of each file, a test
-  that the list is the tree) and written at each start of `paseka-plugins serve`, which starts
+- `core/`, the core's skills: the files of `crates/core/src/plugins/core_skills/`, one directory
+  per skill, built into `paseka-plugins` (`crates/core/src/plugins/core_skills.rs`,
+  `include_str!` of each file, which `cargo xtask arch` allows only beside or below the source
+  file; a test that the list is the tree) and written at each start of `paseka-plugins serve`, which starts
   before the engine. A file is written through a temporary file and a rename with mode 0444 when
   its bytes differ; `core/.paseka-core.manifest` lists what the host wrote, so a file a later
   release drops is removed, with the directories it leaves empty, and no other file of `core/` is
@@ -124,11 +125,12 @@ workflow, and its records reach the site as the other evals' do.
   under `core/` of its skills directory; an install whose `engine.skills_dir` is unset gets none.
 - A directory `core/` an agent made before this change keeps its files; the host adds its own
   beside them and from then on owns only the files of its manifest.
-- A change to `skills/` is a change of `paseka-plugins`' binary and runs the whole CI.
+- A change to `crates/core/src/plugins/core_skills/` is a change of `paseka-plugins`' binary and
+  runs the whole CI.
 
 ## Alternatives
 
-- Ship `skills/` as release files placed by `deploy/install.sh` and linked into the skills
+- Ship the skills as release files placed by `deploy/install.sh` and linked into the skills
   directory by `deploy/bootstrap.sh`: more moving parts in two scripts and their tests, and a link
   a custom `engine.skills_dir` would miss.
 - Have the engine write the core layer or serve `skill_manage`: it has no room in its budget.
