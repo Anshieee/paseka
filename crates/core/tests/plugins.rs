@@ -1108,7 +1108,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     // The agent's own skill writer (ADR-0195 section 2), listed with `engine.skills_dir`: it
     // writes the agent's own layer and refuses the core's.
     assert!(names.contains(&"skill_manage".to_owned()), "{names:?}");
-    let content = "---\nname: tidy-notes\ndescription: When the owner asks to tidy notes.\n\
+    let skill_text = "---\nname: tidy-notes\ndescription: When the owner asks to tidy notes.\n\
                    ---\n# Tidy notes\n\n## When to use\n- Tidy the notes.\n";
     let created = rpc(
         port,
@@ -1117,12 +1117,12 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         4,
         "tools/call",
         &json!({"name": "skill_manage", "arguments":
-                {"action": "create", "name": "tidy-notes", "content": content}}),
+                {"action": "create", "name": "tidy-notes", "content": skill_text}}),
     );
     assert_eq!(created["isError"], json!(false), "{created}");
     assert_eq!(created["structuredContent"]["path"], json!("tidy-notes"));
     let written = scratch.0.join("skills/tidy-notes/SKILL.md");
-    assert_eq!(fs::read_to_string(&written).unwrap(), content);
+    assert_eq!(fs::read_to_string(&written).unwrap(), skill_text);
     assert_eq!(
         fs::metadata(&written).unwrap().permissions().mode() & 0o777,
         0o644
@@ -1134,7 +1134,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         5,
         "tools/call",
         &json!({"name": "skill_manage", "arguments":
-                {"action": "edit", "name": "outbound-writing", "content": content}}),
+                {"action": "edit", "name": "outbound-writing", "content": skill_text}}),
     );
     assert_eq!(refused["isError"], json!(true), "{refused}");
     assert_eq!(
