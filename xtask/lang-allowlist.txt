@@ -45,6 +45,7 @@ input  plugins/*/evals/
 input  plugins/*/seed/
 
 # Russian input in code and tests: messages, names and word lists the code reads, as string literals.
+input  crates/api/tests/core_refusal_node.mjs
 input  crates/api/tests/waiting_node.mjs
 input  crates/channels/tests/inbox.rs
 input  crates/channels/tests/media.rs

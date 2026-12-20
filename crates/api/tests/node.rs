@@ -115,6 +115,13 @@ fn text_settings_are_a_line_and_a_multiline_field_saved_as_typed() {
     node("text_settings_node.mjs");
 }
 
+/// Settings → General: a refused goal-nudge value shows the page's own text in its language, never the host's English
+/// with the raw key, and the field goes back to the stored value.
+#[test]
+fn a_refused_core_setting_is_localized_and_the_field_keeps_the_stored_value() {
+    node("core_refusal_node.mjs");
+}
+
 /// One order on a tab: the day's summary on one line (red only out of its target), the day's records, the Monday to
 /// Sunday week, no catalogue or 30-day chart on the nutrition tab; a table's main columns until "In detail", dates
 /// with their month, a table of months headed "Month".

@@ -1319,7 +1319,8 @@
       note.textContent = t('settings_saved');
       return saved;
     }, function (err) {
-      note.textContent = t('fn_failed', { m: err.message });
+      // A refusal of the host is English text with the raw key: the page says it in its own language instead.
+      note.textContent = err.code === 'invalid' ? t('core_refused') : t('fn_failed', { m: err.message });
       throw err;
     });
   }
@@ -1438,7 +1439,8 @@
       const entry = byKey[key];
       if (!entry) return null;
       const input = h('input', { type: 'number', id: key, min: '1', step: '1', value: entry.value || '', title: t('goals_more_note') });
-      input.addEventListener('change', function () { save(key, input.value.trim()); });
+      // A refused value leaves the field at the stored one (save resolves either way, with byKey current).
+      input.addEventListener('change', function () { save(key, input.value.trim()).then(function () { input.value = byKey[key].value; }); });
       return h('label.gn-num', { for: key }, t(pre) + ' ', input, ' ' + t(post));
     };
     // A cadence value: a number of days, or days separated by commas; empty restores the default.
@@ -1448,7 +1450,7 @@
       const attrs = { type: type, id: key, value: entry.value || '', placeholder: entry.default || '', title: t('aims_more_note') };
       if (type === 'number') { attrs.min = '1'; attrs.step = '1'; }
       const input = h('input', attrs);
-      input.addEventListener('change', function () { save(key, input.value.trim()); });
+      input.addEventListener('change', function () { save(key, input.value.trim()).then(function () { input.value = byKey[key].value; }); });
       return h('label.gn-num', { for: key }, t(pre) + ' ', input, ' ' + t(post));
     };
     body.appendChild(h('details.gn-more', null, h('summary', { text: t('goals_more') }),
