@@ -148,7 +148,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `tests/aim_explore.rs`, `tests/aims_eval.rs` and the unit tests of `aim_run`.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
-  the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
+  the guidance texts, `owner_channel`, the rules of every turn with the owner of ADR-0138
+  section 7, in the install language (the Russian one in `src/prompt/owner_channel.ru.md`),
+  `background_work`, the owner's flow for long work of ADR-0140 section 8,
   with its seed in the install language of `engine.language`, the Russian one in the locale file
   `src/prompt/background_work.ru.md`, enabled only with an MCP server `hive`; a seed names an
   optional tool only when `prompt::core::Offered` has it, ADR-0020 section 6), and `memory_guidance`, also in the install language (the

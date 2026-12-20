@@ -114,6 +114,9 @@ impl Offered {
     }
 }
 
+/// The id of the guidance on talking to the owner: whether to answer, how briefly, and when to
+/// stay silent.
+pub const OWNER_CHANNEL: &str = "owner_channel";
 /// The id of the guidance on finishing the job with real results.
 pub const TASK_COMPLETION: &str = "task_completion";
 /// The id of the guidance on long tasks and the work the machinery moves to the background.
@@ -123,12 +126,13 @@ pub const PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
 /// The id of the guidance that comes with the `memory` tool.
 pub const MEMORY_GUIDANCE: &str = "memory_guidance";
 
-/// The guidance texts in prompt order; the background-work and memory texts are set by
-/// [`Core::defaults`] in the install language. The background-work text reaches the system
+/// The guidance texts in prompt order; the owner-channel, background-work and memory texts are set
+/// by [`Core::defaults`] in the install language. The background-work text reaches the system
 /// prompt only when the hive is offered ([`Core::seeds`]); the
 /// last one never reaches the system prompt: it frames the `<goals-today>` block of an owner turn
 /// with an offer (ADR-0143 section 6).
-const GUIDANCE: [(&str, &str); 5] = [
+const GUIDANCE: [(&str, &str); 6] = [
+    (OWNER_CHANNEL, ""),
     (TASK_COMPLETION, super::TASK_COMPLETION_GUIDANCE),
     (BACKGROUND_WORK, ""),
     (PARALLEL_TOOL_CALLS, super::PARALLEL_TOOL_CALL_GUIDANCE),
@@ -191,6 +195,25 @@ or an error of its own, or any other technical reply about how the assistant wor
 \"not today\" or asks for fewer nudges, call goal_nudges with pause_until or set. When he asks for a softer or \
 harsher line, that is your voice: keep it in memory, not in a setting.";
 
+/// The seed of `owner_channel` in English: the rules of every turn with the owner. It leaves out
+/// what a safeguard already says (`no_unasked_messages`: nothing to other people unasked) and names
+/// no optional tool (ADR-0020 section 6): a reaction is set with whatever reaction tool the turn
+/// has, and `NO_REPLY` is the channel's marker of intentional silence.
+const OWNER_CHANNEL_EN: &str = "# Talking to the owner
+These rules hold in every turn.
+- First decide whether the owner needs an answer at all. When nothing needs saying, answer \
+exactly NO_REPLY.
+- Answer briefly and start with the result; give details only when they are asked for or needed \
+to act.
+- When nothing is needed from the owner (a thanks, an acknowledgement, a done notice), put a \
+reaction on the message instead of text, then answer NO_REPLY.
+- Stay silent about technical events: restarts, retries, errors you have handled, background \
+bookkeeping. Mention one only when it changes what the owner gets or must do.
+- Ask for a password, token, key or code only through /secret, never in the chat.";
+
+/// The seed of `owner_channel` in Russian, a locale file.
+const OWNER_CHANNEL_RU: &str = include_str!("owner_channel.ru.md");
+
 /// The seed of `background_work` in English: the owner's flow for long work (ADR-0140 section 8).
 const BACKGROUND_WORK_EN: &str = "# Long and background work
 A clearly big task: create a hive card for it at once with hive_create and say that the result \
@@ -204,6 +227,14 @@ const BACKGROUND_WORK_RU: &str = include_str!("background_work.ru.md");
 
 /// The seed of `memory_guidance` in Russian, a locale file (ADR-0161).
 const MEMORY_GUIDANCE_RU: &str = include_str!("memory_guidance.ru.md");
+
+/// The seed of `owner_channel` in `language`.
+fn owner_channel(language: Language) -> &'static str {
+    match language {
+        Language::En => OWNER_CHANNEL_EN,
+        Language::Ru => py_strip(OWNER_CHANNEL_RU),
+    }
+}
 
 /// The seed of `memory_guidance` in `language`.
 fn memory_guidance(language: Language) -> &'static str {
@@ -243,7 +274,7 @@ impl Core {
     /// Every shipped item with its default text; the task-delegation text points to `task_board`
     /// when set, else to the hive's tools when `offered` has the hive, else says that no task
     /// board is configured. The search text names `web_search` only when `offered` has the web
-    /// tools, and the background-work and memory texts are in `language`.
+    /// tools, and the owner-channel, background-work and memory texts are in `language`.
     pub fn defaults(task_board: Option<&Path>, offered: Offered, language: Language) -> Self {
         let items = DEFAULTS
             .iter()
@@ -267,6 +298,7 @@ impl Core {
                     id,
                     kind: Kind::Guidance,
                     text: match id {
+                        OWNER_CHANNEL => owner_channel(language),
                         BACKGROUND_WORK => background_work(language),
                         MEMORY_GUIDANCE => memory_guidance(language),
                         _ => text,

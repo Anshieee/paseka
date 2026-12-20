@@ -1119,7 +1119,7 @@ fn the_system_prompt_is_built_once_per_session_and_survives_brain_changes_and_re
 
     let sent = systems(&fake);
     assert!(sent[0].starts_with("You are the test assistant.\n\n# Safeguards\n"));
-    assert!(sent[0].contains("Say so instead.\n\n# Finishing the job\n"));
+    assert!(sent[0].contains("Say so instead.\n\n# Talking to the owner\n"));
     assert!(sent[0].contains(
         "]\n══════════════════════════════════════════════\nNotes live in the test brain.\n\n"
     ));
@@ -2466,7 +2466,7 @@ fn by_default_the_prompt_carries_the_core_and_neither_the_skills_index_nor_a_rem
     let core = system
         .strip_prefix("You are the test assistant.\n\n# Safeguards\n")
         .unwrap();
-    let (core, _) = core.split_once("\n\n# Finishing the job\n").unwrap();
+    let (core, _) = core.split_once("\n\n# Talking to the owner\n").unwrap();
     assert_eq!(core.lines().filter(|l| l.starts_with("Never ")).count(), 3);
     assert!(core.ends_with(&format!(
         "Task delegation: to file a task or hand one out, read {} with read_file. It gives the \

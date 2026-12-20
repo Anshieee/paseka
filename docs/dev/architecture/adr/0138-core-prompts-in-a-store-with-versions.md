@@ -113,6 +113,20 @@ the text in force with Save, "back to the seed", a line diff against the seed, t
 versions with their reason, a diff against the text in force and Confirm and Reject, and the
 folded history with "use this version" on each confirmed version.
 
+### 7. Amendment of 2026-12-20: the owner-channel rules
+
+The owner (2026-12-20) asked for five to seven lines of rules on talking to the owner that hold in
+every turn. They are a twelfth id, `owner_channel`, a guidance text right after the safeguards and
+meta-skills, its seed in `engine.language` (the Russian one in the locale file
+`crates/engine/src/prompt/owner_channel.ru.md`): decide each turn whether to answer at all, and
+when nothing needs saying answer exactly `NO_REPLY`, the channel's marker of intentional silence;
+answer briefly and start with the result; when nothing is needed from the owner, a reaction on the
+message instead of text; silence about technical events; a password, token, key or code only
+through `/secret`. It does not repeat `no_unasked_messages` (nothing to other people without a
+direct command) or the stash tool's description, and names no optional tool (ADR-0020 section 6):
+the reaction is set with the reaction tool the turn has. As every guidance text it has no
+`engine.core` settings and is edited on the Advanced page.
+
 ## Consequences
 
 - The owner edits the core in the web without touching `paseka.toml` or the code; an update of
