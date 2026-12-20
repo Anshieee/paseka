@@ -27,7 +27,7 @@ use paseka_core::cli::{flags, version};
 use paseka_core::connectors::Launch;
 use paseka_core::plugins::host::now;
 use paseka_core::plugins::manifest::Package;
-use paseka_core::plugins::{Host, Settings, client, install, mcp, run};
+use paseka_core::plugins::{Host, Settings, client, core_skills, install, mcp, run};
 
 const USAGE: &str = "usage: paseka-plugins --version
        paseka-plugins serve [--config PATH]
@@ -179,6 +179,20 @@ fn serve(flag: Option<&Path>) -> ExitCode {
         Ok(host) => Arc::new(host),
         Err(e) => return fail(&e),
     };
+    // The core's skills, read-only in their own layer, before the engine may list them (ADR-0195
+    // section 1); a failure is said and the host serves on.
+    if let Some(dir) = &host.settings().skills_dir {
+        match core_skills::sync(dir) {
+            Ok(synced) if synced != core_skills::Synced::default() => say(&format!(
+                "core skills: {} written, {} removed in {}",
+                synced.written,
+                synced.removed,
+                dir.join(core_skills::LAYER).display()
+            )),
+            Ok(_) => {}
+            Err(e) => say(&format!("core skills: {e}")),
+        }
+    }
     let server = Arc::new(mcp::Server::new(Arc::clone(&host), token));
     let spawned = thread::Builder::new()
         .name("mcp".into())

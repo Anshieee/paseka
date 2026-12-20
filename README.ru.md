@@ -76,7 +76,7 @@ Telegram-бота и ваш id и запускает службы: бота, а�
 - [Защита сервера](deploy/ansible/README.md), [установка, обновление и релизы](docs/install.md), [юниты systemd](docs/systemd.md),
   [пример настроек](docs/paseka.example.toml), [бюджеты ресурсов](docs/budgets.md)
 - [Командная строка](docs/cli.md), [дашборд](docs/dashboard.md), [секреты](docs/secrets.md),
-  [плагины и питание](docs/plugins.md), [обратная связь](docs/feedback.md),
+  [плагины и питание](docs/plugins.md), [навыки](docs/skills.md), [обратная связь](docs/feedback.md),
   [коннекторы источников](docs/connectors.md)
 - [Бэкап и восстановление](docs/runbooks/backup-restore.md),
   [переезд на новый сервер](docs/runbooks/fresh-host-restore.md),

@@ -89,7 +89,7 @@ about your life, source connectors, the web dashboard. Standalone products such 
 - [Server hardening](deploy/ansible/README.md), [install, upgrade and release](docs/install.md), [systemd units](docs/systemd.md),
   [example config](docs/paseka.example.toml), [resource budgets](docs/budgets.md)
 - [Command line](docs/cli.md), [web dashboard](docs/dashboard.md), [secrets](docs/secrets.md),
-  [plugins and nutrition](docs/plugins.md), [feedback](docs/feedback.md),
+  [plugins and nutrition](docs/plugins.md), [skills](docs/skills.md), [feedback](docs/feedback.md),
   [source connectors](docs/connectors.md)
 - [Backup and restore](docs/runbooks/backup-restore.md),
   [moving to a fresh host](docs/runbooks/fresh-host-restore.md),

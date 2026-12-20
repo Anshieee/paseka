@@ -21,6 +21,7 @@ mod common;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -1036,6 +1037,19 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         assert!(Instant::now() < until, "the daemon did not start");
         thread::sleep(Duration::from_millis(50));
     }
+    // The core's skills are written read-only before the host serves (ADR-0195 section 1).
+    let core = scratch.0.join("skills/core/outbound-writing/SKILL.md");
+    while !core.exists() {
+        assert!(
+            Instant::now() < until,
+            "the core layer is written at the start"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        fs::metadata(&core).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
     let token = fs::read_to_string(&settings.env_file)
         .unwrap()
         .trim()
