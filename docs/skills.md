@@ -79,7 +79,8 @@ own, rewrites or patches one, adds or removes a file under the skill's `referenc
 `templates/`, `scripts/` or `assets/`, and deletes one. It writes only its own layer: a skill
 under `core/` or a `plugin-<name>/` directory is never written, and a new skill may not take the
 name of any existing one. A deleted skill is not removed: it moves to `.archive/<name>-<time>/`
-in the skills directory, with a note of when and from where, so you can move it back by hand.
+in the skills directory, with the same `.curator.json` note the curator writes (reason
+`deleted`), so you can move it back by hand as above.
 
 After a task that took ten or more tool steps without saving anything, the assistant's next turn
 reminds it that it may offer you to save the way it worked out as a skill; it asks you before it
