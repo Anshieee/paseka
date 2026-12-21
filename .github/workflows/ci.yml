@@ -131,7 +131,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # The prebuilt binary, checked against the checksum in the action's manifest; the action's
       # pin fixes the version (cargo-nextest 0.9.152).
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest
       # crates/hive-mcp/tests/real_hive.rs runs the hive's CLI with the `python3` on PATH; its
@@ -217,7 +217,7 @@ jobs:
           persist-credentials: false
       # The prebuilt binary, checked against the checksum in the action's manifest: the project's own
       # action pulls its base image from Docker Hub in every run, which refuses some of them.
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --log-level warn --all-features check advisories bans licenses sources
