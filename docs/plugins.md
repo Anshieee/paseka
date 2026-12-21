@@ -269,7 +269,7 @@ The plugin `activity` (ADR-0141, ADR-0147, [`plugins/activity`](../plugins/activ
 keeps your activity journal with kinds you make yourself: nothing is built in. Tell the assistant
 what you did ("сделал 30 отжиманий"), and it stores the entry with your words. A kind you have not
 got yet is a question, never a kind: it is created only after your yes, in the chat or under «Ждёт
-вас». An amount is never guessed, and the same kind and amount within the hour is taken for a
+вас». An amount is never guessed, and the same kind and amount within five minutes is taken for a
 duplicate unless you say it was another set. Goals are by day or by week (Monday to Sunday); a day
 without an entry counts as 0. Kinds and goals are also edited in Settings → Plugins → «Спорт и
 движение». Its tab shows one block per goal with what remains, the day's entries and the week by

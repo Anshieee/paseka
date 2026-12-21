@@ -23,7 +23,7 @@ program computes every number; you only pass the owner's words and show its answ
    `amount` opens a question; ask «Сколько?» in one line.
 3. **Words verbatim.** `words` is the owner's message as he wrote it. The kind and the amount are
    what he said, in the kind's unit: «пробежал 5,2 км» is `5.2` of a `km` kind.
-4. **Duplicates.** The same kind and amount within the hour is refused as `duplicate`. Log it
+4. **Duplicates.** The same kind and amount within five minutes is refused as `duplicate`. Log it
    again with `force = true` only when the owner says it was another set.
 5. **Time.** `at` only when the owner names it («утром», «вчера в 19:00»): local `HH:MM` or
    `YYYY-MM-DD HH:MM`. A bare time later than now is yesterday's.

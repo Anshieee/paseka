@@ -50,7 +50,7 @@
     },
     "force": {
      "type": "boolean",
-     "description": "Log even when the same kind and amount was logged within the hour (the owner says it is another one)."
+     "description": "Log even when the same kind and amount was logged within five minutes (the owner says it is another one)."
     }
    }
   },

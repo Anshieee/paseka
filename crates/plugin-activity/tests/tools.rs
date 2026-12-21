@@ -1,6 +1,6 @@
 //! The activity program on a scratch store with the package of this repository (ADR-0141,
 //! ADR-0147, eval `plugin.activity.zeros`): no kind shipped, a new kind only after the owner's
-//! yes, an amount never guessed, a duplicate within the hour refused, an empty day 0, goals by
+//! yes, an amount never guessed, a duplicate within five minutes refused, an empty day 0, goals by
 //! day and week with their state, the week and the period by kind, corrections and the form of
 //! Settings → Plugins. Fictional data only.
 
@@ -264,7 +264,31 @@ fn an_amount_is_never_guessed() {
 }
 
 #[test]
-fn a_duplicate_within_the_hour_is_refused_and_an_empty_day_is_zero() {
+fn equal_entries_more_than_five_minutes_apart_are_both_stored() {
+    let s = Store::new("two-sets");
+    s.kind("отжимания", "count", "sum");
+    s.ok(
+        "activity_log",
+        json!({"words": "сделал 11 отжиманий", "kind": "отжимания", "amount": 11, "at": "08:00"}),
+    );
+    // Thirty-three minutes later: a second set of the same exercise, not a repeated delivery.
+    let second = s.ok(
+        "activity_log",
+        json!({"words": "ещё 11 отжиманий", "kind": "отжимания", "amount": 11, "at": "08:33"}),
+    );
+    assert_eq!(second["logged"]["words"], json!("ещё 11 отжиманий"));
+    assert_eq!(live_entries(&s), 2);
+    // One minute after the second set is a repeated delivery of it: refused.
+    let (code, message) = s.refused(
+        "activity_log",
+        json!({"words": "ещё 11 отжиманий", "kind": "отжимания", "amount": 11, "at": "08:34"}),
+    );
+    assert_eq!(code, RefusalCode::Duplicate, "{message}");
+    assert_eq!(live_entries(&s), 2);
+}
+
+#[test]
+fn a_duplicate_within_five_minutes_is_refused_and_an_empty_day_is_zero() {
     let s = Store::new("dup");
     s.kind("отжимания", "count", "sum");
     let logged = s.ok(
@@ -276,7 +300,7 @@ fn a_duplicate_within_the_hour_is_refused_and_an_empty_day_is_zero() {
     assert_eq!(logged["progress"]["value"], json!(30));
     let (code, message) = s.refused(
         "activity_log",
-        json!({"words": "сделал 30 отжиманий", "kind": "отжимания", "amount": "30", "at": "08:30"}),
+        json!({"words": "сделал 30 отжиманий", "kind": "отжимания", "amount": "30", "at": "08:59"}),
     );
     assert_eq!(code, RefusalCode::Duplicate, "{message}");
     assert_eq!(live_entries(&s), 1);

@@ -40,8 +40,8 @@ tool = "activity_days"
 name = "activity_log"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "Store one activity entry the owner named: words verbatim, the kind in the owner's words (its name or another name of it), the amount in the kind's unit exactly as said. Never guess an amount; never create a kind here: for a kind the owner has not got the program stores nothing and opens a question (asked) whether to create it, with the unit (and aggregate max for a best result) you propose; put it to the owner in one line. An entry of the same kind and amount within the hour is refused as a duplicate unless force is set. Report the entry and the progress it answers (the day's value and each goal's state and what remains)."
-description_ru = "Записать занятие со слов владельца: слова дословно, вид его словами, количество в единицах вида ровно как названо. Количество не угадывать, вид здесь не создавать: для незнакомого вида программа ничего не пишет и открывает вопрос, создать ли его. Дубль того же вида и количества в пределах часа отклоняется без force."
+description_en = "Store one activity entry the owner named: words verbatim, the kind in the owner's words (its name or another name of it), the amount in the kind's unit exactly as said. Never guess an amount; never create a kind here: for a kind the owner has not got the program stores nothing and opens a question (asked) whether to create it, with the unit (and aggregate max for a best result) you propose; put it to the owner in one line. An entry of the same kind and amount within five minutes is refused as a duplicate unless force is set. Report the entry and the progress it answers (the day's value and each goal's state and what remains)."
+description_ru = "Записать занятие со слов владельца: слова дословно, вид его словами, количество в единицах вида ровно как названо. Количество не угадывать, вид здесь не создавать: для незнакомого вида программа ничего не пишет и открывает вопрос, создать ли его. Дубль того же вида и количества в пределах пяти минут отклоняется без force."
 input = "schema/tools.json#/activity_log/input"
 output = "schema/tools.json#/activity_log/output"
 

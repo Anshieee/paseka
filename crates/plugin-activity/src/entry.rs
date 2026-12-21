@@ -1,6 +1,6 @@
 //! The entries (ADR-0147 sections 5 to 7): one from the owner's words with its checks, a question
-//! instead of a guess (a kind the owner has not got, an amount not named), a duplicate within the
-//! hour refused, a correction in place with its revision, and the open questions.
+//! instead of a guess (a kind the owner has not got, an amount not named), a duplicate within five
+//! minutes refused, a correction in place with its revision, and the open questions.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -21,8 +21,9 @@ fn chat_origin() -> String {
 /// Where an entry may come from in phase 1 (a source's `source:<name>` comes with phase 2).
 pub const ORIGINS: [&str; 2] = ["chat", "web"];
 
-/// How near in time two entries of one kind and amount are a duplicate (ADR-0147 section 7).
-pub const DUPLICATE_SECONDS: i64 = 3600;
+/// How near in time two entries of one kind and amount are a duplicate (ADR-0147 section 7): a
+/// repeated delivery of the same message lands within seconds; a second set comes minutes later.
+pub const DUPLICATE_SECONDS: i64 = 300;
 
 /// The arguments of `activity_log`; also the draft a question holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,7 +64,7 @@ fn words_of(words: &str) -> Result<String, Fail> {
     Ok(words.to_owned())
 }
 
-/// An entry of the owner's own of the same kind and amount within the hour of `at`, other than
+/// An entry of the owner's own of the same kind and amount within five minutes of `at`, other than
 /// `except`; a device's entry is never a duplicate, it is a question (ADR-0141 section 4).
 fn duplicate_of(
     conn: &Connection,
@@ -244,7 +245,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
         return Err(Fail {
             code: RefusalCode::Duplicate,
             message: format!(
-                "entry {id} has the same kind and amount within the hour; log it again with \
+                "entry {id} has the same kind and amount within five minutes; log it again with \
                  force = true only when the owner says it is another one"
             ),
         });
@@ -285,7 +286,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
 /// owner or the amount is not named.
 ///
 /// # Errors
-/// The refusals of the checks, an archived kind, a duplicate within the hour.
+/// The refusals of the checks, an archived kind, a duplicate within five minutes.
 pub fn log(conn: &mut Connection, ctx: &Ctx, args: &LogArgs) -> Result<Done, Fail> {
     let tx = conn.transaction()?;
     let done = log_in(&tx, ctx, args, Lacking::Ask)?;

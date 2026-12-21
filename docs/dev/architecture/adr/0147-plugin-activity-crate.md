@@ -56,7 +56,7 @@ owner's data with no list in the package; the calorie balance is out of scope.
    owner's rule of 2026-12-01). A `sum` kind adds the day's entries; a `max` kind takes the best
    one, and its week the best day. The state of a goal is the program's: `over` above a maximum,
    `under` below a minimum, else `met`; `remaining` is what is left to the minimum.
-7. **Duplicates.** An entry of the same kind and amount within the hour of another is refused as
+7. **Duplicates.** An entry of the same kind and amount within five minutes of another is refused as
    `duplicate` unless `force` (the owner says it is another one), as nutrition does.
 8. **What the tab shows** (`views/web.json`): one `stat` per goal in force (today's value, or the
    week's for a weekly goal), "Waiting for you", the day's entries, the ISO week as a matrix of days by
@@ -135,7 +135,7 @@ through that plugin's declared read tools, relayed by the host.
     entries of that kind and day with a revision; «keep mine» deletes the device's and remembers
     their ids, so a re-sync does not bring them back. After the answer, later device entries of
     that kind and day follow it («keep mine» skips them, the others count). A device entry is
-    never a duplicate of the owner's within the hour: it is this question.
+    never a duplicate of the owner's within five minutes: it is this question.
 16. **A device title is data.** The activity's title is kept in `title` and shown; the entry's
     words are neutral («Garmin: бег»), and no kind, question or instruction comes from a title.
     Entries answer `source` (`garmin`) and their `detail` names it, so the tab labels them.
@@ -165,7 +165,7 @@ The whole record is in `archive/`; what holds of it:
   built-in kinds of ADR-0152. Archiving a kind keeps its entries. A past period is judged by the
   goal it had.
 - Section 3: the program does every sum and every goal state. A day with no entry is 0, never
-  "unknown". A duplicate within the hour is refused unless forced.
+  "unknown". A duplicate within five minutes is refused unless forced.
 - Section 4: no device code in activity and none in the core. Sources are connectors that send
   standard data types (ADR-0160). A manual entry and a device's of the same thing become one
   question to the owner; a device type that fits no kind becomes one question too, and the answer
