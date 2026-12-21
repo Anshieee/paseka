@@ -353,7 +353,7 @@ fn retry_later(e: &rusqlite::Error) -> bool {
     matches!(
         e.sqlite_error(),
         Some(err) if matches!(err.code, DatabaseBusy | DatabaseLocked)
-            || err.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
+            || err.extended_code.get() == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
     )
 }
 

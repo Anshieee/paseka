@@ -30,7 +30,7 @@
 # (paseka.toml) and its peak RSS is held to PASEKA_INBOX_MAX_RSS_KB.
 # The `paseka-engine` section follows ADR-0010 section 4; ci/engine_idle.py holds `run` blocked
 # on a silent fake gateway, then `serve` holding one `inbox_turns`, on the same runner disk:
-#   PASEKA_ENGINE_MAX_BINARY_BYTES  static release binary size               (default 4096 KiB)
+#   PASEKA_ENGINE_MAX_BINARY_BYTES  static release binary size               (default 5120 KiB)
 #   PASEKA_ENGINE_MAX_RSS_KB        lowest VmHWM of 3 rounds, each a fresh process
 #                                 and work directory, of `run` blocked on
 #                                 the gateway and of `serve` idle          (default 4096 kB)
@@ -371,7 +371,7 @@ fi
 
 if selected paseka-engine; then
   engine="${3:-$(dirname "$bin")/paseka-engine}"
-  engine_max_bytes="${PASEKA_ENGINE_MAX_BINARY_BYTES:-4194304}"
+  engine_max_bytes="${PASEKA_ENGINE_MAX_BINARY_BYTES:-5242880}"
   engine_max_rss_kb="${PASEKA_ENGINE_MAX_RSS_KB:-4096}"
   engine_max_idle_wakeups="${PASEKA_ENGINE_MAX_IDLE_WAKEUPS:-0}"
   engine_max_search_us="${PASEKA_ENGINE_MAX_SESSION_SEARCH_P50_US:-20000}"

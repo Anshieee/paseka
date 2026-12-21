@@ -108,7 +108,8 @@ The sections named below are those of the retired record, so an old reference st
   of the file, and `file` must not call it dynamically linked. `ci/budgets.sh` does it on every CI
   run and reports it with the RSS and the wake-ups in the engine's budgets annotation.
 - Section 4: `ulei-engine` takes the "every daemon" row except for its static size, which is at
-  most 4,194,304 B (4 MiB, the owner's decision, ADR-0027). Idle RSS is at most 4,096 kB, and idle
+  most 5,242,880 B (5 MiB, the owner's decision of 2026-12-21 for rusqlite 0.44 with the bundled
+  SQLite 3.55, PR #1041; it was 4 MiB, ADR-0027). Idle RSS is at most 4,096 kB, and idle
   means 0 voluntary context switches over 10 s.
 - Idle is each waiting state, and each is held to both limits: `run` blocked on the gateway socket
   before any answer, and `serve` listening with no turn and one held `inbox_turns` (ADR-0036
