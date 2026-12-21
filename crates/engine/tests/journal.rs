@@ -8,6 +8,7 @@ mod fake_gateway;
 mod journal_turns;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -495,6 +496,30 @@ fn the_default_route_survives_a_reopen_and_a_new_session_and_none_clears_it() {
         Journal::open(&path).unwrap().default_route(SLOW).unwrap(),
         None
     );
+}
+
+#[test]
+fn two_sessions_opened_at_once_on_one_key_are_one_session() {
+    let dir = Scratch::new();
+    drop(Journal::open(&db(&dir)).unwrap());
+    for round in 0..50 {
+        let key = format!("race-{round}");
+        let barrier = Arc::new(Barrier::new(2));
+        let openers: Vec<_> = (0..2)
+            .map(|_| {
+                let path = db(&dir);
+                let key = key.clone();
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    let mut journal = Journal::open(&path).unwrap();
+                    barrier.wait();
+                    journal.session(&key).unwrap().id
+                })
+            })
+            .collect();
+        let ids: Vec<u64> = openers.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(ids[0], ids[1], "round {round}: {ids:?}");
+    }
 }
 
 #[test]

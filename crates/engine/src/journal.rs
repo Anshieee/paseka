@@ -388,10 +388,20 @@ impl Journal {
     /// [`Error::InvalidKey`] or [`Error::Sqlite`].
     pub fn session(&mut self, key: &str) -> Result<Session, Error> {
         check_key(key)?;
-        match self.current(key)? {
-            Some(session) => Ok(session),
-            None => self.new_session(key),
+        if let Some(session) = self.current(key)? {
+            return Ok(session);
         }
+        // The read and the insert share one write lock, so two openers of a key with no session
+        // cannot each create one.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let session = match current_of(&tx, key)? {
+            Some(session) => session,
+            None => insert_session(&tx, key)?,
+        };
+        tx.commit()?;
+        Ok(session)
     }
 
     /// The route alias stored with the current session of `key`; `None` when it stores none or
@@ -491,14 +501,7 @@ impl Journal {
 
     /// The session of `key` with the highest id that is not a background session, if any.
     fn current(&self, key: &str) -> Result<Option<Session>, Error> {
-        Ok(self
-            .conn
-            .query_row(
-                &format!("{SESSION} WHERE key=?1 AND parent IS NULL ORDER BY id DESC LIMIT 1"),
-                [key],
-                session_row,
-            )
-            .optional()?)
+        current_of(&self.conn, key)
     }
 
     /// The session `id`, a background one included.
@@ -523,16 +526,7 @@ impl Journal {
     /// [`Error::InvalidKey`] or [`Error::Sqlite`].
     pub fn new_session(&mut self, key: &str) -> Result<Session, Error> {
         check_key(key)?;
-        self.conn
-            .execute("INSERT INTO sessions (key) VALUES (?1)", [key])?;
-        Ok(Session {
-            id: self.conn.last_insert_rowid().cast_unsigned(),
-            key: key.to_owned(),
-            system_prompt: None,
-            route: None,
-            parent: None,
-            detached_turn: None,
-        })
+        insert_session(&self.conn, key)
     }
 
     /// Starts the background session of `turn`, the detached turn `detached`, in one
@@ -1058,6 +1052,31 @@ fn session_row(r: &Row<'_>) -> rusqlite::Result<Session> {
         route: r.get(3)?,
         parent: r.get::<_, Option<i64>>(4)?.map(i64::cast_unsigned),
         detached_turn: r.get(5)?,
+    })
+}
+
+/// The session of `key` with the highest id that is not a background session, if any, read on
+/// `conn`.
+fn current_of(conn: &Connection, key: &str) -> Result<Option<Session>, Error> {
+    Ok(conn
+        .query_row(
+            &format!("{SESSION} WHERE key=?1 AND parent IS NULL ORDER BY id DESC LIMIT 1"),
+            [key],
+            session_row,
+        )
+        .optional()?)
+}
+
+/// Inserts an empty session of `key` on `conn` and returns it.
+fn insert_session(conn: &Connection, key: &str) -> Result<Session, Error> {
+    conn.execute("INSERT INTO sessions (key) VALUES (?1)", [key])?;
+    Ok(Session {
+        id: conn.last_insert_rowid().cast_unsigned(),
+        key: key.to_owned(),
+        system_prompt: None,
+        route: None,
+        parent: None,
+        detached_turn: None,
     })
 }
 

@@ -785,6 +785,11 @@ impl Agent<'_> {
         compactions: &mut usize,
         interrupt: &Interrupt,
     ) -> Result<bool, Ended> {
+        // An interrupt before the request is sent ends the turn with no step: the journal must
+        // not name a request id the gateway never received.
+        if interrupt.is_interrupted() {
+            return Err(Ended::Interrupted);
+        }
         let compacted = self.compact_if_due(live, compactions, interrupt)?;
         live.steer(self.steers.map(Steers::take));
         Ok(compacted)
@@ -1091,10 +1096,15 @@ impl Agent<'_> {
     ) -> Result<Reply, Ended> {
         let mut request = Cow::Borrowed(request);
         let mut retries = 0;
+        let mut resend = false;
         loop {
-            if interrupt.is_interrupted() {
+            // The first attempt is not checked here: the step loop checks the interrupt before it
+            // allocates the request id, and an attempt that starts has written its request
+            // (`Client::turn` sends it), so the step it leaves is a sent one. Each resend checks.
+            if resend && interrupt.is_interrupted() {
                 return Err(Ended::Interrupted);
             }
+            resend = true;
             let error = match self.attempt(&request, tail, interrupt, step) {
                 Err(Ended::Gateway(error)) => error,
                 other => return other,

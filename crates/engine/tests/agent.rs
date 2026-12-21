@@ -395,6 +395,19 @@ fn failing_and_denied_tools_reach_the_next_request_as_is_error() {
 }
 
 #[test]
+fn an_interrupt_before_the_first_send_records_no_step() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![Answer::Hang(vec![route(), text("never")])]);
+    let mut run = Run::new(&dir.0);
+    run.interrupt.interrupt();
+    let out = run.go(&fake);
+
+    assert!(matches!(out.ended, Ended::Interrupted), "{out:?}");
+    assert!(turns(&fake).is_empty(), "{:?}", turns(&fake));
+    assert!(out.steps.is_empty(), "{:?}", out.steps);
+}
+
+#[test]
 fn an_interrupt_during_a_stream_cancels_the_gateway_turn() {
     let dir = Scratch::new();
     let fake = FakeGateway::start(vec![Answer::Hang(vec![route(), text("partial")])]);
