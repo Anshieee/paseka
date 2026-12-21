@@ -240,3 +240,30 @@ also accepts `1.0` and `true`, which no producer sends, and the Rust inbox refus
 - Until the store lands, cargo reports the S1 dependencies of `ulei-core` as unused.
 - Producers that sign a `source_ts` below 1e-4 as a float are refused by the Rust inbox; no
   current producer does.
+
+## Amendment of 2026-12-21: SQLite's memory settings in `LIBSQLITE3_FLAGS`
+
+Beside the omitted modules of section 2, `LIBSQLITE3_FLAGS` sets how bundled SQLite takes its
+memory, for the RSS budgets of every binary that links it. Neither setting changes SQL, a result or
+a file.
+
+- `-DSQLITE_DEFAULT_PCACHE_INITSZ=0`: a page cache allocates a page when it reads one. With the
+  default, 20, each page cache allocated 20 pages (88 KiB at 4 KiB pages) on its first page and
+  wrote a header into every slot, so the whole block was resident. Every connection and every
+  ephemeral b-tree of a query took one: `paseka-engine run` maps 29 of these blocks before its first
+  turn request. `cache_size` still caps each cache. Measured in the `budgets-1` and `budgets-2`
+  jobs against main `8eb5752d` (each figure one CI run, so a difference under about 100 kB can
+  be runner noise):
+
+| Figure | Main | Without the bulk |
+|---|---|---|
+| `paseka-inbox` VmHWM after 10^4 cycles | 3,020 kB | 2,576 kB |
+| `paseka-inbox serve` with `inbox.deliver`, idle VmHWM | 2,292 kB | 2,140 kB |
+| `paseka-garden` VmHWM after 10^4 requests | 4,100 kB | 3,612 kB |
+| `paseka-engine serve` idle VmHWM | 3,792 kB | 3,636 kB |
+| `paseka-engine run` idle VmHWM | 3,980 kB | 3,992 kB |
+| `paseka-inbox` publish p99 | 1,924 us | 564 us |
+| `paseka-engine` `session_search` p50 | 1,847 us | 1,488 us |
+
+  `run` does not gain: its peak is the moment it sends the turn request, when its two journal
+  connections have read about as many pages as the bulk held.
