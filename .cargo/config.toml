@@ -3,8 +3,10 @@
 xtask = "run --quiet --locked --package xtask --"
 
 [env]
-# Bundled SQLite without the optional modules no paseka SQL uses, and without the 20-page bulk
-# allocation of every page cache, so a cache holds only the pages it read (ADR-0007 section 2).
-LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_STAT4 -USQLITE_SOUNDEX -USQLITE_ENABLE_COLUMN_METADATA -USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_JSON -DSQLITE_DEFAULT_PCACHE_INITSZ=0"
+# Bundled SQLite without the optional modules no paseka SQL uses, without the 20-page bulk
+# allocation of every page cache, so a cache holds only the pages it read, and with a lookaside of
+# 12,000 B per connection in place of 48,000 B, all of it written when the connection opens
+# (ADR-0007 section 2 and its amendment of 2026-12-21).
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_STAT4 -USQLITE_SOUNDEX -USQLITE_ENABLE_COLUMN_METADATA -USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_JSON -DSQLITE_DEFAULT_PCACHE_INITSZ=0 -DSQLITE_DEFAULT_LOOKASIDE=1200,10"
 # C code of the static musl binaries carries no unwind tables (ADR-0001 section 8).
 CFLAGS_x86_64_unknown_linux_musl = "-fno-asynchronous-unwind-tables -fno-unwind-tables"

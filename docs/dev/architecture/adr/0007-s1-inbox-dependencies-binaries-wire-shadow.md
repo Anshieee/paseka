@@ -267,3 +267,23 @@ a file.
 
   `run` does not gain: its peak is the moment it sends the turn request, when its two journal
   connections have read about as many pages as the bulk held.
+- `-DSQLITE_DEFAULT_LOOKASIDE=1200,10` in place of SQLite's `1200,40`: each connection threads a
+  free list through its whole lookaside buffer when it opens, so the buffer is resident for the
+  connection's life; at `1200,10` it is 12,000 B (7 slots of 1,200 B and 28 of 128 B) in place of
+  48,000 B. An allocation past it goes to the allocator. `paseka-engine run` holds two journal
+  connections while it waits on the gateway, `serve` more. Measured as above, the lookaside alone
+  against main `8eb5752d`:
+
+| Figure | Main | Lookaside `1200,10` |
+|---|---|---|
+| `paseka-engine run` idle VmHWM | 3,980 kB | 3,944 kB |
+| `paseka-engine serve` idle VmHWM | 3,792 kB | 3,720 kB |
+| `paseka-garden` VmHWM after 10^4 requests | 4,100 kB | 3,904 kB |
+| `paseka-inbox serve` with `inbox.deliver`, idle VmHWM | 2,292 kB | 2,052 kB |
+| `paseka-inbox` publish p99 | 1,924 us | 609 us |
+| `paseka-engine` `session_search` p50 | 1,847 us | 1,524 us |
+| `paseka-memory` put p50, search p50 | 479 us, 2,057 us | 252 us, 1,338 us |
+
+  With both settings, packed relocations in the engine (ADR-0027 section 6) and rusqlite 0.44
+  (SQLite 3.55) on top, `run` measured 3,892 kB (rounds 3,944, 3,944, 3,892) and `serve` 3,444 kB
+  of the 4,096 kB of ADR-0010 section 4.
