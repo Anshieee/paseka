@@ -1,11 +1,12 @@
 # ~/.config/qb/gateway.toml written by deploy/bootstrap.sh in root mode; format: qb's
 # docs/config.md#gateway-config at the commit ecosystem.lock pins. The routes paseka's code falls
 # back to (paseka-contracts' routes), each on a step of the role of /etc/qb/qbd.toml: main on step
-# 1, compact and small on the cheaper step 0; and the owner's subscription login, signed in with
-# qb login. The gateway's own uid, which the engine shares, needs no [[clients]] entry. A rerun
-# replaces this file and /etc/qb/qbd.toml together with the release's, keeping this host's values,
-# while both are as bootstrap.sh wrote them (sha256 in /var/lib/paseka/bootstrap.<account>.sha256);
-# an edited file stays, and when the release changes it the run names this file's .new to merge.
+# 1, compact and small on the cheaper step 0; the owner's subscription login, signed in with
+# qb login; and the usage ledger. The gateway's own uid, which the engine shares, needs no
+# [[clients]] entry. A rerun replaces this file and /etc/qb/qbd.toml together with the release's,
+# keeping this host's values, while both are as bootstrap.sh wrote them (sha256 in
+# /var/lib/paseka/bootstrap.<account>.sha256); an edited file stays, and when the release changes
+# it the run names this file's .new to merge.
 socket = "@RUNTIME_DIR@/qb-gateway/gateway.sock"
 qbd_socket = "/run/qb/qb.sock"
 qbd_bearer_file = "@CREDENTIALS@/qbd-bearer"
@@ -78,3 +79,9 @@ routes = ["claude-large", "claude-small"]
 
 [fronts.messages]
 vendor = "anthropic"
+
+# One JSON line per model call, who used what without its content; the gateway's
+# GET /v1/model/usage sums it.
+[usage]
+file = "@USAGE@/usage.jsonl"
+keep_days = 90

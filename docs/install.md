@@ -107,7 +107,8 @@ directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh 
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
 current `paseka.toml`, offers its `engine.language` as the language's default (a value other than `ru` or `en` is
 named and `LANG` gives the default), rewrites only the
-keys of the answers, adds the template's keys it lacks,
+keys of the answers, adds the template's keys it lacks (`api.qbd_bearer_file` only once root mode
+below made the qbd bearer),
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
 units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin
 files its list `install.manifest` names with the bytes it names, that list and the garden's model,
@@ -130,15 +131,17 @@ qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin w
 `/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role `paseka` with a ladder of
 two steps, `claude-sonnet-5-5` and `claude-opus-5-5`, the gateway as a client by
 `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
-names, `main` on the Opus step and `compact` and `small` on the Sonnet one, the qbd bearer and
-the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`, enabled. With
+names, `main` on the Opus step and `compact` and `small` on the Sonnet one, and with the usage
+ledger, one line per model call in `~/.config/qb/usage` (0700); the qbd bearer and the credential
+directory (0600 and 0700); and qb's user unit `qb-gateway.service`, enabled. With
 `--provider chatgpt` the pair comes from `deploy/qb/chatgpt/`: `qbd.toml` with the vendor
 `openai`, one ChatGPT subscription login `chatgpt-1` and the role `paseka` with the steps
 `gpt-6-luna` (effort medium) and `gpt-6-sol` (effort low), and `gateway.toml` with that login of
 kind `chatgpt_oauth`, `main` on the `gpt-6-sol` step and `compact` and `small` on the
-`gpt-6-luna` one, without the hive's routes and front, and the usage ledger in
-`~/.config/qb/usage` (0700). A
-rerun replaces the two files with the release's while they are as the script wrote them and
+`gpt-6-luna` one and the same usage ledger, without the hive's routes and front. The account
+install then sets `api.qbd_bearer_file` in `paseka.toml` to the qbd bearer
+`~/.config/qb/credentials/qbd-bearer`, with which the dashboard shows the logins' state and
+limits. A rerun replaces qb's two files with the release's while they are as the script wrote them and
 keeps an edited one (see the upgrade below). With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
 subscription and paste the `code#state` the page shows (not echoed). For ChatGPT, sign in with
@@ -197,7 +200,8 @@ the user drop-ins of that runbook's part 6.3, and enables the system engine; its
 profile `system` and the system unit. `--sandbox` installs the engine's sandbox drop-ins, with `--profile system` also
 `--deny <path>` for drop-in 10 and `--owner-full-access` for 40. Without root, `--user` and `--profile
 system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the system units, qb
-binary, qbd files, group and gateway files it installed new, runs the account's uninstall and
+binary, qbd files, group and gateway files it installed new and the usage ledger, runs the
+account's uninstall and
 turns linger off when it turned it on; it keeps the account, its home, `paseka.toml`, the token,
 the state, the qb credentials and a qb or qbd that was there before, and names them. The record
 is `/var/lib/paseka/bootstrap.<account>.record` (ADR-0114 section 2).
@@ -411,8 +415,9 @@ lacks ([connectors](connectors.md#the-released-connectors-gmail-and-calendar)). 
 without `[connectors]` (profile `minimal`, or a file of an older release before a rerun) leaves
 `paseka-connectors` off: its runner exits 2 with `paseka-connectors: missing connectors.dir`. The night gardener
 (`paseka-night.timer`, ADR-0078, `docs/dev/runbooks/night-gardener.md`) sorts the seedbed and the
-dialogue into the garden's facts every night on route `small`, within `night.max_usd`, which is
-only a notional cap on a subscription login. It also installs the garden's embedder model
+dialogue into the garden's facts every night on route `small`, within a budget of 1 USD by
+default or the `night.max_usd` you set, which is only a notional cap on a subscription login. It
+also installs the garden's embedder model
 (ADR-0171): from a release downloaded by tag, its asset `paseka-garden-e5-small.paseka-infer`
 (multilingual-e5-small converted for paseka's encoder, about 121 MiB), downloaded only when the
 installed model lacks the bytes of the asset's `.sha256` line, or with `--model FILE` that file

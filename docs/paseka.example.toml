@@ -393,9 +393,10 @@ url = "http://127.0.0.1:8760"
 # conversation's model from the engine (engine.c6_socket, engine.owner_session); it switches only
 # that model, as /model <alias> --global does. false: view only.
 models_edit = true
-# The logins' state and limits come from qbd with the bearer of a qbd client of this account.
+# The logins' state and limits come from qbd with the bearer of a qbd client of this account;
+# deploy/bootstrap.sh sets the gateway's, which it makes in root mode.
 #qbd_socket = "/run/qb/qb.sock"
-#qbd_bearer_file = "/home/<user>/.config/qb/qbd-bearer-dashboard"
+#qbd_bearer_file = "/home/<user>/.config/qb/credentials/qbd-bearer"
 # The owner's words for a qb route the keys above do not name, shown on that page.
 #[api.routes.cheap]
 #name = "Cheap background jobs"

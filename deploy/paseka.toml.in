@@ -82,6 +82,11 @@ env_file = "@STATE@/plugins/mcp.env"
 token_file = "@TOKEN_FILE@"
 owner_ids = "@OWNER_ID@"
 attachments_dir = "@STATE@/telegram/attachments"
+#qbd
+#qbd # The bearer of qbd's client gateway, which deploy/bootstrap.sh makes in root mode: with it the
+#qbd # dashboard's page of models shows the logins' state and limits.
+#qbd [api]
+#qbd qbd_bearer_file = "@QBD_BEARER@"
 #full
 #full [memory]
 #full archive = "@STATE@/memory/memory.archive"
@@ -121,15 +126,15 @@ attachments_dir = "@STATE@/telegram/attachments"
 #full secrets = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
 #full
 #full # The night gardener (paseka-engine night, run by paseka-night.timer, ADR-0078) sorts the seedbed
-#full # and the archive into the garden's facts, on route small, within max_usd a night
+#full # and the archive into the garden's facts, on route small, within the
+#full # default budget of 1 USD a night unless max_usd sets a fixed one
 #full # (docs/dev/runbooks/night-gardener.md). sources = "*" takes stock of every source of the
 #full # archive and sends what matters most first (ADR-0186); a list of sources walks only those.
 #full # The prices are USD per million tokens of the route's model; a subscription login bills no
-#full # tokens, so there max_usd is only a notional cap on how much one night does.
+#full # tokens, so there the budget is only a notional cap on how much one night does.
 #full [night]
 #full route = "small"
 #full state = "@STATE@/night"
-#full max_usd = "1.0"
 #full price_input = "1.0"
 #full price_output = "5.0"
 #full price_cache_read = "0.1"

@@ -156,9 +156,9 @@ Plugin goals stay in each plugin's settings.
 Settings → "Models and subscriptions" (ADR-0130 section 9) shows which model and effort each qb
 route runs, on which ladder step, and the logins by name with their state and limits; key values
 and credential files are never shown. It needs `qb.socket` in `paseka.toml` (the engine's key).
-For the logins' state and windows, give the dashboard its own qbd client: add a `[[clients]]`
-entry with a fresh bearer's `bearer_sha256` to qbd's config, put the bearer in a file only this
-account reads, and set `api.qbd_bearer_file` to it (`api.qbd_socket` if qbd is not at
+The logins' state and windows need `api.qbd_bearer_file`, which the root install sets to the
+gateway's qbd bearer. With a qbd it did not set up, put the bearer of a `[[clients]]` entry of qbd's
+config in a file only this account reads and set the key to it (`api.qbd_socket` if qbd is not at
 `/run/qb/qb.sock`).
 
 The first row is the conversation, with the model it really runs on: the engine's, as the owner's

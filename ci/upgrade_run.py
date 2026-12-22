@@ -23,7 +23,9 @@ sends the vendor's hosts nowhere: no request reaches a paid API.
    source archive, the model and qb from the fake GitHub; the account made before the install
    with a ``paseka.toml`` naming the fake Bot API and a ``hive.toml`` made from the release's
    example; qb signed in through ``--qb-code-file -`` with the URL the run prints, its login
-   pointed at the fake vendor.
+   pointed at the fake vendor by a ``base_url`` line put into ``gateway.toml``. When ``TAG``
+   records the sha256 of qb's config, its install command runs again before the upgrade (not with
+   ``--install-only``), which takes that line as merged and records the file's new sha256.
 2. Data written while ``TAG`` runs: an owner turn through the fake Bot API, a garden fact, an
    archive entry, a nutrition meal and a held hive card.
 3. The upgrade: this checkout's ``deploy/bootstrap.sh --user`` with ``--release-dir RELEASE_DIR``
@@ -670,7 +672,7 @@ def paths() -> dict[str, str]:
             "bearer": f"{creds}/qbd-bearer", "bin": f"{home}/.local/bin",
             "kept": f"/var/lib/paseka/bootstrap.{ACCOUNT}.sh", "hive_root": f"{home}/hive",
             "sums": f"/var/lib/paseka/bootstrap.{ACCOUNT}.sha256", "account_sums": f"{conf}/bootstrap.sha256",
-            "runtime": f"/run/user/{uid}", "creds": creds}
+            "runtime": f"/run/user/{uid}", "creds": creds, "usage": f"{home}/.config/qb/usage"}
 
 
 def config() -> dict:
@@ -879,11 +881,32 @@ def owner_turn(api: BotApi, text: str) -> str:
                   f"{unit_logs(['paseka-tg.service', 'paseka-inbox.service', 'paseka-engine.service', 'qb-gateway.service'])}")
 
 
+def record_base_url(base: str, script: bytes, work: Path) -> str:
+    """Runs TAG's bootstrap.sh ``script`` again when TAG records the sha256 of qb's config, so that
+    gateway.toml with the login's base_url reaches the upgrade as TAG's own file, not as an edited
+    one. A TAG without that record, the baseline, is left as it is: the upgrade compares its file
+    with its template."""
+    where = paths()
+    if sudo("test", "-e", where["sums"]).returncode != 0:
+        return f"{TAG} records no sha256 of qb's config"
+    done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--github", base, "--github-api", base,
+                stdin=script, cwd=work, timeout=900)
+    show(f"bootstrap.sh of {TAG} as root again", done)
+    if done.returncode != 0:
+        raise Failure(f"the rerun of {TAG}: exit {done.returncode}: {done.stdout.strip()[-300:]} "
+                      f"{done.stderr.strip()[-500:]}")
+    recorded, found = sums_of(where["sums"]).get(where["gateway"]), root_sha(where["gateway"])
+    if recorded != found:
+        raise Failure(f"after the rerun of {TAG} {where['sums']} holds {recorded} for {where['gateway']}, "
+                      f"not its sha256 {found}")
+    return f"{TAG} run again, which recorded the sha256 of gateway.toml with the base_url"
+
+
 def install(base: str, token: Path, work: Path) -> str:
     """TAG's bootstrap.sh piped into ``sudo sh -s`` as the owner runs it (with --install-only
     this checkout's, the README's, which runs TAG's), then the qb sign-in through the root command
     it prints with the paste of the URL it prints, the gateway's login pointed at the fake vendor
-    before it."""
+    before it; without --install-only ``record_base_url`` last."""
     token_url = f"http://{VENDOR[0]}:{VENDOR[1]}/v1/oauth/token"
     script = (ROOT / "deploy/bootstrap.sh").read_bytes() if INSTALL_ONLY else \
         git("show", f"{TAG}:deploy/bootstrap.sh")
@@ -921,8 +944,10 @@ def install(base: str, token: Path, work: Path) -> str:
     if restart.returncode != 0:
         raise Failure(f"restart of qb-gateway.service: {restart.stderr.strip()}")
     SECRETS["qbd bearer"] = root_read(where["bearer"]).strip()
-    return (f"exit 0, profile full, {len(GitHub.seen)} downloads from the fake GitHub; the login's "
-            f"base_url {inserted} in gateway.toml, signed in through {finish!r}")
+    downloads = len(GitHub.seen)
+    recorded = "" if INSTALL_ONLY else f"; {record_base_url(base, script, work)}"
+    return (f"exit 0, profile full, {downloads} downloads from the fake GitHub; the login's "
+            f"base_url {inserted} in gateway.toml, signed in through {finish!r}{recorded}")
 
 
 def write_data(api: BotApi, state: dict) -> list[tuple[str, Callable[[], str]]]:
@@ -1046,7 +1071,7 @@ def qb_files(template: Callable[[str], str], login: dict, bearer: str) -> dict[s
     where = paths()
     keep = ("token_url",) if login.get("token_url") else ()
     gateway = fill(template("gateway.toml.in"), keep, RUNTIME_DIR=where["runtime"], CREDENTIALS=where["creds"],
-                   LOGIN=QB_LOGIN, TOKEN_URL=login.get("token_url", ""))
+                   LOGIN=QB_LOGIN, TOKEN_URL=login.get("token_url", ""), USAGE=where["usage"])
     if login.get("base_url"):
         kind = 'kind = "oauth_anthropic"\n'
         gateway = gateway.replace(kind, f'{kind}base_url = "{login["base_url"]}"\n')
