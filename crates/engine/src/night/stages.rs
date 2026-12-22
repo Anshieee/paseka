@@ -34,8 +34,8 @@ use crate::wire::c4g::StopReason;
 use crate::wire::c7::{
     DenseState, EntityKind, ForgetDoneRequest, ForgetTakeRequest, Health, JudgeStats,
     ProposalStatus, ProposeRequest, ProposeResponse, ReconcileApplied, ReconcileDoneRequest,
-    ReconcileItem, ReconcileJudged, ReconcileTakeRequest, SeedRecord, SeedbedDoneItem,
-    SeedbedDoneRequest, SeedbedTakeRequest, SourceKind,
+    ReconcileItem, ReconcileJudged, ReconcileStats, ReconcileTakeRequest, SeedRecord,
+    SeedbedDoneItem, SeedbedDoneRequest, SeedbedTakeRequest, SourceKind,
 };
 
 /// The `why` of an answer that hit `max_tokens`.
@@ -190,7 +190,8 @@ pub struct Totals {
     pub judge_screened: u64,
     /// New facts judged before extraction, left from an earlier run.
     pub judge_backlog: u64,
-    /// USD the extraction moved to the judge's budget, a reserve per accepted fact.
+    /// USD moved from the extraction's budget to the judge's: what the backlog's calls borrowed
+    /// and the reserve of the accepted facts.
     pub judge_reserved: f64,
     /// Entries the stock of stage c took.
     pub stock_entries: u64,
@@ -271,6 +272,11 @@ pub struct Totals {
     pub hint_timeout: Option<u64>,
     /// Per stage an answer over the client's body limit ended, `<letter>: <failure>`.
     pub over_limit: Vec<String>,
+    /// The facts the garden still keeps out of every reader's sight as the run ends, waiting for
+    /// hints or for the judge; `None` when stage d is not selected or the count failed.
+    pub deferred: Option<u64>,
+    /// Why that count failed.
+    pub deferred_error: Option<String>,
 }
 
 impl Totals {
@@ -344,6 +350,17 @@ impl Totals {
         if let Stop::Failed(why) = stop {
             line.push_str(": ");
             line.push_str(why);
+        }
+        if let Some(facts) = self.deferred
+            && facts > 0
+        {
+            let _ = write!(line, "; {facts} facts deferred to the next night");
+        }
+        if let Some(why) = &self.deferred_error {
+            let _ = write!(
+                line,
+                "; the count of deferred facts could not be read: {why}"
+            );
         }
         if let Some(why) = &self.pull_error {
             line.push_str("; archive pull failed: ");
@@ -435,6 +452,8 @@ impl Totals {
         total["judge_backlog"] = self.judge_backlog.into();
         total["judge_reserved"] = self.judge_reserved.into();
         total["over_limit"] = self.over_limit.clone().into();
+        total["deferred"] = self.deferred.into();
+        total["deferred_error"] = self.deferred_error.clone().into();
         total
     }
 }
@@ -532,6 +551,9 @@ fn tried(why: String, tries: u32) -> Fail {
 enum Spender {
     /// Stages a and c: `budget`.
     Extraction,
+    /// The judge before the extraction: `judge_budget`, then what `budget` has left, counted
+    /// into `judge_stats`.
+    Backlog,
     /// Stage d: `judge_budget`, counted into `judge_stats`.
     Judge,
     /// Stage e: `merge_budget`.
@@ -596,6 +618,7 @@ pub fn run<'a>(
     let clock = Instant::now();
     let mut night = Night::new(settings, options, model, out);
     let stop = night.stages();
+    night.count_deferred();
     let seconds = clock.elapsed().as_secs_f64();
     if let Some(report) = night.report.as_mut() {
         let _ = report.line(&night.totals.json(&stop, seconds));
@@ -670,19 +693,21 @@ impl Night<'_> {
             return Stop::Failed(e);
         }
         let mut failures = false;
+        // A limit of the backlog, stage a or stage c ends the extraction, not the judges, which
+        // spend from budgets of their own: a history import cannot starve them (ADR-0096
+        // section 3). So does a failure of stage a or c (a gateway out of quota, say): the facts
+        // it proposed before still get judged, and the run then reports the failure.
+        let mut limited = None;
+        let mut failed = None;
         if self.settings.judge_backlog_first && self.proposes_before_judge() {
-            let backlog = self.judge_backlog().map(|()| Stop::Done);
+            let backlog = self.judge_backlog();
             match self.over_limit_ends(Stage::Judge, backlog) {
-                Ok(stop) => failures = stop == Stop::DoneWithFailures,
+                Ok(Stop::Done) => {}
+                Ok(Stop::DoneWithFailures) => failures = true,
+                Ok(stop) => limited = Some(stop),
                 Err(e) => return Stop::Failed(e),
             }
         }
-        // A limit of stage a or c ends the extraction, not the judges, which spend from budgets
-        // of their own: a history import cannot starve them (ADR-0096 section 3). So does a
-        // failure of stage a or c (a gateway out of quota, say): the facts it proposed before
-        // still get judged, and the run then reports the failure.
-        let mut limited = None;
-        let mut failed = None;
         for stage in [
             Stage::Forget,
             Stage::Seedbed,
@@ -691,7 +716,8 @@ impl Night<'_> {
             Stage::Merge,
         ] {
             let judge = matches!(stage, Stage::Judge | Stage::Merge);
-            if !self.options.stages.contains(&stage) || (limited.is_some() && !judge) {
+            let extracts = matches!(stage, Stage::Seedbed | Stage::History);
+            if !self.options.stages.contains(&stage) || (limited.is_some() && extracts) {
                 continue;
             }
             let result = match (stage, self.options.dry_run) {
@@ -776,6 +802,25 @@ impl Night<'_> {
         let health = self.send(Repeat::Always, || garden.health())?;
         self.hint_baseline = hint_waiting(&health)?;
         Ok(())
+    }
+
+    /// Counts the facts the run leaves out of the garden for the next night, when it ran stage d
+    /// for real. A failed count is kept in the totals and does not change the run's stop.
+    fn count_deferred(&mut self) {
+        if self.report.is_none() || !self.options.stages.contains(&Stage::Judge) {
+            return;
+        }
+        match self.read_deferred() {
+            Ok(facts) => self.totals.deferred = Some(facts),
+            Err(e) => self.totals.deferred_error = Some(e),
+        }
+    }
+
+    /// The facts in the garden's reconcile queue, whatever its dense side.
+    fn read_deferred(&mut self) -> Result<u64, Fail> {
+        let garden = self.garden()?;
+        let health = self.send(Repeat::Always, || garden.health())?;
+        reconcile_counts(&health).map(|queue| queue.waiting + queue.hinted)
     }
 
     /// The answer of `call` to the garden or the archive, sent again after a failure `repeat`
@@ -1109,7 +1154,7 @@ impl Night<'_> {
         for attempt in 1..=2 {
             let estimate = estimate_tokens(system) + estimate_tokens(&prompt);
             let cost = self.settings.prices.input_cost(estimate);
-            if !self.spending().allows(cost) {
+            if !self.affords(cost) {
                 if attempt == 1 {
                     return Ok((Extracted::OverBudget, 0, usage));
                 }
@@ -1124,7 +1169,7 @@ impl Night<'_> {
                 Err(CallError::Timeout(e)) => {
                     match self.spender {
                         Spender::Extraction => {}
-                        Spender::Judge => {
+                        Spender::Backlog | Spender::Judge => {
                             self.totals.judge_timeouts += 1;
                             self.judge_stats.timeouts += 1;
                         }
@@ -1184,13 +1229,23 @@ impl Night<'_> {
         }
     }
 
-    /// The budget of the running stage.
-    fn spending(&mut self) -> &mut Budget {
+    /// Whether the running stage has the money for a call whose estimated input costs `usd`.
+    fn affords(&self, usd: f64) -> bool {
         match self.spender {
-            Spender::Extraction => &mut self.budget,
-            Spender::Judge => &mut self.judge_budget,
-            Spender::Merge => &mut self.merge_budget,
+            Spender::Extraction => self.budget.allows(usd),
+            Spender::Backlog => usd < self.judge_budget.left() + self.budget.left(),
+            Spender::Judge => self.judge_budget.allows(usd),
+            Spender::Merge => self.merge_budget.allows(usd),
         }
+    }
+
+    /// Moves `usd` from the extraction's budget to the judge's, as far as the extraction has any
+    /// left: the two limits always add up to the same sum.
+    fn lend_judge(&mut self, usd: f64) {
+        let moved = usd.min(self.budget.left()).max(0.0);
+        self.budget.limit -= moved;
+        self.judge_budget.limit += moved;
+        self.totals.judge_reserved += moved;
     }
 
     /// The label a judge's verdicts carry: the model that answered it, else the route, and the
@@ -1203,6 +1258,7 @@ impl Night<'_> {
     }
 
     /// Counts the tokens and cost of `reply`, priced from its usage, else from the estimates.
+    /// What a backlog call spent over the judge's budget moves there from the extraction's.
     fn charge(&mut self, reply: &Reply, estimate: u64) -> (u64, u64, f64) {
         let prices = self.settings.prices;
         let (tokens_in, tokens_out, usd) = if let Some(u) = &reply.usage {
@@ -1221,17 +1277,23 @@ impl Night<'_> {
             };
             (estimate, output, prices.cost(&usage))
         };
-        self.spending().charge(usd);
         match self.spender {
-            Spender::Extraction => {}
-            Spender::Judge => {
+            Spender::Extraction => self.budget.charge(usd),
+            Spender::Backlog | Spender::Judge => {
+                self.judge_budget.charge(usd);
+                if self.spender == Spender::Backlog {
+                    self.lend_judge(self.judge_budget.spent - self.judge_budget.limit);
+                }
                 self.totals.judge_usd += usd;
                 let s = &mut self.judge_stats;
                 s.calls += 1;
                 s.tokens_in += tokens_in;
                 s.tokens_out += tokens_out;
             }
-            Spender::Merge => self.totals.merge_usd += usd,
+            Spender::Merge => {
+                self.merge_budget.charge(usd);
+                self.totals.merge_usd += usd;
+            }
         }
         self.totals.calls += 1;
         self.totals.tokens_in += tokens_in;
@@ -1241,11 +1303,10 @@ impl Night<'_> {
     }
 
     /// Counts `accepted` new facts against the judge's reserve, [`Settings::judge_reserve_tokens`]
-    /// each: once the reserve of every fact this run accepted passes the judge's budget, the
-    /// excess moves from the extraction's budget to the judge's, as far as the extraction has
-    /// budget left, so the extraction stops sooner rather than leave its facts unjudged and a
-    /// light night keeps its whole budget (ADR-0186 section 8). Nothing when stage d does not
-    /// run.
+    /// each: once the reserve of every fact this run accepted passes what the judge's budget has
+    /// left, the excess moves there from the extraction's budget, so the extraction stops sooner
+    /// rather than leave its facts unjudged and a light night keeps its whole budget (ADR-0186
+    /// section 8). Nothing when stage d does not run.
     fn reserve_judge(&mut self, accepted: u64) {
         let tokens = self.settings.judge_reserve_tokens;
         if accepted == 0 || tokens == 0 || !self.options.stages.contains(&Stage::Judge) {
@@ -1259,26 +1320,24 @@ impl Night<'_> {
             cache_write: 0,
         });
         #[allow(clippy::cast_precision_loss, reason = "a count of facts")]
-        let want = (each * self.reserved_facts as f64 - self.judge_budget.limit).max(0.0);
-        let moved = want.min((self.budget.limit - self.budget.spent).max(0.0));
-        self.budget.limit -= moved;
-        self.judge_budget.limit += moved;
-        self.totals.judge_reserved += moved;
+        let reserve = each * self.reserved_facts as f64;
+        self.lend_judge(reserve - self.judge_budget.left());
     }
 
     // Stage d.
 
-    /// Stage d over the facts an earlier run left hinted, before any extraction of this run:
-    /// the tail the judge's budget did not reach is judged first (ADR-0186 section 8).
-    fn judge_backlog(&mut self) -> Result<(), Fail> {
+    /// Stage d over the facts an earlier run left hinted, before any extraction of this run,
+    /// from the judge's budget and then the extraction's (ADR-0186 section 8).
+    /// [`Stop::SpendLimit`] when both ended first.
+    fn judge_backlog(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let before = self.totals.judged + self.totals.judge_screened;
-        self.spender = Spender::Judge;
+        self.spender = Spender::Backlog;
         self.judge_model = None;
         let stop = self.judge_walk(&garden);
         self.spender = Spender::Extraction;
         let flushed = self.judge_done(&garden, &[]).map(drop);
-        stop?;
+        let stop = stop?;
         flushed?;
         self.totals.judge_backlog = self.totals.judged + self.totals.judge_screened - before;
         if self.totals.judge_backlog > 0 {
@@ -1286,7 +1345,7 @@ impl Night<'_> {
                 "usd": self.judge_budget.spent});
             self.line(&line)?;
         }
-        Ok(())
+        Ok(stop)
     }
 
     /// The judge: takes the facts the garden hinted page by page, sends them in calls of whole
@@ -1341,7 +1400,7 @@ impl Night<'_> {
         let mut after = None;
         let mut spent = false;
         loop {
-            spent |= self.judge_budget.exhausted();
+            spent |= !self.affords(0.0);
             if spent && self.settings.judge_min_cosine <= 0.0 {
                 return Ok(Stop::SpendLimit);
             }
@@ -1569,10 +1628,13 @@ fn hint_waiting(health: &Health) -> Result<Option<u64>, Fail> {
     if health.dense == DenseState::Off {
         return Ok(None);
     }
+    reconcile_counts(health).map(|queue| Some(queue.waiting))
+}
+
+fn reconcile_counts(health: &Health) -> Result<&ReconcileStats, Fail> {
     health
         .reconcile
         .as_ref()
-        .map(|r| Some(r.waiting))
         .ok_or_else(|| "garden: health has no reconcile counts".to_owned())
 }
 
