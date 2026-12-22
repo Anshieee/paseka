@@ -85,10 +85,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `deploy/systemd/paseka-night.service` and its timer. It reaches the gateway, the garden (C7) and
   the archive (C10) only over their sockets through `gateway.rs`, writes the garden only through
   `propose`, `seedbed_done`, `forget_done`, `reconcile_done` and `merge_done`, writes the forest
-  only through `forest_put` (ADR-0079; no tool writes it), and keeps its cursor and run reports in
-  `night.state`. A record or session is never marked done without an answer of the model or the
-  edge; a malformed answer is asked once more, then left for the next night; a left history session
-  does not stop the walk and is retried from the cursor's `retry` on later runs, and the run then
+  only through `forest_put` (ADR-0079; no tool writes it), and keeps its queue and run reports in
+  `night.state`. Stage c runs one queue (ADR-0186, `night/stages/queue.rs`) over the sources
+  `night.sources` lists or, for `*`, over every source of the archive; it reads the `cursor.json` of
+  an earlier release as a floor and never writes it. A record or unit is never marked done without
+  an answer of the model or the edge; a malformed answer is asked once more, then left for the next
+  night; a left unit of the history does not stop the run and stays in the queue, and the run then
   stops `done_with_failures`. An answer of the garden or the archive over the client's body limit
   (`night/client.rs`, 1 MiB) ends only the stage that asked for it, with an `over_limit` report
   line naming the method; the run goes on to its next stage and stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
