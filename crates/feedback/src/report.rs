@@ -52,6 +52,8 @@ pub struct Input {
     pub exact: Vec<String>,
     /// The window's messages: `[{"from": "owner"|"bot", "text": ..., "picked": bool}]`.
     pub window: Vec<Value>,
+    /// `--no-error-texts`: the report keeps no error details (`context.errors`).
+    pub no_error_texts: bool,
 }
 
 /// The turn a case reference names: a turn number of `cases`, `mark:<id>`, or `latest` (the
@@ -233,6 +235,9 @@ pub fn draft(
             }
             _ => {}
         }
+    }
+    if input.no_error_texts {
+        errors.clear();
     }
     errors.truncate(32);
     let drafts_today: i64 = store

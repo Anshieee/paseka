@@ -45,7 +45,7 @@ paseka-feedback: feedback and anonymous statistics; nothing leaves without your 
                           the sent log and the install id
   insights [DAYS]         your own use of the last DAYS days (default 30)
   cases [DAYS]            the local cases with their numbers (default 7)
-  draft CASE [--words TEXT] [--story FILE] [--exact FILE] [--window FILE]
+  draft CASE [--words TEXT] [--story FILE] [--exact FILE] [--window FILE] [--no-error-texts]
                           a bug report of CASE (a number of `cases`, mark:<id>, latest)
 
 Every command takes --config PATH. Exit 1: an error, one stderr line; exit 2: usage.
@@ -351,7 +351,7 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             ) else {
                 return Ok(None);
             };
-            switch(&mut rest, "--no-error-texts");
+            let no_error_texts = switch(&mut rest, "--no-error-texts");
             let [case] = rest.as_slice() else {
                 return Ok(None);
             };
@@ -369,6 +369,7 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                     .transpose()?
                     .and_then(|v| v.as_array().cloned())
                     .unwrap_or_default(),
+                no_error_texts,
             };
             let mut store = Store::open(&settings.dir)?;
             let (doc, r) = report::draft(&mut store, settings, case, &input, now)?;

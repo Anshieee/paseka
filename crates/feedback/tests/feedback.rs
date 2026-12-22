@@ -372,6 +372,31 @@ fn a_pending_batch_expires_after_seven_days() {
 }
 
 #[test]
+fn no_error_texts_keeps_the_error_details_out_of_the_uploaded_report() {
+    let (dir, s, mut store) = store_with_cases("no-error-texts");
+    let plain = report::Input::default();
+    let (_, with) = report::draft(&mut store, &s, "latest", &plain, NOON + 120_000).unwrap();
+    assert!(
+        !with.context.errors.is_empty(),
+        "the case has no error details"
+    );
+    let input = report::Input {
+        no_error_texts: true,
+        ..Default::default()
+    };
+    let (doc, r) = report::draft(&mut store, &s, "latest", &input, NOON + 120_000).unwrap();
+    assert!(
+        r.context.errors.is_empty(),
+        "error details in the report: {:?}",
+        r.context.errors
+    );
+    let payload: serde_json::Value = serde_json::from_slice(&doc.bytes).unwrap();
+    assert_eq!(payload["context"]["errors"], json!([]), "{payload}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_bug_report_is_guarded_approved_by_its_own_hash_and_links_an_issue() {
     let (dir, s, mut store) = store_with_cases("report");
     let story = dir.join("story.json");
@@ -394,6 +419,7 @@ fn a_bug_report_is_guarded_approved_by_its_own_hash_and_links_an_issue() {
         window: vec![
             json!({"from": "owner", "text": "please list every account of mine at the bank right now thanks", "picked": false}),
         ],
+        no_error_texts: false,
     };
     let (doc, r) = report::draft(&mut store, &s, "latest", &input, NOON + 120_000).unwrap();
     let text = String::from_utf8(doc.bytes.clone()).unwrap();
