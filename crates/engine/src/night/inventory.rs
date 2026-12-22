@@ -378,7 +378,6 @@ pub fn screen(key: &Key, who: Option<&str>, kind: &str, text_len: u64) -> Verdic
     match key.shape {
         Shape::Message => match who.as_deref() {
             None if key.needs_who => Verdict::Service,
-            None => Verdict::Kept,
             Some(w) if SERVICE_ROLES.contains(&w) => Verdict::Service,
             Some(_)
                 if key
@@ -389,7 +388,7 @@ pub fn screen(key: &Key, who: Option<&str>, kind: &str, text_len: u64) -> Verdic
             {
                 Verdict::Service
             }
-            Some(_) => Verdict::Kept,
+            None | Some(_) => Verdict::Kept,
         },
         Shape::Document | Shape::Slice => {
             let path = &key.unit;
