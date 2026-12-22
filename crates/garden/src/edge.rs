@@ -2,9 +2,9 @@
 //! screen and is written into the seedbed ([`Edge::seed`], ADR-0055); a candidate the edge
 //! decides is rejected, found to be a duplicate, accepted on its own, or queued for the owner as
 //! a contradiction, a doubt or an ambiguous entity name (ADR-0046); an accepted fact without an
-//! attribute waits in `reconcile_queue` until the worker weighs it against the facts most like
-//! it. The queues live in tables of the store's schema; a seedbed write, a propose, a resolve
-//! or the processing of a seedbed record is one unit of work of the store.
+//! attribute that restates no judged one waits in `reconcile_queue` for the night's judge
+//! (ADR-0096 section 1). The queues live in tables of the store's schema; a seedbed write, a
+//! propose, a resolve or the processing of a seedbed record is one unit of work of the store.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -611,12 +611,15 @@ impl<'a> Edge<'a> {
                 self.queue(candidate, c7::DigestReason::LowConfidence, None, &[], now)
             }
             Verdict::Accept(restated) => {
+                // The judge weighs a text: a new end or pin of a judged one is no new text.
+                let unjudged = restated.is_empty() || self.any_waits(&restated)?;
                 let id = self.record("pending", None, None, None, now)?;
                 let outcome =
                     self.decide(row_id(&id), &id, entity, candidate, span, &restated, now)?;
                 if let Outcome::Accepted { fact, .. } = &outcome
                     && candidate.attribute.is_none()
                     && candidate.secret_ref.is_none()
+                    && unjudged
                 {
                     let json = serde_json::to_string(candidate)
                         .map_err(|_| EdgeError::Corrupt(id.clone()))?;
@@ -628,6 +631,20 @@ impl<'a> Edge<'a> {
                 Ok(outcome)
             }
         }
+    }
+
+    /// Whether one of `facts` waits for the night's judge.
+    fn any_waits(&self, facts: &[Fact]) -> Result<bool, EdgeError> {
+        let mut waits = self
+            .store
+            .conn()
+            .prepare("SELECT 1 FROM reconcile_queue WHERE fact = ?1")?;
+        for f in facts {
+            if waits.exists([&f.id.0])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Writes `c`, a duplicate of the current fact `of` without an attribute, as a fact of its

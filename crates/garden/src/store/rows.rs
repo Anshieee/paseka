@@ -40,20 +40,29 @@ macro_rules! holds {
     };
 }
 
-/// SQL over the seedbed record alias `s`: a fact its processing wrote waits for the night's
-/// judge, itself or as a whole copy an entity merge or its undo moved. The edge names a fact
-/// `f<id>` after its proposal row and a copy `f<id>~<time>`, so the short queue leads to the
-/// proposal by its key; `edge_proposal` has no index on `seed`. `CROSS JOIN` keeps that order.
+/// SQL over the seedbed record alias `s`: a fact its processing wrote, or answered as a
+/// duplicate, waits for the night's judge, itself or as the copy an entity merge or its undo
+/// moved (`moved` follows them back, as `edge::PROOFS` does). The edge names a fact `f<id>` after
+/// its proposal row, so the short queue leads to that row by its key and to the duplicates by
+/// their index; `edge_proposal` has none on `seed`. `CROSS JOIN` keeps that order.
 macro_rules! seed_waits {
     () => {
         "(s.processed_at IS NOT NULL AND s.seq IN (
-            SELECT p.seed FROM reconcile_queue q
-            CROSS JOIN edge_proposal p ON p.id = CAST(substr(q.fact, 2) AS INTEGER)
-            CROSS JOIN facts w ON w.id = q.fact
-            CROSS JOIN facts o ON o.id = p.fact_id
-            WHERE p.status = 'accepted' AND p.seed IS NOT NULL AND w.superseded_at IS NULL
-              AND (w.id = o.id OR substr(w.id, 1, length(o.id) + 1) = o.id || '~')
-              AND w.valid_from = o.valid_from AND w.valid_to IS o.valid_to))"
+            WITH RECURSIVE moved(id, entity) AS (
+                SELECT f.id, f.entity FROM reconcile_queue q
+                CROSS JOIN facts f ON f.id = q.fact
+                WHERE f.superseded_at IS NULL
+                UNION
+                SELECT f.id, f.entity FROM moved m
+                CROSS JOIN facts f ON f.superseded_by = m.id AND f.entity <> m.entity
+            )
+            SELECT p.seed FROM moved m
+            CROSS JOIN edge_proposal p ON p.id = CAST(substr(m.id, 2) AS INTEGER)
+            WHERE p.status = 'accepted' AND p.fact_id = m.id AND p.seed IS NOT NULL
+            UNION ALL
+            SELECT p.seed FROM moved m
+            CROSS JOIN edge_proposal p ON p.fact_id = m.id
+            WHERE p.status = 'duplicate' AND p.seed IS NOT NULL))"
     };
 }
 
@@ -79,7 +88,8 @@ pub(super) const SEED_HOLDS: &str = holds!("s", "written_at", "processed_at");
 /// [`SEED_HOLDS`] whether or not the record was processed.
 pub(super) const SEED_STANDS: &str = stands!("s", "written_at");
 
-/// A processed seedbed record over alias `s` with a fact that waits for the night's judge.
+/// A processed seedbed record over alias `s` whose fact, written or repeated by it, waits for the
+/// night's judge.
 pub(super) const SEED_WAITS: &str = seed_waits!();
 
 pub(super) const VISIBLE: &str = visible!("f");

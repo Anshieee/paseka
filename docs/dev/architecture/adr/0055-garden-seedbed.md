@@ -180,11 +180,11 @@ negative rowid is the record `-rowid`. A record answers a request whose time (`a
 is at or after its `written_at` and before its `processed_at`, within its valid interval
 (`valid_from` at or before that time, `valid_to` absent or after it, as `Fact::holds` filters a
 fact) and before its `expires_at`; a private record only with `private`; a secret-pointer record
-never (it has no index row). While a fact its processing wrote waits for the night's judge, a
-record whose evidence is not a history item goes on answering as before its processing (ADR-0096
-section 1). After that only a passage answers (the amendment of 2026-12-13). Records have no
-vectors, so they enter RRF through the lexical ranking alone, then the reranker and the cut to `k` as any hit. A `search` that finds only
-records is no miss.
+never (it has no index row). While a fact its processing wrote or answered as a duplicate waits
+for the night's judge, a record whose evidence is not a history item goes on answering as before
+its processing (ADR-0096 section 1). After that only a passage answers (the amendment of
+2026-12-13). Records have no vectors, so they enter RRF through the lexical ranking alone, then
+the reranker and the cut to `k` as any hit. A `search` that finds only records is no miss.
 
 Expiry is the store's rule for facts (ADR-0044 section 3, `TtlTable::expiry`) applied at the
 write: the TTL table's row for the candidate's `ttl_kind`, else the kind the edge gives a

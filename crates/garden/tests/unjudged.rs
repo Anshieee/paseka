@@ -7,18 +7,18 @@
 
 mod support;
 
-use paseka_garden::api::{ApiConfig, Garden, Hybrid};
-use paseka_garden::dated::{format_day, parse_day};
+use paseka_garden::api::Garden;
+use paseka_garden::dated::format_day;
 use paseka_garden::embed::{Embedder, HashEmbedder};
 use paseka_garden::matrix::Matrix;
-use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{FactId, GrantTarget, Viewer};
 use paseka_garden::rerank::NoReranker;
-use paseka_garden::search::{PointerGate, SearchParams, Searcher, index_missing};
+use paseka_garden::search::{SearchParams, Searcher, index_missing};
 use paseka_garden::store::MergeOrigin;
 use paseka_garden::wire::c7;
 use support::{
-    bulk_import, cand, cand_of, current, entity_id, leak_embedder, people_store, person, settle,
+    accept, bulk_import, cand, cand_of, current, done, entity_id, leak_embedder, lexical_with,
+    midnight, open_gate, people_store, person, pointed, searched, settle, taken, verdict,
 };
 
 const DAY: i64 = 86_400;
@@ -31,7 +31,7 @@ const STARTS: &str = "The spring fair starts at Mill Square.";
 
 /// The day of the fair, 00:00 UTC.
 fn fair() -> i64 {
-    parse_day("2026-12-16").unwrap() * DAY
+    midnight("2026-12-16")
 }
 
 /// When the facts are told and processed, two weeks before the fair.
@@ -46,28 +46,7 @@ fn read_at() -> i64 {
 
 /// An empty lexical C7 garden that knows Bob and lets every candidate become a pointer.
 fn garden() -> Garden {
-    let gate = PointerGate {
-        min_cosine: 0.0,
-        min_lexical: 0.0,
-        ..PointerGate::default()
-    };
-    Garden::new(
-        people_store(&[(BOB, "Bob")]),
-        Hybrid::new(None, Box::new(NoReranker)),
-        ApiConfig {
-            pointers: gate,
-            ..ApiConfig::default()
-        },
-        ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
-    )
-}
-
-/// The one fact the night writes from `c`, told and processed at `at`.
-fn written(g: &mut Garden, c: &c7::ProposeRequest, at: i64) -> String {
-    let mut outcomes = bulk_import(g, std::slice::from_ref(c), at);
-    let outcome = outcomes.remove(0);
-    assert_eq!(outcome.status, c7::ProposalStatus::Accepted, "{outcome:?}");
-    outcome.fact_id.unwrap()
+    lexical_with(people_store(&[(BOB, "Bob")]), open_gate())
 }
 
 /// The fact `text` about the fair on its day, pinned and granted to Bob, told before it.
@@ -78,7 +57,7 @@ fn announced(g: &mut Garden, text: &str) -> String {
         pin: Some(true),
         ..cand_of("Spring Fair", c7::EntityKind::Event, text, 1)
     };
-    let id = written(g, &c, told());
+    let id = accept(g, &c, told());
     let target = GrantTarget::Fact(FactId(id.clone()));
     g.store_mut()
         .grant(&target, &entity_id(BOB), told())
@@ -86,67 +65,15 @@ fn announced(g: &mut Garden, text: &str) -> String {
     id
 }
 
-/// The night's `reconcile_take` at `now`: each fact it lists with its hints.
-fn taken(g: &mut Garden, now: i64) -> Vec<(String, Vec<String>)> {
-    let request = c7::ReconcileTakeRequest {
-        limit: None,
-        after: None,
-        hint: None,
-    };
-    let items = g.garden_reconcile_take(&request, now).unwrap().items;
-    items
+/// The facts the night's `reconcile_take` lists at `now`, each with its hints.
+fn offered(g: &mut Garden, now: i64) -> Vec<(String, Vec<String>)> {
+    taken(g, None, now)
         .into_iter()
         .map(|i| {
             let hints = i.hints.into_iter().filter_map(|h| h.fact_id).collect();
             (i.fact.fact_id.unwrap(), hints)
         })
         .collect()
-}
-
-/// The night's `reconcile_done` of `fact` with `verdicts` at `now`.
-fn judged(g: &mut Garden, fact: &str, verdicts: Vec<c7::ReconcileVerdict>, now: i64) {
-    let request = c7::ReconcileDoneRequest {
-        judge: "scripted".into(),
-        items: vec![c7::ReconcileJudged {
-            fact_id: fact.into(),
-            verdicts,
-        }],
-        stats: None,
-    };
-    let done = g.garden_reconcile_done(&request, now).unwrap();
-    assert!(done.failed.is_none(), "{:?}", done.failed);
-}
-
-/// What C7 `search` answers `viewer` for `q` at `now`, as of `as_of`.
-fn searched(
-    g: &mut Garden,
-    q: &str,
-    viewer: Option<&str>,
-    as_of: Option<i64>,
-    now: i64,
-) -> Vec<c7::Fact> {
-    let request = c7::SearchRequest {
-        q: q.into(),
-        k: Some(20),
-        as_of: as_of.map(|t| t as f64),
-        private: None,
-        no_miss: Some(true),
-        view: viewer.map(|p| c7::View { person: p.into() }),
-    };
-    g.garden_search(&request, now).unwrap().response.facts
-}
-
-/// The ids C7 `pointers` points `viewer` to for `q` at `now`.
-fn pointed(g: &Garden, q: &str, viewer: Option<&str>, now: i64) -> Vec<String> {
-    let request = c7::PointersRequest {
-        q: q.into(),
-        k: None,
-        as_of: None,
-        private: None,
-        view: viewer.map(|p| c7::View { person: p.into() }),
-    };
-    let pointers = g.garden_pointers(&request, now).unwrap().pointers;
-    pointers.into_iter().map(|p| p.fact_id).collect()
 }
 
 /// The garden of the fair with the resident matrix its worker keeps.
@@ -189,7 +116,7 @@ impl Readers {
         self.matrix.sync(g.store(), now).unwrap();
         let fact = FactId(id.into());
         let as_viewer = viewer.map_or(Viewer::Owner, person);
-        let c7_search = searched(g, text, viewer, None, now)
+        let c7_search = searched(g, viewer, text, None, None, Some(20), now)
             .iter()
             .any(|f| f.fact_id.as_deref() == Some(id));
         let params = SearchParams {
@@ -209,7 +136,7 @@ impl Readers {
                 .unwrap()
                 .contains(&fact),
             c7_search,
-            pointed(g, text, viewer, now).contains(&fact.0),
+            pointed(g, viewer, text, None, None, now).contains(&fact.0),
             from_store
                 .lexical
                 .iter()
@@ -254,19 +181,23 @@ fn every_reader_returns_a_fact_once_it_has_no_hint_or_the_judge_settled_it_and_n
     let mut r = Readers::new();
     let opens = announced(&mut r.garden, OPENS);
     r.assert(&opens, OPENS, false, "written, not hinted yet");
-    assert_eq!(taken(&mut r.garden, told() + 10), []);
+    assert_eq!(offered(&mut r.garden, told() + 10), []);
     r.assert(&opens, OPENS, true, "no hint: nothing to compare it with");
 
     let starts = announced(&mut r.garden, STARTS);
     r.assert(&starts, STARTS, false, "written, not hinted yet");
     assert_eq!(
-        taken(&mut r.garden, told() + 20),
+        offered(&mut r.garden, told() + 20),
         [(starts.clone(), vec![opens.clone()])]
     );
     r.assert(&starts, STARTS, false, "hinted, not judged yet");
     r.assert(&opens, OPENS, true, "its hint stays in the garden");
 
-    judged(&mut r.garden, &starts, Vec::new(), told() + 30);
+    done(
+        &mut r.garden,
+        vec![(starts.clone(), Vec::new())],
+        told() + 30,
+    );
     r.assert(&starts, STARTS, true, "compatible with its hint");
     r.assert(&opens, OPENS, true, "beside the later fact");
 }
@@ -277,13 +208,13 @@ fn after_a_duplicate_verdict_every_reader_returns_the_earlier_fact_only() {
     let opens = announced(&mut r.garden, OPENS);
     settle(&mut r.garden.store_mut(), told() + 10);
     let starts = announced(&mut r.garden, STARTS);
-    taken(&mut r.garden, told() + 20);
-    let duplicate = c7::ReconcileVerdict {
-        hint: opens.clone(),
-        relation: c7::ReconcileRelation::Duplicate,
-        note: None,
-    };
-    judged(&mut r.garden, &starts, vec![duplicate], told() + 30);
+    offered(&mut r.garden, told() + 20);
+    let duplicate = verdict(&opens, c7::ReconcileRelation::Duplicate, "the same opening");
+    done(
+        &mut r.garden,
+        vec![(starts.clone(), vec![duplicate])],
+        told() + 30,
+    );
     assert!(!current(r.garden.store(), &starts));
     // `visible` asks who may see a version, whether or not it is current.
     assert_eq!(r.of(&starts, STARTS, None), ["visible"]);
@@ -297,13 +228,13 @@ fn a_fact_whose_hints_all_closed_is_hinted_again_at_the_next_take_and_enters_wit
     let opens = announced(&mut r.garden, OPENS);
     settle(&mut r.garden.store_mut(), told() + 10);
     let starts = announced(&mut r.garden, STARTS);
-    assert_eq!(taken(&mut r.garden, told() + 20).len(), 1);
+    assert_eq!(offered(&mut r.garden, told() + 20).len(), 1);
     r.garden
         .store_mut()
         .supersede(&FactId(opens), told() + 25)
         .unwrap();
     r.assert(&starts, STARTS, false, "still in the queue");
-    assert_eq!(taken(&mut r.garden, told() + 30), []);
+    assert_eq!(offered(&mut r.garden, told() + 30), []);
     r.assert(&starts, STARTS, true, "nothing is left to compare it with");
 }
 
@@ -317,7 +248,7 @@ type Marked = (String, Option<bool>, Option<bool>);
 
 /// What C7 `search` answers the owner for the choir at `now`, as of `as_of`, by id.
 fn choir(g: &mut Garden, as_of: Option<i64>, now: i64) -> Vec<Marked> {
-    let mut found: Vec<Marked> = searched(g, "choir", None, as_of, now)
+    let mut found: Vec<Marked> = searched(g, None, "choir", as_of, None, Some(20), now)
         .into_iter()
         .map(|f| (f.fact_id.unwrap(), f.unprocessed, f.passage))
         .collect();
@@ -326,7 +257,7 @@ fn choir(g: &mut Garden, as_of: Option<i64>, now: i64) -> Vec<Marked> {
 }
 
 #[test]
-fn a_day_record_stands_in_for_its_waiting_fact_unless_its_evidence_is_a_history_item() {
+fn a_day_record_stands_in_for_the_waiting_fact_it_wrote_or_repeats_unless_it_is_a_history_item() {
     let record = || -> Marked { ("seed:1".to_owned(), Some(true), None) };
     let passage = || -> Marked { ("seed:1".to_owned(), None, Some(true)) };
     for (source, waiting, settled) in [
@@ -340,11 +271,29 @@ fn a_day_record_stands_in_for_its_waiting_fact_unless_its_evidence_is_a_history_
             source_ref: source.into(),
             ..cand("Ada Example", CHOIR)
         };
-        let fact = written(&mut g, &c, TOLD);
+        let fact = accept(&mut g, &c, TOLD);
         let ids: Vec<String> = waiting.iter().map(|r| r.0.clone()).collect();
         assert_eq!(choir(&mut g, None, TOLD + 10), waiting, "{source}");
-        assert_eq!(pointed(&g, "choir", None, TOLD + 10), ids, "{source}");
-        assert_eq!(pointed(&g, "choir", Some(BOB), TOLD + 10), [""; 0]);
+        assert_eq!(
+            pointed(&g, None, "choir", None, None, TOLD + 10),
+            ids,
+            "{source}"
+        );
+        assert_eq!(
+            pointed(&g, Some(BOB), "choir", None, None, TOLD + 10),
+            [""; 0]
+        );
+
+        let again = ["msg:8", "archive:8"].map(|source| c7::ProposeRequest {
+            source_ref: source.into(),
+            ..c.clone()
+        });
+        for outcome in bulk_import(&mut g, &again, TOLD + 11) {
+            assert_eq!(outcome.status, c7::ProposalStatus::Duplicate, "{source}");
+        }
+        let mut told_again = waiting;
+        told_again.push(("seed:2".to_owned(), Some(true), None));
+        assert_eq!(choir(&mut g, None, TOLD + 15), told_again, "{source}");
 
         settle(&mut g.store_mut(), TOLD + 20);
         let mut known: Vec<Marked> = vec![(fact.clone(), None, None)];
@@ -355,16 +304,56 @@ fn a_day_record_stands_in_for_its_waiting_fact_unless_its_evidence_is_a_history_
             known,
             "{source}: the past is read with the queue of now"
         );
-        assert_eq!(pointed(&g, "choir", None, TOLD + 30), [fact], "{source}");
+        assert_eq!(
+            pointed(&g, None, "choir", None, None, TOLD + 30),
+            [fact],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_judged_text_restated_with_another_end_or_pin_stays_findable_and_a_waiting_one_still_waits() {
+    let said = c7::ProposeRequest {
+        source_ref: "archive:7".into(),
+        ..cand("Ada Example", CHOIR)
+    };
+    let ended = c7::ProposeRequest {
+        valid_to: Some((TOLD + DAY) as f64),
+        ..said.clone()
+    };
+    let pinned = c7::ProposeRequest {
+        pin: Some(true),
+        ..said.clone()
+    };
+    for restated in [ended, pinned] {
+        for judged in [true, false] {
+            let mut g = garden();
+            let first = accept(&mut g, &said, TOLD);
+            if judged {
+                settle(&mut g.store_mut(), TOLD + 10);
+            }
+            let again = c7::ProposeRequest {
+                source_ref: "archive:8".into(),
+                ..restated.clone()
+            };
+            let new = accept(&mut g, &again, TOLD + 20);
+            assert_ne!(new, first);
+            let known: [Marked; 1] = [(new, None, None)];
+            let found = if judged { &known[..] } else { &[] };
+            assert_eq!(choir(&mut g, None, TOLD + 30), found, "judged: {judged}");
+            settle(&mut g.store_mut(), TOLD + 40);
+            assert_eq!(choir(&mut g, None, TOLD + 50), known, "judged: {judged}");
+        }
     }
 }
 
 #[test]
 fn a_merge_of_entities_keeps_a_fact_waiting_and_its_day_record_findable() {
     let mut g = garden();
-    written(&mut g, &cand("Ada Example", "Ada keeps bees."), TOLD);
+    accept(&mut g, &cand("Ada Example", "Ada keeps bees."), TOLD);
     settle(&mut g.store_mut(), TOLD + 2);
-    let fact = written(
+    let fact = accept(
         &mut g,
         &cand("A. Sample", "She sings in a choir."),
         TOLD + 3,
@@ -397,13 +386,13 @@ fn a_merge_of_entities_keeps_a_fact_waiting_and_its_day_record_findable() {
 #[test]
 fn a_later_fact_of_the_same_night_gets_the_waiting_earlier_one_as_a_hint() {
     let mut g = garden();
-    let bees = written(&mut g, &cand("Ada Example", "Ada keeps bees."), TOLD);
+    let bees = accept(&mut g, &cand("Ada Example", "Ada keeps bees."), TOLD);
     settle(&mut g.store_mut(), TOLD + 2);
-    let choir = written(&mut g, &cand("Ada Example", CHOIR), TOLD + 10);
+    let choir = accept(&mut g, &cand("Ada Example", CHOIR), TOLD + 10);
     let sings = "Ada sings in the choir on Mondays.";
-    let mondays = written(&mut g, &cand("Ada Example", sings), TOLD + 10);
+    let mondays = accept(&mut g, &cand("Ada Example", sings), TOLD + 10);
 
-    let mut listed = taken(&mut g, TOLD + 20);
+    let mut listed = offered(&mut g, TOLD + 20);
     listed[1].1.sort();
     let mut both = vec![bees.clone(), choir.clone()];
     both.sort();
@@ -428,7 +417,7 @@ fn forget_reaches_a_waiting_fact_and_closes_it_with_its_day_record() {
         source_ref: "c8:41".into(),
         ..cand("Ada Example", CHOIR)
     };
-    let fact = written(&mut g, &c, TOLD);
+    let fact = accept(&mut g, &c, TOLD);
     let forget = c7::ForgetRequest {
         refs: vec!["c8:41".into()],
         reason: Some("The owner asked.".into()),

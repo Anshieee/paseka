@@ -53,11 +53,14 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   of a waiting fact waits too. A fact with an `attribute`, a secret pointer, a fact linked to
   one of another visibility (ADR-0181 section 6) and a fact written by the owner's `resolve` are
   never queued, so they are in the garden at once.
+- **A restated text is not judged twice.** A version that restates current versions of the same
+  text with another end or pin is queued only when one of those still waits: a judged fact stays
+  in the garden through its new version, and a waiting one goes on waiting through its own.
 - **The day record stands in for its fact.** A seedbed record whose evidence is not a history item
   (`store::HISTORY_REF_PREFIX`) stays findable as the record it was, `unprocessed`, while a fact
-  its processing wrote (`edge_proposal.seed`) waits, so what the owner said in the day is not
-  lost between the night's extraction and its judge. A record with history evidence does not: an
-  imported fact stays out until it is judged.
+  its processing wrote, or answered as a `duplicate` (`edge_proposal.seed`), waits, so what the
+  owner said in the day is not lost between the night's extraction and its judge. A record with
+  history evidence does not: an imported fact stays out until it is judged.
 - The queue has no history: a request with `as_of` in the past leaves out the facts that wait
   **now** and returns the ones judged since, whatever the queue held at that time. The rule reads
   the rows a store already holds, so facts queued before a daemon with this rule opened the store

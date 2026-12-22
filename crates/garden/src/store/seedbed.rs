@@ -94,7 +94,8 @@ pub struct SeedRecord {
     pub expires_at: Option<UnixTime>,
     /// When the night stage processed it and the edge's answers.
     pub processed: Option<(UnixTime, Vec<c7::ProposeResponse>)>,
-    /// Whether a fact its processing wrote waits for the night's judge now.
+    /// Whether a fact its processing wrote or answered as a duplicate waits for the night's judge
+    /// now.
     pub waits: bool,
 }
 

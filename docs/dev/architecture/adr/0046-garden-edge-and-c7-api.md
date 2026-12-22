@@ -89,7 +89,8 @@ bare `propose`.
      the store's TTL table. An unknown entity is created with the proposed `kind` (default
      `item`) and an id slugged from its name.
    - related facts: a candidate without an `attribute` never conflicts at intake, so an accepted
-     one that is not a secret pointer waits in `reconcile_queue`. The garden gives it hints, the
+     one that is not a secret pointer and restates no judged text waits in `reconcile_queue`. The
+     garden gives it hints, the
      nearest current facts of its entity and of entities that share a name with it, with no
      threshold, and the night's judge decides (ADR-0096 sections 1 to 3). The earlier rule, a
      `contradiction` item for a cosine of at least `garden.edge.reconcile_min_cosine`, is gone

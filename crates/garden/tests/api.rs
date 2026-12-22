@@ -14,7 +14,10 @@ use paseka_garden::rerank::{NoReranker, Reranker};
 use paseka_garden::search::{Hit, PointerGate, SearchError};
 use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
-use support::{ADMIN_FACT, ADMIN_SECTION, admin_section, lift_admin_fact, settle};
+use support::{
+    ADMIN_FACT, ADMIN_SECTION, admin_section, fact_ids, lift_admin_fact, open_gate, pointed,
+    searched, settle,
+};
 
 fn garden(config: ApiConfig) -> Garden {
     garden_with(config, Box::new(NoReranker))
@@ -27,19 +30,6 @@ fn garden_with(config: ApiConfig, reranker: Box<dyn Reranker>) -> Garden {
         config,
         ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
     )
-}
-
-/// Every lexical candidate becomes a pointer: in a store of a few facts bm25 stays near zero,
-/// far below the default gate, which is set on a larger corpus.
-fn open_gate() -> ApiConfig {
-    ApiConfig {
-        pointers: PointerGate {
-            min_cosine: 0.0,
-            min_lexical: 0.0,
-            ..PointerGate::default()
-        },
-        ..ApiConfig::default()
-    }
 }
 
 fn propose(g: &mut Garden, entity: &str, fact: &str, now: i64) -> c7::ProposeResponse {
@@ -930,13 +920,7 @@ fn a_candidate_equal_to_a_forgotten_record_writes_a_new_record() {
 
 /// Fact ids `search` answers for `q` at `now`.
 fn found_ids(g: &mut Garden, q: &str, private: bool, now: i64) -> Vec<String> {
-    g.garden_search(&search(q, None, private), now)
-        .unwrap()
-        .response
-        .facts
-        .into_iter()
-        .map(|f| f.fact_id.unwrap())
-        .collect()
+    fact_ids(searched(g, None, q, None, Some(private), None, now))
 }
 
 #[test]
@@ -1030,20 +1014,11 @@ fn a_private_record_is_found_only_with_private() {
         found_ids(&mut g, "therapist", true, 300),
         std::slice::from_ref(&written.proposal_id)
     );
-    let pointed = |g: &Garden, private| {
-        let req = c7::PointersRequest {
-            private,
-            ..pointers("therapist")
-        };
-        g.garden_pointers(&req, 300)
-            .unwrap()
-            .pointers
-            .into_iter()
-            .map(|p| p.fact_id)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(pointed(&g, None), Vec::<String>::new());
-    assert_eq!(pointed(&g, Some(true)), [written.proposal_id]);
+    assert_eq!(pointed(&g, None, "therapist", None, None, 300), [""; 0]);
+    assert_eq!(
+        pointed(&g, None, "therapist", None, Some(true), 300),
+        [written.proposal_id]
+    );
 }
 
 #[test]

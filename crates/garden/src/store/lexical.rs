@@ -22,10 +22,10 @@ impl Store {
     /// as written, as Russian stems and transliterated: the best `k` facts and records that hold
     /// at (`valid_at`, `known_at`), best first, score = -bm25 (higher is better). A fact waiting
     /// for the night's judge is left out. A record holds from its writing until its processing,
-    /// or while a fact its processing wrote waits for the judge unless its evidence is a history
-    /// item, within its valid interval and before its expiry; a record from a curated document
-    /// processed by `known_at` holds as a passage at any `valid_at`. A forgotten record is left
-    /// out. Private ones only with `include_private`; secrets never.
+    /// or while a fact its processing wrote or repeated waits for the judge unless its evidence is
+    /// a history item, within its valid interval and before its expiry; a record from a curated
+    /// document processed by `known_at` holds as a passage at any `valid_at`. A forgotten record is
+    /// left out. Private ones only with `include_private`; secrets never.
     ///
     /// # Errors
     ///

@@ -317,13 +317,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the others. The worker and the request path read time only through `worker::Clock`
   (ADR-0047 section 6).
 - A fact the edge accepts without `attribute` and `secret_ref` waits in `reconcile_queue`
-  (ADR-0096), and is in the garden for no reader until it leaves it. `store::rows::JUDGED` is the
-  one predicate: every query that answers a reader adds it beside `HOLDS` (lexical and stored
-  vectors, the matrix's rows, `visible_facts`, `dated`, the pins), and nothing else does, since
+  (ADR-0096), unless it only restates a judged text with another end or pin, and is in the
+  garden for no reader until it leaves the queue. `store::rows::JUDGED` is the one predicate:
+  every query that answers a reader adds it beside `HOLDS` (lexical and stored vectors, the
+  matrix's rows, `visible_facts`, `dated`, the pins), and nothing else does, since
   the edge, the hints, the judge, `forget`, merges and expiry work on waiting facts. A copy that
-  `Store::write_copy` makes of a waiting fact waits too. Meanwhile its seedbed record, unless its
-  evidence is a history item, stays findable as `unprocessed` (`store::rows::SEED_WAITS`). An
-  `as_of` search reads the queue as it is now.
+  `Store::write_copy` makes of a waiting fact waits too. Meanwhile the seedbed records that wrote
+  it or were answered as its duplicate, unless their evidence is a history item, stay findable as
+  `unprocessed` (`store::rows::SEED_WAITS`). An `as_of` search reads the queue as it is now.
   `Edge::hint` gives it once its hints, the `edge::HINTS` (5) current facts nearest to it by `search::nearest` among those of its entity and of its siblings (the live entities
   `Store::find_entities` finds by its name or an alias), other than facts of its own entity
   queued after it and pairs an undo kept: by cosine of the stored vectors of the helper's model
