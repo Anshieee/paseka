@@ -789,7 +789,7 @@ fn archive_records(
             }
             records.push(Record {
                 at,
-                kind: kind_of(source, &entry.external_id),
+                kind: kind_of(source, &entry),
                 label: cut(source, NAME_CHARS),
                 who: if source == DIALOGUE {
                     Some("owner".to_owned())
@@ -858,7 +858,7 @@ fn kept(source: &str, entry: &Listed, owner: Option<&str>, (start, end): (i64, i
         return inventory::owner_role(who)
             && owner.is_some_and(|o| owner_message(&entry.external_id, o).is_some());
     }
-    let key = inventory::key(source, &entry.external_id);
+    let key = inventory::key(source, &entry.external_id, &entry.kind, &entry.text);
     inventory::screen(&key, who, &entry.kind, entry.text_len.unwrap_or(1)) == Verdict::Kept
 }
 
@@ -932,10 +932,13 @@ fn runs(seqs: &[u64]) -> Vec<(u64, u64)> {
 
 /// The kind of an entry of `source`: `mail` for a source named for mail, `chat` for a message,
 /// else `other`.
-fn kind_of(source: &str, external_id: &str) -> DaySourceKind {
+fn kind_of(source: &str, entry: &Listed) -> DaySourceKind {
     if source.contains("mail") {
         DaySourceKind::Mail
-    } else if source == DIALOGUE || inventory::key(source, external_id).shape == Shape::Message {
+    } else if source == DIALOGUE
+        || inventory::key(source, &entry.external_id, &entry.kind, &entry.text).shape
+            == Shape::Message
+    {
         DaySourceKind::Chat
     } else {
         DaySourceKind::Other

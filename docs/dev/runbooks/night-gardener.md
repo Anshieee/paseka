@@ -72,6 +72,10 @@ sources = "*"
 
 `sources = "*"` takes stock of every source of the archive and sends the groups that matter most
 first, the rest staying as a queue in `state` (ADR-0186); the template of a new install writes it.
+It reads mail by thread and calendar events by the day they happen, one session each. The archive
+gives no thread id, so a thread is the mails of one source with the same subject, reply and
+forward marks left out: unrelated mails of one subject are read together, and a reply under a new
+subject apart.
 A list such as `"dialogue,<SOURCE>"` walks only those sources, session by session (ADR-0078): an
 install made before ADR-0186 keeps the list it has, since a rerun of `deploy/bootstrap.sh` keeps
 every key. To move such an install to the queue, set `sources = "*"` in its `[night]`; the next

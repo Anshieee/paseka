@@ -1215,7 +1215,7 @@ fn take(
     message_chars: u64,
     cover: &Cover,
 ) {
-    let key = inventory::key(source, &entry.external_id);
+    let key = inventory::key(source, &entry.external_id, &entry.kind, &entry.text);
     let len = entry
         .text_len
         .unwrap_or_else(|| entry.text.chars().count() as u64);
