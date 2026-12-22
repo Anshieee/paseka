@@ -29,7 +29,7 @@ use paseka_garden::store::Store;
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, Wake, Worker};
 use serde_json::{Value, json};
-use support::{Fake, Scratch};
+use support::{Fake, Scratch, settle_over};
 
 const NOW: i64 = 1_800_000_000;
 const SCHEDULE: Schedule = Schedule {
@@ -220,8 +220,13 @@ fn rows(scratch: &Scratch, sql: &str) -> i64 {
         .unwrap()
 }
 
-/// The night's processing over C7: `seedbed_take` of every waiting record, then `seedbed_done`
-/// of them all; the edge's answers in order.
+/// Lets every fact waiting for the night's judge in ([`settle_over`]).
+fn judged(server: &mut Server<Fake>) {
+    settle_over(|method, body| call(server, method, body).to_string().into_bytes());
+}
+
+/// The night over C7: `seedbed_take` of every waiting record, `seedbed_done` of them all, then
+/// the judge without a verdict; the edge's answers in order.
 fn night(server: &mut Server<Fake>) -> Vec<c7::ProposeResponse> {
     let taken: c7::SeedbedTakeResponse =
         serde_json::from_value(call(server, "seedbed_take", &json!({}))).unwrap();
@@ -232,6 +237,7 @@ fn night(server: &mut Server<Fake>) -> Vec<c7::ProposeResponse> {
         .collect();
     let done: c7::SeedbedDoneResponse =
         serde_json::from_value(call(server, "seedbed_done", &json!({ "items": items }))).unwrap();
+    judged(server);
     done.items.into_iter().flat_map(|i| i.outcomes).collect()
 }
 
@@ -295,7 +301,7 @@ fn a_miss_the_source_answers_leaves_a_record_that_answers_the_same_question_unpu
     assert_eq!(found.facts.len(), 1, "{found:?}");
     assert_eq!(found.facts[0].fact_id.as_deref(), Some(id.0.as_str()));
     assert_eq!(found.facts[0].unprocessed, None);
-    assert_eq!(worker.tick(), expires, "the wake after seedbed_done");
+    assert_eq!(worker.tick(), expires, "the wake after the night");
 
     clock.0.set(expires);
     worker.tick();
@@ -465,8 +471,8 @@ fn hours_expiry() -> i64 {
         .unwrap()
 }
 
-/// The id of the fact `candidate` is written as over C7: `propose` into the seedbed, then
-/// `seedbed_done` of its record.
+/// The id of the fact `candidate` is written as over C7: `propose` into the seedbed,
+/// `seedbed_done` of its record, then the judge without a verdict.
 fn propose(server: &mut Server<Fake>, candidate: &c7::ProposeRequest) -> FactId {
     let body = serde_json::to_value(candidate).unwrap();
     let written: c7::ProposeResponse =
@@ -477,6 +483,7 @@ fn propose(server: &mut Server<Fake>, candidate: &c7::ProposeRequest) -> FactId 
         serde_json::from_value(call(server, "seedbed_done", &items)).unwrap();
     let answer = done.items.remove(0).outcomes.remove(0);
     assert_eq!(answer.status, c7::ProposalStatus::Accepted);
+    judged(server);
     FactId(answer.fact_id.unwrap())
 }
 

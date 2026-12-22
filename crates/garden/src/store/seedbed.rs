@@ -35,11 +35,21 @@ const NOT_DOCUMENT_PREFIXES: [&str; 8] = [
 /// SQL over the seedbed record alias `s`: true when its candidate comes from a curated document,
 /// a `source_ref` that starts with none of `NOT_DOCUMENT_PREFIXES`.
 pub(super) fn document_record() -> String {
+    NOT_DOCUMENT_PREFIXES.map(evidence_outside).join(" AND ")
+}
+
+/// SQL over the seedbed record alias `s`: true when its evidence is no item of the history
+/// archive.
+pub(super) fn day_record() -> String {
+    evidence_outside(HISTORY_REF_PREFIX)
+}
+
+/// SQL over the seedbed record alias `s`: true when its candidate's `source_ref` does not start
+/// with `prefix`.
+fn evidence_outside(prefix: &str) -> String {
     // SQLite is built without JSON functions; serde writes the candidate's field as
     // `"source_ref":"<ref>`, which a quote escaped inside another string never forms.
-    NOT_DOCUMENT_PREFIXES
-        .map(|p| format!("instr(s.candidate, '\"source_ref\":\"{p}') = 0"))
-        .join(" AND ")
+    format!("instr(s.candidate, '\"source_ref\":\"{prefix}') = 0")
 }
 
 /// What a row of `fact_fts` indexes.
@@ -84,15 +94,20 @@ pub struct SeedRecord {
     pub expires_at: Option<UnixTime>,
     /// When the night stage processed it and the edge's answers.
     pub processed: Option<(UnixTime, Vec<c7::ProposeResponse>)>,
+    /// Whether a fact its processing wrote or answered as a duplicate waits for the night's judge
+    /// now.
+    pub waits: bool,
 }
 
 impl SeedRecord {
-    /// Whether the night processed it at or before `known_at`: a record [`Store::lexical`]
-    /// returns then is a passage of a curated document.
-    pub fn processed_by(&self, known_at: UnixTime) -> bool {
-        self.processed
-            .as_ref()
-            .is_some_and(|(at, _)| *at <= known_at)
+    /// Whether the night processed it at or before `known_at` and no fact of it waits for the
+    /// judge: a record [`Store::lexical`] returns then is a passage of a curated document.
+    pub fn settled_by(&self, known_at: UnixTime) -> bool {
+        !self.waits
+            && self
+                .processed
+                .as_ref()
+                .is_some_and(|(at, _)| *at <= known_at)
     }
 }
 

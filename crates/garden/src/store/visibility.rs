@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::entities::live_entity;
-use super::rows::{HOLDS, exists};
+use super::rows::{HOLDS, JUDGED, exists};
 use super::unit::Unit;
 use super::{Store, StoreError, invalid};
 use crate::model::{
@@ -31,8 +31,8 @@ const SEEN_BY: &str = "f.sensitivity = 'public' AND (
 
 /// The SQL of a query made for one viewer, whose one parameter is `param`.
 pub(super) struct View<'a> {
-    /// The facts over alias `f` the viewer sees: every fact for the owner, [`SEEN_BY`] for a
-    /// person.
+    /// The facts over alias `f` the viewer sees: every [`JUDGED`] fact for the owner, those of
+    /// [`SEEN_BY`] for a person.
     pub(super) facts: String,
     /// True only for the owner: seedbed records and passages have no sources, so no person sees
     /// them.
@@ -45,17 +45,14 @@ pub(super) struct View<'a> {
 pub(super) fn view(viewer: &Viewer, slot: u8) -> View<'_> {
     let at = format!("?{slot}");
     let owner = format!("{at} IS NULL");
-    match viewer {
-        Viewer::Owner => View {
-            facts: owner.clone(),
-            owner,
-            param: None,
-        },
-        Viewer::Person(person) => View {
-            facts: SEEN_BY.replace(":viewer", &at),
-            owner,
-            param: Some(person.0.as_str()),
-        },
+    let (seen, param) = match viewer {
+        Viewer::Owner => (owner.clone(), None),
+        Viewer::Person(person) => (SEEN_BY.replace(":viewer", &at), Some(person.0.as_str())),
+    };
+    View {
+        facts: format!("{seen} AND {JUDGED}"),
+        owner,
+        param,
     }
 }
 
@@ -63,7 +60,8 @@ pub(super) fn view(viewer: &Viewer, slot: u8) -> View<'_> {
 pub(super) enum Over<'a> {
     /// The facts `viewer` sees, private ones only with `private`, and for the owner the records.
     All { viewer: &'a Viewer, private: bool },
-    /// The facts about one entity, private ones included, for the owner; no record.
+    /// The facts about one entity, private ones and those waiting for the night's judge
+    /// included, for the hints and the merges; no record.
     Entity(&'a EntityId),
 }
 
@@ -72,7 +70,15 @@ impl Over<'_> {
     pub(super) fn split(&self, slot: u8) -> (bool, Option<&str>, View<'_>) {
         match self {
             Self::All { viewer, private } => (*private, None, view(viewer, slot)),
-            Self::Entity(e) => (true, Some(e.0.as_str()), view(&Viewer::Owner, slot)),
+            Self::Entity(e) => {
+                let owner = format!("?{slot} IS NULL");
+                let every = View {
+                    facts: owner.clone(),
+                    owner,
+                    param: None,
+                };
+                (true, Some(e.0.as_str()), every)
+            }
         }
     }
 }
@@ -276,9 +282,10 @@ impl Store {
         Ok(id)
     }
 
-    /// Whether `viewer` may see the fact version `id`: the owner sees every fact; a person sees
-    /// a public fact whose every source was posted in a space while they were a member of it,
-    /// or one a grant names, by itself or by its entity, for them. The one visibility check.
+    /// Whether `viewer` may see the fact version `id`: nobody sees one waiting for the night's
+    /// judge; the owner sees every other fact; a person sees a public one whose every source was
+    /// posted in a space while they were a member of it, or one a grant names, by itself or by
+    /// its entity, for them. The one visibility check.
     ///
     /// # Errors
     ///
@@ -314,8 +321,9 @@ impl Store {
     }
 
     /// Whether the fact versions `a` and `b` have the same visibility: one sensitivity, and the
-    /// same people among those with a membership or a grant see both ([`Store::visible`]). The
-    /// owner sees every fact and does not count. The one check of ADR-0181 section 6.
+    /// same people among those with a membership or a grant see both ([`Store::visible`], but
+    /// for the night's judge, who compares waiting facts by it). The owner sees every fact and
+    /// does not count. The one check of ADR-0181 section 6.
     ///
     /// # Errors
     ///

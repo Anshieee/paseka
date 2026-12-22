@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::rows::{HOLDS, VISIBLE, decode_vector, encode_vector};
+use super::rows::{HOLDS, JUDGED, VISIBLE, decode_vector, encode_vector};
 use super::unit::Unit;
 use super::visibility::Over;
 use super::{Store, StoreError, invalid};
@@ -121,8 +121,9 @@ impl Store {
         Ok(())
     }
 
-    /// Vectors of `model` of the facts that hold at (`valid_at`, `known_at`), by insertion
-    /// order. Private facts only with `include_private`; secrets never.
+    /// Vectors of `model` of the facts that hold at (`valid_at`, `known_at`) and do not wait for
+    /// the night's judge, by insertion order. Private facts only with `include_private`; secrets
+    /// never.
     ///
     /// # Errors
     ///
@@ -158,7 +159,8 @@ impl Store {
         self.vectors_where(model, valid_at, known_at, &over)
     }
 
-    /// [`Store::vectors`] of the facts about `e` only, private ones included.
+    /// [`Store::vectors`] of the facts about `e` only, private ones and those waiting for the
+    /// night's judge included.
     ///
     /// # Errors
     ///
@@ -356,18 +358,19 @@ impl Store {
     }
 
     /// The `seq` of every version with a vector of `model` that is current or closed after
-    /// `now`, ascending: the rows of the resident matrix ([`crate::matrix`]).
+    /// `now` and does not wait for the night's judge, ascending: the rows of the resident matrix
+    /// ([`crate::matrix`]).
     ///
     /// # Errors
     ///
     /// SQLite errors.
     pub fn resident_keys(&self, model: &str, now: UnixTime) -> Result<Vec<i64>, StoreError> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT v.fact FROM fact_vectors v JOIN facts f ON f.seq = v.fact
              WHERE v.model = ?1 AND f.sensitivity != 'secret'
-               AND (f.superseded_at IS NULL OR f.superseded_at > ?2)
-             ORDER BY v.fact",
-        )?;
+               AND (f.superseded_at IS NULL OR f.superseded_at > ?2) AND {JUDGED}
+             ORDER BY v.fact"
+        ))?;
         let rows = st.query_map(params![model, now], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -384,15 +387,15 @@ impl Store {
         now: UnixTime,
         seq: Option<i64>,
     ) -> Result<Vec<ResidentVector>, StoreError> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT f.seq, f.id, f.valid_from, f.valid_to, f.recorded_at, f.superseded_at,
                     f.expires_at, f.sensitivity = 'private', v.v
              FROM fact_vectors v JOIN facts f ON f.seq = v.fact
              WHERE v.model = ?1 AND f.sensitivity != 'secret'
                AND (f.superseded_at IS NULL OR f.superseded_at > ?2)
-               AND (?3 IS NULL OR v.fact = ?3)
-             ORDER BY v.fact",
-        )?;
+               AND (?3 IS NULL OR v.fact = ?3) AND {JUDGED}
+             ORDER BY v.fact"
+        ))?;
         let rows = st.query_map(params![model, now, seq], |r| {
             Ok((
                 ResidentVector {
@@ -535,7 +538,6 @@ fn withdraw_reconciled(c: &Connection, since: UnixTime) -> Result<(), StoreError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::visibility::view;
 
     fn plan(store: &Store, sql: &str, entity: Option<&str>) -> Vec<String> {
         store
@@ -553,13 +555,20 @@ mod tests {
     #[test]
     fn vectors_of_one_entity_reads_by_the_entity_index() {
         let store = Store::open_in_memory().unwrap();
-        let owner = view(&Viewer::Owner, 6);
-        let one = plan(&store, &vectors_sql(true, &owner.facts), Some("e"));
+        let entity = EntityId("e".into());
+        let over = Over::Entity(&entity);
+        let (_, id, every) = over.split(6);
+        let one = plan(&store, &vectors_sql(true, &every.facts), id);
         assert!(
             one.iter().any(|d| d.contains("facts_entity")),
             "a scan of every vector of the model: {one:?}"
         );
-        let all = plan(&store, &vectors_sql(false, &owner.facts), None);
+        let over = Over::All {
+            viewer: &Viewer::Owner,
+            private: true,
+        };
+        let (_, id, owner) = over.split(6);
+        let all = plan(&store, &vectors_sql(false, &owner.facts), id);
         assert!(!all.iter().any(|d| d.contains("facts_entity")), "{all:?}");
     }
 }

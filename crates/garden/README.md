@@ -83,16 +83,18 @@ first 3000 and last 900 characters when it is longer than 4000; the dense side e
 first 600 and last 200 when it is longer than 800, on a thread of its own while the lexical
 side runs. These knobs are constants of the build, not keys of `paseka.toml`.
 
-The seedbed records the night has not processed answer beside the facts (ADR-0055 section 3). A
+The seedbed records the night has not settled answer beside the facts (ADR-0055 section 3). A
 record has no vector, so it ranks by the lexical side alone, and it answers a request from its
-writing until its processing, within its valid interval, before its expiry, while it is not
-forgotten and, when private, only with `private`. In `search` it is a fact `seed:<seq>` with
-`unprocessed: true`, and with `disputed: true` and `conflicts_with` when it disputes a current fact.
+writing until its processing or, unless its evidence is a history archive item, until the night's
+judge settled the fact it became or repeated (ADR-0096 section 1), within its valid interval,
+before its expiry, while it is not forgotten and, when private, only with `private`. In `search`
+it is a fact `seed:<seq>` with `unprocessed: true`, and with `disputed: true` and
+`conflicts_with` when it disputes a current fact.
 In `pointers` its hint is `there is an unprocessed record about <entity> (<kind>)`, or `(<kind>,
 disputed)`, one pointer per entity and none for a record without an entity. A `search` that finds
 only records is no miss.
 
-Once processed, a record from a curated document (a `source_ref` that names no conversation,
+Once settled, a record from a curated document (a `source_ref` that names no conversation,
 archive item, session, import or internet page) stays in the lexical index as a passage, so an
 identifier the night's facts dropped (a URL, a path, a phone) is still found (ADR-0055,
 amendment of 2026-12-13). A passage answers a request at any valid time known at or after its

@@ -991,7 +991,7 @@ pub fn pointers(
                 let r = store.seed(*seq)?.ok_or_else(|| {
                     StoreError::Corrupt(format!("index row of a missing record {seq}"))
                 })?;
-                if r.processed_by(p.known_at) {
+                if r.settled_by(p.known_at) {
                     continue;
                 }
                 let (about, name, resolved) = match (record_entity(store, &r)?, &r.candidate.entity)

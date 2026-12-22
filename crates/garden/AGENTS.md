@@ -64,7 +64,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   written in the unit of work that writes the fact; a copy (a slice, a merge, a restore) takes
   the sources of its original. A source has a space (channel, chat, posted time) only when its
   writer resolved one; `Store::insert_fact` writes none. `Store::visible` is the one visibility
-  check of ADR-0181 sections 5 and 8: the owner sees every fact; a person sees a public fact
+  check of ADR-0181 sections 5 and 8: nobody sees a fact waiting in `reconcile_queue`
+  (ADR-0096 section 1); of the others the owner sees every one; a person sees a public fact
   whose every source was posted in a space during one of their membership intervals there
   (`Store::join_space`, `Store::leave_space`), or one an owner's `Store::grant` names, by
   itself or by its entity. C7 `search` and `pointers` with a `view` read for its person: the
@@ -287,7 +288,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `garden.api.pointer_min_lexical` (ADR-0045 section 3, ADR-0047 section 4).
 - Hits and pointers of `search` are `store::Indexed`: a record enters RRF through the lexical
   ranking alone and passes the same `PointerGate`. `api` answers a record as a C7 `Fact` or
-  `Pointer` with `fact_id` its ref and `unprocessed`, a passage (`SeedRecord::processed_by` the
+  `Pointer` with `fact_id` its ref and `unprocessed`, a passage (`SeedRecord::settled_by` the
   request's time) as a `Fact` with `passage` and as no pointer, never with `pinned`,
   `proof_count` or `recheck_before_acting`; a record pointer is about its resolved entity as it stands after a
   merge, else its name as written, trimmed and keyed after `edge::normalise`, and a record with
@@ -316,8 +317,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the others. The worker and the request path read time only through `worker::Clock`
   (ADR-0047 section 6).
 - A fact the edge accepts without `attribute` and `secret_ref` waits in `reconcile_queue`
-  (ADR-0096). `Edge::hint` gives it once its hints, the `edge::HINTS` (5) current facts nearest
-  to it by `search::nearest` among those of its entity and of its siblings (the live entities
+  (ADR-0096), unless it only restates a judged text with another end or pin, and is in the
+  garden for no reader until it leaves the queue. `store::rows::JUDGED` is the one predicate:
+  every query that answers a reader adds it beside `HOLDS` (lexical and stored vectors, the
+  matrix's rows, `visible_facts`, `dated`, the pins), and nothing else does, since
+  the edge, the hints, the judge, `forget`, merges and expiry work on waiting facts. A copy that
+  `Store::write_copy` makes of a waiting fact waits too. Meanwhile the seedbed records that wrote
+  it or were answered as its duplicate, unless their evidence is a history item, stay findable as
+  `unprocessed` (`store::rows::SEED_WAITS`). An `as_of` search reads the queue as it is now.
+  `Edge::hint` gives it once its hints, the `edge::HINTS` (5) current facts nearest to it by `search::nearest` among those of its entity and of its siblings (the live entities
   `Store::find_entities` finds by its name or an alias), other than facts of its own entity
   queued after it and pairs an undo kept: by cosine of the stored vectors of the helper's model
   when the fact has one, with no threshold and no lexical fusion (the worker, after the
@@ -332,7 +340,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   synthetic set of `tests/fixtures/reconcile-eval/` (`ci/reconcile_eval/gen.py` writes and
   `--check`s it).
 - The night's judge (ADR-0096) runs in `paseka-engine night`, never here: `judge` is the
-  garden's side. `reconcile_take` gives the due lexical hints, then reads the `hinted` facts
+  garden's side. `reconcile_take` hints again the facts whose hints are all closed
+  (`judge::hint_again`), gives the due lexical hints, then reads the `hinted` facts
   with their current hints.
   `reconcile_done` checks every item before it applies any (`judge::check`: a fact that neither
   waits with hints nor was judged is `not_found`, a verdict on a fact not among its hints
@@ -354,13 +363,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   a merge's proof row becomes `undone`; a supersede's kept slices are closed; a contradiction's
   open item is `withdrawn`) and keeps the pair in `reconcile_kept`. `health.reconcile` holds the
   anonymous counters of `reconcile_stats` (no text, no ids) and nothing leaves the host. A
-  `reconcile_done` that retracted a fact, and every undo, render the core profile and wake the
-  worker.
+  `reconcile_take` that hints, a `reconcile_done` with items and every undo render the core
+  profile and wake the worker.
 - The dense side of the daemon scans `matrix::Matrix`, the resident f32 rows of the helper's
   model that only the worker writes: it rebuilds them, deleting the vectors of every other
   model, when the helper's model changes and syncs them with the store after every tick that
-  changed it. A search known before the last sync, an `as_of` in the past, reads the vectors
-  from SQLite (ADR-0047 section 3c).
+  changed it, so a fact enters it once it left `reconcile_queue`. A search
+  known before the last sync, an `as_of` in the past, reads the vectors from SQLite (ADR-0047 section 3c).
 - The edge resolves a candidate's entity name only among people, places and items (all three
   for a candidate without a kind): an equal normalised name, else an equal `translit::key`,
   else a key one edit away when both have five characters or more. Two or more entities on the
@@ -418,9 +427,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   it in the same unit of work, a refused candidate clears nothing, and the version is written
   when the night processes the record (ADR-0047 section 6).
 - The pinned core profile is `profile::Profile`: the request path renders it after every
-  `resolve` and `seedbed_done` and every `forget_done` that closed a fact, and the worker after
-  every tick, both under its one lock, to `garden.core_file` through a 0600 temporary file
-  renamed over it. The store keeps the pins in `pins`, one row per pinned version; every copy of
+  `resolve` and `seedbed_done`, every `forget_done` that closed a fact and the judge's calls
+  above, and the worker after every tick, both under its one lock, to
+  `garden.core_file` through a 0600 temporary file renamed over it. The store keeps the pins in `pins`, one row per pinned version; every copy of
   a pinned version is pinned with it, and a closed version keeps its pin for `as_of`. Only the
   owner pins, and a secret pointer is never pinned or rendered (ADR-0047 section 3a).
 - The garden reaches the forest, the internet and language models only over the wire: no TLS

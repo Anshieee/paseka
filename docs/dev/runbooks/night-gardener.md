@@ -260,6 +260,21 @@ curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{}' http://localhost
 Expected: the open items with their reasons. The owner settles each with C7 `resolve`; the
 night never decides them.
 
+A new fact without an attribute is not in the garden until stage d judged it or the garden found
+nothing to compare it with: `search`, `pointers`, `dated` and the core profile leave it out, also
+for an `as_of` in the past (ADR-0096 section 1). Until then the record of what was said in the day
+answers for it, marked `unprocessed`; a fact from the imported history has no such stand-in. When
+a fact the night accepted is not found, look at `health.reconcile` first: `waiting` counts the
+facts without hints yet, `hinted` those the judge has left. Run stage d alone to let them in:
+
+```sh
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{}' http://localhost/v1/health
+~/.local/bin/paseka-engine night --config <CONFIG_HOME>/paseka/paseka.toml --stage d
+```
+
+Expected: `waiting` and `hinted` fall to 0 unless the judge's budget ran out, its call failed or
+left a fact undecided, or the embedder is down (hints then come after an hour).
+
 Stage d also merges a new fact into an earlier one that says the same (the earlier wording stays
 and its `proof_count` rises) and applies a supersede its rule allows (ADR-0096 section 2),
 silently. Each change is recorded with both facts, the judge's model and reason and the
@@ -308,7 +323,8 @@ points at the embedder: check the garden's `health` for `dense`, `vectors_missin
 `passages_skipped` (`docs/dev/runbooks/garden-service.md` section 5).
 
 The judge spends from `night.judge_max_usd` (default 0.5 USD), apart from `night.max_usd`, and
-runs after stage a or c met their limit; facts it leaves wait for the next night. A run with
+runs after stage a or c met their limit; facts it leaves wait for the next night, out of the
+garden. A run with
 `--stage d` judges only. Before trusting a new route as the judge, run the judge eval by hand:
 
 ```sh

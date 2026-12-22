@@ -113,9 +113,53 @@ pub fn hint_lexically(
     Ok(LEXICAL_PER_TAKE)
 }
 
+/// Hints again, dense under the ready helper's model `ready` when the fact has a vector of it,
+/// the hinted facts the judge has nothing left to compare with, at most [`LEXICAL_PER_TAKE`]:
+/// those none of whose hints is current any more, which get new ones or leave the queue, and
+/// those no longer current, which leave it. No reader sees a fact while it waits, so one the
+/// judge is never offered would stay hidden.
+///
+/// # Errors
+///
+/// Failures of the store or the edge tables; the facts hinted before stay hinted.
+pub fn hint_again(
+    store: &mut Store,
+    config: EdgeConfig,
+    ready: Option<&str>,
+    now: UnixTime,
+) -> Result<(), EdgeError> {
+    let stale: Vec<FactId> = store
+        .conn()
+        .prepare(
+            "SELECT q.fact FROM reconcile_queue q JOIN facts f ON f.id = q.fact
+             WHERE q.state = 'hinted' AND (f.superseded_at IS NOT NULL OR NOT EXISTS (
+                SELECT 1 FROM reconcile_hint h JOIN facts e ON e.id = h.hint
+                WHERE h.fact = q.fact AND e.superseded_at IS NULL))
+             ORDER BY q.rowid LIMIT ?1",
+        )?
+        .query_map([i64::try_from(LEXICAL_PER_TAKE).unwrap_or(i64::MAX)], |r| {
+            r.get(0).map(FactId)
+        })?
+        .collect::<Result<_, _>>()?;
+    for fact in &stale {
+        store.atomically(|store| {
+            let c = store.conn();
+            c.execute("DELETE FROM reconcile_hint WHERE fact = ?1", [&fact.0])?;
+            c.execute(
+                "UPDATE reconcile_queue SET state = 'waiting' WHERE fact = ?1",
+                [&fact.0],
+            )?;
+            Ok::<_, EdgeError>(())
+        })?;
+        Edge::new(store, config).hint(fact, ready, now)?;
+    }
+    Ok(())
+}
+
 /// Up to `limit` facts waiting for the judge with their hints after queue place `after`, in
-/// queue order. A fact no longer current, or with no hint current any more, is skipped: it is
-/// settled by `reconcile_done` as stale. Reads only.
+/// queue order. A fact no longer current, or with no hint current any more, is skipped: the next
+/// take hints it again ([`hint_again`]), and a `reconcile_done` before that settles it as stale.
+/// Reads only.
 ///
 /// # Errors
 ///

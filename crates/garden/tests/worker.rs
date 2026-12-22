@@ -628,6 +628,13 @@ fn the_worker_embeds_a_new_fact_after_its_wake_and_the_dense_side_finds_what_the
     assert_eq!(worker.tick(), NOW + QUIET);
     assert_eq!(worker.tick(), NOW + QUIET);
     assert_eq!(missing(&scratch, &helper), 0);
+    assert_eq!(
+        texts(&search(&mut server, "dentists")),
+        [""; 0],
+        "both facts wait for their hints"
+    );
+    clock.0.set(NOW + 2 * QUIET);
+    assert_eq!(drain(&mut worker, &clock), 2, "each is alone in its entity");
     let dense = search(&mut server, "dentists");
     assert_eq!(
         dense.facts[0].fact,
@@ -1248,6 +1255,31 @@ fn a_new_fact_gets_its_nearest_earlier_facts_as_hints_once_embedded_and_no_diges
 
     clock.0.set(NOW + 100);
     assert_eq!(drain(&mut worker, &clock), 0);
+}
+
+#[test]
+fn the_matrix_has_no_row_of_a_fact_until_its_verdict_and_gains_it_at_the_next_tick() {
+    let scratch = Scratch::new();
+    let store = private_store(&scratch);
+    let helper = diet_helper(&scratch);
+    let clock = Fake::at(NOW);
+    let mut server = server_over(&scratch, &helper, &clock);
+    let mut worker = worker_over(&scratch, store, &helper, &clock);
+    accepted(&mut server, "Ada eats meat.");
+    drain(&mut worker, &clock);
+    assert_eq!(helper.matrix().len(), 1, "nothing to compare it with");
+
+    clock.0.set(NOW + 10);
+    let vegetarian = accepted(&mut server, "Ada is vegetarian.");
+    drain(&mut worker, &clock);
+    assert_eq!(missing(&scratch, &helper), 0, "it is embedded");
+    assert_eq!(helper.matrix().len(), 1);
+
+    let compatible =
+        json!({"judge": "scripted", "items": [{"fact_id": vegetarian, "verdicts": []}]});
+    call(&mut server, "reconcile_done", &compatible);
+    worker.tick();
+    assert_eq!(helper.matrix().len(), 2);
 }
 
 #[test]

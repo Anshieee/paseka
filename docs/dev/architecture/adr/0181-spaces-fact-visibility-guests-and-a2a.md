@@ -288,7 +288,8 @@ visibility check, the writes that would join facts apply the merge rule, and a t
 - Grants (`grants`): an owner's record naming one person and one target, a fact version or
   every fact of one entity (`Store::grant`). There is no grant of a section.
 - Visibility (`Store::visible`): the one check of sections 5 and 8, for a fact version and a
-  viewer, the owner or a person entity id. The owner sees every fact. A person sees a fact only
+  viewer, the owner or a person entity id. Nobody sees a fact waiting for the night's judge
+  (ADR-0096 section 1); the owner sees every other fact. A person sees such a fact only
   when it is `Public` and either each of its sources has a space whose posted time falls inside
   one of that person's intervals in that space, or a grant names the fact or its entity for
   that person. A fact without sources is owner-only.

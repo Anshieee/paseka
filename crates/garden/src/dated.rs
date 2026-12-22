@@ -6,12 +6,13 @@
 //! counts and the record of what happened that day does not. A person's `birthday` given as a
 //! date (before the moment it was observed: a birthday without a date starts then) falls on each
 //! of its anniversaries, 29 February on 28 February of a common year. Only
-//! current facts count: never a secret, superseded, expired or merged-away one.
+//! current facts count: never a secret, superseded, expired or merged-away one, nor one waiting
+//! for the night's judge.
 
 use rusqlite::params;
 
 use crate::model::UnixTime;
-use crate::store::{Store, StoreError};
+use crate::store::{JUDGED, Store, StoreError};
 use crate::wire::c7;
 
 /// The most days of one request.
@@ -142,7 +143,7 @@ pub fn dated(
         &format!(
             "SELECT f.id, f.entity, e.name, f.text, f.valid_from FROM facts f
              JOIN entities e ON e.id = f.entity
-             WHERE e.kind = 'event' AND {CURRENT} AND f.valid_from >= ?2 AND f.valid_from < ?3
+             WHERE e.kind = 'event' AND {CURRENT} AND {JUDGED} AND f.valid_from >= ?2 AND f.valid_from < ?3
                AND f.valid_from > f.observed_at
              ORDER BY f.valid_from, f.seq"
         ),
@@ -161,7 +162,7 @@ pub fn dated(
         &format!(
             "SELECT f.id, f.entity, e.name, f.text, f.valid_from FROM facts f
              JOIN entities e ON e.id = f.entity
-             WHERE e.kind = 'person' AND f.attribute = 'birthday' AND {CURRENT}
+             WHERE e.kind = 'person' AND f.attribute = 'birthday' AND {CURRENT} AND {JUDGED}
                AND f.valid_from < f.observed_at
              ORDER BY f.seq"
         ),

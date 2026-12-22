@@ -927,7 +927,7 @@ impl<C: Clock> Server<C> {
                 let req: c7::ForgetDoneRequest = serde_json::from_slice(body).map_err(invalid)?;
                 let done = g.garden_forget_done(&req, now).map_err(|e| failure(&e))?;
                 if done.closed() {
-                    self.closed(now);
+                    self.changed(now);
                 }
                 if let Some(e) = done.failed {
                     return Err(self.rolled_back("forget_done", &e.into()));
@@ -950,9 +950,10 @@ impl<C: Clock> Server<C> {
             .map_err(|_| error(ErrorCode::StoreFailed, "answer does not serialize"))
     }
 
-    /// Runs a method of the night's judge at `now`: a `reconcile_done` that retracted a fact,
-    /// and every undo, render the core profile and wake the worker; a failed `reconcile_done`
-    /// item is counted and named as a failed write.
+    /// Runs a method of the night's judge at `now`: a `reconcile_take` that hints, a
+    /// `reconcile_done` with items and every undo let facts in or close them, so they render the
+    /// core profile and wake the worker; a failed `reconcile_done` item is counted and named as
+    /// a failed write.
     fn reconcile(
         &mut self,
         method: ReconcileMethod,
@@ -965,10 +966,13 @@ impl<C: Clock> Server<C> {
             ReconcileMethod::Take => {
                 let req: c7::ReconcileTakeRequest =
                     serde_json::from_slice(body).map_err(invalid)?;
-                serde_json::to_vec(
-                    &g.garden_reconcile_take(&req, now)
-                        .map_err(|e| failure(&e))?,
-                )
+                let answer = g
+                    .garden_reconcile_take(&req, now)
+                    .map_err(|e| failure(&e))?;
+                if req.hint != Some(false) {
+                    self.changed(now);
+                }
+                serde_json::to_vec(&answer)
             }
             ReconcileMethod::Done => {
                 let req: c7::ReconcileDoneRequest =
@@ -976,8 +980,8 @@ impl<C: Clock> Server<C> {
                 let done = g
                     .garden_reconcile_done(&req, now)
                     .map_err(|e| failure(&e))?;
-                if done.retracted() {
-                    self.closed(now);
+                if !done.items.is_empty() {
+                    self.changed(now);
                 }
                 if let Some(e) = done.failed {
                     return Err(self.rolled_back("reconcile_done", &e.into()));
@@ -995,7 +999,7 @@ impl<C: Clock> Server<C> {
                 let answer = g
                     .garden_reconcile_undo(&req, now)
                     .map_err(|e| failure(&e))?;
-                self.closed(now);
+                self.changed(now);
                 serde_json::to_vec(&answer)
             }
         };
@@ -1018,7 +1022,7 @@ impl<C: Clock> Server<C> {
                 let req: c7::MergeDoneRequest = serde_json::from_slice(body).map_err(invalid)?;
                 let done = g.garden_merge_done(&req, now).map_err(|e| failure(&e))?;
                 if done.changed() {
-                    self.closed(now);
+                    self.changed(now);
                 }
                 if let Some(e) = done.failed {
                     return Err(self.rolled_back("merge_done", &e.into()));
@@ -1032,7 +1036,7 @@ impl<C: Clock> Server<C> {
             MergeMethod::Undo => {
                 let req: c7::MergeUndoRequest = serde_json::from_slice(body).map_err(invalid)?;
                 let answer = g.garden_merge_undo(&req, now).map_err(|e| failure(&e))?;
-                self.closed(now);
+                self.changed(now);
                 serde_json::to_vec(&answer)
             }
         };
@@ -1106,9 +1110,9 @@ impl<C: Clock> Server<C> {
         }
     }
 
-    /// Renders the core profile at `now` and wakes the worker, which drops the facts a
-    /// `forget_done` closed from the resident matrix.
-    fn closed(&self, now: UnixTime) {
+    /// Renders the core profile at `now` and wakes the worker, which drops the facts a call
+    /// closed from the resident matrix and adds those that left the judge's queue.
+    fn changed(&self, now: UnixTime) {
         if let Some(profile) = &self.profile {
             profile.update(self.garden.store(), now);
         }
