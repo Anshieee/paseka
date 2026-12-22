@@ -127,11 +127,18 @@ then one segment per source read, a list in its order, and `; report <file>`. `<
 `done_with_failures` when `waiting` units of the history failed and are tried again on
 the next runs, or when an answer of
 the garden or the archive over the client's body limit (1 MiB) ended a stage early; or `spend_limit`
-when the budget ran out first. All three are clean ends with exit 0. A garden answer `busy` and a
+when the budget ran out first, for the extraction or for the facts earlier nights left to the
+judge (section 6). All three are clean ends with exit 0. A garden answer `busy` and a
 connection to the garden, the archive or the gateway lost before the answer are sent again, at
 most 6 tries within 31 s (ADR-0078 section 3); the line then shows `repeated <n>` after the USD.
 `failed` (exit 1) names the daemon or the gateway error after `in <s> s`, with `after <n> tries`
 when the tries ran out; what was done before it stays done.
+
+When facts still wait for the judge or for their hints as a run with stage d ends, `; <n> facts
+deferred to the next night` follows: they are out of the garden until a later night judges them
+(section 6). `; the count of deferred facts could not be read: <error>` means the garden's `health`
+failed after the last stage: the run's work is done and its `<stop>` stands; read the count by hand
+(section 6).
 
 Before it reads the history, stage c asks the archive to pull the engine's dialogue, so it sees
 the dialogue up to the run's start. When that pull fails (the archive answers `synced` false, or
@@ -199,6 +206,8 @@ last `total` line:
   counts, one object per source with `source`, `state`, `taken`, `skipped` and `reasons`;
   `hint_wait` the seconds stage d waited for the hints of the run's facts, `hint_wait_timed_out`
   whether that wait ran out and `hint_waiting` the facts still waiting then (else 0);
+  `deferred` the facts left for the next night (`null` without stage d, or when the count failed
+  for the reason in `deferred_error`);
   `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
   because the model classed them as about the assistant's own operation or about a person outside
   the owner's life (ADR-0078 section 3).
@@ -318,8 +327,14 @@ points at the embedder: check the garden's `health` for `dense`, `vectors_missin
 
 The judge spends from `night.judge_max_usd` (default 0.5 USD), apart from `night.max_usd`, and
 runs after stage a or c met their limit; facts it leaves wait for the next night, out of the
-garden. A run with
-`--stage d` judges only. Before trusting a new route as the judge, run the judge eval by hand:
+garden, and the run counts them in `deferred`. The next night judges them before it extracts
+anything new (ADR-0186 section 8); when `night.judge_max_usd` ends on them it goes on with money of
+`night.max_usd`, counted in the total's `judge_reserved`, and the extraction runs on the rest. When
+both end first the run extracts nothing and stops `spend_limit`. A `deferred` that stays above 0
+night after night means the judge's load is over both budgets, its calls fail (`judge_failures`,
+`judge_dropped`) or the garden's embedder is down: raise `night.judge_max_usd` for the first. A run
+with `--stage d` judges only, on `night.judge_max_usd` alone. Before trusting a new route as the
+judge, run the judge eval by hand:
 
 ```sh
 python3 ci/judge_eval.py --gateway <RUNTIME_DIR>/qb.sock --route small

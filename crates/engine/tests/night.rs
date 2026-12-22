@@ -24,7 +24,9 @@
 //! one fact once the judge merged them, and caller threads the OS refuses, and a unit an earlier
 //! night did sending only the entries it gained since, also from a two-field done line, with what
 //! the walk's `cursor.json` covers left out, its reads and counts, and its dry run; and a
-//! garden answer over the client's body limit ending its stage alone.
+//! garden answer over the client's body limit ending its stage alone; and the facts a night
+//! defers, counted as it ends and judged by the next one before it extracts, on the extraction's
+//! money once the judge's own is spent.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -2099,6 +2101,240 @@ fn the_tail_an_earlier_night_left_is_judged_first() {
     assert!(backlog < first);
 }
 
+/// USD of one call of a model reporting 100,000 input tokens and 50 output tokens.
+const CALL_USD: f64 = 0.100_25;
+
+/// Settings of a night over the whole archive that judges the backlog first, a fact a call,
+/// under `max_usd` and `judge_max_usd`.
+fn backlog_settings(rig: &Rig, max_usd: f64, judge_max_usd: f64) -> Settings {
+    Settings {
+        sources: vec!["*".to_owned()],
+        judge_backlog_first: true,
+        judge_batch: 1,
+        max_usd,
+        judge_max_usd,
+        ..rig.settings()
+    }
+}
+
+/// Queues `n` facts an earlier night left for the judge.
+fn leave_hinted(rig: &Rig, n: u32) {
+    for f in 1..=n {
+        let new = (format!("f{f}"), format!("Ada owns {f} boats."));
+        hinted(
+            &rig.state,
+            "ada",
+            (&new.0, &new.1),
+            &[("f0", "Ada owns a boat.")],
+        );
+    }
+}
+
+/// The model turns after the first `skip`: whether each is a judge call, and its prompt.
+fn turns_after(rig: &Rig, skip: usize) -> Vec<(bool, String)> {
+    rig.gateway.requests()[skip..]
+        .iter()
+        .map(turn_texts)
+        .map(|(system, prompt)| (system.starts_with("You check new facts"), prompt))
+        .collect()
+}
+
+/// A judge's budget that ends in the middle of the first night's facts leaves the rest in the
+/// garden's queue and names their number; the second night judges every one of them before it
+/// extracts the new history, and leaves none.
+#[test]
+fn facts_one_night_defers_are_judged_by_the_next_before_it_extracts() {
+    let entries = fake_archive::entries("chats", conversations(5, 1));
+    let rig = Rig::with_archive(Vec::new(), archive_over(&entries, Vec::new()));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    answering(&rig.gateway, 100_000, |prompt| {
+        let ada = town_of(prompt);
+        let (entity, fact) = if ada.contains("Town 6") {
+            ("Cat Example", ada.replace("Ada", "Cat"))
+        } else {
+            ("Ada Example", ada)
+        };
+        json!({"summary": "A conversation.", "candidates": [
+            {"entity": entity, "kind": "person", "fact": fact, "message": 1,
+             "confidence": 0.9, "about": "person"}]})
+        .to_string()
+    });
+    let settings = backlog_settings(&rig, 1.0, 0.15);
+    let stages = [Stage::History, Stage::Judge];
+
+    let (stop, totals, path) = rig.run(&settings, &stages, None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert_eq!((totals.sessions, totals.judged), (5, 2));
+    let left: Vec<String> = rig
+        .state
+        .lock()
+        .unwrap()
+        .hinted
+        .iter()
+        .filter_map(|item| item.fact.fact_id.clone())
+        .collect();
+    assert_eq!(left.len(), 2, "four facts waited for the judge");
+    assert_eq!(totals.deferred, Some(2));
+    assert_eq!(report(&path.unwrap()).pop().unwrap()["deferred"], 2);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains("; 2 facts deferred to the next night"),
+        "{line}"
+    );
+
+    let before = rig.turns();
+    grow(&entries, "chats", conversations(6, 1).split_off(5));
+    let (stop, totals, path) = rig.run(&settings, &stages, None);
+    let turns = turns_after(&rig, before);
+    let judges: Vec<bool> = turns.iter().map(|t| t.0).collect();
+    assert_eq!(judges, [true, true, false], "the judge first");
+    for (fact, (_, prompt)) in left.iter().zip(&turns) {
+        assert!(prompt.contains(&format!("\"{fact}\"")), "{fact}: {prompt}");
+    }
+    assert_eq!((totals.judge_backlog, totals.sessions), (2, 1));
+    assert_eq!(rig.state.lock().unwrap().hinted, []);
+    assert_eq!(totals.deferred, Some(0));
+    assert_eq!(report(&path.unwrap()).pop().unwrap()["deferred"], 0);
+    let line = totals.line(&stop, 1.0);
+    assert!(!line.contains("deferred"), "{line}");
+}
+
+/// A backlog larger than the judge's budget is judged whole on money of the extraction's, only
+/// what its calls cost over the judge's own, and the extraction runs on the rest.
+#[test]
+fn a_backlog_over_the_judges_budget_borrows_and_the_extraction_runs_on_the_rest() {
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    parallel_model(&rig.gateway, 100_000, 1, town_of);
+    leave_hinted(&rig, 3);
+    let settings = backlog_settings(&rig, 0.452, 0.15);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    let judges: Vec<bool> = turns_after(&rig, 0).iter().map(|t| t.0).collect();
+    assert_eq!(judges, [true, true, true, false, false, false]);
+    assert_eq!((totals.judge_backlog, totals.sessions), (3, 3));
+    assert!(
+        (totals.judge_reserved - (3.0 * CALL_USD - 0.15)).abs() < 1e-9,
+        "{}",
+        totals.judge_reserved
+    );
+    assert!(totals.usd <= 0.452 + 0.15, "{}", totals.usd);
+    assert_eq!(totals.deferred, Some(0));
+}
+
+/// A backlog larger than both budgets ends the run's money: no extraction call is sent, though
+/// one would fit what is left, the forget queue is still cleared, and the facts not judged are
+/// reported as deferred.
+#[test]
+fn a_backlog_over_both_budgets_sends_no_extraction_call_and_defers_the_rest() {
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    parallel_model(&rig.gateway, 100_000, 1, town_of);
+    leave_hinted(&rig, 4);
+    // Its call costs about 0.03 USD of input, over the 0.019 the four before it leave.
+    let long = "Ada owns a boat. ".repeat(6_000);
+    hinted(
+        &rig.state,
+        "ada",
+        ("f5", &long),
+        &[("f0", "Ada owns a boat.")],
+    );
+    seed(&rig.state, "Ada likes tea.", "c8:1");
+    rig.state.lock().unwrap().queue = vec![(1, "f-1".to_owned(), false)];
+    let settings = backlog_settings(&rig, 0.27, 0.15);
+    let stages = [Stage::Forget, Stage::Seedbed, Stage::History, Stage::Judge];
+    let (stop, totals, _) = rig.run(&settings, &stages, None);
+    assert_eq!(stop, Stop::SpendLimit);
+    let judges: Vec<bool> = turns_after(&rig, 0).iter().map(|t| t.0).collect();
+    assert_eq!(judges, [true; 4]);
+    assert_eq!(
+        (totals.judge_backlog, totals.sessions, totals.taken),
+        (4, 0, 0)
+    );
+    assert!(totals.usd <= 0.27 + 0.15, "{}", totals.usd);
+    assert_eq!(totals.cleared, 1);
+    assert_eq!(totals.deferred, Some(1));
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains("; 1 facts deferred to the next night"),
+        "{line}"
+    );
+}
+
+/// The reserve of new facts is taken from what the backlog left of the judge's budget: only the
+/// excess over that moves from the extraction's.
+#[test]
+fn after_a_backlog_the_reserve_counts_what_is_left_of_the_judges_budget() {
+    let rig = Rig::new(Vec::new(), history());
+    parallel_model(&rig.gateway, 100_000, 1, town_of);
+    leave_hinted(&rig, 2);
+    let mut settings = backlog_settings(&rig, 1.0, 0.25);
+    settings.judge_reserve_tokens = 20_000;
+    let (_, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!((totals.judge_backlog, totals.accepted), (2, 3));
+    let each = Prices::DEFAULT.cost(&paseka_engine::wire::c4g::Usage {
+        input: 20_000,
+        output: 2_500,
+        cache_read: 0,
+        cache_write: 0,
+    });
+    let left = 0.25 - 2.0 * CALL_USD;
+    assert!(
+        (totals.judge_reserved - (3.0 * each - left)).abs() < 1e-9,
+        "{}",
+        totals.judge_reserved
+    );
+}
+
+/// The count of deferred facts holds those waiting for hints too, in a garden without an
+/// embedder, and is read after a failed extraction, whose failure the run still reports.
+#[test]
+fn deferred_counts_the_whole_queue_after_a_failed_extraction() {
+    let quota = fake_gateway::error_event(fake_gateway::gateway_error(
+        paseka_engine::wire::c4g::ErrorClass::QuotaExhausted,
+    ));
+    let rig = Rig::new(vec![Answer::Events(vec![route(), quota])], history());
+    three_hinted(&rig);
+    rig.state.lock().unwrap().earlier_waiting = 4;
+    let settings = Settings {
+        judge_max_usd: 0.0,
+        ..rig.settings()
+    };
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert!(matches!(&stop, Stop::Failed(why) if why.contains("quota_exhausted")));
+    assert_eq!(report(&path.unwrap()).pop().unwrap()["deferred"], 7);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains("quota_exhausted") && line.contains("; 7 facts deferred to the next night"),
+        "{line}"
+    );
+}
+
+/// A `health` that fails after the last stage leaves the count unknown, not the run failed.
+#[test]
+fn a_failed_count_of_deferred_facts_is_named_and_the_run_keeps_its_stop() {
+    let rig = Rig::new(vec![turn(&judge_answer(), 1_200, 90)], Vec::new());
+    three_hinted(&rig);
+    rig.garden.answer_once(
+        "POST /v1/health",
+        json_bytes(
+            500,
+            br#"{"code":"store_failed","message":"disk I/O error"}"#,
+        ),
+    );
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Judge], None);
+    assert_eq!((&stop, totals.judged), (&Stop::Done, 3));
+    let total = report(&path.unwrap()).pop().unwrap();
+    assert_eq!(total.get("deferred"), Some(&Value::Null));
+    assert_eq!(total["stop"], "done");
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains(
+            "; the count of deferred facts could not be read: garden refused the call: 500 \
+             store_failed: disk I/O error"
+        ),
+        "{line}"
+    );
+}
+
 /// The fact-level screen of the extraction call: facts that concern neither the owner nor a
 /// close person, that will not matter in a month (a stricter bar for a retold one) and
 /// descriptions of code never reach the garden; the prompt asks for the owner's preferences,
@@ -2803,14 +3039,14 @@ fn stage_d_waits_for_the_hints_of_the_facts_the_run_proposed() {
         "one extraction and one judge call"
     );
     assert_eq!(totals.judged, 3);
-    assert_eq!(sent(&at_once.garden, "POST /v1/health"), 2);
+    assert_eq!(sent(&at_once.garden, "POST /v1/health"), 3);
 
     let (slow, totals, lines) = hinting_run(Hinting::After(2), Duration::from_secs(10));
     assert_eq!(prompts(&slow), prompts(&at_once));
     assert_eq!(
         sent(&slow.garden, "POST /v1/health"),
-        4,
-        "the baseline, two polls with the run's fact waiting, one without"
+        5,
+        "the baseline, two polls with the run's fact waiting, one without, the last count"
     );
     assert_eq!((totals.judged, totals.hint_timeout), (3, None));
     assert!(totals.hint_wait >= 2.0, "two poll intervals");
@@ -2825,7 +3061,11 @@ fn stage_d_waits_for_the_hints_of_the_facts_the_run_proposed() {
     let (off, totals, _) = hinting_run(Hinting::Off, Duration::from_secs(10));
     assert_eq!(prompts(&off), prompts(&at_once));
     assert_eq!(totals.judged, 3);
-    assert_eq!(sent(&off.garden, "POST /v1/health"), 1, "the baseline only");
+    assert_eq!(
+        sent(&off.garden, "POST /v1/health"),
+        2,
+        "the baseline and the last count, no poll"
+    );
 
     let (unwaited, totals, _) = hinting_run(Hinting::After(2), Duration::ZERO);
     assert_eq!(prompts(&unwaited).len(), 1, "no judge call");
@@ -2870,8 +3110,8 @@ fn a_garden_that_never_hints_holds_stage_d_up_to_the_bound_and_the_timeout_is_na
     assert_eq!(totals.hint_timeout, Some(1));
     assert_eq!(
         sent(&rig.garden, "POST /v1/health"),
-        3,
-        "the baseline, a poll at the start and one when the bound runs out"
+        4,
+        "the baseline, a poll at the start, one when the bound runs out and the last count"
     );
     assert_eq!(rig.turns(), 2);
     assert_eq!(totals.judged, 3, "the facts the garden hinted are judged");
