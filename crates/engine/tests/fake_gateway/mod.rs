@@ -207,8 +207,8 @@ impl FakeGateway {
             .push((target.to_owned(), bytes));
     }
 
-    /// Answers every request of `target` that no [`FakeGateway::answer_once`] takes with what
-    /// `respond` returns for it.
+    /// Answers every request of `target`, with any query when `target` has none, that no
+    /// [`FakeGateway::answer_once`] takes with what `respond` returns for it.
     pub(crate) fn respond(&self, target: &str, respond: Responder) {
         self.shared
             .responders
@@ -363,7 +363,7 @@ fn serve(mut stream: UnixStream, shared: &Shared) {
         let responders = shared.responders.lock().expect("responders");
         responders
             .iter()
-            .find(|(t, _)| *t == target)
+            .find(|(t, _)| *t == target || target.split('?').next() == Some(t.as_str()))
             .map(|(_, respond)| Arc::clone(respond))
     };
     if let Some(bytes) = responder.map(|respond| respond(&request)) {

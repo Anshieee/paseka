@@ -29,7 +29,10 @@ use paseka_contracts::generated::c4g::{
     TurnRequest, Usage,
 };
 use paseka_engine::gateway::{CANCEL_TIMEOUT, Client, Error};
+use paseka_engine::night::spend::Prices;
+use paseka_engine::weekly_limit::{Limit, Query, weekly_limit};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 /// Names the qb binary built at the pin.
 const QB_BIN: &str = "PASEKA_QB_BIN";
@@ -40,6 +43,8 @@ const WAIT: Duration = Duration::from_secs(10);
 /// `max_request_bytes` of the gateway: far below [`large_request`], so qb refuses it from its
 /// head while the engine is still writing.
 const MAX_REQUEST_BYTES: usize = 65_536;
+/// The bearer of qbd's client `reader`.
+const BEARER: &str = "synthetic-bearer";
 
 /// Serializes the qb cases, each of which binds [`VENDOR`].
 static VENDOR_PORT: Mutex<()> = Mutex::new(());
@@ -501,8 +506,8 @@ fn held_text() -> Reply {
 
 /// `qbd` and `qb gateway` of the binary named by [`QB_BIN`] on fresh sockets, killed on drop.
 /// qbd has `login-1` of `vendor-a` and `login-2` of `vendor-b`; the gateway sends both to the
-/// fake vendor as Anthropic API keys and serves `chat`, a pin of `vendor-a`, and `chain`, a chain
-/// of one step on `vendor-b`.
+/// fake vendor as Anthropic API keys, serves `chat`, a pin of `vendor-a`, and `chain`, a chain of
+/// one step on `vendor-b`, and keeps its usage ledger in `usage.jsonl`.
 struct Qb {
     dir: Scratch,
     qbd: Child,
@@ -633,6 +638,12 @@ fn wait_for_line(log: &Path, line: &str) {
 
 fn qbd_config() -> String {
     let uid = rustix::process::geteuid().as_raw();
+    let bearer = Sha256::digest(BEARER)
+        .iter()
+        .fold(String::new(), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        });
     format!(
         r#"[journal]
 mode = "off"
@@ -643,7 +654,10 @@ burst = 1000
 
 [[vendors]]
 name = "vendor-a"
-windows = [{{ name = "five_hour", length_s = 18000, t_burn_s = 1800 }}]
+windows = [
+  {{ name = "five_hour", length_s = 18000, t_burn_s = 1800 }},
+  {{ name = "seven_day", length_s = 604800, t_burn_s = 43200 }},
+]
 
 [[vendors]]
 name = "vendor-b"
@@ -670,6 +684,11 @@ candidates = [
 [[clients]]
 name = "gateway"
 uid = {uid}
+role = "gateway"
+
+[[clients]]
+name = "reader"
+bearer_sha256 = "{bearer}"
 role = "gateway"
 "#
     )
@@ -707,11 +726,16 @@ model = "model-a"
 alias = "chain"
 role = "gateway"
 chain = [{{ vendor = "vendor-b", model = "model-b" }}]
+
+[usage]
+file = "{usage}"
+keep_days = 30
 "#,
         socket = path("gw.sock"),
         qbd = path("qb.sock"),
         login_1 = path("login-1.json"),
         login_2 = path("login-2.json"),
+        usage = path("usage.jsonl"),
     )
 }
 
@@ -1111,6 +1135,87 @@ fn qb_refuses_an_unknown_tag_with_no_login_for_tag() {
     };
     assert_eq!(seen(&qb.turn(&tagged)), NO_LOGIN_FOR_TAG);
     assert_eq!(vendor.received().len(), 0);
+}
+
+/// Appends to the ledger at `file` a copy of its first line as of `at`.
+fn backdate(file: &Path, at: u64) {
+    let text = fs::read_to_string(file).expect("the usage ledger");
+    let first = text.lines().next().expect("a usage line");
+    let mut line: Value = serde_json::from_str(first).expect("usage line JSON");
+    line["at"] = json!(at);
+    let mut ledger = OpenOptions::new()
+        .append(true)
+        .open(file)
+        .expect("open the usage ledger");
+    writeln!(ledger, "{line}").expect("append a usage line");
+}
+
+#[test]
+#[ignore = "needs the qb binary of the pin; the CI job qb-contract runs it"]
+fn qb_gives_the_weekly_limit_its_ledger_and_its_state_to_the_bearer_alone() {
+    let _port = vendor_port();
+    let day = 86_400;
+    let started = unix_now();
+    let mut answer = vec![
+        message_start(),
+        block_start(0, &json!({"type": "text", "text": ""})),
+        text_delta(0, "Hello"),
+        block_stop(0),
+    ];
+    answer.extend(message_end("end_turn", 12));
+    let headers = vec![
+        ("content-type", "text/event-stream".to_owned()),
+        (
+            "anthropic-ratelimit-unified-7d-utilization",
+            "0.5".to_owned(),
+        ),
+        (
+            "anthropic-ratelimit-unified-7d-reset",
+            (started + 3 * day).to_string(),
+        ),
+    ];
+    let _vendor = Vendor::start(vec![Reply::Full(200, headers, sse(&answer))]);
+    let qb = Qb::start(4);
+    let got = events(qb.turn(&request("turn-weekly", "chat")));
+    assert_eq!(usages(&got).last(), Some(&usage(12)), "{got:?}");
+
+    let bearer_file = qb.dir.path("bearer");
+    let limit = |route: &str, bearer: &str| {
+        fs::write(&bearer_file, bearer).expect("write the bearer file");
+        weekly_limit(&Query {
+            gateway: &qb.socket(),
+            qbd: &qb.dir.path("qb.sock"),
+            bearer_file: &bearer_file,
+            route,
+            prices: Prices::DEFAULT,
+            state: &qb.dir.path("state"),
+            // The ledger's span excludes its end.
+            now: unix_now() + 1,
+        })
+    };
+    let reason = |limit: Limit| match limit {
+        Limit::Unknown(reason) => reason,
+        other => panic!("not unknown: {other:?}"),
+    };
+    let why = reason(limit("chat", BEARER));
+    assert!(why.contains("begins inside"), "{why}");
+
+    backdate(&qb.dir.path("usage.jsonl"), started - 8 * day);
+    let cost = Prices::DEFAULT.cost(&usage(12));
+    assert_eq!(
+        limit("chat", BEARER),
+        Limit::Current {
+            usd: cost / 0.5,
+            used: 0.5
+        }
+    );
+    let why = reason(limit("chain", BEARER));
+    assert!(why.contains("chain of pins"), "{why}");
+
+    let wrong = "another-synthetic-bearer";
+    let why = reason(limit("chat", wrong));
+    assert!(why.contains("401 unauthorized"), "{why}");
+    assert!(!why.contains(wrong), "{why}");
 }
 
 /// Every item of one turn of `request` against a fake answering `answer`.

@@ -38,10 +38,11 @@ pub mod trace;
 pub mod turn_tokens;
 #[cfg(feature = "web")]
 pub mod web;
+pub mod weekly_limit;
 pub mod window;
 pub mod zone;
 
 /// Wire types of the contracts this module speaks (`[package.metadata.paseka] contracts`).
 pub mod wire {
-    pub use paseka_contracts::generated::{c2, c4g, c6, c7, c8, c10, c11, c12};
+    pub use paseka_contracts::generated::{c2, c4, c4g, c6, c7, c8, c10, c11, c12};
 }
