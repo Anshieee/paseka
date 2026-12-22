@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::config::{self, Setting};
-use crate::night::client::{self, Archive, Garden};
+use crate::night::client::{self, Archive, Garden, LIST_PAGE};
 use crate::night::extract::{
     self, About, CallError, Candidate, Dropped, HISTORY_SYSTEM, History, MAX_FACT_CHARS, Model,
     Reply, SEED_SYSTEM, Seed,
@@ -44,8 +44,6 @@ use crate::zone;
 
 /// Most entries of one window of a history walk.
 pub const WINDOW: usize = 1_000;
-/// Entries per `list` page.
-const LIST_PAGE: u64 = 500;
 /// The `why` of an answer that hit `max_tokens`.
 const MAX_TOKENS: &str = "the answer hit max_tokens";
 /// Rows per forget page.
@@ -1600,6 +1598,14 @@ impl Night<'_> {
             .collect()
     }
 
+    /// The walk's cursor; a fresh one without a state directory or a cursor in it.
+    fn cursor(&self) -> Result<Cursor, Fail> {
+        self.state.as_ref().map_or_else(
+            || Ok(Cursor::default()),
+            |dir| Cursor::load(dir).map_err(|e| format!("{}: {e}", dir.display())),
+        )
+    }
+
     fn history(&mut self) -> Result<Stop, Fail> {
         if self.settings.sources.is_empty() {
             return Ok(Stop::Done);
@@ -1610,7 +1616,7 @@ impl Night<'_> {
         let garden = self.garden()?;
         let archive = self.archive()?;
         let dir = need(self.state.as_ref(), STATE)?;
-        let mut cursor = Cursor::load(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut cursor = self.cursor()?;
         let save = |cursor: &Cursor| {
             cursor
                 .save(&dir)
@@ -1944,15 +1950,15 @@ impl Night<'_> {
 
     fn dry_history(&mut self) -> Result<Stop, Fail> {
         let mut estimate = Estimate::default();
-        if self.settings.sources.is_empty() || self.settings.every_source() {
+        if self.settings.every_source() {
+            return self.dry_queue();
+        }
+        if self.settings.sources.is_empty() {
             self.print(Stage::History, &estimate)?;
             return Ok(Stop::Done);
         }
         let archive = self.archive()?;
-        let cursor = match self.state.as_ref() {
-            Some(dir) => Cursor::load(dir).map_err(|e| format!("{}: {e}", dir.display()))?,
-            None => Cursor::default(),
-        };
+        let cursor = self.cursor()?;
         let limit = self.options.limit_sessions.unwrap_or(u64::MAX);
         let settings = self.settings;
         'sources: for (at, source) in settings.sources.iter().enumerate() {
