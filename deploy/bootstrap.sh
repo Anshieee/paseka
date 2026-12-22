@@ -62,7 +62,9 @@
 # under ${XDG_STATE_HOME:-$HOME/.local/state}/paseka, a SOUL.md from SOUL.md.in with the bot's name
 # and language. A rerun keeps every section and key of the current paseka.toml, rewrites only the
 # keys of the answers and adds the template's keys it lacks; a paseka.toml of other bytes is kept
-# as paseka.toml.bak.<UTC time> before it is replaced. It then enables and starts the units of the
+# as paseka.toml.bak.<UTC time> before it is replaced. api.qbd_bearer_file, the bearer root mode
+# makes at ~/.config/qb/credentials/qbd-bearer, is among the template's keys only while that file
+# is there. The account install then enables and starts the units of the
 # profile with systemctl --user, restarts the enabled ones when a binary, a unit, paseka.toml or the
 # token changed or install.sh removed a file or switched the hive's current release, disables those
 # of another profile, and keeps the
@@ -138,11 +140,11 @@
 # ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url,
 # else the current file's, and a base_url line of the current file right after the login's kind
 # line, carried over; with the hive's routes and its heads' front on 127.0.0.1:18790), the qbd
-# bearer, the front's client token hive-front.token and the credential directory, and qb's user unit
+# bearer, the front's client token hive-front.token, the credential directory and the usage
+# ledger's directory ~/.config/qb/usage (0700), which a rerun keeps, and qb's user unit
 # qb-gateway.service with the drop-in qb/qb-gateway.conf, enabled. Provider chatgpt takes the two
 # templates of qb/chatgpt/ instead, the login chatgpt-1 of vendor openai with the routes main,
-# compact and small only, no front and no hive-front.token, and the usage ledger in
-# ~/.config/qb/usage (0700), which a rerun keeps. A rerun replaces qbd.toml and
+# compact and small only, no front and no hive-front.token. A rerun replaces qbd.toml and
 # gateway.toml with this release's, filled with this host's values, when it finds them as it
 # wrote them: with the sha256 /var/lib/paseka/bootstrap.NAME.sha256 holds for each, or without
 # one (an install of v0.1.0-alpha.9) with the bytes of that release's template, kept in
@@ -202,9 +204,9 @@
 # bootstrap.sha256 and bootstrap.channel with the record. As root it first disables and removes the system units of the
 # root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
 # qbd files, each FILE.new its sha256 file names, the group or membership and the qb binary, turns
-# linger off only when it turned it on, removes the usage ledger's directory of provider chatgpt,
-# and keeps the account, its home and the qb credentials, naming them. A failure exits 1 (2 for
-# usage) with one line naming the step.
+# linger off only when it turned it on, removes the usage ledger's directory, and
+# keeps the account, its home and the qb credentials, naming them. A failure exits 1 (2 for usage)
+# with one line naming the step.
 set -eu
 
 repo=pasekahq/paseka
@@ -802,13 +804,17 @@ fill() {
 }
 
 # paseka.toml.in with its placeholders filled, the lines of the full profile and of the provider
-# kept or dropped, those of the embedder kept only once model_step verified the model and those of
-# the hive only on the run that sets the hive up (hive_plan).
+# kept or dropped, those of the embedder kept only once model_step verified the model, those of
+# the hive only on the run that sets the hive up (hive_plan) and those of qbd only while root
+# mode's bearer is there.
 render() {
-  fill "$deploy/paseka.toml.in" "$profile $provider${embedder:+ $embedder}${hive:+ $hive}" STATE="$statedir" \
-    RUNTIME="$runtime/paseka" RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" \
+  qbd_bearer=$HOME/.config/qb/credentials/qbd-bearer
+  qbd=""
+  if [ -f "$qbd_bearer" ]; then qbd=qbd; fi
+  fill "$deploy/paseka.toml.in" "$profile $provider${embedder:+ $embedder}${hive:+ $hive}${qbd:+ $qbd}" \
+    STATE="$statedir" RUNTIME="$runtime/paseka" RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" \
     INSTALL_LANG="$lang" TOKEN_FILE="$tokenfile" BIN="$bindir" MODEL_DIR="$modeldir" \
-    DATA="$data_home/paseka" CONF="$confdir" MCP_SERVERS="$servers"
+    DATA="$data_home/paseka" CONF="$confdir" MCP_SERVERS="$servers" QBD_BEARER="$qbd_bearer"
 }
 
 # The current paseka.toml $2 with the lines of the keys in $asked taken from the filled template
@@ -2192,15 +2198,13 @@ qb_system_step() {
   fi
 }
 
-# As $user: the qb config and credential directories (0700), for provider chatgpt the usage
-# ledger's directory (0700), the qbd bearer made once and kept 0600, for provider claude the
-# front's token of the hive's heads likewise, and qb's gateway unit with its drop-in unless a unit
-# this script did not install is there; gateway.toml is qb_config_step's. Sets $bearer_sha,
-# $qb_unit_ours and $qb_units_changed.
+# As $user: the qb config, credential and usage ledger directories (0700), the qbd bearer made once
+# and kept 0600, for provider claude the front's token of the hive's heads likewise, and qb's
+# gateway unit with its drop-in unless a unit this script did not install is there; gateway.toml is
+# qb_config_step's. Sets $bearer_sha, $qb_unit_ours and $qb_units_changed.
 qb_account_step() {
-  set -- "$qbconf" "$qbcreds"
-  if [ "$provider" = chatgpt ]; then set -- "$@" "$qbusage"; fi
-  reason=$(as_account install -d -m 0700 "$@" 2>&1) || fail qb "cannot make $qbcreds as $user: $reason"
+  reason=$(as_account install -d -m 0700 "$qbconf" "$qbcreds" "$qbusage" 2>&1) ||
+    fail qb "cannot make $qbcreds and $qbusage as $user: $reason"
   # shellcheck disable=SC2016 # expanded by the account's shell
   made=$(as_account sh -c 'umask 077; [ -e "$1" ] && exec chmod 0600 "$1"
     : > "$1.new" && chmod 0600 "$1.new" && head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" &&
@@ -2791,8 +2795,8 @@ qb_login_step() {
   calls="$calls${calls:+; }reloaded qb-gateway.service of $user"
 }
 
-# Stops and removes, as $user, the qb gateway files of the root record and, for provider chatgpt,
-# the usage ledger's directory, and names the qb credentials it keeps.
+# Stops and removes, as $user, the qb gateway files of the root record and the usage ledger's
+# directory, and names the qb credentials it keeps.
 qb_account_uninstall() {
   if [ -n "$afiles" ]; then
     if listed "$gwunit" "$afiles" && as_account test -e "$gwunit"; then
@@ -2815,7 +2819,7 @@ qb_account_uninstall() {
     fi
     reason=$(as_account systemctl --user daemon-reload 2>&1) || fail qb "systemctl --user daemon-reload as $user: $reason"
   fi
-  if [ "$rprovider" = chatgpt ] && { as_account test -e "$qbusage" || as_account test -L "$qbusage"; }; then
+  if as_account test -e "$qbusage" || as_account test -L "$qbusage"; then
     reason=$(as_account rm -rf "$qbusage" 2>&1) || fail qb "cannot remove $qbusage as $user: $reason"
     echo "removed $qbusage"
   fi

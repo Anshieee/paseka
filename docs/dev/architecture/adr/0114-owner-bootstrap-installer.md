@@ -163,16 +163,18 @@ nothing installs into root's home.
     `try-restart qbd.service` on a change. Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
     difficulty 0 and `claude-opus-5-5` at difficulty 1, and no route runs below Sonnet (owner
     decision 2026-12-06); a step whose model is unavailable on the login falls to the other.
-  - As NAME, so root writes through no link in the home: `~/.config/qb` and its `credentials/`
-    (0700), the qbd bearer `credentials/qbd-bearer` (32 random bytes in hex, 0600) made once,
+  - As NAME, so root writes through no link in the home: `~/.config/qb`, its `credentials/` and its
+    `usage/` (0700), the qbd bearer `credentials/qbd-bearer` (32 random bytes in hex, 0600) made once,
     and `~/.config/qb/gateway.toml` (0600) from `deploy/qb/gateway.toml.in` when there is none
     (amended 2026-12-07: and on a rerun while it is as the script wrote it):
     the gateway's socket `/run/user/<uid>/qb-gateway/gateway.sock`, which `qb.socket` of
     `paseka.toml` names, `qbd_bearer_file`, the `oauth_anthropic` login with
     `credentials/anthropic-1.json` and, with `--qb-token-url URL`, its `token_url`, and the routes
     `main`, `compact` and `small` on the role's step 1 (amended 2026-12-06: `main` on step 1,
-    `compact` and `small` on step 0). The gateway admits its own uid without a `[[clients]]`
-    entry, and the engine, its user unit or the system unit with its proxy, runs as NAME, so the
+    `compact` and `small` on step 0), and for both providers the usage ledger, `[usage]` with
+    `file` in `usage/` and `keep_days = 90`, which `GET /v1/model/usage` sums. The directory is
+    made before the gateway starts on the file, a rerun keeps it, and the uninstall removes it.
+    The gateway admits its own uid without a `[[clients]]` entry, and the engine, its user unit or the system unit with its proxy, runs as NAME, so the
     file has none. qb's user unit `qb-gateway.service`, unchanged, and the drop-in
     `qb-gateway.service.d/10-paseka-qb.conf` from `deploy/qb/qb-gateway.conf`, which runs
     `/usr/local/bin/qb`, enabled and started, or restarted on a change; a unit this script did not
@@ -217,6 +219,14 @@ nothing installs into root's home.
     `auth.json` (`qb login import --from codex`), and before its sign-in one `warning:` line says
     that qb signs in as the vendor's own CLI client, which the vendor's terms may not allow for
     other software, and that the owner decides; `--qb-code-file` takes the recorded provider.
+  - The account install sets `api.qbd_bearer_file` of `paseka.toml` to
+    `~/.config/qb/credentials/qbd-bearer` when that file is there and the key is not, so the
+    installer's one bearer also reads qbd's `GET /v1/state` for the account's own programs, first
+    the dashboard. Without the file, as in an install without root mode, it writes no key: a key
+    naming a missing file is an error on the dashboard's page of models. It leaves
+    `api.qbd_socket` out, whose default is the socket of `qbd.socket`.
+  - The template's `[night]` has no `max_usd`, so a new install's night has the default budget of
+    the code; a rerun keeps the `max_usd` a `paseka.toml` has.
   - The root record keeps the qb binary, the group, the membership, `/etc/qb`, qbd's files and
     NAME's gateway files the script made new.
 
@@ -362,9 +372,7 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
   ChatGPT pair has the vendor `openai` with the windows of `anthropic`, the login `chatgpt-1` of
   kind `chatgpt_oauth`, the role's step 0 on `gpt-6-luna` with effort `medium` and step 1 on
   `gpt-6-sol` with effort `low`, the routes `main`, `compact` and `small` only, no `[fronts]`
-  and no `hive-front.token`, and a `[usage]` ledger (`keep_days = 90`) in `~/.config/qb/usage`,
-  made 0700 as the account and removed by the uninstall. Profile full of provider chatgpt sets
-  no hive up. v0.1.0-alpha.9 installed only claude, so the baseline has no ChatGPT pair.
+  and no `hive-front.token`. Profile full of provider chatgpt sets no hive up. v0.1.0-alpha.9 installed only claude, so the baseline has no ChatGPT pair.
 - The templates' header comments said that a rerun keeps the file. They now describe the upgrade,
   so the first upgrade from alpha.9 replaces an untouched pair once.
 
