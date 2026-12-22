@@ -6,6 +6,16 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.38.0
+- `[night]` gains the optional `weekly_share` (integer or decimal text, additive, ADR-0078
+  section 6): the share of the weekly limit of the route's subscriptions that stages a and c spend
+  in one run without `max_usd`, above 0 and at most 1; default `"0.05"`. A `max_usd` that is set
+  still wins; without it 1 USD is the budget only when no limit is known. The night also reads
+  `api.qbd_socket` and `api.qbd_bearer_file`. Fixture `root.night_full`.
+- The descriptions of `[night]` `max_usd`, `judge_max_usd`, `sources`, `separator`, `roles`,
+  `concurrency` and `person_min_facts` and of `[api]` `qbd_socket` and `qbd_bearer_file` say what
+  the keys do.
+
 ## C9 0.37.1
 - The descriptions of `[night]` `aims_max_calls` and `aims_max_usd` name their new defaults, 60
   and `"3"`, so one run of `paseka-aims` catches up two weeks of the owner's dialogue (about

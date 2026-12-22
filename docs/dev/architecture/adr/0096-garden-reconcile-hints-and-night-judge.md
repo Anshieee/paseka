@@ -152,11 +152,13 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   (unknown keys, refs, hints of another item or relations are malformed). A malformed answer is
   asked once more and then left; an answer that hits `max_tokens` is split in halves down to one
   fact, as stage a does.
-- **Budget**: the judge spends from `night.judge_max_usd` (default 0.5), a line of its own
-  beside `night.max_usd`, under the same prices and the same rule of ADR-0078 section 6. Stage d
-  runs even when stage a or c stopped at their spend limit, so a history import cannot starve
-  it; when its own budget is exhausted the remaining facts stay `hinted` in the queue for the
-  next night, and so out of every reader's sight (section 1). Nothing is dropped.
+- **Budget**: the judge spends from `night.judge_max_usd` (default 0.5), a line of its own beside
+  the budget of stages a and c, under the same prices and the same rule of ADR-0078 section 6. It
+  also draws on that budget, for the facts an earlier run left and for a reserve per accepted fact
+  (ADR-0186 section 8). Stage d runs even when stage a or c stopped at their spend limit, so a
+  history import cannot starve it; when its money is spent the remaining facts stay `hinted` in
+  the queue for the next night, and so out of every reader's sight (section 1). Nothing is
+  dropped.
 - The run report gains one `judge` line per call (counts only, no fact text) and the totals
   `judged`, `merged`, `superseded`, `contradictions`, `stale`, `judge_failures`,
   `judge_timeouts`, `judge_usd`; the summary line names `judged`. A gateway timeout ends stage

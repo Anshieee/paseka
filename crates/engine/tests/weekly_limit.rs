@@ -9,7 +9,9 @@ use std::path::Path;
 use std::thread;
 
 use fake_gateway::{FakeGateway, Scratch, full_listener, json_bytes};
-use fake_limits::{BEARER, DAY, Line, NOW, Route, Subscriptions, line, login, weekly};
+use fake_limits::{
+    BEARER, DAY, Line, NOW, Route, Subscriptions, line, login, store_estimate, weekly,
+};
 use paseka_engine::weekly_limit::{FILE, Limit, Query, weekly_limit};
 use serde_json::{Value, json};
 
@@ -37,21 +39,6 @@ fn limit_at_share(state: &Path, now: u64, used: f64) -> Limit {
         line(now - DAY, "login-1", 10),
     ];
     limit_of(state, now, &VENDOR_A, &logins, Some(lines))
-}
-
-/// Stores in `state` an estimate of 20 USD made at `at` for `name` of `vendor`.
-fn store_estimate(state: &Path, at: u64, name: &'static str, vendor: &str) {
-    let logins = [login(name, vendor, &[weekly(0.5, at + 3 * DAY)])];
-    let lines = vec![line(at - 5 * DAY, name, 1), line(at - DAY, name, 10)];
-    let route = Route::Ladder(&["vendor-a", "vendor-b"]);
-    assert_eq!(
-        limit_of(state, at, &route, &logins, Some(lines)),
-        Limit::Current {
-            usd: 20.0,
-            used: 0.5,
-            left_out: 0
-        }
-    );
 }
 
 fn reason(limit: Limit) -> String {

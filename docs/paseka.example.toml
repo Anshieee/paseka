@@ -250,17 +250,21 @@ maintain_interval = 604800
 verify_interval = 86400
 
 # paseka-engine night, the night gardener (ADR-0078), run by paseka-night.timer; it also reads
-# `qb.socket`, `garden.socket` and `memory.socket`; stage c stores each session's summary in the
-# forest of `memory.socket` (ADR-0079). The unit sets PASEKA_NIGHT_STATE to its state
-# directory $XDG_STATE_HOME/paseka/night. `sources` lists the archive sources whose history stage c
-# sorts, or is "*" for every source of the archive; it reads their files, mail, calendar events and
-# conversations and sends what matters most first (ADR-0186). Prices are USD per million tokens of
-# `route`'s model. Setup, the dry run and the first pass over an imported history:
-# docs/dev/runbooks/night-gardener.md.
+# `qb.socket`, `garden.socket`, `memory.socket`, `api.qbd_socket` and `api.qbd_bearer_file`; stage c
+# stores each session's summary in the forest of `memory.socket` (ADR-0079). The unit sets
+# PASEKA_NIGHT_STATE to its state directory $XDG_STATE_HOME/paseka/night. `sources` lists the
+# archive sources whose history stage c sorts, or is "*" for every source of the archive; it reads
+# their files, mail, calendar events and conversations and sends what matters most first (ADR-0186).
+# Prices are USD per million tokens of `route`'s model. Setup, the dry run and the first pass over
+# an imported history: docs/dev/runbooks/night-gardener.md.
 [night]
 route = "small"
 state = "/srv/example/state/night"
-max_usd = "1.0"
+# Stages a and c spend up to this share of the weekly limit of the route's subscriptions a night,
+# which needs api.qbd_bearer_file, or 1 USD while no limit is known; max_usd, when set, is a fixed
+# budget instead.
+weekly_share = "0.05"
+#max_usd = "1.0"
 price_input = "1.0"
 price_output = "5.0"
 price_cache_read = "0.1"
@@ -270,7 +274,8 @@ max_tokens = 8192
 timeout = 600
 seed_batch = 20
 # Stage d, the judge of new facts against their hints (ADR-0096), and separately stage e and
-# merge-pass, the judge of entity merges (ADR-0178): each spends up to this, counted apart.
+# merge-pass, the judge of entity merges (ADR-0178): each has this of its own; stage d can also
+# draw on the budget of stages a and c.
 judge_max_usd = "0.5"
 judge_batch = 25
 sources = "dialogue,old-runtime"
@@ -393,8 +398,8 @@ url = "http://127.0.0.1:8760"
 # conversation's model from the engine (engine.c6_socket, engine.owner_session); it switches only
 # that model, as /model <alias> --global does. false: view only.
 models_edit = true
-# The logins' state and limits come from qbd with the bearer of a qbd client of this account;
-# deploy/bootstrap.sh sets the gateway's, which it makes in root mode.
+# The logins' state and limits, also for the budget of [night], come from qbd with the bearer of a
+# qbd client of this account; deploy/bootstrap.sh sets the gateway's, which it makes in root mode.
 #qbd_socket = "/run/qb/qb.sock"
 #qbd_bearer_file = "/home/<user>/.config/qb/credentials/qbd-bearer"
 # The owner's words for a qb route the keys above do not name, shown on that page.

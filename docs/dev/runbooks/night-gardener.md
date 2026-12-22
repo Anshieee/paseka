@@ -16,7 +16,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<ROUTE>` | The cheap route alias of the gateway the night calls; it must be in the gateway's config. |
 | `<PRICES>` | The USD prices per million tokens of `<ROUTE>`'s model: input, output, cache read, cache write. |
 | `<SOURCE>` | An archive source the history comes from: `dialogue` for the engine's own, or the name an import gave (`docs/dev/runbooks/memory-archive.md`). |
-| `<BUDGET>` | The USD one night may spend. |
+| `<BUDGET>` | The USD stages a and c of one night may spend. |
 
 The night needs the gateway (`qb.socket`), the garden (`garden.socket`, `docs/dev/runbooks/garden-service.md`)
 and, for the history, the archive (`memory.socket`, `docs/dev/runbooks/memory-archive.md`) running.
@@ -56,7 +56,7 @@ with the rest of case (b).
 
 ## 2. `[night]` in `paseka.toml`
 
-Add the section of `docs/paseka.example.toml`, with a small first budget:
+Add the section of `docs/paseka.example.toml`, with a small fixed budget for the first runs:
 
 ```toml
 [night]
@@ -84,6 +84,13 @@ calendar events and other people's turns it left out of that source are.
 `state` is the unit's state directory; the unit also sets `PASEKA_NIGHT_STATE` to it. Tool output
 and system text stay out of the transcripts; a message is cut at `message_chars` (default 3,000).
 The keys `separator` and `roles` have no effect; a `paseka.toml` that sets them still loads.
+
+`max_usd` fixes the budget of stages a and c. Without it a run spends `weekly_share` (default
+`"0.05"`) of the weekly limit of the subscriptions `<ROUTE>` runs on, at `<PRICES>` (ADR-0078
+section 6). That needs `api.qbd_bearer_file`, which `deploy/bootstrap.sh` sets in root mode, and the
+gateway's usage ledger with a line from before the weekly window opened. A week used under 5% gives
+no estimate; the last one, kept 14 days in `state`, stands in, and without one the budget is 1 USD.
+Once the runs of steps 3 and 4 look right, remove `max_usd` to follow the subscription.
 
 Roll back: remove the section.
 
@@ -122,17 +129,24 @@ journalctl --user -u paseka-night -n 5
 
 Expected: the start returns once the run ends; the journal's last line is
 `paseka-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
-dropped <n> cleared <n> sessions <n> waiting <n> judged <n> tokens <in>/<out> usd <x> in <s> s`,
-then one segment per source read, a list in its order, and `; report <file>`. `<stop>` is `done`;
-`done_with_failures` when `waiting` units of the history failed and are tried again on
-the next runs, or when an answer of
-the garden or the archive over the client's body limit (1 MiB) ended a stage early; or `spend_limit`
-when the budget ran out first, for the extraction or for the facts earlier nights left to the
-judge (section 6). All three are clean ends with exit 0. A garden answer `busy` and a
-connection to the garden, the archive or the gateway lost before the answer are sent again, at
-most 6 tries within 31 s (ADR-0078 section 3); the line then shows `repeated <n>` after the USD.
-`failed` (exit 1) names the daemon or the gateway error after `in <s> s`, with `after <n> tries`
-when the tries ran out; what was done before it stays done.
+dropped <n> cleared <n> sessions <n> waiting <n> judged <n> tokens <in>/<out> usd <x> budget <y>
+(<source>) in <s> s`, then one segment per source read, a list in its order, and
+`; report <file>`. `<stop>` is `done`; `done_with_failures` when `waiting` units of the history
+failed and are tried again on the next runs, or when an answer of the garden or the archive over
+the client's body limit (1 MiB) ended a stage early; or `spend_limit` when the budget ran out
+first, for the extraction or for the facts earlier nights left to the judge (section 6). All three
+are clean ends with exit 0. A garden answer `busy` and a connection to the garden, the archive or
+the gateway lost before the answer are sent again, at most 6 tries within 31 s (ADR-0078 section
+3); the line then shows `repeated <n>` before `in <s> s`. `failed` (exit 1) names the daemon or
+the gateway error after `in <s> s`, with `after <n> tries` when the tries ran out; what was done
+before it stays done.
+
+`budget <y>` is what stages a and c could spend, while `usd <x>` counts the judges' calls too; a
+run without either stage names none. `<source>` is `max_usd`; `estimate, <n>% of the week used`;
+`last estimate of <date>` (UTC) when a login counts by its stored estimate; or
+`default: <reason>`, where the reason says what to repair: `api.qbd_bearer_file is not set`, qbd
+out of reach, no usage ledger in the gateway, or a week too fresh. `, logins left out: <n>`
+follows an estimate that misses logins of the route's vendors, so the real limit is higher.
 
 When facts still wait for the judge or for their hints as a run with stage d ends, `; <n> facts
 deferred to the next night` follows: they are out of the garden until a later night judges them
@@ -198,9 +212,11 @@ last `total` line:
 - `dropped` on a `seedbed` or `session` line: the candidates of its answer dropped for breaking
   their schema, each with `why`, `key` and `value` (a number or a short word such as
   an unknown kind, never the fact's text); the rest of the answer went on (ADR-0078 section 3).
-- `total`: the run's counts, `stop`, tokens and `usd`; `split` counts the batches split,
-  `dropped` the candidates dropped for breaking their schema,
-  `waiting` the units of the history that failed in this run and are tried again;
+- `total`: the run's counts, `stop`, tokens and `usd`; `budget` holds the budget of stages a and c
+  in `usd` with its `source` (`max_usd`, `estimate`, `last estimate` or `default`) and that
+  source's `used`, `date`, `reason` and `left_out` (`null` when neither stage ran); `split` counts
+  the batches split, `dropped` the candidates dropped for breaking their schema, `waiting` the
+  units of the history that failed in this run and are tried again;
   `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
   holds why that pull failed (`null` when it did not); `sources` holds the source segments'
   counts, one object per source with `source`, `state`, `taken`, `skipped` and `reasons`;
@@ -325,16 +341,16 @@ embedder (`dense` `off`) is not waited for. A wait that ends in time shows only 
 points at the embedder: check the garden's `health` for `dense`, `vectors_missing` and
 `passages_skipped` (`docs/dev/runbooks/garden-service.md` section 5).
 
-The judge spends from `night.judge_max_usd` (default 0.5 USD), apart from `night.max_usd`, and
-runs after stage a or c met their limit; facts it leaves wait for the next night, out of the
-garden, and the run counts them in `deferred`. The next night judges them before it extracts
-anything new (ADR-0186 section 8); when `night.judge_max_usd` ends on them it goes on with money of
-`night.max_usd`, counted in the total's `judge_reserved`, and the extraction runs on the rest. When
+The judge spends from `night.judge_max_usd` (default 0.5 USD), beside the budget of stages a and
+c, and runs after stage a or c met their limit; facts it leaves wait for the next night, out of
+the garden, and the run counts them in `deferred`. The next night judges them before it extracts
+anything new (ADR-0186 section 8); when `night.judge_max_usd` ends on them it goes on with money
+of that budget, counted in the total's `judge_reserved`, and the extraction runs on the rest. When
 both end first the run extracts nothing and stops `spend_limit`. A `deferred` that stays above 0
 night after night means the judge's load is over both budgets, its calls fail (`judge_failures`,
-`judge_dropped`) or the garden's embedder is down: raise `night.judge_max_usd` for the first. A run
-with `--stage d` judges only, on `night.judge_max_usd` alone. Before trusting a new route as the
-judge, run the judge eval by hand:
+`judge_dropped`) or the garden's embedder is down: raise `night.judge_max_usd` for the first. A
+run with `--stage d` judges only, on `night.judge_max_usd` alone. Before trusting a new route as
+the judge, run the judge eval by hand:
 
 ```sh
 python3 ci/judge_eval.py --gateway <RUNTIME_DIR>/qb.sock --route small
@@ -423,8 +439,8 @@ is offered again on the next night; a run never sends one pair twice, and the st
 take brings no pair the run has not sent.
 
 The stage spends from a budget of its own, `night.judge_max_usd` again (default 0.5 USD), apart
-from stage d's and from `night.max_usd`: neither judge can starve the other, and both run after
-stage a or c met their limit. A run with `--stage e` merges only.
+from stage d's and from the budget of stages a and c: neither judge can starve the other, and both
+run after stage a or c met their limit. A run with `--stage e` merges only.
 
 The run report has one `merge` line per call with counts only, no names, ids or reasons:
 `pairs`, the garden's outcomes `merged`, `refused` (judged `same` but still not mergeable),
@@ -494,7 +510,8 @@ Roll back: stop the copy's daemon (`kill %1`, or its pid) and remove `$c`.
 
 ## 7. The first full pass over an imported history
 
-Raise `max_usd` to `<BUDGET>` and run by hand, or let the timer do it night by night:
+Set `max_usd` to `<BUDGET>` for one run by hand, or let the timer do it night by night on the
+budget of step 2:
 
 ```sh
 PASEKA_NIGHT_MAX_USD=<BUDGET> PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night \

@@ -88,6 +88,22 @@ pub const QB_SOCKET: Setting = Setting {
     env: "PASEKA_QB_SOCKET",
 };
 
+/// Unix socket of qbd's C4, which the night asks for the logins' state; unset,
+/// [`DEFAULT_QBD_SOCKET`].
+pub const QBD_SOCKET: Setting = Setting {
+    key: "api.qbd_socket",
+    env: "PASEKA_API_QBD_SOCKET",
+};
+
+/// The path qb's packaged unit serves C4 at.
+pub const DEFAULT_QBD_SOCKET: &str = "/run/qb/qb.sock";
+
+/// The file holding the bearer of a qbd client; unset, the night knows no weekly limit.
+pub const QBD_BEARER_FILE: Setting = Setting {
+    key: "api.qbd_bearer_file",
+    env: "PASEKA_API_QBD_BEARER_FILE",
+};
+
 /// Unix socket of the garden's C7, which `forget`, `archive_search`, `garden_search`,
 /// `garden_propose` and the recall of an owner turn call; unset, the garden is not configured.
 pub const GARDEN_SOCKET: Setting = Setting {
@@ -1224,6 +1240,21 @@ impl Config {
         self.decimal(setting.key, env, default)
             .filter(|n| n.is_finite())
             .ok_or(Error::NotNumber(setting))
+    }
+
+    /// The number `setting` names as [`Config::number`] reads it, `None` when it is unset.
+    ///
+    /// # Errors
+    /// [`Error::NotNumber`] for a value that is not a finite decimal number.
+    pub fn optional_number(
+        &self,
+        setting: Setting,
+        env: Option<OsString>,
+    ) -> Result<Option<f64>, Error> {
+        if env.is_none() && self.get(setting.key).is_none() {
+            return Ok(None);
+        }
+        self.number(setting, env, 0.0).map(Some)
     }
 
     /// `env` when set, else the file's integer or decimal text at the key `key`, else

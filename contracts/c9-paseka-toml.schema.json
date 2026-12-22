@@ -779,7 +779,7 @@
     },
     "night": {
       "type": "object",
-      "description": "The night gardener, `paseka-engine night` (ADR-0078): it sorts the seedbed, the forget queue and the configured archive history into the garden through the extraction model, and has the judge weigh new facts against their hints (ADR-0096); it also reads `qb.socket`, `garden.socket` and `memory.socket`.",
+      "description": "The night gardener, `paseka-engine night` (ADR-0078): it sorts the seedbed, the forget queue and the configured archive history into the garden through the extraction model, and has the judge weigh new facts against their hints (ADR-0096); it also reads `qb.socket`, `garden.socket`, `memory.socket`, `api.qbd_socket` and `api.qbd_bearer_file`.",
       "additionalProperties": false,
       "properties": {
         "route": {
@@ -788,11 +788,15 @@
         },
         "state": {
           "type": "string",
-          "description": "The directory of the night's cursor `cursor.json` and its run reports `runs/<start>.jsonl`; `PASEKA_NIGHT_STATE` wins over it, and the unit sets that to its `StateDirectory`; required."
+          "description": "The night's state directory: stage c's queue (`queue.json`, `queue-units.tsv`, `queue-done.txt`, `entries.tsv`) and its ledger of people (`people.json`), the last weekly limit estimates (`weekly-limits.json`), the run reports `runs/<start>-<pid>.jsonl`, and the `cursor.json` of an earlier release, only read; `PASEKA_NIGHT_STATE` wins over it, and the unit sets that to its `StateDirectory`; required."
         },
         "max_usd": {
           "type": ["integer", "string"],
-          "description": "Most USD one run spends, a decimal, from the gateway's usage answers and the prices below; default `\"1.0\"`."
+          "description": "Most USD stages a and c spend in one run, a decimal, 0 included, from the gateway's usage answers and the prices below; unset, the budget is `weekly_share` of the weekly limit of the route's subscriptions, and 1 USD when no limit is known (ADR-0078 section 6)."
+        },
+        "weekly_share": {
+          "type": ["integer", "string"],
+          "description": "The share of the weekly limit of `route`'s subscriptions that stages a and c spend in one run without `max_usd`, a decimal above 0 and at most 1; the limit is estimated from qbd's state (`api.qbd_bearer_file`) and the gateway's usage ledger at the prices below; default `\"0.05\"`."
         },
         "price_input": {
           "type": ["integer", "string"],
@@ -828,7 +832,7 @@
         },
         "judge_max_usd": {
           "type": ["integer", "string"],
-          "description": "Most USD each judge spends in one run, a decimal, under the same prices as `max_usd`: stage d's judge of new facts (ADR-0096), and separately stage e's and `merge-pass`'s judge of entity merges (ADR-0178), each a budget of its own counted apart from the other and from `max_usd`, so no stage can starve another; facts or pairs left when it is spent wait for the next run; default `\"0.5\"`."
+          "description": "Most USD each judge has of its own in one run, a decimal, at the prices above: stage d's judge of new facts (ADR-0096), and separately stage e's and `merge-pass`'s judge of entity merges (ADR-0178). Stage d can also draw on the budget of stages a and c, for the facts an earlier run left and for a reserve per fact this run accepted (ADR-0186 section 8); stage e cannot. Facts or pairs left when the money is spent wait for the next run; default `\"0.5\"`."
         },
         "judge_batch": {
           "type": "integer",
@@ -844,15 +848,15 @@
         },
         "sources": {
           "type": "string",
-          "description": "Comma-separated archive sources whose history the night sorts into the garden, session by session, such as the engine's `dialogue` and imported ones; default none."
+          "description": "Comma-separated archive sources whose history the night sorts into the garden, such as the engine's `dialogue` and imported ones, or `*` for every source of the archive; a list only bounds what the night reads, and one queue sends what matters most first for both (ADR-0186); default none."
         },
         "separator": {
           "type": "string",
-          "description": "The separator of a history entry's `external_id`: its session is the part before the last separator, and an id without it is the session's own row, left out; default `/`."
+          "description": "No effect: the night does not read it, and a file that sets it loads."
         },
         "roles": {
           "type": "string",
-          "description": "Comma-separated `who` values of the history entries a transcript keeps; default `user,assistant`."
+          "description": "No effect: the night does not read it, and a file that sets it loads."
         },
         "message_chars": {
           "type": "integer",
@@ -860,11 +864,11 @@
         },
         "concurrency": {
           "type": "integer",
-          "description": "Extraction calls stage c keeps in flight at once when `sources` is `*`, each on a group of its own, all spending from the one `max_usd` that stops them together, 1 to 16; default 4 (ADR-0186)."
+          "description": "Extraction calls stage c keeps in flight at once, for a list of `sources` as for `*`, each on a group of its own, all spending from the one budget of stages a and c that stops them together, 1 to 16; default 4 (ADR-0186)."
         },
         "person_min_facts": {
           "type": "integer",
-          "description": "Facts about a person stage c holds in the night's ledger of people when `sources` is `*` before the person gets a card in the garden, unless a fact marks the person close to the owner; 1 proposes every fact at once, 1 to 100; default 3 (ADR-0186 section 8)."
+          "description": "Facts about a person stage c holds in the night's ledger of people, for a list of `sources` as for `*`, before the person gets a card in the garden, unless a fact marks the person close to the owner; 1 proposes every fact at once, 1 to 100; default 3 (ADR-0186 section 8)."
         }
       }
     },
@@ -997,11 +1001,11 @@
         },
         "qbd_socket": {
           "type": "string",
-          "description": "The C4 socket of qbd the page reads the logins' state from, an absolute path; default `/run/qb/qb.sock`."
+          "description": "The C4 socket of qbd the page and the night read the logins' state from, an absolute path; default `/run/qb/qb.sock`."
         },
         "qbd_bearer_file": {
           "type": "string",
-          "description": "An absolute path of the file holding the bearer of a `[[clients]]` entry of qbd's config; with it the page reads the logins' state and windows from qbd's `GET /v1/state`, without it it shows the logins by name only. The bearer is never logged or shown."
+          "description": "An absolute path of the file holding the bearer of a `[[clients]]` entry of qbd's config; with it the page reads the logins' state and windows from qbd's `GET /v1/state`, without it it shows the logins by name only. The night reads that state too, for the weekly limit `night.weekly_share` is a share of. The bearer is never logged or shown."
         },
         "routes": {
           "type": "object",

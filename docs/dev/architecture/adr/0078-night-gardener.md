@@ -244,14 +244,36 @@ A dry run prints the same segments, counting as taken the units it would send. T
 
 ### 6. Money
 
-`night.max_usd` (default 1.0) bounds a run. The cost of a call is its last C4G `usage` event
-priced by `night.price_input`, `price_output`, `price_cache_read` and `price_cache_write` (USD per
-million tokens; defaults 1.0, 5.0, 0.1 and 1.25, to be set to the route's model). A call starts
-only while the spend so far plus its estimated input cost stays under the limit, and the run stops
-once the spend reaches it, so a run passes the limit by at most one call's output. The stop is
-clean: the queue and the garden hold exactly what was done, and the next run goes on from there.
-C4G's `GET /v1/model/spend` answers only the gateway's own uid and counts per login, not per
-caller, so the night cannot use it. A call without a `usage` event is priced from its estimates.
+One budget bounds stages a and c of a run (`night/budget.rs`), the first of these that is known:
+
+1. `night.max_usd` or its variable when set, 0 included; nothing is asked then;
+2. `night.weekly_share` (above 0 and at most 1, default 0.05) of the weekly limit of the
+   subscriptions `night.route` runs on, as they stand now;
+3. the same share of that limit with at least one login by its stored estimate, at most 14 days
+   old, in `weekly-limits.json` of the state directory;
+4. 1 USD, with the reason no limit is known.
+
+The weekly limit (`weekly_limit.rs`) is, per login of the route's vendors, the cost at the night's
+prices of the tokens the gateway's usage ledger counts since the login's weekly window opened, over
+the share of the window qbd says is used. It needs `api.qbd_bearer_file`; qbd answers at
+`api.qbd_socket` (default `/run/qb/qb.sock`). A share under 0.05 gives no estimate. The night asks
+once, at the start of a run with stage a or c that is not dry, and no failure of qbd or of the
+ledger ends a run. The summary line names the budget and its source after the USD spent, and the
+`total` line in `budget`: `usd` and `source`, which is `max_usd`; `estimate` with the `used` share
+of the week; `last estimate` with the `date` of the oldest one; or `default` with the `reason`. An
+estimate that leaves logins out counts them in `left_out`; no login is named.
+
+The judges have budgets of their own, `night.judge_max_usd` each (ADR-0096 section 3, ADR-0178
+section 6); stage d's also draws on this one (ADR-0186 section 8).
+
+The cost of a call is its last C4G `usage` event priced by `night.price_input`, `price_output`,
+`price_cache_read` and `price_cache_write` (USD per million tokens; defaults 1.0, 5.0, 0.1 and
+1.25, to be set to the route's model). A call starts only while the spend so far plus its
+estimated input cost stays under the budget, and the stages stop once the spend reaches it, so
+they pass it by at most the output of the calls in flight. The stop is clean: the queue and the
+garden hold exactly what was done, and the next run goes on from there. C4G's
+`GET /v1/model/spend` answers only the gateway's own uid and counts per login, not per caller, so the
+night cannot use it. A call without a `usage` event is priced from its estimates.
 
 `--dry-run` calls no model and writes nothing to the garden, the archive or the state directory,
 so it asks the archive for no pull, estimates stage c over the dialogue of the archive's last
@@ -271,13 +293,14 @@ night`, `StateDirectory=ulei/night`, writes only that directory, `RestrictAddres
 starts it. `deploy/install.sh` installs both and prints the timer's enable command as a step of its
 own, after a dry run; `ci/units_run.py` starts the service once on its synthetic config.
 
-### 8. C9 0.9.0
+### 8. C9
 
-Section `night`: `route`, `state`, `max_usd`, the four prices, `max_prompt_tokens` (1,000 to
-100,000, default 60,000), `max_tokens`, `timeout`, `seed_batch` (1 to 100), `sources`,
-`separator`, `roles` and `message_chars` (200 to 16,384). `separator` and `roles` have no effect:
-the engine does not read them, and a file that sets them loads. It also reads `qb.socket`,
-`garden.socket` and `memory.socket`; stage c needs the archive only when `sources` names one.
+Section `night`: `route`, `state`, `max_usd`, `weekly_share` (section 6), the four prices,
+`max_prompt_tokens` (1,000 to 100,000, default 60,000), `max_tokens`, `timeout`, `seed_batch` (1
+to 100), `sources`, `separator`, `roles` and `message_chars` (200 to 16,384). `separator` and
+`roles` have no effect: the engine does not read them, and a file that sets them loads. It also
+reads `qb.socket`, `garden.socket`, `memory.socket`, `api.qbd_socket` and `api.qbd_bearer_file`;
+stage c needs the archive only when `sources` names one.
 
 ## Consequences
 

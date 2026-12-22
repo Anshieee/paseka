@@ -14,7 +14,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - A test of the garden's C7 or the archive's C10 uses the same fake as its socket, answering
   `POST /v1/<method>` through `FakeGateway::respond`; the archive's `sources` and `list` over one
   store of entries are `tests/fake_archive/` (`mod fake_gateway; mod fake_archive;`). A test of the
-  plugin host's client socket uses `tests/fake_host/` (`mod fake_host;`) with its own answers.
+  plugin host's client socket uses `tests/fake_host/` (`mod fake_host;`) with its own answers. A test
+  of the weekly limit uses `tests/fake_limits/` (`mod fake_gateway; mod fake_limits;`): synthetic
+  subscriptions behind a fake gateway with a usage ledger and a fake qbd that answers C4's
+  `GET /v1/state` to its bearer.
 - The garden reaches the model in three ways, all only with `garden.socket` or `garden.core_file`
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
   stored only when it changed; the recall of an owner turn, the text of the facts C7 `search` finds
@@ -82,11 +85,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   small: the release binary is close to its budget.
 - `night` (`src/night.rs`, `src/night/`) is the night gardener of ADR-0078, an owner-designed
   addition, not a port: `paseka-engine night` runs once and exits, under
-  `deploy/systemd/paseka-night.service` and its timer. It reaches the gateway, the garden (C7) and
-  the archive (C10) only over their sockets through `gateway.rs`, writes the garden only through
-  `propose`, `seedbed_done`, `forget_done`, `reconcile_done` and `merge_done`, writes the forest
-  only through `forest_put` (ADR-0079; no tool writes it), and keeps its queue and run reports in
-  `night.state`. Stage c runs one queue (ADR-0186, `night/stages/queue.rs`) over the sources
+  `deploy/systemd/paseka-night.service` and its timer. It reaches the gateway, qbd
+  (C4, `GET /v1/state` only), the garden (C7) and the archive (C10) only over their sockets through
+  `gateway.rs`, writes the garden only through `propose`, `seedbed_done`, `forget_done`,
+  `reconcile_done` and `merge_done`, writes the forest only through `forest_put` (ADR-0079; no tool
+  writes it), and keeps its queue and run reports in `night.state`. Stage c runs one queue
+  (ADR-0186, `night/stages/queue.rs`) over the sources
   `night.sources` lists or, for `*`, over every source of the archive; it reads the `cursor.json` of
   an earlier release as a floor and never writes it. A record or unit is never marked done without
   an answer of the model or the edge; a malformed answer is asked once more, then left for the next
@@ -99,16 +103,21 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the file's later date never reaches the model, and both extraction prompts keep the subject of a
   clause (ADR-0161). Every candidate carries `about`; one about the assistant's own operation or an
   outsider is dropped before `propose` and counted, and one about the owner is proposed on entity
-  `owner` as a person (ADR-0078 section 3). A model call starts only under `night.max_usd`. Stage d, the judge (ADR-0096,
-  `night/judge.rs`, its prompt `night/judge.txt`, `judge::PROMPT_VERSION`), takes the facts the
-  garden hinted with `reconcile_take`, sends whole entities per call up to `night.judge_batch` new
-  facts, reads the answer per new fact (a fact left out or named by a defective item waits, none of
-  its verdicts applied, counted in `judge_dropped`; an answer deciding no fact is malformed) and
-  hands the verdicts with its own counts to `reconcile_done`; it spends from `night.judge_max_usd`,
-  a budget of its own, and runs after stage a or c met their limit; facts it leaves wait in the
-  garden, are counted in `deferred`, and are judged by the next night before it extracts, also on
-  the extraction's money (ADR-0186 section 8). Its report lines hold counts and refs, never fact
-  text. The judge's accuracy is measured
+  `owner` as a person (ADR-0078 section 3).
+  A call of stages a and c starts only under the run's budget (`night/budget.rs`, ADR-0078 section
+  6): `night.max_usd` when set, else `night.weekly_share` of the weekly limit of the route's
+  subscriptions (`src/weekly_limit.rs`, its last estimates in `weekly-limits.json` of
+  `night.state`), else 1 USD. The limit is asked once a run; a failure is a reason in the report and
+  never ends the run. Stage d, the judge (ADR-0096, `night/judge.rs`, its prompt `night/judge.txt`,
+  `judge::PROMPT_VERSION`), takes the facts the garden hinted with `reconcile_take`, sends whole
+  entities per call up to `night.judge_batch` new facts, reads the answer per new fact (a fact left
+  out or named by a defective item waits, none of its verdicts applied, counted in `judge_dropped`;
+  an answer deciding no fact is malformed) and hands the verdicts with its own counts to
+  `reconcile_done`; it spends from `night.judge_max_usd`, a budget of its own, and for each accepted
+  fact a reserve from the budget of stages a and c, and runs after stage a or c met their limit;
+  facts it leaves wait in the garden, are counted in `deferred`, and are judged by the next night
+  before it extracts, also on the extraction's money (ADR-0186 section 8). Its report lines hold
+  counts and refs, never fact text. The judge's accuracy is measured
   outside CI by `ci/judge_eval.py`. Stage e, the "same entity?" judge (ADR-0178,
   `night/stages/merge.rs`, its judge `night/merge_judge.rs`, its prompt `night/merge_judge.txt`,
   `merge_judge::MERGE_PROMPT_VERSION`), runs after stage d: it takes the pairs of entities that may
@@ -121,8 +130,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `paseka-engine merge-pass --out PATH [--apply]` runs stage e's walk alone over the garden its
   config names, by hand on a copy (runbook `night-gardener.md` 6c): it judges every pair, hands the
   verdicts to `merge_done` only with `--apply`, and writes names, reasons and outcomes per pair to
-  the new file `--out`. Its tests are the unit tests in `src/night/`, `tests/night.rs` on the fake
-  gateway as gateway, garden and archive, and `ci/night_run.py` on the released binaries.
+  the new file `--out`. Its tests are the unit tests in `src/night/`, `tests/weekly_limit.rs`,
+  `tests/night.rs` on the fake gateway as gateway, garden and archive, and `ci/night_run.py` on the
+  released binaries.
 - The day summary (`src/day_summary.rs`, ADR-0188) is an owner-designed addition, not a port:
   C6 `day_summary` answers the stored summary of a past logical day (`engine.timezone`,
   `engine.day_start`), one `DaySummary` JSON file per day in `day-summaries/` beside the journal,

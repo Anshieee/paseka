@@ -2,6 +2,7 @@
 route = "small"
 state = "/srv/example/state/night"
 max_usd = "2.5"
+weekly_share = "0.1"
 price_input = "1.0"
 price_output = "5.0"
 price_cache_read = "0.1"

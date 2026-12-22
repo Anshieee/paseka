@@ -81,10 +81,10 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
 6. **The night stage** (built, stage e, `crates/engine/src/night/stages/merge.rs`).
    `paseka-engine night` runs it after stage d: it takes pages of `merge_take`, has the judge
    decide them in calls of at most 10 pairs and hands every verdict to `merge_done`. It spends up
-   to `night.judge_max_usd` of its own, counted apart from stage d's and from `night.max_usd`.
-   An answer over the night client's body limit, in this stage or any other, ends only that
-   stage: the run report gets an `over_limit` line naming the method, and the run goes on to its
-   next stage and stops `done_with_failures`.
+   to `night.judge_max_usd` of its own, counted apart from stage d's and from the budget of
+   stages a and c (ADR-0078 section 6). An answer over the night client's body limit, in this
+   stage or any other, ends only that stage: the run report gets an `over_limit` line naming the
+   method, and the run goes on to its next stage and stops `done_with_failures`.
 
 7. **A one-off pass** (built, `paseka-engine merge-pass`). It runs stage e's walk once against
    the garden its config names, meant for a copy of the store, with a report of every pair: a

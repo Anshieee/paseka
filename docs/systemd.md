@@ -99,11 +99,12 @@ release's model and turns the embedder on (ADR-0171). Once `paseka.toml` has
 embedder and moving from a hand-made unit:
 [docs/dev/runbooks/garden-service.md](dev/runbooks/garden-service.md).
 
-`paseka-night.service` runs `paseka-engine night` once: it clears the garden's forget queue, sorts the
-seedbed and the history of the archive into the garden through the model on `night.route`, within
-`night.max_usd` a run, and exits. `night.sources` names the sources it reads, or `*` for all of
-them; it reads their files, mail, calendar events and conversations, what matters most first. It
-allows `AF_UNIX` only (the gateway, the garden and the archive) and has no `[Install]`;
+`paseka-night.service` runs `paseka-engine night` once: it clears the garden's forget queue, sorts
+the seedbed and the history of the archive into the garden through the model on `night.route`,
+within `night.weekly_share` of the weekly limit of the route's subscriptions a run or a fixed
+`night.max_usd`, and exits. `night.sources` names the sources it reads, or `*` for all of them; it
+reads their files, mail, calendar events and conversations, what matters most first. It allows
+`AF_UNIX` only (the gateway, qbd, the garden and the archive) and has no `[Install]`;
 `paseka-night.timer` starts it each night. Once `paseka.toml` has `[night]`, after a dry run:
 `systemctl --user enable --now paseka-night.timer`.
 [docs/dev/runbooks/night-gardener.md](dev/runbooks/night-gardener.md).

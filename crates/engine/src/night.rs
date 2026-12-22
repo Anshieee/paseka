@@ -5,6 +5,7 @@
 //! (stage d, ADR-0096) and the pairs of entities that may be one (stage e, ADR-0178). It is an
 //! owner-designed addition, not a port.
 
+pub mod budget;
 pub mod client;
 pub mod extract;
 pub mod inventory;
@@ -36,10 +37,16 @@ pub const STATE: Setting = Setting {
     key: "night.state",
     env: "PASEKA_NIGHT_STATE",
 };
-/// Most USD one run spends.
+/// Most USD stages a and c spend in one run; unset, [`budget::RunBudget`] decides.
 pub const MAX_USD: Setting = Setting {
     key: "night.max_usd",
     env: "PASEKA_NIGHT_MAX_USD",
+};
+/// The share of the route's weekly subscription limit stages a and c spend in one run without
+/// [`MAX_USD`].
+pub const WEEKLY_SHARE: Setting = Setting {
+    key: "night.weekly_share",
+    env: "PASEKA_NIGHT_WEEKLY_SHARE",
 };
 /// USD per million uncached input tokens.
 pub const PRICE_INPUT: Setting = Setting {
@@ -110,8 +117,10 @@ pub const CONCURRENCY: Setting = Setting {
 
 /// Defaults of ADR-0078.
 pub const DEFAULT_ROUTE: &str = routes::SMALL;
-/// Default [`MAX_USD`].
+/// USD of stages a and c without [`MAX_USD`] and without a weekly limit.
 pub const DEFAULT_MAX_USD: f64 = 1.0;
+/// Default [`WEEKLY_SHARE`].
+pub const DEFAULT_WEEKLY_SHARE: f64 = 0.05;
 /// Default [`MAX_PROMPT_TOKENS`].
 pub const DEFAULT_MAX_PROMPT_TOKENS: u64 = 60_000;
 /// Least and most [`MAX_PROMPT_TOKENS`].
@@ -178,6 +187,10 @@ pub const DEFAULT_MIN_MATTERS_RETOLD: u8 = 2;
 pub struct Settings {
     /// The C4G socket of the gateway (`qb.socket`).
     pub gateway: Option<PathBuf>,
+    /// qbd's C4 socket (`api.qbd_socket`).
+    pub qbd: PathBuf,
+    /// The file holding the bearer of a qbd client (`api.qbd_bearer_file`).
+    pub qbd_bearer_file: Option<PathBuf>,
     /// The C7 socket of the garden (`garden.socket`).
     pub garden: Option<PathBuf>,
     /// The C10 socket of the archive (`memory.socket`).
@@ -186,8 +199,10 @@ pub struct Settings {
     pub state: Option<PathBuf>,
     /// The route alias of every call.
     pub route: String,
-    /// The spend limit of a run in USD.
-    pub max_usd: f64,
+    /// The spend limit of stages a and c in USD, when the owner set one.
+    pub max_usd: Option<f64>,
+    /// The share of the weekly limit they spend otherwise, above 0 and at most 1.
+    pub weekly_share: f64,
     /// The prices of the route.
     pub prices: spend::Prices,
     /// Most estimated input tokens of one call.
@@ -274,7 +289,15 @@ impl Settings {
             }
             Ok(value)
         };
-        let max_usd = usd(MAX_USD, DEFAULT_MAX_USD)?;
+        let max_usd = config.optional_number(MAX_USD, env(MAX_USD.env))?;
+        if max_usd.is_some_and(|limit| limit < 0.0) {
+            return Err(invalid(MAX_USD, "must be 0 or more"));
+        }
+        let weekly_share =
+            config.number(WEEKLY_SHARE, env(WEEKLY_SHARE.env), DEFAULT_WEEKLY_SHARE)?;
+        if weekly_share <= 0.0 || weekly_share > 1.0 {
+            return Err(invalid(WEEKLY_SHARE, "must be above 0 and at most 1"));
+        }
         let prices = spend::Prices {
             input: usd(PRICE_INPUT, spend::Prices::DEFAULT.input)?,
             output: usd(PRICE_OUTPUT, spend::Prices::DEFAULT.output)?,
@@ -337,11 +360,15 @@ impl Settings {
         )?;
         Ok(Self {
             gateway: optional_path(config::QB_SOCKET)?,
+            qbd: optional_path(config::QBD_SOCKET)?
+                .unwrap_or_else(|| PathBuf::from(config::DEFAULT_QBD_SOCKET)),
+            qbd_bearer_file: optional_path(config::QBD_BEARER_FILE)?,
             garden: optional_path(config::GARDEN_SOCKET)?,
             archive: optional_path(config::MEMORY_SOCKET)?,
             state: optional_path(STATE)?,
             route,
             max_usd,
+            weekly_share,
             prices,
             max_prompt_tokens,
             max_tokens,
