@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fake_archive::entry;
+use fake_archive::{entry, of_kind};
 use fake_gateway::{
     Answer, FakeGateway, Request, STREAM_HEAD, Scratch, chunk, json_bytes, line, route, stop, text,
     usage_of,
@@ -4020,4 +4020,194 @@ fn a_two_field_done_line_covers_what_was_stored_before_the_file_was_written() {
     assert!(prompts[1].contains("family 5:"), "{}", prompts[1]);
     assert!(!prompts[1].contains("family 4:"), "{}", prompts[1]);
     assert_eq!(totals.messages, 1);
+}
+
+/// The `seq`s of each forest record by its session, in the order of the sessions.
+fn sessions(rig: &Rig) -> Vec<(String, Vec<u64>)> {
+    let mut sessions: Vec<(String, Vec<u64>)> = forest_puts(&rig.archive)
+        .into_iter()
+        .map(|p| (p.session, p.links.iter().map(|l| l.seq).collect()))
+        .collect();
+    sessions.sort_unstable();
+    sessions
+}
+
+#[test]
+fn a_file_without_an_author_is_a_session_of_its_whole_text() {
+    let long = |town: u32| {
+        (1..=60).fold(String::new(), |text, n| {
+            format!("{text}Line {n} of the diary of Town {town}.\n")
+        })
+    };
+    let (first, second) = (long(1), long(2));
+    let file = |seq, id, text: &str| of_kind("text/markdown", seq, id, None, 1_700_000_000.0, text);
+    let entries = fake_archive::entries(
+        "notes",
+        vec![
+            file(1, "diary/one.md", &first),
+            file(2, "diary/two.md", &second),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.sessions, 2);
+    assert_eq!(
+        sessions(&rig),
+        [
+            ("diary/one.md".to_owned(), vec![1]),
+            ("diary/two.md".to_owned(), vec![2])
+        ]
+    );
+    let prompts = prompts(&rig);
+    assert_eq!(prompts.len(), 2);
+    for (text, town) in [(&first, "Town 1."), (&second, "Town 2.")] {
+        let prompt = prompts.iter().find(|p| p.contains(town)).unwrap();
+        for line in text.lines() {
+            assert!(prompt.contains(line), "{line} is missing: {prompt}");
+        }
+    }
+}
+
+#[test]
+fn a_mail_thread_is_a_session_and_a_later_reply_opens_its_new_part() {
+    let (bo, cy) = ("Bo Example <bo@example.invalid>", "cy@example.invalid");
+    let mail = |seq, id, who, at, text| of_kind("message/rfc822", seq, id, Some(who), at, text);
+    let entries = fake_archive::entries(
+        "post",
+        vec![
+            mail(
+                1,
+                "18c1",
+                bo,
+                1_700_000_000.0,
+                "The house\n\nThe keys are in Town 1.",
+            ),
+            mail(
+                2,
+                "18c2",
+                bo,
+                1_700_000_100.0,
+                "The boat\n\nIt is moored in Town 2.",
+            ),
+            mail(
+                3,
+                "18c3",
+                cy,
+                1_700_000_200.0,
+                "Re: The house\n\nI took the keys.",
+            ),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.stock_groups, totals.sessions), (1, 2));
+    let (boat, house) = ("thread:\"the boat\"", "thread:\"the house\"");
+    let sent = [(boat.to_owned(), vec![2]), (house.to_owned(), vec![1, 3])];
+    assert_eq!(sessions(&rig), sent);
+    let thread = prompts(&rig)
+        .into_iter()
+        .find(|p| p.contains("The house"))
+        .unwrap();
+    let asked = thread.find(&format!("[1] 2023-11-14 22:13 {bo}: The house"));
+    let replied = thread.find(&format!("[2] 2023-11-14 22:16 {cy}: Re: The house"));
+    assert!(asked.is_some() && asked < replied, "{thread}");
+    assert!(!thread.contains("The boat"), "{thread}");
+    grow(
+        &entries,
+        "post",
+        vec![mail(
+            4,
+            "18c4",
+            bo,
+            1_700_100_000.0,
+            "RE: The house\n\nThank you.",
+        )],
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.sessions, totals.messages), (1, 1));
+    let [first, second] = sent;
+    assert_eq!(
+        sessions(&rig),
+        [first, second, (format!("{house}#2"), vec![4])]
+    );
+}
+
+#[test]
+fn a_calendar_event_is_in_the_session_of_the_day_it_happens() {
+    let event = |seq, id, who, at, text| of_kind("application/json", seq, id, who, at, text);
+    let (early, on_the_24th) = (1_797_000_000.0, 1_798_074_000.0);
+    let entries = fake_archive::entries(
+        "plans",
+        vec![
+            event(
+                1,
+                "ev1",
+                Some("bo@example.invalid"),
+                early,
+                "Dinner\n2026-12-24T19:00:00+01:00 to 2026-12-24T22:00:00+01:00\nTown 1.",
+            ),
+            event(
+                2,
+                "ev2",
+                Some("bo@example.invalid"),
+                on_the_24th,
+                "Skating\n2026-12-26T10:00:00+01:00 to 2026-12-26T11:00:00+01:00\nTown 2.",
+            ),
+            event(3, "ev3", None, early, "Holiday\n2026-12-24 to 2026-12-25"),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.sessions, totals.messages), (2, 3));
+    assert_eq!(
+        sessions(&rig),
+        [
+            ("day:2026-12-24".to_owned(), vec![1, 3]),
+            ("day:2026-12-26".to_owned(), vec![2])
+        ]
+    );
+}
+
+#[test]
+fn a_fact_a_named_counterpart_states_of_a_person_cites_their_message() {
+    let answer = json!({"summary": "Bo wrote of the move.", "candidates": [
+        ada("Ada Example lives in Town 3.", Some(2))]})
+    .to_string();
+    let chat = vec![
+        entry(1, "bo/1", "user", 1_700_000_000.0, "Any news from Ada?"),
+        entry(
+            2,
+            "bo/2",
+            "Bo Example",
+            1_700_000_060.0,
+            "Ada Example moved to Town 3.",
+        ),
+    ];
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], chat);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts = prompts(&rig);
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].contains("Bo Example: Ada Example moved to Town 3."),
+        "{}",
+        prompts[0]
+    );
+    let state = rig.state.lock().unwrap();
+    let proposed: Vec<(&str, &str)> = state
+        .proposed
+        .iter()
+        .map(|p| (p.fact.as_str(), p.source_ref.as_str()))
+        .collect();
+    let evidence = format!("archive:{:064x}", 2);
+    assert_eq!(
+        proposed,
+        [("Ada Example lives in Town 3.", evidence.as_str())]
+    );
 }

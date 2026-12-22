@@ -30,17 +30,33 @@ install sets `"*"` (section 9).
 1. **Stock of the whole archive.** C10 gains `sources` (every source with its entries and last
    `seq`) and `list`'s `lengths` (each entry's whole text length), C10 0.8.0, additive. The night
    lists every entry of every source with the head of its text (400 characters) and puts it in
-   a group by the shape of its key: a numbered segment after a file name is a slice of that
-   file; a path ending in a file name is a document, grouped by its folder whatever the source,
-   so the copies of one file meet; any other id with a `/` is a message of the session before
-   its last `/`, grouped by the conversation before the session's first `/` or by its source;
-   an id with neither is a message of its source's one dialogue (the legacy dialogue whose ids
-   have no separator). Every entry lands in exactly one group: the stock covers the archive whole.
+   a group by its key (`inventory::key`):
+   - a mail (`kind` `message/rfc822`, whatever its source and id) is in the thread of its base
+     subject: the first line of its text without reply and forward marks and bracketed tags,
+     compared without case and outer spaces (RFC 5256 section 2.1), its first 300 bytes. A mail
+     with an empty base subject is a session of its own by its id. A source's mail is one group.
+     The archive gives no thread id, so the subject alone finds a thread: unrelated mails of one
+     subject share it, a reply under a new subject leaves it, and a mail without a subject, whose
+     text is its body alone, goes by the body's first line;
+   - of the other entries, a numbered segment after a file name is a slice of that file; a path
+     ending in a file name is a document, grouped by its folder whatever the source, so the
+     copies of one file meet; any other id with a `/` is a message of the session before its last
+     `/`, grouped by the conversation before the session's first `/` or by its source;
+   - an id with neither is a calendar event when its `kind` is `application/json` and the first
+     or second line of its text is `<start> to <end>` or `<start>`, each an RFC 3339 time or a
+     date: it is in the session of its source and of the day its start names, as written there,
+     not of its `at`, the time of its last update. When both lines read so, the second is the
+     start and the first a title;
+   - any other such id is a message of its source's one dialogue (the legacy dialogue whose ids
+     have no separator).
+
+   Every entry lands in exactly one group: the stock covers the archive whole.
 2. **Screen without the model.** The same item a second time (its SHA-256), the slices of a file
    whose whole text the stock holds with the same head, service roles (`tool`, `system`,
    session rows), scheduled sessions (`cron_`), hidden tool directories, installed code and code
    files, binary media types, texts without characters and mail of notification addresses are
-   screened, each counted by its reason.
+   screened, each counted by its reason. An entry without `who` is a service record only when it
+   is a chat message; a document, a mail and a calendar event without one are kept.
 3. **Labels.** The model sees each group with kept text once, as a card of its key, size, the
    owner's share, its span and three short samples, forty groups a call, the likeliest first,
    within 12% of the extraction budget: what the group is, its kind, and four marks from 0 to
@@ -55,8 +71,8 @@ install sets `"*"` (section 9).
    quota waits until every group's does. The units that ask to remember something about the
    owner go first, within 15% of the budget. A group's units go in the bit-reversed order
    of their times, so that any first share of them spreads over the group's whole span.
-5. **Units and extraction.** A unit is a run of a session's messages of at most 10,000 estimated
-   tokens, a whole document (a chat export read as one line per message), a 40,000-byte part of
+5. **Units and extraction.** A unit is a run of a session's messages (a chat session's, a mail
+   thread's, a calendar day's) of at most 10,000 estimated tokens, a whole document (a chat export read as one line per message), a 40,000-byte part of
    a longer text document read by range, or a run of a file's slices. The prompt `QUEUE_SYSTEM`
    adds two marks to ADR-0078's candidates: `about: moment`, a passing state, screened before the
    garden like `assistant`, and `retold`, a fact from a retelling, proposed with `source_kind`
@@ -68,7 +84,7 @@ install sets `"*"` (section 9).
    highest entry `seq` the unit covered, which the next night reads. A group is found again by its
    key and its units are cut again in the same order, so the entries a done unit covered stay
    done without cutting the old ones anew, and the entries it gained since (a session's later
-   messages, a source's new mail, a file's new slices) open a new part of it (`family#2`) that the
+   messages, a thread's new mail, a day's new events, a file's new slices) open a new part of it (`family#2`) that the
    next night queues. A line of two fields `source<TAB>unit` covers the unit's entries the archive
    stored by the time `queue-done.txt` was last written; the night that reads one writes the file
    anew in three fields, each such line with the last `seq` its source held by then (0 for a

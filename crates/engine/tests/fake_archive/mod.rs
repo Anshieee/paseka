@@ -100,6 +100,22 @@ pub(crate) fn entry(seq: u64, external_id: &str, who: &str, at: f64, text: &str)
     }
 }
 
+/// An [`entry`] of media type `kind`, without an author when `who` is `None`.
+pub(crate) fn of_kind(
+    kind: &str,
+    seq: u64,
+    external_id: &str,
+    who: Option<&str>,
+    at: f64,
+    text: &str,
+) -> c10::Listed {
+    c10::Listed {
+        who: who.map(str::to_owned),
+        kind: kind.to_owned(),
+        ..entry(seq, external_id, "", at, text)
+    }
+}
+
 /// An [`entry`] stored at `put_at` and made a second before it.
 pub(crate) fn stored(
     seq: u64,
