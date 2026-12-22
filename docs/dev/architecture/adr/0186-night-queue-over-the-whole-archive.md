@@ -91,13 +91,19 @@ install sets `"*"` (section 9).
    source the archive no longer names).
 
    What the walk of ADR-0078 sent is a floor under the queue. Where the state directory holds the
-   walk's `cursor.json`, a chat message with a session before the last `/` of its id is done when
-   its `seq` is at most its source's `after`, its `who` is `user` or `assistant`, and no `retry`
-   window that holds it names its session, or a part of it, as failed. Everything else before
-   `after` is queued: files, mail, events, messages of an id without `/` and other people's turns,
-   such a turn in a part with the messages that follow it, the owner's included. The sessions of a
-   window the walk left open are sent once more. The queue never writes `cursor.json`, and one
-   that is not the walk's format fails the stage.
+   walk's `cursor.json`, the floor covers a chat message with a session before the last `/` of its
+   id when its `seq` is at most its source's `after`, its `who` is `user` or `assistant`, and no
+   `retry` window that holds it names its session, or a part of it, as failed. Everything else
+   before `after` is queued: files, mail, events, messages of an id without `/` and other people's
+   turns.
+
+   The floor takes no part in the cut: parts are cut and numbered over every kept entry, so a line
+   of `queue-done.txt` means the same part with a floor, without one and after `after` moves. It
+   then acts on each part no such line covers: the messages before the part's first entry it does
+   not cover are left out, and the part sends that entry and everything after it, the owner's
+   messages included. A part it covers whole is not sent. A part's estimated tokens are those of
+   the entries it sends. The sessions of a window the walk left open are sent once more. The queue
+   never writes `cursor.json`, and one that is not the walk's format fails the stage.
 
    Each source's counts name as `taken` the entries this run sent and as `earlier` those an
    earlier night or the walk covered; an entry with a unit still left is `not_reached`.
@@ -188,8 +194,8 @@ install sets `"*"` (section 9).
    keeps the list its `paseka.toml` names, since a rerun of `deploy/bootstrap.sh` keeps every key
    it finds, and so the walk of ADR-0078: switching changes what a night sends to the model,
    which an owner chooses. The migration is one line, `sources = "*"` in `[night]`: the walk's
-   cursors stay in the night's state as the floor of section 6, so the queue sends only what the
-   walk did not, and serve a list again if the owner goes back. A
+   cursors stay in the night's state as the floor of section 6, so the queue does not
+   send the walk's history again, and serve a list again if the owner goes back. A
    `night.sources` left out still sorts no history.
 
 ## Consequences

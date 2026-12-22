@@ -96,6 +96,18 @@ struct Unit {
     state: State,
 }
 
+impl Unit {
+    /// The session of a unit of messages: its key without the number of its part.
+    fn session(&self) -> &str {
+        if self.part > 1
+            && let Some((session, _)) = self.key.rsplit_once('#')
+        {
+            return session;
+        }
+        &self.key
+    }
+}
+
 /// One entry of the stock.
 #[derive(Debug, Clone, Copy)]
 struct Row {
@@ -107,6 +119,17 @@ struct Row {
     /// The units of a document read in parts.
     parts: u32,
     verdict: Verdict,
+    /// Left out of its unit by [`leave_walked`].
+    walked: bool,
+}
+
+/// A kept message of the source being cut, for [`leave_walked`].
+struct MessageRow {
+    row: usize,
+    tokens: u64,
+    remember: bool,
+    /// Whether it is of the kind the walk sent: the owner's or the assistant's, in a session.
+    turn: bool,
 }
 
 /// A kept slice, resolved once every whole file is known.
@@ -131,6 +154,8 @@ struct Stock {
     /// The head of each kept whole file.
     files: HashMap<String, u64>,
     slices: Vec<SliceRow>,
+    /// The messages of the source being cut.
+    messages: Vec<MessageRow>,
 }
 
 impl Stock {
@@ -148,15 +173,15 @@ impl Stock {
         &self.units[first..first + row.parts.max(1) as usize]
     }
 
-    /// Adds `item` of `tokens` to the open unit of `open`, or to a new part when it would pass
-    /// [`UNIT_TOKENS`] or when the open unit is done and `cover` does not cover `item`; the unit's
-    /// index. A new part is done when `cover` covers `item` for its key.
-    fn message(&mut self, open: &str, base: Unit, item: &Item, tokens: u64, cover: &Cover) -> u32 {
+    /// Adds `seq` of `tokens` to the open unit of `session`, or to a new part when it would pass
+    /// [`UNIT_TOKENS`] or when the open unit is done and `cover` does not cover `seq`; the unit's
+    /// index. A new part is done when `cover` covers `seq` for its key.
+    fn message(&mut self, open: &str, base: Unit, seq: u64, tokens: u64, cover: &Cover) -> u32 {
         if let Some(&at) = self.open.get(open) {
             let unit = &mut self.units[at as usize];
             let fits = unit.tokens + tokens <= UNIT_TOKENS || unit.seqs.is_empty();
-            if fits && (!unit.state.done() || cover.covers(&unit.key, item)) {
-                unit.seqs.push(item.seq);
+            if fits && (!unit.state.done() || cover.covers(&unit.key, seq)) {
+                unit.seqs.push(seq);
                 unit.tokens += tokens;
                 unit.remember |= base.remember;
                 return at;
@@ -171,11 +196,11 @@ impl Stock {
         } else {
             format!("{}#{n}", base.key)
         };
-        let state = cover.state(&key, item);
+        let state = cover.state(&key, seq);
         let at = self.unit(Unit {
             key,
             part: n,
-            seqs: vec![item.seq],
+            seqs: vec![seq],
             tokens,
             state,
             ..base
@@ -277,8 +302,8 @@ impl Night<'_> {
     }
 
     /// Takes stock of every source the archive names, page by page with the head of each text,
-    /// each unit `done` or the walk's cursor `floor` covers already done; settles the two-field
-    /// lines of every source listed.
+    /// each unit `done` covers already done, and leaves out what the walk's cursor `floor` covers;
+    /// settles the two-field lines of every source listed.
     fn stock(&mut self, archive: &Archive, done: &mut Done, floor: &Cursor) -> Result<Stock, Fail> {
         let sources = self.send(Repeat::Always, || archive.sources())?;
         let mut stock = Stock::default();
@@ -308,7 +333,6 @@ impl Night<'_> {
                         done,
                         source: &source.source,
                         legacy,
-                        floor: floor.get(&source.source),
                     };
                     take(
                         &mut stock,
@@ -324,6 +348,7 @@ impl Night<'_> {
                     break;
                 }
             }
+            leave_walked(&mut stock, floor.get(&source.source));
             done.settle(&source.source, legacy);
         }
         resolve_slices(&mut stock, done);
@@ -1212,7 +1237,7 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
         let parts = stock.units_of(row);
         let state = if row.verdict == Verdict::Kept && !parts.is_empty() {
             let done = parts.iter().filter(|u| u.state.done()).count();
-            if done == parts.len() {
+            if row.walked || done == parts.len() {
                 "sent"
             } else if done > 0 {
                 "partial"
@@ -1236,8 +1261,9 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
 }
 
 impl Night<'_> {
-    /// The counts of each source for the summary line. An entry counts by its units: not reached
-    /// while one is left, taken when this run sent one, else earlier.
+    /// The counts of each source for the summary line. An entry the walk sent is earlier; any
+    /// other counts by its units: not reached while one is left, taken when this run sent one,
+    /// else earlier.
     fn count_sources(&mut self, stock: &Stock) {
         let mut counts: Vec<tally::SourceCounts> = stock
             .sources
@@ -1251,6 +1277,8 @@ impl Night<'_> {
             let any = |state: State| units.iter().any(|u| u.state == state);
             if row.verdict != Verdict::Kept {
                 c.skip(tally::Skip::Role, 1);
+            } else if row.walked {
+                c.skip(tally::Skip::Earlier, 1);
             } else if units.is_empty() || units.iter().any(|u| !u.state.done()) {
                 c.skip(tally::Skip::NotReached, 1);
             } else if any(State::Sent) {
@@ -1306,15 +1334,11 @@ fn take(
         unit: u32::MAX,
         parts: 1,
         verdict,
+        walked: false,
     });
     if verdict != Verdict::Kept {
         return;
     }
-    let item = Item {
-        seq: entry.seq,
-        session: key.session(),
-        who: entry.who.as_deref(),
-    };
     let owner = inventory::owner_role(entry.who.as_deref());
     let remember = owner && key.shape == Shape::Message && inventory::asks_to_remember(&entry.text);
     {
@@ -1356,8 +1380,16 @@ fn take(
                 ..base
             };
             let open = format!("{s}\u{1f}{}", base.key);
-            let u = stock.message(&open, base, &item, unit_tokens, cover);
+            let u = stock.message(&open, base, entry.seq, unit_tokens, cover);
             stock.rows[row].unit = u;
+            stock.messages.push(MessageRow {
+                row,
+                tokens: unit_tokens,
+                remember,
+                turn: key.needs_who
+                    && !key.unit.is_empty()
+                    && matches!(entry.who.as_deref(), Some("user" | "assistant")),
+            });
         }
         Shape::Document => {
             let texty = inventory::texty(&entry.kind, &key.unit);
@@ -1372,7 +1404,7 @@ fn take(
                 let first = stock.units.len() as u32;
                 for part in 1..=parts {
                     let name = format!("{}#p{part}", key.unit);
-                    let state = cover.state(&name, &item);
+                    let state = cover.state(&name, entry.seq);
                     stock.unit(Unit {
                         key: name,
                         seqs: vec![entry.seq],
@@ -1389,7 +1421,7 @@ fn take(
                 let u = stock.unit(Unit {
                     seqs: vec![entry.seq],
                     tokens: inventory::tokens_of(&entry.text, len.min(DOC_CHARS)),
-                    state: cover.state(&key.unit, &item),
+                    state: cover.state(&key.unit, entry.seq),
                     ..base
                 });
                 stock.rows[row].unit = u;
@@ -1412,6 +1444,55 @@ fn take(
             });
         }
     }
+}
+
+/// Leaves out of each pending unit of the source just cut the messages the walk of ADR-0078 sent
+/// before the unit's first one it did not send; a unit it sent whole is done. The cut is over, so
+/// a line of [`DONE`] names the same part whatever `floor`, the walk's place in the source, says.
+fn leave_walked(stock: &mut Stock, floor: Option<&Source>) {
+    let messages = std::mem::take(&mut stock.messages);
+    let Some(floor) = floor else { return };
+    for message in messages {
+        let row = &mut stock.rows[message.row];
+        let unit = &mut stock.units[row.unit as usize];
+        if unit.state != State::Pending {
+            continue;
+        }
+        // The first one left in the unit only while every message before it was left out.
+        let first = unit.seqs.first() == Some(&row.seq);
+        if first && message.turn && walked(floor, unit.session(), row.seq) {
+            row.walked = true;
+            unit.seqs.remove(0);
+            unit.tokens -= message.tokens;
+            unit.remember = false;
+            if unit.seqs.is_empty() {
+                unit.state = State::Earlier;
+            }
+        } else {
+            unit.remember |= message.remember;
+        }
+    }
+}
+
+/// Whether the walk at `floor` sent the message `seq` of `session` by the owner or the assistant:
+/// up to its `after`, outside the closed windows the session or a part of it failed in.
+fn walked(floor: &Source, session: &str, seq: u64) -> bool {
+    seq <= floor.after
+        && !floor.retry.iter().any(|window| {
+            window.after < seq
+                && seq <= window.end
+                && window.failed.iter().any(|(key, _)| names(key, session))
+        })
+}
+
+/// Whether the walk's `key` is `session` or a part `<session>#<n>` of it.
+fn names(key: &str, session: &str) -> bool {
+    key.strip_prefix(session).is_some_and(|part| {
+        part.is_empty()
+            || part
+                .strip_prefix('#')
+                .is_some_and(|n| n.parse::<u64>().is_ok())
+    })
 }
 
 /// Screens the slices of a file whose whole text the stock holds with the same head as the
@@ -1457,14 +1538,8 @@ fn resolve_slices(stock: &mut Stock, done: &Done) {
             done,
             source: &source,
             legacy: 0,
-            floor: None,
         };
-        let item = Item {
-            seq: row.seq,
-            session: None,
-            who: None,
-        };
-        let u = stock.message(&open, base, &item, slice.tokens, &cover);
+        let u = stock.message(&open, base, row.seq, slice.tokens, &cover);
         stock.rows[slice.row].unit = u;
     }
     for unit in &mut stock.units {
@@ -1836,67 +1911,30 @@ impl Done {
     }
 }
 
-/// What [`Cover`] reads of an entry.
-struct Item<'a> {
-    seq: u64,
-    /// The session of a chat message, [`inventory::Key::session`].
-    session: Option<&'a str>,
-    who: Option<&'a str>,
-}
-
-/// What earlier nights and the walk of ADR-0078 did of the entries of one source.
+/// What earlier nights did of the entries of one source.
 struct Cover<'a> {
     done: &'a Done,
     source: &'a str,
     /// The last `seq` of the source the archive stored by the time [`Done::written`].
     legacy: u64,
-    /// Where the walk stands in the source, when it walked it.
-    floor: Option<&'a Source>,
 }
 
 impl Cover<'_> {
-    /// Whether the unit `unit` was done with the entry `item`: a line of the unit covers every
-    /// `seq` up to its own, a two-field line every `seq` up to [`Cover::legacy`], and the walk
-    /// what [`Cover::walked`] names, whatever the unit.
-    fn covers(&self, unit: &str, item: &Item) -> bool {
+    /// Whether the unit `unit` was done with the entry `seq`: a line of the unit covers every
+    /// `seq` up to its own, a two-field line every `seq` up to [`Cover::legacy`].
+    fn covers(&self, unit: &str, seq: u64) -> bool {
         let key = done_key(self.source, unit);
-        self.done.seqs.get(&key).is_some_and(|&at| item.seq <= at)
-            || (item.seq <= self.legacy && self.done.legacy.contains(&key))
-            || self.walked(item)
+        self.done.seqs.get(&key).is_some_and(|&at| seq <= at)
+            || (seq <= self.legacy && self.done.legacy.contains(&key))
     }
 
-    /// Whether the walk sent `item`: a message of the owner or the assistant in a session, up to
-    /// the walk's `after`, outside the closed windows its session or a part of it failed in.
-    fn walked(&self, item: &Item) -> bool {
-        let (Some(floor), Some(session)) = (self.floor, item.session) else {
-            return false;
-        };
-        item.seq <= floor.after
-            && matches!(item.who, Some("user" | "assistant"))
-            && !floor.retry.iter().any(|window| {
-                window.after < item.seq
-                    && item.seq <= window.end
-                    && window.failed.iter().any(|(key, _)| names(key, session))
-            })
-    }
-
-    fn state(&self, unit: &str, item: &Item) -> State {
-        if self.covers(unit, item) {
+    fn state(&self, unit: &str, seq: u64) -> State {
+        if self.covers(unit, seq) {
             State::Earlier
         } else {
             State::Pending
         }
     }
-}
-
-/// Whether the walk's `key` is `session` or a part `<session>#<n>` of it.
-fn names(key: &str, session: &str) -> bool {
-    key.strip_prefix(session).is_some_and(|part| {
-        part.is_empty()
-            || part
-                .strip_prefix('#')
-                .is_some_and(|n| n.parse::<u64>().is_ok())
-    })
 }
 
 /// `source<TAB>unit`, the unit's tabs and line ends made spaces so that a line parses back.
@@ -2001,13 +2039,11 @@ mod tests {
             done: &done,
             source: "dialogue",
             legacy: 0,
-            floor: None,
         };
         let notes_cover = Cover {
             done: &done,
             source: "notes",
             legacy: 0,
-            floor: None,
         };
         let entries = [
             listed(
@@ -2092,7 +2128,6 @@ mod tests {
             done: &done,
             source: "d",
             legacy: 0,
-            floor: None,
         };
         let text = "a".repeat(3000);
         for seq in 1..=60 {

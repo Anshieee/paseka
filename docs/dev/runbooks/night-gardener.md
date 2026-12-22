@@ -164,7 +164,9 @@ when the run stopped before it. The reasons (ADR-0078 section 5): `role` (a role
 `waiting`, `earlier` (done by an earlier run) and `not_reached`. With `sources = "*"` `role` counts
 the entries the screen dropped, `earlier` those an earlier night sent or, before the switch from a
 list, the walk whose `cursor.json` is in the state directory, and `not_reached` those left in the
-queue; a source with nothing new reads `taken 0` with its past in `earlier`. A source
+queue. A part of a session starts at its first message the walk did not send and holds every one
+after it, so `taken` may count some the walk sent. A source with nothing new reads `taken 0` with
+its past in `earlier`. A source
 that reads `empty` night after night while it should have new history is a misspelt name in
 `night.sources` or a source the archive no longer imports: the archive answers both as it answers
 a source with nothing new. A source whose entries all land in `role` or `no_session` has a

@@ -4283,7 +4283,7 @@ fn what_the_walk_sent_is_not_sent_again_and_what_it_left_out_is() {
     assert_eq!(
         sessions(&rig),
         [
-            ("bo#2".to_owned(), vec![4, 5]),
+            ("bo".to_owned(), vec![4, 5]),
             ("diary/one.md".to_owned(), vec![6]),
             ("old".to_owned(), vec![7]),
             ("thread:\"the house\"".to_owned(), vec![8]),
@@ -4318,10 +4318,78 @@ fn a_session_that_failed_in_a_closed_window_of_the_walk_is_sent_from_that_window
         assert_eq!(stop, Stop::Done);
         assert_eq!(
             sessions(&rig),
-            [("family#2".to_owned(), vec![2, 4])],
+            [("family".to_owned(), vec![2, 4])],
             "{failed}"
         );
     }
+}
+
+/// Four messages of 8,000 characters fill a part, so the session `bo` has three, and the night
+/// sends the first and the last before the middle one.
+#[test]
+fn a_part_left_pending_is_sent_from_what_the_walk_left_whatever_parts_are_done() {
+    let message = |n: u32| {
+        let who = if n == 6 { "Bo Example" } else { "user" };
+        let text = format!("Town {n}. {}", "x".repeat(8_000));
+        let at = f64::from(1_700_000_000 + n);
+        entry(u64::from(n), &format!("bo/{n}"), who, at, &text)
+    };
+    let entries = fake_archive::entries("chats", (1..=12).map(message).collect());
+    let (rig, mut settings) = queue_rig(&entries);
+    settings.message_chars = 9_000;
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], Some(2));
+    assert_eq!(stop, Stop::SessionLimit);
+    let head = ("bo".to_owned(), vec![1, 2, 3, 4]);
+    let tail = ("bo#3".to_owned(), vec![9, 10, 11, 12]);
+    assert_eq!(sessions(&rig), [head.clone(), tail.clone()]);
+    let tokens = || {
+        let units = std::fs::read_to_string(rig.dir.path("night").join("queue-units.tsv")).unwrap();
+        let middle = units.lines().find(|l| l.contains("\tbo#2\t")).unwrap();
+        middle.rsplit('\t').next().unwrap().parse::<u64>().unwrap()
+    };
+    let whole = tokens();
+    walked(&rig, &[("chats", 7, json!([]))]);
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], Some(0));
+    assert_eq!(stop, Stop::SessionLimit);
+    assert_eq!(tokens() * 4, whole * 3, "one message of four is left out");
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let middle = ("bo#2".to_owned(), vec![6, 7, 8]);
+    assert_eq!(sessions(&rig), [head, middle, tail]);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(" in 1 s; chats taken 3 skipped 9 (earlier 9)"),
+        "{line}"
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((rig.turns(), totals.sessions), (3, 0));
+}
+
+#[test]
+fn a_session_the_walk_sent_whole_sends_only_the_messages_it_gains() {
+    let at = 1_700_000_000.0;
+    let entries = fake_archive::entries(
+        "chats",
+        vec![
+            said(1, "family/1", at, "I live in Town 1."),
+            said(2, "family/2", at, "I like tea."),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    walked(&rig, &[("chats", 2, json!([]))]);
+    let night = || {
+        let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+        assert_eq!(stop, Stop::Done);
+        sessions(&rig)
+    };
+    assert_eq!(night(), []);
+    let gain = |seq, id, text| grow(&entries, "chats", vec![said(seq, id, at, text)]);
+    gain(3, "family/3", "I moved to Town 3.");
+    let gained = ("family".to_owned(), vec![3]);
+    assert_eq!(night(), std::slice::from_ref(&gained));
+    gain(4, "family/4", "I bought a bike.");
+    assert_eq!(night(), [gained, ("family#2".to_owned(), vec![4])]);
 }
 
 #[test]

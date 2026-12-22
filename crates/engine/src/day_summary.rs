@@ -900,7 +900,12 @@ fn texts(archive: &Archive, source: &str, seqs: &[u64]) -> Result<Vec<Listed>, S
             let Some(end) = page.entries.last().map(|e| e.seq) else {
                 break;
             };
-            entries.extend(page.entries.into_iter().filter(|e| wanted.contains(&e.seq)));
+            // A page of a sparse source reaches past the run, into the next one's entries.
+            entries.extend(
+                page.entries
+                    .into_iter()
+                    .filter(|e| e.seq <= last && wanted.contains(&e.seq)),
+            );
             if end <= after || !page.more {
                 break;
             }

@@ -145,15 +145,6 @@ pub struct Key {
     pub needs_who: bool,
 }
 
-impl Key {
-    /// The session of a chat message, `None` for one whose id names none and for any other entry.
-    #[must_use]
-    pub fn session(&self) -> Option<&str> {
-        (self.shape == Shape::Message && self.needs_who && !self.unit.is_empty())
-            .then_some(self.unit.as_str())
-    }
-}
-
 /// Whether the last segment of a path names a file: a stem and an extension of one to eight
 /// letters or digits, not only digits; a `#` fragment is left out.
 #[must_use]
