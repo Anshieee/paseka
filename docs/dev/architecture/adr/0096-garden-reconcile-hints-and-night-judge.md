@@ -40,7 +40,31 @@ and correct on their own initiative, and an agent may offer it, but no routine m
 
 - The queue stays what ADR-0046 section 2 feeds: facts the edge accepts without `attribute` and
   without `secret_ref`, in `reconcile_queue` order. A row is `waiting`, then `hinted`; it leaves
-  the queue when it is judged, or when its fact is no longer current.
+  the queue when it is judged, when it has no hint, or when its fact is no longer current.
+- **A fact in the queue is not in the garden for any reader**, whoever asks. The edge writes its
+  row before the verdict, because the facts queued after it need it as a hint, and every reader
+  adds one predicate (`store::rows::JUDGED`: no row in `reconcile_queue`) to its query: C7
+  `search` and `pointers` over the lexical index, the stored vectors and the resident matrix,
+  for the owner and for a `view`; `dated`; the pinned core profile; `Store::visible` and
+  `Store::visible_facts`. Only the judge's verdict, or the finding that there is nothing to
+  compare it with, lets a fact in. What works on the queue still sees it: the edge's own
+  decisions, the hints, `reconcile_take`, `reconcile_done` and `reconcile_review`, the embedding
+  of passages, `forget`, entity merges and expiry. A copy that an entity merge or its undo writes
+  of a waiting fact waits too. A fact with an `attribute`, a secret pointer, a fact linked to
+  one of another visibility (ADR-0181 section 6) and a fact written by the owner's `resolve` are
+  never queued, so they are in the garden at once.
+- **A restated text is not judged twice.** A version that restates current versions of the same
+  text with another end or pin is queued only when one of those still waits: a judged fact stays
+  in the garden through its new version, and a waiting one goes on waiting through its own.
+- **The day record stands in for its fact.** A seedbed record whose evidence is not a history item
+  (`store::HISTORY_REF_PREFIX`) stays findable as the record it was, `unprocessed`, while a fact
+  its processing wrote, or answered as a `duplicate` (`edge_proposal.seed`), waits, so what the
+  owner said in the day is not lost between the night's extraction and its judge. A record with
+  history evidence does not: an imported fact stays out until it is judged.
+- The queue has no history: a request with `as_of` in the past leaves out the facts that wait
+  **now** and returns the ones judged since, whatever the queue held at that time. The rule reads
+  the rows a store already holds, so facts queued before a daemon with this rule opened the store
+  wait the same way from its first request, with no schema change and no migration.
 - A waiting fact gets its **hints** once (`Edge::hint`, `edge::HINTS` = 5, a named
   constant): the current facts that hold at the fact's valid time of its entity and of its
   **siblings**, the live entities of any kind that share a normalised name or alias with it
@@ -63,6 +87,9 @@ and correct on their own initiative, and an agent may offer it, but no routine m
 - The hints go into `reconcile_hint (fact, rank, hint, basis, model, computed_at)` and the queue
   row becomes `hinted`; a hint's entity is its fact's. A fact with no other candidate on its
   entity or its siblings leaves the queue without hints, and no model sees it.
+- A hinted fact none of whose hints is current any more has nothing left for the judge, which is
+  never offered it. The next `reconcile_take` hints it again (`judge::hint_again`): it gets new
+  hints or leaves the queue.
 - The judge sees where each fact comes from. `reconcile_take` gives every fact as `search` does,
   with its `entity`, its `source_ref` and its stored `quote` (C7 0.17.0). Every `earlier`
   and `new` line of the judge's prompt carries `entity` (so a hint from a sibling shows as one),
@@ -72,8 +99,9 @@ and correct on their own initiative, and an agent may offer it, but no routine m
 
 ### 2. C7 0.14.0 (additive): the judge's take and done
 
-- `reconcile_take {after?, limit 1..100}` first gives lexical hints to the waiting facts due
-  for them (section 1), then returns the hinted facts in queue order:
+- `reconcile_take {after?, limit 1..100}` first hints again the facts whose hints all closed and
+  gives lexical hints to the waiting facts due for them (section 1), then returns the hinted
+  facts in queue order:
   `{seq, entity, entity_name, fact: Fact, hints: [Fact], basis, embedder?}`, each `Fact` as
   `search` returns it with its `fact_id`. A secret pointer is never queued, never a hint.
 - `reconcile_done {judge, items: [{fact_id, verdicts: [{hint, relation, note?}]}], stats?}` with
@@ -82,7 +110,9 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   prompt version, and is kept on every record. Every `fact_id` must wait `hinted` or have been
   judged, else `not_found` before any item; a hint that is not one of the item's is
   `invalid_request` before any item. Each item is its own unit of work, as in `seedbed_done`.
-  A fact judged before answers its stored outcomes and changes nothing.
+  A fact judged before answers its stored outcomes and changes nothing. A call with items, and a
+  `reconcile_take` that hints, may let facts in: the daemon then renders the core profile and
+  wakes the worker, which adds their rows to the resident matrix without a restart.
   - **contradiction**: an `edge_proposal` row `queued` / `contradiction` with `fact_id` the new
     fact, `conflicts_with` the hint and the judge's reason as `note`. It is **recorded, not
     pushed** (section 4).
@@ -125,8 +155,8 @@ and correct on their own initiative, and an agent may offer it, but no routine m
 - **Budget**: the judge spends from `night.judge_max_usd` (default 0.5), a line of its own
   beside `night.max_usd`, under the same prices and the same rule of ADR-0078 section 6. Stage d
   runs even when stage a or c stopped at their spend limit, so a history import cannot starve
-  it; when its own budget is exhausted the remaining facts stay `hinted` in the garden for the
-  next night. Nothing is dropped.
+  it; when its own budget is exhausted the remaining facts stay `hinted` in the queue for the
+  next night, and so out of every reader's sight (section 1). Nothing is dropped.
 - The run report gains one `judge` line per call (counts only, no fact text) and the totals
   `judged`, `merged`, `superseded`, `contradictions`, `stale`, `judge_failures`,
   `judge_timeouts`, `judge_usd`; the summary line names `judged`. A gateway timeout ends stage
@@ -138,7 +168,8 @@ and correct on their own initiative, and an agent may offer it, but no routine m
 - No verdict creates a message, a C1 event or a pushed digest entry. `digest` stays the
   on-demand surface nobody is pushed from; judged contradictions are listed there with the
   judge's `note` (`DigestItem.note`) and `resolve` settles them as before.
-- Agents see a conflict where they read facts: `search` marks a written fact in an open judged
+- Agents never read a fact the judge has not checked (section 1), and see a conflict where they
+  read facts: `search` marks a written fact in an open judged
   contradiction `disputed` with `conflicts_with` the other fact and `conflict_note` the judge's
   reason, so an agent that uses one of the two can ask the owner in context when it matters.
 - Every applied verdict (merged, superseded, contradiction) is an audit row of
@@ -233,4 +264,7 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   earlier facts are never shown to the judge on the E15 set, more on entities with hundreds of
   facts; lexical hints find about 63 %, and almost nothing across languages.
 - The judge's accuracy is not measured yet: it needs a run of the judge eval against a model.
-- Conflicts are found up to one night late, since hints need the passage vector.
+- A new fact without an attribute reaches agents only after its judge: after a night whose judge
+  failed or spent its budget it waits for the next one, and until then only its day record, if it
+  has one outside the history, answers for it. With the helper down it also waits up to
+  `edge::HINT_WAIT` for its hints. `health.reconcile` counts the facts that wait.

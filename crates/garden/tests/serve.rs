@@ -39,7 +39,7 @@ use paseka_garden::store::{ForgetQueued, OWNER, SeedMark, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, SystemClock, Wake};
 use serde_json::{Value, json};
-use support::{Scratch, parse, read_all, request, served};
+use support::{Scratch, parse, read_all, request, served, settle, settle_over};
 
 const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
 
@@ -392,6 +392,7 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
     let outcome = &processed.items[0].outcomes[0];
     assert_eq!(outcome.status, c7::ProposalStatus::Accepted);
     let fact_id = outcome.fact_id.clone().unwrap();
+    judged(&socket);
 
     let found: c7::SearchResponse =
         serde_json::from_slice(&ok(&socket, "search", &json!({"q": "dentist"}))).unwrap();
@@ -883,14 +884,20 @@ fn propose(socket: &Path, candidate: &Value) -> c7::ProposeResponse {
     serde_json::from_slice(&ok(socket, "propose", candidate)).unwrap()
 }
 
-/// The answer to `candidate` on the night path: written by `propose`, then processed at once by
-/// `seedbed_done`; a candidate refused at the write answers its refusal.
+/// Lets every fact waiting for the night's judge in ([`settle_over`]).
+fn judged(socket: &Path) {
+    settle_over(|method, body| ok(socket, method, body));
+}
+
+/// The answer to `candidate` on the night path: written by `propose`, processed at once by
+/// `seedbed_done` and let in by the judge; a candidate refused at the write answers its refusal.
 fn decided(socket: &Path, candidate: &Value) -> c7::ProposeResponse {
     let written = propose(socket, candidate);
     if written.status != c7::ProposalStatus::Seeded {
         return written;
     }
     let mut answer = done(socket, &json!({"items": [{"ref": written.proposal_id}]}));
+    judged(socket);
     answer.items.remove(0).outcomes.remove(0)
 }
 
@@ -1094,6 +1101,7 @@ fn search_flags_law_facts_with_recheck_before_acting_when_the_config_overrides_t
         let status = answer.items[0].outcomes[0].status;
         assert_eq!(status, c7::ProposalStatus::Accepted, "{fact}");
     }
+    settle(&mut garden.store_mut(), at);
     let mut found = |q: &str| {
         let req = c7::SearchRequest {
             q: q.into(),
@@ -1986,6 +1994,7 @@ fn seedbed_done_writes_the_record_through_the_edge_from_its_written_at_once() {
     };
     assert_eq!(outcome.status, c7::ProposalStatus::Accepted);
     let fact_id = outcome.fact_id.clone().unwrap();
+    judged(&socket);
 
     let found = search(&socket, &json!({"q": "dentist"}));
     assert_eq!(found.facts.len(), 1);
@@ -2122,6 +2131,8 @@ fn seedbed_done_renders_the_core_profile_and_wakes_the_worker() {
     let garden = open(&settings(&scratch.store()), None).unwrap();
     let mut pinned = owner_fact("Ada Example", "Ada sings in a choir.");
     pinned["pin"] = json!(true);
+    // A fact with an attribute is current at once, without the judge.
+    pinned["attribute"] = json!("hobby");
     let record = write_seed(&scratch, &pinned, None, now());
     let wake = Arc::new(Wake::default());
     let uid = rustix::process::geteuid().as_raw();
@@ -2153,6 +2164,8 @@ fn a_seedbed_done_that_fails_after_a_written_fact_still_renders_the_core_profile
     let mut garden = open(&settings(&scratch.store()), None).unwrap();
     let mut pinned = owner_fact("Ada Example", "Ada sings in a choir.");
     pinned["pin"] = json!(true);
+    // A fact with an attribute is current at once, without the judge.
+    pinned["attribute"] = json!("hobby");
     let sings = write_seed(&scratch, &pinned, None, now());
     let bees = owner_fact("Bram Sample", "Bram keeps bees.");
     let bees = write_seed(&scratch, &bees, None, now());
@@ -2226,7 +2239,7 @@ fn pointed(socket: &Path, request: &Value) -> Vec<c7::Pointer> {
 }
 
 #[test]
-fn a_proposed_fact_is_found_unprocessed_with_its_expiry_until_seedbed_done_hands_over_its_fact() {
+fn a_proposed_fact_is_found_unprocessed_with_its_expiry_until_the_judge_lets_its_fact_in() {
     let scratch = Scratch::new();
     // A store of one record keeps bm25 near zero, below the default pointer gate.
     let _daemon = start_with(&scratch, "[garden.api]\npointer_min_lexical = 0\n");
@@ -2267,6 +2280,13 @@ fn a_proposed_fact_is_found_unprocessed_with_its_expiry_until_seedbed_done_hands
 
     let answer = done(&socket, &json!({"items": [{"ref": written.proposal_id}]}));
     let fact_id = answer.items[0].outcomes[0].fact_id.clone().unwrap();
+    let [waiting] = search(&socket, &q).facts.try_into().unwrap();
+    assert_eq!(
+        (waiting.fact_id, waiting.unprocessed),
+        (Some(written.proposal_id), Some(true)),
+        "the fact waits for the judge"
+    );
+    judged(&socket);
     let night = search(&socket, &q);
     let [fact] = night.facts.as_slice() else {
         panic!("{night:?}");
@@ -3383,10 +3403,11 @@ fn a_blob_corrupted_on_disk_is_found_by_the_check_after_start_and_dense_is_down_
         )),
         "{reason}"
     );
-    decided(
-        &socket,
-        &owner_fact("Cafe Lumen", "Cafe Lumen bakes plum cake."),
-    );
+    // A fact with an attribute is current at once: with the helper down any other one waits an
+    // hour for its hints.
+    let mut cake = owner_fact("Cafe Lumen", "Cafe Lumen bakes plum cake.");
+    cake["attribute"] = json!("speciality");
+    decided(&socket, &cake);
     let found = search(&socket, &json!({"q": "plum cake"}));
     assert_eq!(found.facts.len(), 1);
     assert_eq!(found.lexical_only, Some(true));
@@ -3576,18 +3597,14 @@ fn the_judge_takes_hinted_facts_and_its_merge_is_reviewed_and_undone_over_the_so
     let scratch = Scratch::new();
     let _daemon = start(&scratch);
     let socket = scratch.socket();
-    let earlier = decided(
+    let (_, earlier) = seeded_fact(
         &socket,
         &owner_fact("Ada Example", "Ada has a dog called Biscuit."),
-    )
-    .fact_id
-    .unwrap();
-    let new = decided(
+    );
+    let (_, new) = seeded_fact(
         &socket,
         &owner_fact("Ada Example", "Ada keeps a dog named Biscuit."),
-    )
-    .fact_id
-    .unwrap();
+    );
     let mut items = Vec::new();
     for _ in 0..200 {
         let take: c7::ReconcileTakeResponse =

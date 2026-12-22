@@ -59,7 +59,8 @@
 #                                 in 10 s idle                             (default 0)
 # The `paseka-garden` section follows ADR-0047 section 7; ci/garden_run.py fills a fresh store on
 # the same runner disk with 2,000 fictional facts through C7 `propose` into the seedbed and the
-# night path `seedbed_take` and `seedbed_done`, the embedder off, misses
+# night path `seedbed_take` and `seedbed_done`, lets them in through a judge that finds every
+# fact compatible (ADR-0096 section 1), the embedder off, misses
 # published to a fake C1 socket, and drives `serve` on the filled store:
 #   PASEKA_GARDEN_MAX_BINARY_BYTES    static release binary size,
 #                                   with night entity merges (ADR-0178)    (default 2816 KiB)

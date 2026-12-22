@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::entities::{Standing, standing};
 use super::lexical::{entity_names, index_row};
-use super::rows::{FACT_COLS, HOLDS, exists, load_fact, query_facts, source_kind_str};
+use super::rows::{FACT_COLS, HOLDS, JUDGED, exists, load_fact, query_facts, source_kind_str};
 use super::unit::Unit;
 use super::{Store, StoreError, invalid};
 use crate::model::{EntityId, Fact, FactId, Sensitivity, Source, Ttl, UnixTime};
@@ -413,8 +413,9 @@ impl Store {
         )?)
     }
 
-    /// The pinned versions that hold at `now` and are no secret pointers, as their entity's
-    /// name and their text, ordered by entity name, case folded, then by first-pin time.
+    /// The pinned versions that hold at `now`, are no secret pointers and do not wait for the
+    /// night's judge, as their entity's name and their text, ordered by entity name, case
+    /// folded, then by first-pin time.
     ///
     /// # Errors
     ///
@@ -423,7 +424,7 @@ impl Store {
         let sql = format!(
             "SELECT e.name, f.text FROM pins p
              JOIN facts f ON f.id = p.fact JOIN entities e ON e.id = f.entity
-             WHERE f.sensitivity <> 'secret' AND {HOLDS}
+             WHERE f.sensitivity <> 'secret' AND {HOLDS} AND {JUDGED}
              ORDER BY e.name_norm, e.name, p.pinned_at, f.seq"
         );
         let mut st = self.conn.prepare(&sql)?;
@@ -599,9 +600,9 @@ pub(super) fn copy_id(tx: &Connection, id: &FactId, at: UnixTime) -> Result<Fact
     Ok(FactId(cand))
 }
 
-/// Writes `c`, a closed copy of version `from`, with the vectors and the pin of `from`; returns
-/// its id. A copy that is history when recorded (`valid_to` at or before `recorded_at`) has no
-/// expiry.
+/// Writes `c`, a closed copy of version `from`, with the vectors and the pin of `from`, waiting
+/// for the night's judge when `from` does; returns its id. A copy that is history when recorded
+/// (`valid_to` at or before `recorded_at`) has no expiry.
 pub(super) fn write_copy(
     tx: &Connection,
     from: &FactId,
@@ -620,6 +621,11 @@ pub(super) fn write_copy(
     )?;
     tx.execute(
         "INSERT INTO pins (fact, pinned_at) SELECT ?2, pinned_at FROM pins WHERE fact = ?1",
+        params![from.0, c.id.0],
+    )?;
+    tx.execute(
+        "INSERT INTO reconcile_queue (fact, candidate)
+         SELECT ?2, candidate FROM reconcile_queue WHERE fact = ?1",
         params![from.0, c.id.0],
     )?;
     Ok(c.id)

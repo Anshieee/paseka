@@ -87,7 +87,8 @@ name and aliases), their Russian stems and their transliteration. The index row 
 a query filters records by both time axes and their expiry (section 3). While a record is
 unprocessed, a rename or a new alias of its resolved entity rewrites its row with the entity's
 current names, and a merge with the survivor's, as they rewrite the rows of the entity's facts,
-so one name finds both. A passage (the amendment of 2026-12-13) is rewritten the same way; any
+so one name finds both. A passage (the amendment of 2026-12-13) and a record that answers while
+its fact waits for the judge (section 3) are rewritten the same way; any
 other processed record keeps its names, since it answers only requests before its processing. No vector is ever written for a record: `missing_vectors` and the worker
 list facts only. A secret-pointer record gets no index row, as a secret fact gets none
 (ADR-0044 section 6).
@@ -179,10 +180,11 @@ negative rowid is the record `-rowid`. A record answers a request whose time (`a
 is at or after its `written_at` and before its `processed_at`, within its valid interval
 (`valid_from` at or before that time, `valid_to` absent or after it, as `Fact::holds` filters a
 fact) and before its `expires_at`; a private record only with `private`; a secret-pointer record
-never (it has no index row). After its processing only a passage answers (the amendment of
-2026-12-13). Records have no vectors, so they enter RRF through the lexical
-ranking alone, then the reranker and the cut to `k` as any hit. A `search` that finds only
-records is no miss.
+never (it has no index row). While a fact its processing wrote or answered as a duplicate waits
+for the night's judge, a record whose evidence is not a history item goes on answering as before
+its processing (ADR-0096 section 1). After that only a passage answers (the amendment of
+2026-12-13). Records have no vectors, so they enter RRF through the lexical ranking alone, then
+the reranker and the cut to `k` as any hit. A `search` that finds only records is no miss.
 
 Expiry is the store's rule for facts (ADR-0044 section 3, `TtlTable::expiry`) applied at the
 write: the TTL table's row for the candidate's `ttl_kind`, else the kind the edge gives a
@@ -461,8 +463,8 @@ rule). A conversation, the agent's session, the history archive, an import and a
 page are no curated document: their facts carry them, and an internet answer keeps its expiry.
 
 A passage answers a request whose time is at or after its `processed_at`, at any valid time and
-whatever its `expires_at`; before the processing the record answers as section 3 says. In
-`search` it is the C7 `Fact` of section 3 with `passage: true` instead of `unprocessed`, no
+whatever its `expires_at`; before the processing, and while the judge has not settled its facts,
+the record answers as section 3 says. In `search` it is the C7 `Fact` of section 3 with `passage: true` instead of `unprocessed`, no
 `disputed` and no `conflicts_with` (the night has judged it), `fact` its text and `source_ref`
 the document's. It ranks in the same fused list as facts and records at weight 1, through the
 lexical side alone: an identifier is a lexical match, and no vector is written for it.

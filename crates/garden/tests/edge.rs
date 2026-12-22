@@ -20,7 +20,7 @@ use paseka_garden::store::{MergeOrigin, OWNER, Store};
 use paseka_garden::wire::c7;
 use support::{
     OWNER_ALIASES, OWNER_NAME, Scratch, address, bulk_import, cand, cand_of, entity, fact,
-    lexical_garden, observed, owner_garden, people_store, seed_record,
+    lexical_garden, observed, owner_garden, people_store, seed_record, taken,
 };
 
 fn accepted(o: &Outcome) -> FactId {
@@ -1907,12 +1907,7 @@ fn every_accepted_fact_of_a_bulk_import_waits_for_the_judge_with_hints_of_the_ow
     let mut after = None;
     let mut owner_items = 0;
     loop {
-        let take = c7::ReconcileTakeRequest {
-            limit: None,
-            after,
-            hint: None,
-        };
-        let items = g.garden_reconcile_take(&take, IMPORTED + 2).unwrap().items;
+        let items = taken(&mut g, after, IMPORTED + 2);
         let Some(last) = items.last() else { break };
         after = Some(last.seq);
         for item in items.iter().filter(|i| i.entity == OWNER) {

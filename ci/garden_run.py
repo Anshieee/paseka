@@ -2,8 +2,8 @@
 
 ``python3 ci/garden_run.py PASEKA_GARDEN WORKDIR`` writes a synthetic ``paseka.toml`` with the
 embedder off, a producer key and a fresh store under WORKDIR, serves a fake C1 inbox there,
-fills the store with fictional facts through C7 `propose` into the seedbed and the night path
-`seedbed_take` and `seedbed_done`, restarts ``serve`` on the filled store, drives it with
+fills the store with fictional facts through C7 `propose` into the seedbed, the night path
+`seedbed_take` and `seedbed_done` and a judge that finds every fact compatible, restarts ``serve`` on the filled store, drives it with
 `pointers`, `search` and `propose`, whose records stay unprocessed and answer the later
 `pointers` and `search` beside the facts (ADR-0055 sections 3 and 8), and measures its idle.
 On a copy of the filled store it then runs the night path over ``NIGHT_RECORDS`` records spread
@@ -37,6 +37,7 @@ from inbox_load import (
 
 FILL_FACTS = 2_000
 NIGHT_BATCH = 100
+JUDGE_BATCH = 100
 NIGHT_RECORDS = 500
 REQUESTS = 10_000
 IDLE_SECONDS = 10
@@ -297,10 +298,28 @@ def night(path: str) -> tuple[int, list[float]]:
         rounds.append(elapsed)
 
 
+def judge(path: str) -> None:
+    """Lets every fact waiting for the night's judge into the garden: `reconcile_done` without a
+    verdict for each fact `reconcile_take` lists, until none waits (ADR-0096 section 1). For a
+    daemon without an embedder, whose `reconcile_take` hints the waiting facts itself."""
+    while True:
+        taken, _ = call(path, "reconcile_take", {"limit": JUDGE_BATCH})
+        items = [{"fact_id": item["fact"]["fact_id"], "verdicts": []} for item in taken["items"]]
+        if items:
+            done, _ = call(path, "reconcile_done", {"judge": "scripted", "items": items})
+            if len(done["items"]) != len(items):
+                raise Failure(f"reconcile_done of {len(items)} facts answered {done}")
+            continue
+        left = call(path, "health", {})[0]["reconcile"]
+        if (left["waiting"], left["hinted"]) != (0, 0):
+            raise Failure(f"facts still wait for the judge: {left}")
+        return
+
+
 def fill(garden: str, config: Path, path: str) -> tuple[int, int]:
-    """Fills the fresh store with ``FILL_FACTS`` facts in Cyrillic spelling through `propose`
-    and the night path; returns the daemon's wchar per seedbed write and per processed
-    record."""
+    """Fills the fresh store with ``FILL_FACTS`` facts in Cyrillic spelling through `propose`,
+    the night path and the judge; returns the daemon's wchar per seedbed write and per record
+    processed by the night path."""
     daemon, _ = spawn(garden, config, path)
     try:
         start = proc_field(daemon.pid, "io", "wchar")
@@ -309,6 +328,7 @@ def fill(garden: str, config: Path, path: str) -> tuple[int, int]:
         seeded = proc_field(daemon.pid, "io", "wchar")
         processed, _ = night(path)
         end = proc_field(daemon.pid, "io", "wchar")
+        judge(path)
         alive(daemon, "during the fill")
     finally:
         stop(daemon)

@@ -49,6 +49,7 @@ pub use self::entities::parse_domains;
 pub(crate) use self::entities::{load_entity, norm};
 pub(crate) use self::merges::merge_keys;
 pub use self::merges::{MergeOrigin, MergeRecord, MergeVerdict, Merged, Sameness};
+pub(crate) use self::rows::JUDGED;
 pub use self::schema::{ALPHA9_VERSION, SCHEMA_VERSION};
 pub use self::seedbed::{
     Changed, Cleared, ForgetQueued, ForgetRef, HISTORY_REF_PREFIX, Indexed, SeedMark, SeedRecord,

@@ -9,17 +9,9 @@
 mod support;
 
 use paseka_garden::api::{ApiError, Garden};
-use paseka_garden::dated::parse_day;
 use paseka_garden::model::{EntityKind, Fact, FactId};
 use paseka_garden::wire::c7;
-use support::{attributed, entity, fact, lexical_garden};
-
-const DAY: i64 = 86_400;
-
-/// 00:00 UTC of `YYYY-MM-DD`.
-fn midnight(day: &str) -> i64 {
-    parse_day(day).unwrap() * DAY
-}
+use support::{attributed, entity, fact, lexical_garden, midnight};
 
 /// When the facts were written: 2026-12-01, before every day the tests ask for.
 fn recorded() -> i64 {

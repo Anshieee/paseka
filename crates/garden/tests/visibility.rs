@@ -26,9 +26,9 @@ use paseka_garden::wire::c7;
 use paseka_garden::worker::{SystemClock, Wake};
 use serde_json::{Value, json};
 use support::{
-    ADMIN_FACT, LEAK_NOW, LINKED_AT, POSTED, Scratch, T0, bulk_import, cand_of, current, entity_id,
-    judge_hints, leak_embedder, leak_garden, lexical, link, links_garden, person, posted, request,
-    served, space, visibility_garden,
+    ADMIN_FACT, LEAK_NOW, LINKED_AT, POSTED, Scratch, T0, bulk_import, cand_of, current, done,
+    entity_id, fact_ids, judge_hints, leak_embedder, leak_garden, lexical, link, links_garden,
+    person, pointed, posted, request, searched, served, space, verdict, visibility_garden,
 };
 
 const PEOPLE: [&str; 3] = ["p-alice", "p-bob", "p-carol"];
@@ -147,13 +147,8 @@ const NAMED: [&str; 10] = [
 /// written yet.
 const PAST: i64 = T0 + 32 * 3_600;
 
-/// The C7 view of the person `p`, the owner's without one.
-fn view(p: Option<&str>) -> Option<c7::View> {
-    p.map(|p| c7::View { person: p.into() })
-}
-
-/// The fact ids C7 `search` answers `p` (the owner without one) for `q`, at most `k`.
-fn searched(
+/// The ids C7 `search` answers `p` (the owner without one) for `q` at [`LEAK_NOW`], at most `k`.
+fn found(
     g: &mut Garden,
     p: Option<&str>,
     q: &str,
@@ -161,32 +156,7 @@ fn searched(
     private: bool,
     k: u64,
 ) -> Vec<String> {
-    let req = c7::SearchRequest {
-        q: q.into(),
-        k: Some(k),
-        as_of: as_of.map(|t| t as f64),
-        private: Some(private),
-        no_miss: Some(true),
-        view: view(p),
-    };
-    let facts = g.garden_search(&req, LEAK_NOW).unwrap().response.facts;
-    facts.into_iter().map(|f| f.fact_id.unwrap()).collect()
-}
-
-/// The fact ids of the pointers C7 `pointers` answers `p` (the owner without one) for `q`.
-fn pointed(g: &Garden, p: Option<&str>, q: &str, as_of: Option<i64>, private: bool) -> Vec<String> {
-    let req = c7::PointersRequest {
-        q: q.into(),
-        k: Some(3),
-        as_of: as_of.map(|t| t as f64),
-        private: Some(private),
-        view: view(p),
-    };
-    let pointers = g.garden_pointers(&req, LEAK_NOW).unwrap().pointers;
-    pointers
-        .into_iter()
-        .map(|pointer| pointer.fact_id)
-        .collect()
+    fact_ids(searched(g, p, q, as_of, Some(private), Some(k), LEAK_NOW))
 }
 
 /// Every fact id `search` (at most 50) and `pointers` answer `p` for `queries`, now and as of
@@ -196,8 +166,8 @@ fn read_by(g: &mut Garden, p: Option<&str>, queries: &[&str], past: i64) -> BTre
     for &q in queries {
         for as_of in [None, Some(past)] {
             for private in [false, true] {
-                read.extend(searched(g, p, q, as_of, private, 50));
-                read.extend(pointed(g, p, q, as_of, private));
+                read.extend(found(g, p, q, as_of, private, 50));
+                read.extend(pointed(g, p, q, as_of, Some(private), LEAK_NOW));
             }
         }
     }
@@ -207,11 +177,11 @@ fn read_by(g: &mut Garden, p: Option<&str>, queries: &[&str], past: i64) -> BTre
 /// Every fact id `search` answers `p` now for the [`LEAK_QUERIES`], private ones with
 /// `private`.
 fn found_now(g: &mut Garden, p: Option<&str>, private: bool) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
+    let mut ids = BTreeSet::new();
     for q in LEAK_QUERIES {
-        found.extend(searched(g, p, q, None, private, 50));
+        ids.extend(found(g, p, q, None, private, 50));
     }
-    found
+    ids
 }
 
 /// The ids of [`NAMED`] that `viewer` sees.
@@ -254,21 +224,7 @@ fn a_person_search_finds_every_fact_they_see_and_nothing_else() {
 #[test]
 fn the_owner_search_finds_every_fact_the_passage_and_the_record_private_ones_only_when_asked() {
     let mut g = leak_garden();
-    let admin = g
-        .garden_search(
-            &c7::SearchRequest {
-                q: ADMIN_FACT.into(),
-                k: Some(50),
-                as_of: None,
-                private: None,
-                no_miss: Some(true),
-                view: None,
-            },
-            LEAK_NOW,
-        )
-        .unwrap()
-        .response
-        .facts
+    let admin = searched(&mut g, None, ADMIN_FACT, None, None, Some(50), LEAK_NOW)
         .into_iter()
         .find(|f| f.fact == ADMIN_FACT)
         .unwrap()
@@ -286,8 +242,8 @@ fn the_owner_search_finds_every_fact_the_passage_and_the_record_private_ones_onl
 fn a_person_search_for_one_result_returns_their_best_visible_match_not_nothing() {
     let mut g = leak_garden();
     let q = "Alice moves to Porto";
-    assert_eq!(searched(&mut g, None, q, None, false, 1), ["both"]);
-    let bob = searched(&mut g, Some("p-bob"), q, None, false, 1);
+    assert_eq!(found(&mut g, None, q, None, false, 1), ["both"]);
+    let bob = found(&mut g, Some("p-bob"), q, None, false, 1);
     assert_eq!(bob.len(), 1, "{bob:?}");
     assert!(
         seen(g.store(), &person("p-bob")).contains(&bob[0]),
@@ -449,21 +405,9 @@ fn judged(
     relation: c7::ReconcileRelation,
 ) -> c7::ReconcileOutcome {
     assert_eq!(judge_hints(g, new, LINKED_AT), [hint]);
-    let req = c7::ReconcileDoneRequest {
-        judge: "scripted judge-v1".into(),
-        items: vec![c7::ReconcileJudged {
-            fact_id: new.into(),
-            verdicts: vec![c7::ReconcileVerdict {
-                hint: hint.into(),
-                relation,
-                note: Some("one statement".into()),
-            }],
-        }],
-        stats: None,
-    };
-    let done = g.garden_reconcile_done(&req, LINKED_AT).unwrap();
-    assert!(done.failed.is_none(), "{:?}", done.failed);
-    done.items[0].outcomes[0].clone()
+    let verdicts = vec![verdict(hint, relation, "one statement")];
+    let items = done(g, vec![(new.to_owned(), verdicts)], LINKED_AT);
+    items[0].outcomes[0].clone()
 }
 
 /// The current version of what the fact version `id` says: itself, or the copy a merge wrote.

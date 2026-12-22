@@ -3,9 +3,10 @@
 use rusqlite::{Connection, params};
 
 use super::rows::{
-    HOLDS, SEED_COLS, SEED_HOLDS, SEED_KEPT, SEED_PROCESSED, SEED_VISIBLE, VISIBLE, query_seeds,
+    HOLDS, SEED_COLS, SEED_HOLDS, SEED_KEPT, SEED_PROCESSED, SEED_STANDS, SEED_VISIBLE, SEED_WAITS,
+    VISIBLE, query_seeds,
 };
-use super::seedbed::{Indexed, document_record};
+use super::seedbed::{Indexed, day_record, document_record};
 use super::visibility::Over;
 use super::{Store, StoreError};
 use crate::model::{EntityId, FactId, UnixTime, Viewer};
@@ -19,11 +20,12 @@ const COLUMN_WEIGHTS: &str = "1.0, 1.0, 0.75, 0.25";
 impl Store {
     /// FTS5 search over fact text and the entity's name and aliases, and over seedbed records,
     /// as written, as Russian stems and transliterated: the best `k` facts and records that hold
-    /// at (`valid_at`, `known_at`), best first, score = -bm25 (higher is better). A record holds
-    /// from its writing until its processing, within its valid interval and before its expiry;
-    /// a record from a curated document processed by `known_at` holds as a passage at any
-    /// `valid_at`. A forgotten record is left out. Private ones only with `include_private`;
-    /// secrets never.
+    /// at (`valid_at`, `known_at`), best first, score = -bm25 (higher is better). A fact waiting
+    /// for the night's judge is left out. A record holds from its writing until its processing,
+    /// or while a fact its processing wrote or repeated waits for the judge unless its evidence is
+    /// a history item, within its valid interval and before its expiry; a record from a curated
+    /// document processed by `known_at` holds as a passage at any `valid_at`. A forgotten record is
+    /// left out. Private ones only with `include_private`; secrets never.
     ///
     /// # Errors
     ///
@@ -61,7 +63,8 @@ impl Store {
         self.lexical_where(q, k, valid_at, known_at, &over)
     }
 
-    /// [`Store::lexical`] over the facts about `e` only, private ones included; no records.
+    /// [`Store::lexical`] over the facts about `e` only, private ones and those waiting for the
+    /// night's judge included; no records.
     ///
     /// # Errors
     ///
@@ -107,11 +110,13 @@ impl Store {
                AND ((f.seq IS NOT NULL AND {HOLDS} AND {VISIBLE} AND (?6 IS NULL OR f.entity = ?6)
                      AND {facts})
                  OR (?6 IS NULL AND {owner} AND s.seq IS NOT NULL AND {SEED_VISIBLE}
-                     AND {SEED_KEPT} AND ({SEED_HOLDS} OR ({SEED_PROCESSED} AND {document}))))
+                     AND {SEED_KEPT} AND ({SEED_HOLDS} OR ({SEED_PROCESSED} AND {document})
+                       OR ({SEED_STANDS} AND {day} AND {SEED_WAITS}))))
              ORDER BY rank, fact_fts.rowid LIMIT ?5",
             facts = view.facts,
             owner = view.owner,
             document = document_record(),
+            day = day_record(),
         );
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(
@@ -171,9 +176,9 @@ pub(super) fn reindex_entity(tx: &Connection, e: &EntityId) -> Result<(), StoreE
     reindex_seeds(tx, e, e)
 }
 
-/// Rewrites the index rows of the non-secret records resolved to `of`, unprocessed or from a
-/// curated document, with the names of `named_by`. Other processed records keep theirs: they
-/// answer only requests before their processing.
+/// Rewrites the index rows of the non-secret records resolved to `of`, unprocessed, with a fact
+/// waiting for the night's judge or from a curated document, with the names of `named_by`. Other
+/// processed records keep theirs: they answer only requests before their processing.
 pub(super) fn reindex_seeds(
     tx: &Connection,
     of: &EntityId,
@@ -181,7 +186,7 @@ pub(super) fn reindex_seeds(
 ) -> Result<(), StoreError> {
     let sql = format!(
         "SELECT {SEED_COLS} FROM seedbed s
-         WHERE (s.processed_at IS NULL OR {document}) AND s.entity = ?1
+         WHERE (s.processed_at IS NULL OR {document} OR {SEED_WAITS}) AND s.entity = ?1
            AND s.sensitivity != 'secret'",
         document = document_record(),
     );
