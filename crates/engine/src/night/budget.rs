@@ -2,14 +2,19 @@
 //! owner set it, else `night.weekly_share` of the weekly limit of the route's subscriptions, by
 //! its estimate of now or its stored one, else [`DEFAULT_MAX_USD`].
 
+#![allow(
+    clippy::cast_precision_loss,
+    reason = "a Unix time is far below 2^52 seconds"
+)]
+
 use std::fmt;
 
 use serde_json::{Value, json};
 
 use crate::config::{QB_SOCKET, QBD_BEARER_FILE, Setting};
+use crate::night::judge::date;
 use crate::night::{DEFAULT_MAX_USD, STATE, Settings};
 use crate::weekly_limit::{Limit, Query, weekly_limit};
-use crate::zone::rfc3339;
 
 /// Where a [`RunBudget`] comes from.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +94,7 @@ impl RunBudget {
                 (json!({"source": "estimate", "used": used}), *left_out)
             }
             Source::LastEstimate { oldest, left_out } => (
-                json!({"source": "last estimate", "date": date(*oldest)}),
+                json!({"source": "last estimate", "date": date(*oldest as f64)}),
                 *left_out,
             ),
             Source::Default(reason) => (json!({"source": "default", "reason": reason}), 0),
@@ -116,7 +121,7 @@ impl fmt::Display for RunBudget {
                 *left_out
             }
             Source::LastEstimate { oldest, left_out } => {
-                write!(f, "last estimate of {}", date(*oldest))?;
+                write!(f, "last estimate of {}", date(*oldest as f64))?;
                 *left_out
             }
             Source::Default(reason) => {
@@ -129,11 +134,6 @@ impl fmt::Display for RunBudget {
         }
         f.write_str(")")
     }
-}
-
-/// The UTC date of the Unix time `at`, `YYYY-MM-DD`.
-fn date(at: u64) -> String {
-    rfc3339(at.cast_signed()).chars().take(10).collect()
 }
 
 /// The question for the weekly limit of the night's route at the night's prices; the reason when

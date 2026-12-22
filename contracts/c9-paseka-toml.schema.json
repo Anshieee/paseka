@@ -788,7 +788,7 @@
         },
         "state": {
           "type": "string",
-          "description": "The directory of the night's cursor `cursor.json` and its run reports `runs/<start>.jsonl`; `PASEKA_NIGHT_STATE` wins over it, and the unit sets that to its `StateDirectory`; required."
+          "description": "The night's state directory: stage c's queue (`queue.json`, `queue-units.tsv`, `queue-done.txt`, `entries.tsv`) and its ledger of people (`people.json`), the last weekly limit estimates (`weekly-limits.json`), the run reports `runs/<start>-<pid>.jsonl`, and the `cursor.json` of an earlier release, only read; `PASEKA_NIGHT_STATE` wins over it, and the unit sets that to its `StateDirectory`; required."
         },
         "max_usd": {
           "type": ["integer", "string"],

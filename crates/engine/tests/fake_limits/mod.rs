@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use paseka_engine::night::spend::Prices;
-use paseka_engine::weekly_limit::Query;
+use paseka_engine::weekly_limit::{Limit, Query, weekly_limit};
 use serde_json::{Value, json};
 
 use crate::fake_gateway::{FakeGateway, Scratch, json_bytes};
@@ -132,6 +132,22 @@ impl Subscriptions {
             now,
         }
     }
+}
+
+/// Stores in `state` an estimate of 20 USD made at `at` for `name` of `vendor`.
+pub(crate) fn store_estimate(state: &Path, at: u64, name: &'static str, vendor: &str) {
+    let logins = [login(name, vendor, &[weekly(0.5, at + 3 * DAY)])];
+    let lines = vec![line(at - 5 * DAY, name, 1), line(at - DAY, name, 10)];
+    let route = Route::Ladder(&["vendor-a", "vendor-b"]);
+    let fakes = Subscriptions::start(&route, &logins, Some(lines));
+    assert_eq!(
+        weekly_limit(&fakes.query(&fakes.bearer_file(), state, at)),
+        Limit::Current {
+            usd: 20.0,
+            used: 0.5,
+            left_out: 0
+        }
+    );
 }
 
 fn ok(body: &Value) -> Vec<u8> {

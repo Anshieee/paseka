@@ -126,11 +126,12 @@ bounds what a night reads and changes nothing else. The template of a new instal
 7. **Parallel calls and packs (v1.1).** Stage c keeps up to `night.concurrency` extraction calls
    in flight (C9 0.34.0, default 4, 1 to 16), each on a group no other call in flight holds, so
    a group's units still go one after the other. Every call reserves its estimated input from
-   the one `max_usd` before it starts and gives the reservation back when it answers: no call
-   starts that the budget left after the calls in flight does not allow, and when one does not
-   fit the night lets the calls in flight finish and stops. The parallel callers only call the
-   model; reading the archive, proposing to the garden, `seedbed_done`, `forest_put` and the
-   queue's files stay on the night's one thread, so the garden keeps one writer: an exact
+   the one budget of stages a and c (ADR-0078 section 6) before it starts and gives the
+   reservation back when it answers: no call starts that the budget left after the calls in
+   flight does not allow, and when one does not fit the night lets the calls in flight finish
+   and stops. The parallel callers only call the model; reading the archive, proposing to the
+   garden, `seedbed_done`, `forest_put` and the queue's files stay on the night's one thread, so
+   the garden keeps one writer: an exact
    duplicate of two callers meets the edge's own check at `propose`, a near one the judge of
    stage d after the extraction (ADR-0096). A caller thread the OS refuses ends no night: the
    stage goes on with the callers already running, or calls the model on its own thread when
@@ -152,9 +153,9 @@ bounds what a night reads and changes nothing else. The template of a new instal
    with kept text. The owner decided (messages 20111 and 20113):
    - *The judge by load.* Every fact the garden accepts counts a reserve of 450 estimated judge
      tokens (`Settings::judge_reserve_tokens`); once the reserve of the run's accepted facts
-     passes what the judge's `judge_max_usd` has left, the excess moves from the extraction's
-     `max_usd` to the judge's budget, as far as the extraction has budget left, so the
-     extraction stops sooner rather than leave its facts unjudged, and a light night loses
+     passes what the judge's `judge_max_usd` has left, the excess moves from the budget
+     of stages a and c (ADR-0078 section 6) to the judge's, as far as the former has money left,
+     so the extraction stops sooner rather than leave its facts unjudged, and a light night loses
      nothing. The garden's `reconcile_take` gives each dense hint its
      cosine to the new fact in `score` (0 for a lexical hint, as before); the night asks its
      judge only about the hints at 0.90 or closer (`judge_min_cosine`, measured on the e5
@@ -169,8 +170,9 @@ bounds what a night reads and changes nothing else. The template of a new instal
      money for the next call, the run sends no label or extraction call and stops as
      `spend_limit`; stages b, d and e still run. A call malformed twice and a fact an answer
      leaves undecided wait without holding the extraction back. Money only moves between the
-     two budgets, so stages a, c and d together have `max_usd` plus `judge_max_usd`;
-     `judge_reserved` in the `total` counts all that moved, for the backlog and for the reserve.
+     two budgets, so stages a, c and d together have the budget of stages a and c plus
+     `judge_max_usd`; `judge_reserved` in the `total` counts all that moved, for the backlog and
+     for the reserve.
    - *What a night defers.* A run with stage d reads the garden's `health` once after its last
      stage, however the stages ended, and reports `deferred`, the facts still in the queue
      (`reconcile.waiting` plus `reconcile.hinted`), in the `total` and, above 0, on the summary
@@ -220,8 +222,8 @@ bounds what a night reads and changes nothing else. The template of a new instal
    `night.sources` left out still sorts no history.
 
    A host whose list the walk read does not send again what the floor of section 6 covers. After the
-   upgrade its nights send, within the same `max_usd`, what the walk left out of the listed
-   sources: files, mail, calendar events, messages of an id without `/`, and other people's turns,
+   upgrade its nights send, within the same budget of stages a and c, what the walk left out of
+   the listed sources: files, mail, calendar events, messages of an id without `/`, and other people's turns,
    each with the part of its session from that turn on. The sessions of a window the walk left open
    are sent once more, and those that failed in a closed one are sent from that window. The C9 keys
    `night.separator` and `night.roles` have no effect: the key of an entry (section 1) and the

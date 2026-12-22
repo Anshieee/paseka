@@ -47,7 +47,7 @@ use fake_gateway::{
     Answer, FakeGateway, Request, STREAM_HEAD, Scratch, chunk, json_bytes, line, route, stop, text,
     usage_of,
 };
-use fake_limits::{DAY, Route, Subscriptions, login, weekly};
+use fake_limits::{DAY, Route, Subscriptions, login, store_estimate, weekly};
 use paseka_engine::config::Config;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::unix_now;
@@ -55,7 +55,7 @@ use paseka_engine::night::budget::Source;
 use paseka_engine::night::extract::{self, About, Gateway};
 use paseka_engine::night::spend::Prices;
 use paseka_engine::night::{self, Options, Pass, PassTotals, Settings, Stage, Stop};
-use paseka_engine::weekly_limit::{FILE as WEEKLY_LIMITS, Limit, weekly_limit};
+use paseka_engine::weekly_limit::FILE as WEEKLY_LIMITS;
 use paseka_engine::wire::c4g::StopReason;
 use paseka_engine::wire::{c7, c10};
 use serde_json::{Value, json};
@@ -4903,21 +4903,6 @@ fn seedbed_rig(records: u64) -> Rig {
     rig
 }
 
-/// Stores in the state directory of `settings` an estimate of 20 USD made at `at` for `login-1`.
-fn store_estimate(settings: &Settings, at: u64) {
-    let subs = subscriptions(at, 0.5, 10, &[]);
-    let bearer_file = subs.bearer_file();
-    let limit = weekly_limit(&subs.query(&bearer_file, settings.state.as_ref().unwrap(), at));
-    assert_eq!(
-        limit,
-        Limit::Current {
-            usd: 20.0,
-            used: 0.5,
-            left_out: 0
-        }
-    );
-}
-
 /// The `budget` of the report's `total` line and the summary line of a run of stage a under
 /// `settings`, which must end `done` and name neither a login nor the bearer.
 fn done_with_budget(rig: &Rig, settings: &Settings) -> (Value, String) {
@@ -5042,7 +5027,8 @@ fn a_stored_estimate_stands_in_for_fourteen_days() {
         ..weekly_settings(&rig, &subs)
     };
     let made = now() - 2 * DAY;
-    store_estimate(&settings, made);
+    let state = settings.state.as_ref().unwrap();
+    store_estimate(state, made, "login-1", "vendor-a");
     let (budget, line) = done_with_budget(&rig, &settings);
     let day = paseka_engine::zone::rfc3339(made.cast_signed())[..10].to_owned();
     assert_eq!(
@@ -5052,7 +5038,7 @@ fn a_stored_estimate_stands_in_for_fourteen_days() {
     let want = format!(" budget 2.0000 (last estimate of {day}) in 1 s");
     assert!(line.contains(&want), "{line}");
 
-    store_estimate(&settings, now() - 15 * DAY);
+    store_estimate(state, now() - 15 * DAY, "login-1", "vendor-a");
     let (budget, _) = done_with_budget(&rig, &settings);
     assert_eq!(budget["source"], "default");
     let reason = budget["reason"].as_str().unwrap();
