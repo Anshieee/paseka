@@ -35,6 +35,9 @@ pub const UNIT_TOKENS: u64 = 10_000;
 pub const SAMPLES: usize = 3;
 /// Characters of one sample.
 pub const SAMPLE_CHARS: usize = 220;
+/// Most bytes of a base subject in a unit's key, within what the heads of a mail and of its
+/// replies both hold and the 512 bytes of a forest record's session.
+const SUBJECT_BYTES: usize = 300;
 /// Share of the extraction budget the label calls may spend.
 pub const LABEL_SHARE: f64 = 0.12;
 /// Groups per label call.
@@ -120,7 +123,7 @@ const NOTICE_MARKS: [&str; 9] = [
 /// How an entry's key reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
-    /// A message of a chat, a session or a dialogue without sessions.
+    /// A message of a chat, a session or a dialogue without sessions, a mail or a calendar event.
     Message,
     /// A whole file.
     Document,
@@ -133,10 +136,13 @@ pub enum Shape {
 pub struct Key {
     /// The group: `chat:<source>[:<conversation>]` or `files:<folder>`.
     pub group: String,
-    /// The session of a message (empty without one), the path of a document or a slice's file.
+    /// The session of a message (empty without one), the thread of a mail, the day of a calendar
+    /// event, the path of a document or a slice's file.
     pub unit: String,
     /// The shape.
     pub shape: Shape,
+    /// Whether an entry without `who` is a service record: only a chat message is.
+    pub needs_who: bool,
 }
 
 /// Whether the last segment of a path names a file: a stem and an extension of one to eight
@@ -152,14 +158,30 @@ pub fn has_extension(segment: &str) -> bool {
     })
 }
 
-/// The group and unit of the entry `external_id` of `source`: a numbered segment after a file
-/// name is a slice of that file; a path ending in a file name is a document, grouped by its
-/// folder whatever the source, so that the copies of one file in several sources meet; any
-/// other id with a `/` is a message of the session before its last `/`, grouped by the
-/// conversation before the session's first `/`, or by its source when the session has none;
-/// an id without either is a message of its source's one dialogue.
+/// The group, unit and shape of the entry `external_id` of `source`, whose media type is `kind`
+/// and whose text starts with `text`. A mail is in the thread of its base subject, or alone by
+/// its id without one. For any other entry, a numbered segment after a file name is a slice of
+/// that file; a path ending in a file name is a document, grouped by its folder whatever the
+/// source, so that the copies of one file in several sources meet; any other id with a `/` is a
+/// message of the session before its last `/`, grouped by the conversation before the session's
+/// first `/`, or by its source when the session has none; an id without either is a calendar
+/// event of the day its text names, or a message of its source's one dialogue.
 #[must_use]
-pub fn key(source: &str, external_id: &str) -> Key {
+pub fn key(source: &str, external_id: &str, kind: &str, text: &str) -> Key {
+    if is_kind(kind, "message/rfc822") {
+        let subject = base_subject(text.lines().next().unwrap_or_default());
+        return Key {
+            group: format!("chat:{source}"),
+            unit: if subject.is_empty() {
+                external_id.to_owned()
+            } else {
+                // The closing quote keeps the thread `a#2` apart from part 2 of the thread `a`.
+                format!("thread:\"{subject}\"")
+            },
+            shape: Shape::Message,
+            needs_who: false,
+        };
+    }
     let last = external_id.rsplit('/').next().unwrap_or(external_id);
     if let Some(file) = external_id
         .strip_suffix(last)
@@ -171,6 +193,7 @@ pub fn key(source: &str, external_id: &str) -> Key {
             group: folder(source, file),
             unit: file.to_owned(),
             shape: Shape::Slice,
+            needs_who: false,
         };
     }
     if has_extension(last) {
@@ -178,23 +201,96 @@ pub fn key(source: &str, external_id: &str) -> Key {
             group: folder(source, external_id),
             unit: external_id.to_owned(),
             shape: Shape::Document,
+            needs_who: false,
         };
     }
-    match external_id.rsplit_once('/') {
-        Some((session, _)) if !session.is_empty() => Key {
+    if let Some((session, _)) = external_id.rsplit_once('/').filter(|(s, _)| !s.is_empty()) {
+        return Key {
             group: match session.split_once('/') {
                 Some((conversation, _)) => format!("chat:{source}:{conversation}"),
                 None => format!("chat:{source}"),
             },
             unit: session.to_owned(),
             shape: Shape::Message,
-        },
-        _ => Key {
-            group: format!("chat:{source}"),
-            unit: String::new(),
-            shape: Shape::Message,
-        },
+            needs_who: true,
+        };
     }
+    let day = event_day(text).filter(|_| is_kind(kind, "application/json"));
+    Key {
+        group: format!("chat:{source}"),
+        unit: day.map_or_else(String::new, |day| format!("day:{day}")),
+        shape: Shape::Message,
+        needs_who: day.is_none(),
+    }
+}
+
+/// Whether the media type `kind`, its parameters left out, is `media_type`.
+fn is_kind(kind: &str, media_type: &str) -> bool {
+    kind.split(';')
+        .next()
+        .is_some_and(|k| k.trim().eq_ignore_ascii_case(media_type))
+}
+
+/// The base subject of the subject `line` (RFC 5256 section 2.1) in lower case, cut to
+/// [`SUBJECT_BYTES`]; empty when nothing but reply and forward marks is left.
+fn base_subject(line: &str) -> String {
+    let line = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let mut base = line.as_str();
+    while let Some(rest) = base
+        .strip_suffix("(fwd)")
+        .or_else(|| after_reply(base))
+        .or_else(|| after_blob(base).filter(|rest| !rest.is_empty()))
+        .or_else(|| base.strip_prefix("[fwd:")?.strip_suffix(']'))
+    {
+        base = rest.trim();
+    }
+    let mut base = base.to_owned();
+    while base.len() > SUBJECT_BYTES {
+        base.pop();
+    }
+    base
+}
+
+/// What follows the reply or forward prefix `text` starts with (`re:`, `fw:` or `fwd:`, with
+/// bracketed blobs before it and one before its colon).
+fn after_reply(text: &str) -> Option<&str> {
+    let mut rest = text;
+    while let Some(next) = after_blob(rest) {
+        rest = next;
+    }
+    let rest = ["re", "fwd", "fw"]
+        .iter()
+        .find_map(|mark| rest.strip_prefix(mark))?
+        .trim_start();
+    after_blob(rest).unwrap_or(rest).strip_prefix(':')
+}
+
+/// What follows the bracketed blob `text` starts with, such as a list's name or a reply's count.
+fn after_blob(text: &str) -> Option<&str> {
+    let (blob, rest) = text.strip_prefix('[')?.split_once(']')?;
+    (!blob.contains('[')).then(|| rest.trim_start())
+}
+
+/// The day a calendar event's text names, as written: the date of the line `<start> to <end>` or
+/// `<start>`, which is the second line of an event with a title and the first of one without.
+fn event_day(text: &str) -> Option<&str> {
+    let mut lines = text.lines();
+    let (first, second) = (lines.next()?, lines.next());
+    // The second line first: a title may itself be a date.
+    second.and_then(start_day).or_else(|| start_day(first))
+}
+
+/// The day of the line `<start> to <end>` or `<start>`, each an RFC 3339 time or a date.
+fn start_day(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let (start, end) = line.split_once(" to ").unwrap_or((line, line));
+    crate::zone::parse_utc(start, false)?;
+    crate::zone::parse_utc(end, false)?;
+    start.get(..10)
 }
 
 fn folder(source: &str, path: &str) -> String {
@@ -281,7 +377,8 @@ pub fn screen(key: &Key, who: Option<&str>, kind: &str, text_len: u64) -> Verdic
     }
     match key.shape {
         Shape::Message => match who.as_deref() {
-            None => Verdict::Service,
+            None if key.needs_who => Verdict::Service,
+            None => Verdict::Kept,
             Some(w) if SERVICE_ROLES.contains(&w) => Verdict::Service,
             Some(_)
                 if key
@@ -946,9 +1043,14 @@ mod tests {
         assert_eq!(groups[4].label, None, "nothing kept, nothing to rank");
     }
 
+    /// The key of an entry whose text tells nothing of it.
+    fn plain(source: &str, external_id: &str) -> Key {
+        key(source, external_id, "application/json", "hello")
+    }
+
     #[test]
     fn keys_read_chats_sessions_files_and_slices() {
-        let k = key("dialogue", "agent:main:telegram:dm:1/36/2408");
+        let k = plain("dialogue", "agent:main:telegram:dm:1/36/2408");
         assert_eq!(
             (k.group.as_str(), k.unit.as_str(), k.shape),
             (
@@ -957,22 +1059,22 @@ mod tests {
                 Shape::Message
             )
         );
-        let k = key("runtime", "20260923_185456_8c24e6/2");
+        let k = plain("runtime", "20260923_185456_8c24e6/2");
         assert_eq!(
             (k.group.as_str(), k.unit.as_str()),
             ("chat:runtime", "20260923_185456_8c24e6")
         );
-        let k = key("legacy-dialogue", "msg:17");
+        let k = plain("legacy-dialogue", "msg:17");
         assert_eq!(
             (k.group.as_str(), k.unit.as_str(), k.shape),
             ("chat:legacy-dialogue", "", Shape::Message)
         );
-        let k = key("brain", "life/raw/telegram/chats/100/2022-01.jsonl");
+        let k = plain("brain", "life/raw/telegram/chats/100/2022-01.jsonl");
         assert_eq!(
             (k.group.as_str(), k.shape),
             ("files:life/raw/telegram/chats/100", Shape::Document)
         );
-        let k = key(
+        let k = plain(
             "legacy-library",
             "life/raw/telegram/chats/100/2022-01.jsonl",
         );
@@ -980,12 +1082,12 @@ mod tests {
             k.group, "files:life/raw/telegram/chats/100",
             "copies meet in one group"
         );
-        let k = key("notes", "life/events/2022.jsonl/0431");
+        let k = plain("notes", "life/events/2022.jsonl/0431");
         assert_eq!(
             (k.group.as_str(), k.unit.as_str(), k.shape),
             ("files:life/events", "life/events/2022.jsonl", Shape::Slice)
         );
-        let k = key("owner-files", "cv.pdf#1efba6f0373de0c5");
+        let k = plain("owner-files", "cv.pdf#1efba6f0373de0c5");
         assert_eq!(
             (k.group.as_str(), k.shape),
             ("files:owner-files:", Shape::Document)
@@ -996,8 +1098,74 @@ mod tests {
     }
 
     #[test]
+    fn a_mail_is_in_the_thread_of_its_base_subject() {
+        let moving = "thread:\"moving to town 3\"";
+        for (text, unit) in [
+            ("Moving to Town 3\n\nHello", moving),
+            ("Re: Moving to Town 3\n\nHello", moving),
+            ("  RE: re :FWD:  Moving\tto  Town 3 (fwd) ", moving),
+            ("Re[2]: moving to town 3", moving),
+            ("[family] Re: Fw: Moving to Town 3", moving),
+            ("[family] Moving to Town 3", moving),
+            ("[Fwd: Re: Moving to Town 3]", moving),
+            ("Regards: the choir", "thread:\"regards: the choir\""),
+            ("[family]", "thread:\"[family]\""),
+            ("Invoice#2", "thread:\"invoice#2\""),
+            ("\n\nHello", "18c1"),
+            ("Re: Fwd:\n\nHello", "18c1"),
+            ("Re: (fwd)", "18c1"),
+        ] {
+            let k = key("post", "18c1", "message/rfc822", text);
+            assert_eq!(
+                (k.group.as_str(), k.unit.as_str(), k.shape),
+                ("chat:post", unit, Shape::Message),
+                "{text:?}"
+            );
+        }
+        let long = "\u{1f33f}".repeat(396);
+        let first = key("post", "18c1", "message/rfc822", &long);
+        let reply = key("post", "18c2", "message/rfc822", &format!("Re: {long}"));
+        assert_eq!(first, reply);
+        assert!(first.unit.len() < 512, "{}", first.unit.len());
+    }
+
+    #[test]
+    fn a_calendar_event_is_in_the_day_its_start_names() {
+        let (day, dialogue) = ("day:2026-12-24", "");
+        for (text, unit) in [
+            (
+                "Dinner\n2026-12-24T23:30:00-05:00 to 2026-12-25T01:00:00-05:00\nCafe Moss",
+                day,
+            ),
+            ("Holiday\n2026-12-24 to 2026-12-26", day),
+            ("2026-12-24T09:00:00Z to 2026-12-24T10:00:00Z", day),
+            ("2026-12-24\nCafe Moss", day),
+            ("2026-12-01\n2026-12-24T09:00:00.000Z", day),
+            ("2026-12-01 to 2026-12-02\n2026-12-24", day),
+            ("Cancelled: Dinner\n2026-12-24", day),
+            ("Cancelled", dialogue),
+            ("Dinner\nCafe Moss\n2026-12-24", dialogue),
+            ("2026-12-24 was a good day", dialogue),
+            ("Dinner\n2026-02-30", dialogue),
+            ("Dinner\n2026-12-24 to the end", dialogue),
+            ("", dialogue),
+        ] {
+            let k = key("plans", "ev1", "application/json", text);
+            assert_eq!(
+                (k.group.as_str(), k.unit.as_str(), k.shape),
+                ("chat:plans", unit, Shape::Message),
+                "{text:?}"
+            );
+        }
+        let chat = key("dialogue", "s-1/2", "application/json", "2026-12-24");
+        assert_eq!((chat.unit.as_str(), chat.needs_who), ("s-1", true));
+        let note = key("notes", "msg-1", "text/plain", "2026-12-24");
+        assert_eq!((note.unit.as_str(), note.needs_who), ("", true));
+    }
+
+    #[test]
     fn the_screen_drops_service_code_binaries_and_notices() {
-        let msg = key("dialogue", "s/1/2");
+        let msg = plain("dialogue", "s/1/2");
         assert_eq!(
             screen(&msg, Some("tool"), "application/json", 10),
             Verdict::Service
@@ -1011,23 +1179,26 @@ mod tests {
             screen(&msg, Some("user"), "application/json", 0),
             Verdict::Empty
         );
-        let cron = key("runtime", "cron_3b93_20261106/4");
+        let cron = plain("runtime", "cron_3b93_20261106/4");
         assert_eq!(
             screen(&cron, Some("user"), "application/json", 10),
             Verdict::Service
         );
-        let venv = key("brain", ".venv/lib/site-packages/x/readme.md");
+        let venv = plain("brain", ".venv/lib/site-packages/x/readme.md");
         assert_eq!(screen(&venv, None, "text/markdown", 10), Verdict::Code);
-        let py = key("brain", "tools/run.py");
+        let py = plain("brain", "tools/run.py");
         assert_eq!(screen(&py, None, "text/x-python", 10), Verdict::Code);
-        let img = key("brain", "inbox/a.jpg");
+        let img = plain("brain", "inbox/a.jpg");
         assert_eq!(screen(&img, None, "image/jpeg", 10), Verdict::Binary);
-        let mail = key("mail", "thread-1/m-2");
+        let mail = key("mail", "thread-1/m-2", "message/rfc822", "Sale");
         assert_eq!(
             screen(&mail, Some("no-reply@shop.example"), "message/rfc822", 10),
             Verdict::Notice
         );
-        let note = key("brain", "life/people/ada.md");
+        assert_eq!(screen(&mail, None, "message/rfc822", 10), Verdict::Kept);
+        let event = key("calendar", "ev1", "application/json", "Dinner\n2026-12-24");
+        assert_eq!(screen(&event, None, "application/json", 10), Verdict::Kept);
+        let note = plain("brain", "life/people/ada.md");
         assert_eq!(screen(&note, None, "text/markdown", 10), Verdict::Kept);
     }
 
