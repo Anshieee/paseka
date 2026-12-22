@@ -18,7 +18,8 @@ accepts, ``bootstrap.sha256`` with the sha256 of ``paseka.toml``, the units of p
 enabled but those whose
 needs a fresh install lacks, all named in one line with what each lacks (``paseka-backup.timer``
 naming ``restic`` and its ``apt-get install``; connectors and replication), the night timer among
-the enabled ones by the ``[night]`` of the template, the hive set up (ADR-0114, 2026-12-08):
+the enabled ones by the ``[night]`` of the template, which sets no budget, the hive set up
+(ADR-0114, 2026-12-08):
 ``hive.toml`` accepted by the hive's migrate with its store, the release's texts, the token of the
 hive's tools and its env file 0600 and in no output, ``hive-watchdog.env``, ``paseka.toml`` naming
 the hive's tools, Claude Code from a stand-in installer on the fake GitHub and ``claude-hive`` of
@@ -75,8 +76,10 @@ written, ``--model FILE`` installed after its ``FILE.sha256`` and recorded, and 
 removing it,
 reruns keeping the sections, keys and values the owner added to
 ``paseka.toml``, a rerun adding the web tools' keys ``engine.web_helper``, ``web_base_url`` and
-``web_store`` a ``paseka.toml`` lacks and keeping custom values of them byte for byte, a plugin file and then a unit file that ``install.manifest`` lists and the release
-no longer ships removed and named by a rerun, which restarts the units, after a reload of the user
+``web_store`` and, once the qbd bearer of root mode is there, ``api.qbd_bearer_file`` a
+``paseka.toml`` lacks and keeping custom values of them and a ``night.max_usd`` byte for byte, a
+plugin file and then a unit file that ``install.manifest`` lists and the release no longer
+ships removed and named by a rerun, which restarts the units, after a reload of the user
 manager for the unit file, a rerun from a release whose hive has another build identity restarting
 the enabled services, ``paseka-hive.service`` and ``paseka-hive-mcp.service`` among them, once
 ``install.sh`` pointed ``hive/current`` at it, and a rerun of that release restarting none, a
@@ -111,7 +114,8 @@ Enter at the Russian provider question taking ``claude`` and Enter at the name p
 ``bot_name`` the language's default and ``language`` ``ru``, installing qb, qbd and the
 gateway, its paste instruction and summary line those of ``deploy/bootstrap.ru.txt`` (every Russian
 line below is compared with that locale file, its placeholders filled), its ``qb login`` taking a
-scripted paste and writing the credential 0600 of the account,
+scripted paste and writing the credential 0600 of the account, the usage ledger of
+``gateway.toml`` in a 0700 directory of the account, ``api.qbd_bearer_file`` naming the bearer,
 the account's engine logging a window for every route, and its gateway's ladder running route
 ``main`` on ``claude-opus-5-5`` and ``compact`` and ``small`` on ``claude-sonnet-5-5``, with
 compaction on ``compact``; the account's
@@ -141,7 +145,7 @@ changing nothing; qb files that are v0.1.0-alpha.9's templates with this
 host's values and a login's base_url, beside records holding only lines of v0.1.0-alpha.9 and no
 sums file, replaced by the script of a later release (this ``deploy/`` with a line more in each qb
 template) with its templates, the login's token_url and base_url, the bearer and the credential
-kept and the sha256 of both files
+kept, the usage ledger's directory made and the sha256 of both files
 recorded, the account's engine stopped before the restarts of the gateway and qbd and started
 after them (by the units' monotonic timestamps); the owner's edit of ``gateway.toml`` kept by a
 release that changes the templates again, with the line naming ``gateway.toml.new``, its file for
@@ -157,7 +161,8 @@ garden's model asset downloaded and checked by root and handed to the account in
 there with ``[garden.embedder]`` and ``paseka-garden.service`` answering ``health`` with the dense
 side ready; an
 uninstall removing
-qb, qbd, the gateway files and the root record with its sums file and kept locale file while
+qb, qbd, the gateway files, the usage ledger's directory and the root record with its sums file and
+kept locale file while
 keeping the credentials
 and the account. Then from a pipe with
 ``--profile system`` an output naming profile ``system`` and the engine's system unit, with no line
@@ -173,16 +178,18 @@ sshd; the system engine stopped giving ``paseka doctor``'s ``FAIL
 units`` naming ``system paseka-engine.service`` and its ``journalctl -u``, and a socket file nobody
 listens on at ``engine.c6_socket`` its ``FAIL sockets`` with ``Connection refused``; an idempotent
 rerun naming profile ``system``; an uninstall removing the system units, qb, the
-account install and the linger it turned on while keeping the account, its home, ``paseka.toml``,
-the token, the state and the qb credentials; a second uninstall doing nothing. Then, on a second
+usage ledger's directory, the account install and the linger it turned on while keeping the
+account, its home, ``paseka.toml``, the token, the state and the qb credentials; a second
+uninstall doing nothing. Then, on a second
 throwaway account with a ``paseka.toml`` naming the fake Bot API, a fresh install with
 ``--provider chatgpt``, ``--profile minimal`` and ``--qb-token-url``: ``qbd.toml`` of vendor
 ``openai`` with the claude vendor's windows, login ``chatgpt-1``, the role's steps ``gpt-6-luna``
 with effort medium and ``gpt-6-sol`` with effort low and the gateway as client by bearer,
 ``gateway.toml`` with the ``chatgpt_oauth`` login, its credential and token_url, the routes
 ``main``, ``compact`` and ``small`` only and the usage ledger in a 0700 directory of the account,
-no front or its token, ``paseka.toml`` with the window 128000, both records naming ``provider
-chatgpt`` beside lines of the baseline's grammar, the gateway's ladder running those models, and
+no front or its token, ``paseka.toml`` with the window 128000 and the bearer's path, both
+records naming ``provider chatgpt`` beside lines of the baseline's grammar, the gateway's ladder
+running those models, and
 before the summary line the warning that qb signs in as the Codex CLI, the ChatGPT sign-in naming
 the Codex CLI import and ``--qb-code-file -``, and the authorize URL;
 a rerun leaving the three files, the records and the usage directory as they were, an owner's
@@ -683,9 +690,10 @@ def web_settings(bindir: Path, statedir: Path) -> dict[str, str]:
 def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool, window: int = WINDOW) -> str:
     """``paseka.toml`` with the window ``window`` of each route, the web tools' keys with
     ``web_helper`` naming an installed executable and, for profile full only, the tables [memory],
-    [garden], [night] and [connectors] of the template, the last enabling gmail and calendar on
-    the google grant's secrets, which the installed ``paseka-connectors list`` lists from the
-    connectors directory install.sh filled (issue #1016)."""
+    [garden], [night] and [connectors] of the template, [night] without a budget and the last
+    enabling gmail and calendar on the google grant's secrets, which the installed
+    ``paseka-connectors list`` lists from the connectors directory install.sh filled (issue
+    #1016). No [api] table, as the home has no qbd bearer."""
     config = tomllib.loads(toml.read_text(encoding="utf-8"))
     engine = config.get("engine", {})
     windows = {a: engine.get("routes", {}).get(a, {}).get("context_length") for a in ROUTES}
@@ -697,11 +705,14 @@ def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool, window: 
         raise Failure(f"paseka.toml's web keys are {got}, not {web}")
     if not os.access(web["web_helper"], os.X_OK) or not Path(web["web_helper"]).is_file():
         raise Failure(f"engine.web_helper {web['web_helper']} is not an installed executable")
+    if "api" in config:
+        raise Failure(f"paseka.toml without a qbd bearer has [api] {config['api']}")
     night = config.get("night")
-    want = {"route": "small", "state": f"{statedir}/night", "sources": "*",
-            "max_usd": "1.0"}
+    want = {"route": "small", "state": f"{statedir}/night", "price_input": "1.0",
+            "price_output": "5.0", "price_cache_read": "0.1", "price_cache_write": "1.25",
+            "sources": "*"}
     tables = {"memory", "garden", "night", "connectors"} & config.keys()
-    if full and (night is None or {k: night.get(k) for k in want} != want or len(tables) != 4):
+    if full and (night != want or len(tables) != 4):
         raise Failure(f"paseka.toml of profile full has {sorted(tables)} and [night] {night}, "
                       f"not {want}")
     if not full and tables:
@@ -1395,9 +1406,14 @@ def run(release: Path, work: Path) -> bool:
                 "rerun without answers (nothing changed) and by one with another owner id, which "
                 f"rewrites only owner_ids and owner_session; {restart}")
 
-    def web_kept() -> str:
-        """A rerun over a paseka.toml without the web tools' keys adds all three with the
-        template's values; a rerun over custom values of them keeps the file byte for byte."""
+    def keys_kept() -> str:
+        """With the qbd bearer of root mode there, a rerun over a paseka.toml without the web
+        tools' keys and [api] adds all three with the template's values and api.qbd_bearer_file
+        naming the bearer; a rerun over custom values of them and a night.max_usd keeps the file
+        byte for byte."""
+        bearer = home / ".config/qb/credentials/qbd-bearer"
+        bearer.parent.mkdir(parents=True)
+        bearer.write_text("0" * 64, encoding="utf-8")
         original = toml.read_text(encoding="utf-8")
         web = web_settings(bindir, statedir)
         bare = "".join(x for x in original.splitlines(keepends=True)
@@ -1406,15 +1422,20 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"paseka.toml does not hold each of {sorted(web)} once")
         toml.write_text(bare, encoding="utf-8")
         ok(bootstrap(home, ("--release-dir", str(release))))
-        engine = tomllib.loads(toml.read_text(encoding="utf-8"))["engine"]
-        added = {k: engine.get(k) for k in web}
-        if added != web:
-            raise Failure(f"a rerun over paseka.toml without the web keys gives {added}, not {web}")
+        config = tomllib.loads(toml.read_text(encoding="utf-8"))
+        added = {k: config["engine"].get(k) for k in web}
+        api = {"qbd_bearer_file": str(bearer)}
+        if added != web or config.get("api") != api:
+            raise Failure(f"a rerun over paseka.toml without the web keys and [api] gives {added} "
+                          f"and {config.get('api')}, not {web} and {api}")
         custom = {"web_helper": "/opt/example/bin/paseka-web",
                   "web_base_url": "https://search.example.invalid",
-                  "web_store": "/srv/example/engine/web"}
-        text = toml.read_text(encoding="utf-8")
-        for key, value in web.items():
+                  "web_store": "/srv/example/engine/web",
+                  "qbd_bearer_file": "/srv/example/qbd-bearer"}
+        text = toml.read_text(encoding="utf-8").replace("\n[night]\n", '\n[night]\nmax_usd = "0.5"\n')
+        if tomllib.loads(text)["night"].get("max_usd") != "0.5":
+            raise Failure("paseka.toml of profile full has no [night] to set max_usd in")
+        for key, value in {**web, **api}.items():
             line = f'{key} = "{value}"\n'
             if text.count(line) != 1:
                 raise Failure(f"paseka.toml does not hold {line.strip()!r} once")
@@ -1423,10 +1444,11 @@ def run(release: Path, work: Path) -> bool:
         ok(bootstrap(home, ("--release-dir", str(release))))
         kept = toml.read_text(encoding="utf-8")
         toml.write_text(original, encoding="utf-8")
+        shutil.rmtree(home / ".config/qb")
         if kept != text:
-            raise Failure("a rerun over custom web keys changed paseka.toml")
-        return (f"a rerun adds {web} to a paseka.toml without them and keeps {custom} byte for "
-                "byte")
+            raise Failure("a rerun over custom keys and a night.max_usd changed paseka.toml")
+        return (f"a rerun adds {web} and [api] {api} to a paseka.toml without them and keeps "
+                f"{custom} and night.max_usd 0.5 byte for byte")
 
     def removed() -> str:
         """A file of install.sh's manifest that the release no longer ships is removed by a rerun,
@@ -2110,7 +2132,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap hive units with hive.toml", hive_on),
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
-            check("bootstrap adds the web keys a paseka.toml lacks and keeps set ones", web_kept),
+            check("bootstrap adds the keys a paseka.toml lacks and keeps set ones", keys_kept),
             check("bootstrap takes install.sh's removed files as a change", removed),
             check("bootstrap restarts the hive's services onto a switched release", hive_switched),
             check("bootstrap corrupted asset", corrupted),
@@ -2457,6 +2479,21 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 "unit": f"{units}/qb-gateway.service",
                 "dropin": f"{units}/qb-gateway.service.d/10-paseka-qb.conf"}
 
+    def expect_ledger(name: str, paths: dict[str, str]) -> str:
+        """The usage ledger in ``gateway.toml`` of the account ``name`` and its directory of mode
+        0700, and ``api`` of its ``paseka.toml`` holding only the bearer's path."""
+        uid, home = account(name)
+        want = {"file": f"{paths['usage']}/usage.jsonl", "keep_days": 90}
+        usage = tomllib.loads(root_read(paths["gateway"])).get("usage")
+        found = entries(paths["conf"]).get(paths["usage"], "- - -").split()[:3]
+        api = tomllib.loads(root_read(f"{home}/.config/paseka/paseka.toml")).get("api")
+        if usage != want or found != [str(uid), "700", "d"] or api != {"qbd_bearer_file": paths["bearer"]}:
+            raise Failure(f"gateway.toml's [usage] {usage}, not {want}; {paths['usage']} is {found}, "
+                          f"not a directory of uid {uid} and mode 0700; or paseka.toml's [api] "
+                          f"{api} does not name {paths['bearer']} alone")
+        return (f"[usage] in {paths['usage']} (0700, the account's) and api.qbd_bearer_file "
+                f"{paths['bearer']}")
+
     def as_account(*command: str, name: str = ACCOUNT) -> subprocess.CompletedProcess[str]:
         uid, home = account(name)
         return sudo("runuser", "-u", name, "--", "env", "-i", f"HOME={home}",
@@ -2496,13 +2533,14 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
 
     def installed_files() -> dict[str, str]:
         """The installer's files and links, without directories, whose mtime install.sh's
-        temporary files change."""
+        temporary files change, and without the usage ledger, which the gateway writes."""
         _, home = account()
         system = [str(p) for p in (*(SYSTEM_DIR / u for u in (*SYSTEM_UNITS, *QBD_UNITS)), QB_BIN)
                   if p.exists()]
         listed = entries(f"{home}/.local/bin", f"{home}/.config", "/var/lib/paseka",
                          *(str(p) for p in (DROPIN_DIR, QB_ETC) if p.exists()))
-        listed = {k: v for k, v in listed.items() if v.split()[2] != "d"}
+        ledger = f"{qb_paths(home)['usage']}/"
+        listed = {k: v for k, v in listed.items() if v.split()[2] != "d" and not k.startswith(ledger)}
         listed.update({path: str((Path(path).stat().st_mtime_ns, Path(path).stat().st_size))
                        for path in system})
         return listed
@@ -2856,6 +2894,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                  if listed.get(p, "- -").split()[:2] != [str(uid), m]}
         if wrong:
             raise Failure(f"want uid {uid} and the modes {modes}, found (uid mode type size mtime) {wrong}")
+        ledger = expect_ledger(ACCOUNT, paths)
         system = entries(str(QB_ETC))
         if system.get(f"{QB_ETC}/qbd.toml", "- -").split()[:2] != ["0", "644"] or \
                 mode(QB_BIN) != 0o755 or not all((SYSTEM_DIR / u).is_file() for u in QBD_UNITS):
@@ -2869,7 +2908,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"qbd.socket {state}, group {group!r}, qb-gateway.service {gateway}")
         return (f"qb {version} checked and installed, qbd.socket enabled with /etc/qb/qbd.toml 0644, "
                 f"{ACCOUNT} in {QB_GROUP}, its gateway.toml, bearer and credential directory 0600/0700 "
-                f"and qb-gateway.service active, language ru, provider claude after Enter at the "
+                f"and qb-gateway.service active, {ledger}, language ru, provider claude after Enter at the "
                 f"Russian question, bot_name the ru default {RU_NAME} after Enter at its prompt; "
                 "the paste instruction and the summary line those of the Russian locale; "
                 "qb login on a pseudo-terminal sent the pasted code to "
@@ -3110,7 +3149,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         uid, home = account()
         paths = qb_paths(home)
         return ({"RUNTIME_DIR": f"/run/user/{uid}", "CREDENTIALS": paths["creds"], "LOGIN": QB_LOGIN,
-                 "TOKEN_URL": token_url},
+                 "TOKEN_URL": token_url, "USAGE": paths["usage"]},
                 {"LOGIN": QB_LOGIN, "BEARER_SHA256": digest(root_read(paths["bearer"]))})
 
     def gateway_of(template: str, gateway: dict[str, str]) -> str:
@@ -3169,8 +3208,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         later release and there is no sums file. The bootstrap.sh of a later release whose qb
         templates differ, run without --qb-token-url, reads those records, replaces both files
         with its own templates filled with this host's values, the login's token_url and base_url
-        among them, keeps the bearer and the credential, records
-        the sha256 of both files, and stops the engine before qb restarts and starts it after."""
+        among them, makes the usage ledger's directory the baseline lacks, keeps the bearer and the
+        credential, records the sha256 of both files, and stops the engine before qb restarts and
+        starts it after."""
         _, home = account()
         paths = qb_paths(home)
         gateway, qbd = host_values()
@@ -3181,6 +3221,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         put_as(conf, fill((baseline / "qbd.toml.in").read_text(encoding="utf-8"), (), **qbd), "root", "0644")
         if sudo("rm", "-f", str(rsums), f"{home}/.config/paseka/bootstrap.sha256").returncode != 0:
             raise Failure("cannot remove the sums files")
+        if sudo("rm", "-rf", paths["usage"]).returncode != 0:
+            raise Failure(f"cannot remove {paths['usage']}")
         for record, grammar in ((str(rrecord), BASELINE_ROOT_RECORD),
                                 (f"{home}/.config/paseka/bootstrap.record", BASELINE_RECORD)):
             later = [x for x in root_read(record).splitlines() if not grammar.fullmatch(x)]
@@ -3201,6 +3243,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                           "host's values and the login's token_url and base_url")
         if entries(paths["creds"]) != credentials:
             raise Failure(f"the bearer or the credential changed: {credentials}")
+        ledger = expect_ledger(ACCOUNT, paths)
         recorded = sums(root_read(str(rsums)))
         want = {paths["gateway"]: digest(want_gateway), conf: digest(want_qbd)}
         if recorded != want:
@@ -3208,7 +3251,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         order = drained_around_qb(since)
         return (f"baseline-shaped qb files, the login's base_url put in, and records without sums: "
                 f"both files upgraded to the later templates with this host's values, the token_url "
-                f"and the base_url, the bearer and the credential kept, {rsums} with their sha256; {order}")
+                f"and the base_url, {ledger}, the bearer and the credential kept, {rsums} with their "
+                f"sha256; {order}")
 
     def qb_edited() -> str:
         """Over qb_upgrade's install, gateway.toml edited by the owner: a later release that
@@ -3282,8 +3326,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         paths = qb_paths(home)
         done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
         ok(done)
+        lines_of(done, f"removed {paths['usage']}")
         listed = entries(str(home))
-        left = qb_absent() + [p for p in (paths["gateway"], paths["unit"], paths["dropin"])
+        left = qb_absent() + [p for p in (paths["gateway"], paths["unit"], paths["dropin"], paths["usage"])
                               if p in listed]
         left += [str(p) for p in (rrecord, rsums, kept_locale) if p.exists()]
         if left:
@@ -3293,8 +3338,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 raise Failure(f"{path} is not kept and named")
         if account()[1] != home or linger.exists():
             raise Failure("the uninstall changed the account or kept the linger it turned on")
-        return (f"{QB_BIN}, qbd's units and config, the group, gateway.toml, the gateway's unit and "
-                f"the root record with its sums file removed; the bearer, the credential and "
+        return (f"{QB_BIN}, qbd's units and config, the group, gateway.toml, the gateway's unit, "
+                f"{paths['usage']} and the root record with its sums file removed; the bearer, the "
+                "credential and "
                 f"{ACCOUNT} kept and named")
 
     def system() -> str:
@@ -3462,7 +3508,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         listed = entries(str(home))
         units = (f"{home}/.config/systemd/user/paseka", f"{home}/.config/systemd/user/qb-gateway")
         left += sorted(p for p in listed if p.startswith(f"{home}/.local/bin/paseka") or (
-            p.startswith(units) and listed[p].split()[2] == "f"))
+            p.startswith(units) and listed[p].split()[2] == "f") or p == paths["usage"])
         if left:
             raise Failure(f"the uninstall left {left[:5]}")
         keep = (f"{home}/.config/paseka/paseka.toml", f"{home}/.config/paseka/telegram.token",
@@ -3478,8 +3524,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"the output lacks {named!r} or the linger: {done.stdout[-1500:]}")
         if account() != (uid, home) or not home.is_dir():
             raise Failure("the uninstall changed the account or its home")
-        return ("system units, drop-ins, qb and qbd, the account install, the root record and the "
-                "linger it turned on removed; the account, its home, paseka.toml, the token, the "
+        return ("system units, drop-ins, qb and qbd, the usage ledger, the account install, the root "
+                "record and the linger it turned on removed; the account, its home, paseka.toml, the token, the "
                 "state and the qb credentials kept and named")
 
     def chatgpt_files() -> tuple[dict[str, str], str, str]:
@@ -3496,8 +3542,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         with the chatgpt_oauth login, its credential and token_url, the routes main, compact and
         small only, the usage ledger in a directory of the account of mode 0700 and no front;
         no hive-front.token; paseka.toml, merged into the test's seed and so without the
-        template's comments, with the window 128000; both records naming provider chatgpt besides
-        lines of the baseline's grammar. The gateway runs, its ladder of the role
+        template's comments, with the window 128000 and the bearer's path; both records naming
+        provider chatgpt besides lines of the baseline's grammar. The gateway runs, its ladder of the role
         naming main on gpt-6-sol and compact and small on gpt-6-luna. Before the summary line the
         English sign-in without a terminal: the warning that qb signs in as the Codex CLI, the line
         naming the ChatGPT account, the Codex CLI import and --qb-code-file -, the authorize URL."""
@@ -3553,11 +3599,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         gateway = tomllib.loads(root_read(paths["gateway"]))
         if gateway != want_gateway:
             raise Failure(f"gateway.toml holds {gateway}, not {want_gateway}")
-        listed = entries(paths["conf"])
-        if listed.get(paths["usage"], "- - -").split()[:3] != [str(uid), "700", "d"] or \
-                paths["front"] in listed:
-            raise Failure(f"want the directory {paths['usage']} of uid {uid} and mode 0700 and no "
-                          f"{paths['front']}, found {listed}")
+        ledger = expect_ledger(CHATGPT_ACCOUNT, paths)
+        if paths["front"] in entries(paths["conf"]):
+            raise Failure(f"a chatgpt install has {paths['front']}")
         windows = tomllib.loads(root_read(toml))["engine"]["routes"]
         if {a: windows.get(a, {}).get("context_length") for a in ROUTES} != \
                 dict.fromkeys(ROUTES, CHATGPT_WINDOW):
@@ -3586,7 +3630,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 f"{CHATGPT_VENDOR} with the claude vendor's windows, login {CHATGPT_LOGIN} and the "
                 f"ladder {CHATGPT_MODELS} with efforts medium and low; gateway.toml with the "
                 f"chatgpt_oauth login, its token_url, the routes {', '.join(ROUTES)} only and "
-                f"[usage] in {paths['usage']} (0700, the account's), no front or its token; "
+                f"{ledger}, no front or its token; "
                 f"paseka.toml's window {CHATGPT_WINDOW}; both records with {CHATGPT_RECORD!r}; "
                 f"the gateway's ladder answers {status!r} with those models; the English warning "
                 f"and ChatGPT sign-in naming {finish!r} before the URL")

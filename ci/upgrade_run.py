@@ -670,7 +670,7 @@ def paths() -> dict[str, str]:
             "bearer": f"{creds}/qbd-bearer", "bin": f"{home}/.local/bin",
             "kept": f"/var/lib/paseka/bootstrap.{ACCOUNT}.sh", "hive_root": f"{home}/hive",
             "sums": f"/var/lib/paseka/bootstrap.{ACCOUNT}.sha256", "account_sums": f"{conf}/bootstrap.sha256",
-            "runtime": f"/run/user/{uid}", "creds": creds}
+            "runtime": f"/run/user/{uid}", "creds": creds, "usage": f"{home}/.config/qb/usage"}
 
 
 def config() -> dict:
@@ -1046,7 +1046,7 @@ def qb_files(template: Callable[[str], str], login: dict, bearer: str) -> dict[s
     where = paths()
     keep = ("token_url",) if login.get("token_url") else ()
     gateway = fill(template("gateway.toml.in"), keep, RUNTIME_DIR=where["runtime"], CREDENTIALS=where["creds"],
-                   LOGIN=QB_LOGIN, TOKEN_URL=login.get("token_url", ""))
+                   LOGIN=QB_LOGIN, TOKEN_URL=login.get("token_url", ""), USAGE=where["usage"])
     if login.get("base_url"):
         kind = 'kind = "oauth_anthropic"\n'
         gateway = gateway.replace(kind, f'{kind}base_url = "{login["base_url"]}"\n')
