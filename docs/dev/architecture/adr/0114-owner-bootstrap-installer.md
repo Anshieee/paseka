@@ -221,12 +221,14 @@ nothing installs into root's home.
     other software, and that the owner decides; `--qb-code-file` takes the recorded provider.
   - The account install sets `api.qbd_bearer_file` of `paseka.toml` to
     `~/.config/qb/credentials/qbd-bearer` when that file is there and the key is not, so the
-    installer's one bearer also reads qbd's `GET /v1/state` for the account's own programs, first
-    the dashboard. Without the file, as in an install without root mode, it writes no key: a key
-    naming a missing file is an error on the dashboard's page of models. It leaves
+    installer's one bearer also reads qbd's `GET /v1/state` for the account's own programs, the
+    dashboard and the night. Without the file, as in an install without root mode, it writes no
+    key: a key naming a missing file is an error on the dashboard's page of models. It leaves
     `api.qbd_socket` out, whose default is the socket of `qbd.socket`.
-  - The template's `[night]` has no `max_usd`, so a new install's night has the default budget of
-    the code; a rerun keeps the `max_usd` a `paseka.toml` has.
+  - The template's `[night]` has no `max_usd`, so a new install's night spends
+    `night.weekly_share` of the weekly limit of its route's subscriptions, read with
+    `api.qbd_bearer_file` and the gateway's usage ledger, and 1 USD while no limit is known
+    (ADR-0078 section 6); a rerun keeps the `max_usd` a `paseka.toml` has.
   - The root record keeps the qb binary, the group, the membership, `/etc/qb`, qbd's files and
     NAME's gateway files the script made new.
 

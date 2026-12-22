@@ -1,10 +1,11 @@
 //! One night run (ADR-0078 sections 2 to 6): stage b clears the forget queue, stage a sorts the
 //! seedbed, stage c has the archive pull the engine's dialogue and sorts the history of the
 //! configured archive sources into the garden and its session summaries into the forest
-//! (ADR-0079), all within the spend limit, stage d waits for the hints of the facts this run
-//! proposed and judges the new facts the garden hinted within a spend limit of its own
-//! (ADR-0096), and stage e judges the pairs of entities that may be one within another
-//! (ADR-0178); or, with `--dry-run`, the same stages read only with estimates. A merge pass runs stage e alone with a report of its own.
+//! (ADR-0079), both within the run's budget (`night/budget.rs`), stage d waits for the hints of
+//! the facts this run proposed and judges the new facts the garden hinted within a spend limit of
+//! its own (ADR-0096), and stage e judges the pairs of entities that may be one within another
+//! (ADR-0178); or, with `--dry-run`, the same stages read only with estimates. A merge pass runs
+//! stage e alone with a report of its own.
 
 mod merge;
 mod queue;
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::config::{self, Setting};
+use crate::night::budget::RunBudget;
 use crate::night::client::{self, Archive, Garden};
 use crate::night::extract::{
     self, About, CallError, Candidate, Dropped, MAX_FACT_CHARS, Model, Reply, SEED_SYSTEM, Seed,
@@ -221,6 +223,8 @@ pub struct Totals {
     pub tokens_out: u64,
     /// USD spent.
     pub usd: f64,
+    /// The budget of stages a and c; `None` when neither ran for real.
+    pub budget: Option<RunBudget>,
     /// New facts the judge's verdicts were applied to.
     pub judged: u64,
     /// Of them, merged into an earlier fact.
@@ -329,8 +333,12 @@ impl Totals {
         } else {
             String::new()
         };
+        let budget = self
+            .budget
+            .as_ref()
+            .map_or_else(String::new, |budget| format!(" budget {budget}"));
         let mut line = format!(
-            "paseka-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} dropped {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4}{repeated} in {seconds:.0} s",
+            "paseka-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} dropped {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4}{budget}{repeated} in {seconds:.0} s",
             stop.word(),
             self.taken,
             self.proposed,
@@ -428,6 +436,7 @@ impl Totals {
         // One more key in the macro passes its default recursion limit.
         total["dropped"] = self.dropped.into();
         total["repeated"] = self.repeated.into();
+        total["budget"] = self.budget.as_ref().map(RunBudget::json).into();
         total["pulled"] = self.pulled.into();
         total["pull_error"] = self.pull_error.clone().into();
         total["sources"] = Value::Array(self.sources.iter().map(SourceCounts::json).collect());
@@ -565,6 +574,7 @@ struct Night<'a> {
     settings: &'a Settings,
     options: &'a Options,
     model: Option<&'a mut dyn Model>,
+    /// What stages a and c spend from, 0 until [`RunBudget`] sets it at the start.
     budget: Budget,
     /// The judge's own spend limit (ADR-0096 section 3).
     judge_budget: Budget,
@@ -638,7 +648,7 @@ impl<'a> Night<'a> {
             settings,
             options,
             model,
-            budget: Budget::new(settings.max_usd),
+            budget: Budget::new(0.0),
             judge_budget: Budget::new(settings.judge_max_usd),
             merge_budget: Budget::new(settings.judge_max_usd),
             spender: Spender::Extraction,
@@ -685,6 +695,11 @@ impl Night<'_> {
             match report {
                 Ok(report) => self.report = Some(report),
                 Err(e) => return Stop::Failed(format!("{}: {e}", dir.display())),
+            }
+            if self.extracts() {
+                let budget = RunBudget::decide(self.settings, self.started.cast_unsigned());
+                self.budget = Budget::new(budget.usd);
+                self.totals.budget = Some(budget);
             }
         }
         if self.proposes_before_judge()
@@ -788,12 +803,15 @@ impl Night<'_> {
         why
     }
 
+    /// Whether stage a or c is selected.
+    fn extracts(&self) -> bool {
+        let stages = &self.options.stages;
+        stages.contains(&Stage::Seedbed) || stages.contains(&Stage::History)
+    }
+
     /// Whether this run may propose facts that stage d judges later in it.
     fn proposes_before_judge(&self) -> bool {
-        let stages = &self.options.stages;
-        !self.options.dry_run
-            && stages.contains(&Stage::Judge)
-            && (stages.contains(&Stage::Seedbed) || stages.contains(&Stage::History))
+        !self.options.dry_run && self.options.stages.contains(&Stage::Judge) && self.extracts()
     }
 
     /// Reads the garden's count of facts waiting for hints before this run proposes any.

@@ -126,12 +126,13 @@ attachments_dir = "@STATE@/telegram/attachments"
 #full secrets = "GOOGLE_OAUTH_CLIENT,GOOGLE_OAUTH_TOKEN"
 #full
 #full # The night gardener (paseka-engine night, run by paseka-night.timer, ADR-0078) sorts the seedbed
-#full # and the archive into the garden's facts, on route small, within the
-#full # default budget of 1 USD a night unless max_usd sets a fixed one
-#full # (docs/dev/runbooks/night-gardener.md). sources = "*" takes stock of every source of the
-#full # archive and sends what matters most first (ADR-0186); a list of sources walks only those.
-#full # The prices are USD per million tokens of the route's model; a subscription login bills no
-#full # tokens, so there the budget is only a notional cap on how much one night does.
+#full # and the archive into the garden's facts, on route small. A night spends weekly_share (5% by
+#full # default) of the weekly limit of the route's subscriptions, or 1 USD while no limit is known;
+#full # max_usd sets a fixed budget instead (docs/dev/runbooks/night-gardener.md). sources = "*" takes
+#full # stock of every source of the archive and sends what matters most first (ADR-0186); a list of
+#full # sources does the same over those only. The prices are USD per million tokens of the route's
+#full # model; a subscription login bills no tokens, so there the budget is only a notional cap on
+#full # how much one night does.
 #full [night]
 #full route = "small"
 #full state = "@STATE@/night"

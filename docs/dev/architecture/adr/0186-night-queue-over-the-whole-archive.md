@@ -6,8 +6,9 @@ Affects: crates/engine, crates/memory, crates/garden, contract:C10, contract:C9
 
 ## Context
 
-The night of ADR-0078 walks the sources `night.sources` names, one after the other, session by
-session from each source's cursor, until the budget ends. Measured on two real archives under a
+The night of ADR-0078 sorts its history through the queue below. The baseline it is measured
+against is a walk, which took the sources `night.sources` named one after the other, session by
+session from each source's cursor, until the budget ended. Measured on two real archives under a
 budget of 3 million input tokens (the baseline of paseka-evals `garden-baseline/`, release
 v0.1.1-nightly.20261215), it took 0.14% of one archive and 10.9% of the other, never left the
 first source of the first, skipped a whole source of the second whose `external_id` has no

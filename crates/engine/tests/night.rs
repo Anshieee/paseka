@@ -26,14 +26,17 @@
 //! the walk's `cursor.json` covers left out, its reads and counts, and its dry run; and a
 //! garden answer over the client's body limit ending its stage alone; and the facts a night
 //! defers, counted as it ends and judged by the next one before it extracts, on the extraction's
-//! money once the judge's own is spent.
+//! money once the judge's own is spent; and the budget of stages a and c without `max_usd`, a share
+//! of the weekly limit of synthetic subscriptions, with its source in the summary and the report.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod fake_archive;
 mod fake_gateway;
+mod fake_limits;
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -44,11 +47,15 @@ use fake_gateway::{
     Answer, FakeGateway, Request, STREAM_HEAD, Scratch, chunk, json_bytes, line, route, stop, text,
     usage_of,
 };
+use fake_limits::{DAY, Route, Subscriptions, login, weekly};
 use paseka_engine::config::Config;
 use paseka_engine::gateway::Client;
+use paseka_engine::journal::unix_now;
+use paseka_engine::night::budget::Source;
 use paseka_engine::night::extract::{self, About, Gateway};
 use paseka_engine::night::spend::Prices;
 use paseka_engine::night::{self, Options, Pass, PassTotals, Settings, Stage, Stop};
+use paseka_engine::weekly_limit::{FILE as WEEKLY_LIMITS, Limit, weekly_limit};
 use paseka_engine::wire::c4g::StopReason;
 use paseka_engine::wire::{c7, c10};
 use serde_json::{Value, json};
@@ -556,11 +563,14 @@ impl Rig {
     fn settings(&self) -> Settings {
         Settings {
             gateway: Some(self.gateway.socket().to_owned()),
+            qbd: self.dir.path("no-qbd"),
+            qbd_bearer_file: None,
             garden: Some(self.garden.socket().to_owned()),
             archive: Some(self.archive.socket().to_owned()),
             state: Some(self.dir.path("night")),
             route: "small".to_owned(),
-            max_usd: 1.0,
+            max_usd: Some(1.0),
+            weekly_share: night::DEFAULT_WEEKLY_SHARE,
             prices: Prices::DEFAULT,
             max_prompt_tokens: 60_000,
             max_tokens: 8_192,
@@ -1442,7 +1452,7 @@ fn the_spend_limit_stops_a_split_between_its_halves_and_the_next_run_resumes() {
     overflow_model(&rig.gateway, 100_000, |refs| refs.len() <= 2);
     seed_n(&rig, 4);
     let mut settings = rig.settings();
-    settings.max_usd = 0.15;
+    settings.max_usd = Some(0.15);
     let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed], None);
     assert_eq!(stop, Stop::SpendLimit);
     assert_eq!(turn_sizes(&rig.gateway), vec![4, 2]);
@@ -1720,7 +1730,7 @@ fn every_source_sends_groups_in_parallel_and_one_budget_stops_them_all() {
     settings.sources = vec!["*".to_owned()];
     settings.concurrency = 4;
     // One call charges 0.1 USD of input and 0.00025 of output: past 0.35 no call starts.
-    settings.max_usd = 0.35;
+    settings.max_usd = Some(0.35);
     let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::SpendLimit);
     assert_eq!(flight.0.lock().unwrap().most, 4, "four groups at once");
@@ -1740,7 +1750,7 @@ fn every_source_sends_groups_in_parallel_and_one_budget_stops_them_all() {
         .map(|l| l["group"].as_str().unwrap())
         .collect();
     assert_eq!(groups.len(), 4, "{groups:?}");
-    settings.max_usd = 10.0;
+    settings.max_usd = Some(10.0);
     let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
     assert_eq!(rig.turns(), 12, "the next run sends the rest");
@@ -2030,7 +2040,7 @@ fn accepted_facts_reserve_the_judge_from_the_extraction_budget() {
     parallel_model(&rig.gateway, 1_000, 1, town_of);
     let mut settings = rig.settings();
     settings.sources = vec!["*".to_owned()];
-    settings.max_usd = 0.012;
+    settings.max_usd = Some(0.012);
     settings.judge_max_usd = 0.0;
     let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
     assert_eq!(stop, Stop::SpendLimit, "the judge has no budget of its own");
@@ -2111,7 +2121,7 @@ fn backlog_settings(rig: &Rig, max_usd: f64, judge_max_usd: f64) -> Settings {
         sources: vec!["*".to_owned()],
         judge_backlog_first: true,
         judge_batch: 1,
-        max_usd,
+        max_usd: Some(max_usd),
         judge_max_usd,
         ..rig.settings()
     }
@@ -2495,7 +2505,7 @@ fn every_group_with_text_gets_a_label_when_the_archive_does_not_fit() {
     });
     let mut settings = rig.settings();
     settings.sources = vec!["*".to_owned()];
-    settings.max_usd = 0.002;
+    settings.max_usd = Some(0.002);
     settings.prices = Prices {
         output: 0.0,
         ..Prices::DEFAULT
@@ -2535,7 +2545,7 @@ fn the_spend_limit_stops_a_run_mid_way_and_the_next_run_resumes() {
     let mut settings = rig.settings();
     // One call costs 0.1 + 0.05 USD: the second call's estimated input still fits under 0.2,
     // the third does not start once 0.3 is spent.
-    settings.max_usd = 0.2;
+    settings.max_usd = Some(0.2);
     let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::SpendLimit);
     assert_eq!(rig.turns(), 2);
@@ -2961,7 +2971,7 @@ fn the_judge_has_a_budget_of_its_own() {
     three_hinted(&rig);
     seed(&rig.state, "Ada likes tea.", "c8:1");
     let starved = Settings {
-        max_usd: 0.0,
+        max_usd: Some(0.0),
         ..rig.settings()
     };
     let (stop, totals, _) = rig.run(&starved, &[Stage::Seedbed, Stage::Judge], None);
@@ -4851,4 +4861,319 @@ fn a_later_night_counts_as_taken_only_what_it_sent_and_the_rest_as_earlier() {
         .map(|s| (&s["taken"], &s["reasons"]["earlier"]))
         .collect();
     assert_eq!(counted, [(&json!(1), &json!(3)), (&json!(0), &json!(1))]);
+}
+
+/// Now, in the whole seconds a run is started at.
+fn now() -> u64 {
+    unix_now().cast_unsigned()
+}
+
+/// Subscriptions at `at` with one login that spent `cost` USD in its weekly window, the share
+/// `used` of it, and with `more` logins of the same vendor that name no weekly window.
+fn subscriptions(at: u64, used: f64, cost: u32, more: &[&str]) -> Subscriptions {
+    let mut logins = vec![login("login-1", "vendor-a", &[weekly(used, at + 3 * DAY)])];
+    logins.extend(more.iter().map(|name| login(name, "vendor-a", &[])));
+    let lines = vec![
+        fake_limits::line(at - 5 * DAY, "login-1", 1),
+        fake_limits::line(at - DAY, "login-1", cost),
+    ];
+    Subscriptions::start(&Route::Ladder(&["vendor-a"]), &logins, Some(lines))
+}
+
+/// The settings of `rig` without `max_usd`, asking `subs` for the weekly limit and sending one
+/// seedbed record a call.
+fn weekly_settings(rig: &Rig, subs: &Subscriptions) -> Settings {
+    Settings {
+        gateway: Some(subs.gateway.socket().to_owned()),
+        qbd: subs.qbd.socket().to_owned(),
+        qbd_bearer_file: Some(subs.bearer_file()),
+        route: fake_limits::ROUTE.to_owned(),
+        max_usd: None,
+        prices: fake_limits::PRICES,
+        seed_batch: 1,
+        ..rig.settings()
+    }
+}
+
+/// A rig with `records` seedbed records, each a call of 0.1 USD of input.
+fn seedbed_rig(records: u64) -> Rig {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    overflow_model(&rig.gateway, 100_000, |_| true);
+    seed_n(&rig, records);
+    rig
+}
+
+/// Stores in the state directory of `settings` an estimate of 20 USD made at `at` for `login-1`.
+fn store_estimate(settings: &Settings, at: u64) {
+    let subs = subscriptions(at, 0.5, 10, &[]);
+    let bearer_file = subs.bearer_file();
+    let limit = weekly_limit(&subs.query(&bearer_file, settings.state.as_ref().unwrap(), at));
+    assert_eq!(
+        limit,
+        Limit::Current {
+            usd: 20.0,
+            used: 0.5,
+            left_out: 0
+        }
+    );
+}
+
+/// The `budget` of the report's `total` line and the summary line of a run of stage a under
+/// `settings`, which must end `done` and name neither a login nor the bearer.
+fn done_with_budget(rig: &Rig, settings: &Settings) -> (Value, String) {
+    let (stop, totals, path) = rig.run(settings, &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let total = report(&path.unwrap()).pop().unwrap();
+    let line = totals.line(&stop, 1.0);
+    for text in [total.to_string(), line.clone()] {
+        assert!(!text.contains("login-"), "{text}");
+        assert!(!text.contains(fake_limits::BEARER), "{text}");
+    }
+    (total["budget"].clone(), line)
+}
+
+#[test]
+fn a_nights_budget_is_a_share_of_its_subscriptions_weekly_limit() {
+    // The used share of the week and its cost, the night's share, its budget and its calls.
+    let cases = [
+        (0.5, 2, 0.05, 0.2, 2),
+        (0.25, 2, 0.05, 0.4, 4),
+        (0.25, 20, 0.05, 4.0, 6),
+        (0.5, 2, 0.1, 0.4, 4),
+    ];
+    for (used, cost, share, budget, calls) in cases {
+        let rig = seedbed_rig(6);
+        let subs = subscriptions(now(), used, cost, &[]);
+        let settings = Settings {
+            weekly_share: share,
+            ..weekly_settings(&rig, &subs)
+        };
+        let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed], None);
+        assert_eq!(rig.turns(), calls, "{budget}");
+        let ends = if calls < 6 {
+            Stop::SpendLimit
+        } else {
+            Stop::Done
+        };
+        assert_eq!(stop, ends, "{budget}");
+        let named = totals.budget.as_ref().unwrap();
+        assert!((named.usd - budget).abs() < 1e-9, "{named}");
+        let total = report(&path.unwrap()).pop().unwrap();
+        assert_eq!(
+            total["budget"],
+            json!({"source": "estimate", "used": used, "usd": named.usd})
+        );
+        let line = totals.line(&stop, 1.0);
+        let want = format!(
+            " budget {budget:.4} (estimate, {:.0}% of the week used) in 1 s",
+            used * 100.0
+        );
+        assert!(line.contains(&want), "{line}");
+    }
+}
+
+#[test]
+fn an_explicit_max_usd_wins_and_asks_for_no_limit() {
+    let subs = subscriptions(now(), 0.5, 10, &[]);
+    for (max_usd, calls, ends) in [(0.0, 0, Stop::SpendLimit), (5.0, 3, Stop::Done)] {
+        let rig = seedbed_rig(3);
+        let settings = Settings {
+            max_usd: Some(max_usd),
+            ..weekly_settings(&rig, &subs)
+        };
+        let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed], None);
+        assert_eq!((stop.clone(), rig.turns()), (ends, calls));
+        let total = report(&path.unwrap()).pop().unwrap();
+        assert_eq!(
+            total["budget"],
+            json!({"source": "max_usd", "usd": max_usd})
+        );
+        let line = totals.line(&stop, 1.0);
+        let want = format!(" budget {max_usd:.4} (max_usd) in 1 s");
+        assert!(line.contains(&want), "{line}");
+    }
+    assert_eq!(subs.qbd.requests(), []);
+    assert_eq!(subs.gateway.requests(), []);
+}
+
+#[test]
+fn a_night_without_a_known_limit_runs_on_the_default_and_names_the_reason() {
+    let known = subscriptions(now(), 0.5, 10, &[]);
+    let unused = subscriptions(now(), 0.04, 10, &[]);
+    let logins = [login(
+        "login-1",
+        "vendor-a",
+        &[weekly(0.5, now() + 3 * DAY)],
+    )];
+    let no_ledger = Subscriptions::start(&Route::Ladder(&["vendor-a"]), &logins, None);
+    let rig = seedbed_rig(1);
+    let no_key = Settings {
+        qbd_bearer_file: None,
+        ..weekly_settings(&rig, &known)
+    };
+    let no_qbd = Settings {
+        qbd: rig.dir.path("no-qbd"),
+        ..weekly_settings(&rig, &known)
+    };
+    let cases = [
+        ("api.qbd_bearer_file is not set", no_key),
+        ("qbd cannot be reached", no_qbd),
+        ("404", weekly_settings(&rig, &no_ledger)),
+        ("is 0.04, under 0.05", weekly_settings(&rig, &unused)),
+    ];
+    for (want, settings) in cases {
+        let (budget, line) = done_with_budget(&rig, &settings);
+        assert_eq!(budget["source"], "default", "{want}");
+        assert_eq!(budget["usd"], json!(1.0), "{want}");
+        let reason = budget["reason"].as_str().unwrap();
+        assert!(reason.contains(want), "{want}: {reason}");
+        let named = format!(" budget 1.0000 (default: {reason}) in 1 s");
+        assert!(line.contains(&named), "{line}");
+    }
+    assert_eq!(known.qbd.requests(), [], "no bearer, no question");
+}
+
+#[test]
+fn a_stored_estimate_stands_in_for_fourteen_days() {
+    let rig = seedbed_rig(1);
+    let subs = subscriptions(now(), 0.04, 10, &[]);
+    let settings = Settings {
+        weekly_share: 0.1,
+        ..weekly_settings(&rig, &subs)
+    };
+    let made = now() - 2 * DAY;
+    store_estimate(&settings, made);
+    let (budget, line) = done_with_budget(&rig, &settings);
+    let day = paseka_engine::zone::rfc3339(made.cast_signed())[..10].to_owned();
+    assert_eq!(
+        budget,
+        json!({"source": "last estimate", "date": day, "usd": 2.0})
+    );
+    let want = format!(" budget 2.0000 (last estimate of {day}) in 1 s");
+    assert!(line.contains(&want), "{line}");
+
+    store_estimate(&settings, now() - 15 * DAY);
+    let (budget, _) = done_with_budget(&rig, &settings);
+    assert_eq!(budget["source"], "default");
+    let reason = budget["reason"].as_str().unwrap();
+    assert!(reason.contains("over 14 days old"), "{reason}");
+}
+
+#[test]
+fn a_budget_from_an_estimate_names_how_many_logins_it_leaves_out() {
+    let rig = seedbed_rig(1);
+    let without = ["login-2", "login-3"];
+    let current = subscriptions(now(), 0.5, 10, &without);
+    let (budget, line) = done_with_budget(&rig, &weekly_settings(&rig, &current));
+    assert_eq!(
+        (&budget["source"], &budget["left_out"]),
+        (&json!("estimate"), &json!(2))
+    );
+    assert!(line.contains(", logins left out: 2) in 1 s"), "{line}");
+
+    let stored = subscriptions(now(), 0.04, 10, &without[..1]);
+    let (budget, line) = done_with_budget(&rig, &weekly_settings(&rig, &stored));
+    assert_eq!(
+        (&budget["source"], &budget["left_out"]),
+        (&json!("last estimate"), &json!(1))
+    );
+    assert!(line.contains(", logins left out: 1) in 1 s"), "{line}");
+}
+
+/// The reserve of the accepted facts leaves an estimated budget as it leaves `max_usd`: the
+/// extraction stops sooner and the judge works without a budget of its own.
+#[test]
+fn the_judges_reserve_comes_out_of_an_estimated_budget() {
+    let subs = subscriptions(now(), 0.5, 1, &[]);
+    let run_with = |judge_reserve_tokens: u64| {
+        let rig = Rig::new(Vec::new(), conversations(6, 1));
+        rig.state.lock().unwrap().hinting = Hinting::Entity;
+        parallel_model(&rig.gateway, 1_000, 1, town_of);
+        let settings = Settings {
+            sources: vec!["*".to_owned()],
+            weekly_share: 0.006,
+            judge_max_usd: 0.0,
+            judge_reserve_tokens,
+            ..weekly_settings(&rig, &subs)
+        };
+        rig.run(&settings, &[Stage::History, Stage::Judge], None).1
+    };
+    let unreserved = run_with(0);
+    assert_eq!((unreserved.sessions, unreserved.judged), (6, 0));
+    let reserved = run_with(2_000);
+    assert!((1..6).contains(&reserved.sessions), "{}", reserved.sessions);
+    assert!(reserved.judge_reserved > 0.0);
+    assert!(reserved.judged >= 1);
+    assert!(reserved.usd <= 0.012 + 1e-9, "{}", reserved.usd);
+    let budget = reserved.budget.unwrap();
+    assert!((budget.usd - 0.012).abs() < 1e-9, "{budget}");
+    assert!(matches!(budget.source, Source::Estimate { .. }), "{budget}");
+}
+
+#[test]
+fn a_dry_run_and_a_run_without_extraction_ask_for_no_limit() {
+    let subs = subscriptions(now(), 0.5, 10, &[]);
+    let rig = seedbed_rig(1);
+    let settings = weekly_settings(&rig, &subs);
+    let options = Options {
+        dry_run: true,
+        stages: vec![Stage::Seedbed, Stage::History],
+        limit_sessions: None,
+    };
+    let (stop, totals, path) = night::run(&settings, &options, None, &mut Vec::new());
+    assert_eq!((stop, path), (Stop::Done, None));
+    assert_eq!(totals.budget, None);
+    let state = settings.state.as_ref().unwrap();
+    assert!(!state.exists());
+
+    let (stop, _, path) = rig.run(&settings, &[Stage::Forget, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    let total = report(&path.unwrap()).pop().unwrap();
+    assert_eq!(total["budget"], Value::Null);
+    assert!(!state.join(WEEKLY_LIMITS).exists());
+    assert_eq!(subs.qbd.requests(), []);
+    assert_eq!(subs.gateway.requests(), []);
+}
+
+/// The settings of a `paseka.toml` with `night` as its `[night]` section, under the variable
+/// `env`.
+fn read_night(night: &str, env: Option<(&str, &str)>) -> Result<Settings, String> {
+    let dir = Scratch::new();
+    let path = dir.path("paseka.toml");
+    std::fs::write(&path, format!("[night]\n{night}\n")).unwrap();
+    let env = |name: &str| {
+        env.filter(|(key, _)| *key == name)
+            .map(|(_, value)| OsString::from(value))
+    };
+    let config = Config::read(Some(&path), &env).map_err(|e| e.to_string())?;
+    Settings::read(&config, &env).map_err(|e| e.to_string())
+}
+
+#[test]
+fn the_budget_keys_are_read_and_a_share_outside_its_range_is_refused() {
+    let keys = |night: &str, env| {
+        let settings = read_night(night, env).unwrap();
+        (settings.max_usd, settings.weekly_share)
+    };
+    assert_eq!(keys("", None), (None, 0.05));
+    assert_eq!(
+        keys("max_usd = \"0\"\nweekly_share = \"0.2\"", None),
+        (Some(0.0), 0.2)
+    );
+    assert_eq!(keys("weekly_share = 1", None), (None, 1.0));
+    assert_eq!(
+        keys("max_usd = \"2.5\"", Some(("PASEKA_NIGHT_MAX_USD", "0"))),
+        (Some(0.0), 0.05)
+    );
+    assert_eq!(
+        keys(
+            "weekly_share = \"0.2\"",
+            Some(("PASEKA_NIGHT_WEEKLY_SHARE", "0.1"))
+        ),
+        (None, 0.1)
+    );
+    for share in ["0", "-0.1", "1.01", "half"] {
+        let why = read_night(&format!("weekly_share = \"{share}\""), None).unwrap_err();
+        assert!(why.contains("night.weekly_share"), "{share}: {why}");
+    }
 }

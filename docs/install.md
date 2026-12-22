@@ -415,9 +415,10 @@ lacks ([connectors](connectors.md#the-released-connectors-gmail-and-calendar)). 
 without `[connectors]` (profile `minimal`, or a file of an older release before a rerun) leaves
 `paseka-connectors` off: its runner exits 2 with `paseka-connectors: missing connectors.dir`. The night gardener
 (`paseka-night.timer`, ADR-0078, `docs/dev/runbooks/night-gardener.md`) sorts the seedbed and the
-dialogue into the garden's facts every night on route `small`, within a budget of 1 USD by
-default or the `night.max_usd` you set, which is only a notional cap on a subscription login. It
-also installs the garden's embedder model
+archive into the garden's facts every night on route `small`. It spends about 5% of the weekly
+limit of the subscriptions behind that route (`night.weekly_share`), or 1 USD while that limit is
+not known, as without root mode; `night.max_usd` sets a fixed budget instead. On a subscription
+login these USD are only a notional cap. It also installs the garden's embedder model
 (ADR-0171): from a release downloaded by tag, its asset `paseka-garden-e5-small.paseka-infer`
 (multilingual-e5-small converted for paseka's encoder, about 121 MiB), downloaded only when the
 installed model lacks the bytes of the asset's `.sha256` line, or with `--model FILE` that file

@@ -1,8 +1,9 @@
 # paseka night gardener (user unit, ADR-0078): `paseka-engine night` runs once and exits. It clears
 # the garden's forget queue, sorts the seedbed and the history of the archive sources in
-# night.sources into the garden through the model on night.route, within night.max_usd. It reaches
-# the gateway, the garden and the archive only by their sockets and writes only its state
-# directory: the cursor and the run reports. paseka-night.timer starts it; it has no [Install].
+# night.sources into the garden through the model on night.route, within night.weekly_share of the
+# weekly limit of the route's subscriptions or a fixed night.max_usd. It reaches the gateway, qbd,
+# the garden and the archive only by their sockets and writes only its state directory: the queue,
+# the last weekly limits and the run reports. paseka-night.timer starts it; it has no [Install].
 [Unit]
 Description=paseka night gardener
 OnFailure=paseka-alert@%N.service
@@ -30,7 +31,7 @@ ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=%S/paseka/night
 PrivateTmp=yes
-# The gateway, the garden and the archive by their sockets; no network.
+# The gateway, qbd, the garden and the archive by their sockets; no network.
 RestrictAddressFamilies=AF_UNIX
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
