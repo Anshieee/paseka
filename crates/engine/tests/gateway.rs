@@ -4,13 +4,16 @@ mod fake_gateway;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fake_gateway::{Answer, FakeGateway, STREAM_HEAD, chunk, gateway_error, json_bytes, line};
+use fake_gateway::{
+    Answer, FakeGateway, STREAM_HEAD, Scratch, chunk, full_listener, gateway_error, json_bytes,
+    line,
+};
 use paseka_contracts::generated::c4g::{
     CancelAnswer, Error as GatewayError, ErrorClass, EventType, RoutesAnswer, StopReason,
     StreamEvent, TurnRequest,
@@ -414,19 +417,9 @@ fn routes_gets_the_routes_answer() {
 
 #[test]
 fn a_full_listen_backlog_ends_the_connect_with_a_timeout() {
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
-
-    let fake = FakeGateway::start(Vec::new());
-    let socket = fake.socket().with_file_name("full.sock");
-    let listener =
-        rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).expect("socket");
-    rustix::net::bind(
-        &listener,
-        &SocketAddrUnix::new(socket.as_path()).expect("addr"),
-    )
-    .expect("bind");
-    rustix::net::listen(&listener, 0).expect("listen");
-    let _queued = UnixStream::connect(&socket).expect("first connect fills the backlog");
+    let dir = Scratch::new();
+    let socket = dir.path("full.sock");
+    let _full = full_listener(&socket);
 
     let start = Instant::now();
     let out = Client::new(&socket, SHORT, SLOW).routes();

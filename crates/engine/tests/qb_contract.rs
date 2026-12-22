@@ -1199,6 +1199,10 @@ fn qb_gives_the_weekly_limit_its_ledger_and_its_state_to_the_bearer_alone() {
     };
     let why = reason(limit("chat", BEARER));
     assert!(why.contains("begins inside"), "{why}");
+    let wrong = "another-synthetic-bearer";
+    let why = reason(limit("chat", wrong));
+    assert!(why.contains("401 unauthorized"), "{why}");
+    assert!(!why.contains(wrong), "{why}");
 
     backdate(&qb.dir.path("usage.jsonl"), started - 8 * day);
     let cost = Prices::DEFAULT.cost(&usage(12));
@@ -1206,16 +1210,18 @@ fn qb_gives_the_weekly_limit_its_ledger_and_its_state_to_the_bearer_alone() {
         limit("chat", BEARER),
         Limit::Current {
             usd: cost / 0.5,
-            used: 0.5
+            used: 0.5,
+            left_out: 0
         }
     );
     let why = reason(limit("chain", BEARER));
     assert!(why.contains("chain of pins"), "{why}");
 
-    let wrong = "another-synthetic-bearer";
-    let why = reason(limit("chat", wrong));
-    assert!(why.contains("401 unauthorized"), "{why}");
-    assert!(!why.contains(wrong), "{why}");
+    let stored = limit("chat", wrong);
+    assert!(
+        matches!(stored, Limit::Stored { left_out: 0, .. }),
+        "{stored:?}"
+    );
 }
 
 /// Every item of one turn of `request` against a fake answering `answer`.
