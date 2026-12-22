@@ -47,6 +47,27 @@ STEPS_SKIP = HEAD + """  shards:
 """
 
 
+FLOW_STRATEGY = HEAD + """  shards:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    strategy: {matrix: {shard: [a, b]}}
+    steps:
+      - run: true
+"""
+
+REINDENTED = """name: CI
+jobs: # every job below is indented by four, its keys by eight
+    shards:
+        if: ${{ github.event_name == 'pull_request' }}
+        runs-on: ubuntu-24.04
+        strategy:
+            matrix:
+                shard: [a, b]
+        steps:
+            - run: true
+"""
+
+
 class Lint(unittest.TestCase):
     def run_lint(self, *texts: str) -> tuple[int, str]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,6 +112,34 @@ class Lint(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("w1.yml:10:", out)
         self.assertNotIn("w0.yml", out)
+
+    def test_a_flow_style_strategy_is_checked(self):
+        status, out = self.run_lint(FLOW_STRATEGY)
+        self.assertEqual(status, 1)
+        self.assertIn("matrix job `shards`", out)
+        allowed = FLOW_STRATEGY.replace(
+            "github.event_name == 'pull_request'", "!cancelled()"
+        )
+        self.assertEqual(self.run_lint(allowed)[0], 0)
+        no_matrix = FLOW_STRATEGY.replace("{matrix: {shard: [a, b]}}", "{fail-fast: false}")
+        self.assertEqual(self.run_lint(no_matrix)[0], 0)
+
+    def test_a_reindented_matrix_job_is_checked(self):
+        status, out = self.run_lint(REINDENTED)
+        self.assertEqual(status, 1)
+        self.assertIn("w0.yml:3: matrix job `shards`", out)
+        allowed = REINDENTED.replace(
+            "github.event_name == 'pull_request'", "!cancelled()"
+        )
+        self.assertEqual(self.run_lint(allowed)[0], 0)
+
+    def test_a_job_that_cannot_be_parsed_is_refused_by_name(self):
+        inline = HEAD + "  shards: {strategy: {matrix: {shard: [a]}}, if: failure()}\n"
+        alias = FLOW_STRATEGY.replace("{matrix: {shard: [a, b]}}", "*shared-strategy")
+        for text in (inline, alias):
+            status, out = self.run_lint(text)
+            self.assertEqual(status, 1)
+            self.assertIn("cannot check job `shards`", out)
 
     def test_no_workflow_is_a_usage_error(self):
         with contextlib.redirect_stderr(io.StringIO()):

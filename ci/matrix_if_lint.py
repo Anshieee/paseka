@@ -1,6 +1,7 @@
 """`python3 ci/matrix_if_lint.py WORKFLOW...` exits 1 with an error annotation per matrix job whose
-job-level `if:` is anything but `!cancelled()` or `always()`, else 0; 2 on usage. Stdlib only, on
-the block layout of the workflows here (jobs at two spaces, their keys at four).
+job-level `if:` is anything but `!cancelled()` or `always()`, and per job whose layout it cannot
+parse, else 0; 2 on usage. Stdlib only: it reads the block layout at any consistent indentation
+and a flow-style `strategy:`, so neither passes unchecked.
 """
 
 # GitHub evaluates a job's `if:` before it expands the matrix: a skipped matrix job posts one check
@@ -13,9 +14,9 @@ import sys
 from pathlib import Path
 
 ALLOWED = {"!cancelled()", "always()"}
-JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
-KEY = re.compile(r"^    ([A-Za-z0-9_-]+):\s*(.*)$")
-MATRIX = re.compile(r"^      matrix:")
+KEY = re.compile(r"^( *)(['\"]?)([A-Za-z0-9_-]+)\2\s*:\s*(.*)$")
+FLOW_MATRIX = re.compile(r"(?<![A-Za-z0-9_-])['\"]?matrix['\"]?\s*:")
+ANCHOR = re.compile(r"^&[A-Za-z0-9_-]+\s*(.*)$")
 
 
 def condition(value: str) -> str:
@@ -28,35 +29,73 @@ def condition(value: str) -> str:
     return "".join(value.split())
 
 
-def jobs(text: str) -> list[tuple[str, int, list[str]]]:
-    """Each job under the top-level `jobs:` with its 1-based line number and its body lines."""
-    found: list[tuple[str, int, list[str]]] = []
+def inline_value(value: str) -> str:
+    """A mapping value on its key's line, without a comment or a lone anchor; '' for a block."""
+    value = value.strip()
+    if value.startswith("#"):
+        return ""
+    anchor = ANCHOR.match(value)
+    if anchor:
+        value = anchor.group(1).strip()
+    return "" if value.startswith("#") else value
+
+
+def jobs(text: str) -> list[tuple[str, int, list[str], str | None]]:
+    """Each job under the top-level `jobs:` with its 1-based line number, its body lines and, when
+    its layout cannot be parsed, why. Jobs sit at the indentation of the first of them, whatever
+    that is, so a consistently reindented workflow is read rather than passed over."""
+    found: list[tuple[str, int, list[str], str | None]] = []
     inside = False
+    job_indent: int | None = None
     for number, line in enumerate(text.splitlines(), 1):
-        if line and not line[0].isspace() and not line.startswith("#"):
-            inside = line.rstrip() == "jobs:"
+        if not line.strip() or line.lstrip().startswith("#"):
+            if inside and found:
+                found[-1][2].append(line)
+            continue
+        match = KEY.match(line)
+        if match and not match.group(1):
+            inside = match.group(3) == "jobs"
+            job_indent = None
+            if inside and inline_value(match.group(4)):
+                flow = re.search(r"[{,]\s*['\"]?([A-Za-z0-9_-]+)['\"]?\s*:", match.group(4))
+                found.append((flow.group(1) if flow else "jobs", number, [],
+                              "`jobs:` is written inline"))
+                inside = False
             continue
         if not inside:
             continue
-        match = JOB.match(line)
         if match:
-            found.append((match.group(1), number, []))
-        elif found:
+            if job_indent is None:
+                job_indent = len(match.group(1))
+            if len(match.group(1)) == job_indent:
+                problem = "it is written inline" if inline_value(match.group(4)) else None
+                found.append((match.group(3), number, [], problem))
+                continue
+        if found:
             found[-1][2].append(line)
     return found
 
 
-def job_if(body: list[str]) -> str | None:
+def key_indent(body: list[str]) -> int | None:
+    """The indentation of a job's own keys: that of the first key in its body."""
+    for line in body:
+        match = KEY.match(line)
+        if match:
+            return len(match.group(1))
+    return None
+
+
+def job_if(body: list[str], indent: int) -> str | None:
     """The job-level `if:` of a job's body lines, block scalars joined; None without one."""
     for index, line in enumerate(body):
         match = KEY.match(line)
-        if match is None or match.group(1) != "if":
+        if match is None or len(match.group(1)) != indent or match.group(3) != "if":
             continue
-        value = match.group(2).split(" #", 1)[0].strip()
+        value = match.group(4).split(" #", 1)[0].strip()
         if value[:1] in (">", "|"):
             parts = []
             for rest in body[index + 1:]:
-                if rest.strip() and not rest.startswith("     "):
+                if rest.strip() and len(rest) - len(rest.lstrip(" ")) <= indent:
                     break
                 parts.append(rest.strip())
             value = " ".join(parts)
@@ -64,28 +103,60 @@ def job_if(body: list[str]) -> str | None:
     return None
 
 
-def has_matrix(body: list[str]) -> bool:
+def has_matrix(body: list[str], indent: int) -> bool | None:
+    """Whether a job expands a matrix, block or flow style; None when its `strategy:` is neither,
+    as with an alias, so a matrix could hide in it unchecked."""
     in_strategy = False
-    for line in body:
+    for index, line in enumerate(body):
         match = KEY.match(line)
-        if match:
-            in_strategy = match.group(1) == "strategy"
-        elif in_strategy and MATRIX.match(line):
+        if match is None:
+            continue
+        if len(match.group(1)) == indent:
+            in_strategy = match.group(3) == "strategy"
+            if not in_strategy:
+                continue
+            value = inline_value(match.group(4))
+            if not value:
+                continue
+            if not value.startswith("{"):
+                return None
+            flow, depth = value, value.count("{") - value.count("}")
+            for rest in body[index + 1:]:
+                if depth <= 0:
+                    break
+                flow += " " + rest.strip()
+                depth += rest.count("{") - rest.count("}")
+            if FLOW_MATRIX.search(flow):
+                return True
+            in_strategy = False
+        elif in_strategy and len(match.group(1)) > indent and match.group(3) == "matrix":
             return True
     return False
 
 
 def findings(path: Path) -> list[str]:
-    """Every matrix job of the workflow at ``path`` whose job-level `if:` can skip it."""
+    """Every matrix job of the workflow at ``path`` whose job-level `if:` can skip it, and every
+    job whose layout cannot be parsed well enough to tell."""
     found = []
-    for name, number, body in jobs(path.read_text(encoding="utf-8")):
-        if not has_matrix(body):
-            continue
-        value = job_if(body)
-        if value is not None and condition(value) not in ALLOWED:
-            found.append(f"{path}:{number}: matrix job `{name}` has `if: {value}`; a skipped "
-                         "matrix posts no per-entry check: run it on `!cancelled()` and skip "
-                         "its steps instead")
+    for name, number, body, problem in jobs(path.read_text(encoding="utf-8")):
+        if problem is None:
+            indent = key_indent(body)
+            if indent is None:
+                continue
+            matrix = has_matrix(body, indent)
+            if matrix is None:
+                problem = "its `strategy:` is neither a block nor a flow mapping"
+            elif matrix:
+                value = job_if(body, indent)
+                if value is not None and condition(value) not in ALLOWED:
+                    found.append(f"{path}:{number}: matrix job `{name}` has `if: {value}`; a "
+                                 "skipped matrix posts no per-entry check: run it on "
+                                 "`!cancelled()` and skip its steps instead")
+                continue
+            else:
+                continue
+        found.append(f"{path}:{number}: cannot check job `{name}`: {problem}; write it as a "
+                     "block mapping so a matrix `if:` cannot skip it unchecked")
     return found
 
 
