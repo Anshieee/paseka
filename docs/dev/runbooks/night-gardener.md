@@ -104,7 +104,14 @@ Nothing is sent to the model and nothing is written, so the archive is asked for
 counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
 `<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only. The summary
 line on stderr ends with the source segments of section 4, counting as taken what a run would
-send. With `sources = "*"` the line of `c` is empty: the queue has no dry run (ADR-0186).
+send.
+
+With `sources = "*"` (ADR-0186) `items` counts every entry of the archive, `sessions` the units no
+earlier night and no walk before the switch did, and `calls` is smaller than `sessions` when small
+units share a call; `--limit-sessions` then bounds the calls, and `waiting` is 0. Labels and quotas
+are not estimated: a run whose budget does not fit every unit also spends up to 12% of it on label
+calls, and sends the units in another order. The dry run reads the text of every pending unit,
+so it takes longer the more is left.
 
 Roll back: nothing to undo.
 
@@ -154,7 +161,10 @@ Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`
 source; `; <source> empty` when the archive listed nothing new for it; `; <source> not_reached`
 when the run stopped before it. The reasons (ADR-0078 section 5): `role` (a role outside
 `night.roles` or blank text), `no_session` (no session key in `external_id`), `given_up`,
-`waiting`, `earlier` (done by a run that stopped inside its window) and `not_reached`. A source
+`waiting`, `earlier` (done by an earlier run) and `not_reached`. With `sources = "*"` `role` counts
+the entries the screen dropped, `earlier` those an earlier night sent or, before the switch from a
+list, the walk whose `cursor.json` is in the state directory, and `not_reached` those left in the
+queue; a source with nothing new reads `taken 0` with its past in `earlier`. A source
 that reads `empty` night after night while it should have new history is a misspelt name in
 `night.sources` or a source the archive no longer imports: the archive answers both as it answers
 a source with nothing new. A source whose entries all land in `role` or `no_session` has a

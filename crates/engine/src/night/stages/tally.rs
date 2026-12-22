@@ -30,7 +30,7 @@ pub enum Skip {
     GivenUp,
     /// Its part failed and is tried again on a later run.
     Waiting,
-    /// Its part was done by an earlier run whose window this run reads again.
+    /// An earlier run did its part.
     Earlier,
     /// The run stopped before its part.
     NotReached,

@@ -23,10 +23,10 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Extracted, Fail, MAX_TOKENS, Night, Repeat, STATE, Screened, Stop, TRIES, Usage,
-    history_proposal, need, tally, tried,
+    Estimate, Extracted, Fail, MAX_TOKENS, Night, Repeat, STATE, Screened, Stage, Stop, TRIES,
+    Usage, history_proposal, need, tally, tried,
 };
-use crate::night::client::{Archive, Garden};
+use crate::night::client::{Archive, Garden, LIST_PAGE, runs};
 use crate::night::extract::{
     self, About, CallError, Candidate, History, Model, QUEUE_SYSTEM, Reply,
 };
@@ -37,13 +37,12 @@ use crate::night::inventory::{
 use crate::night::people;
 use crate::night::render::{self, Message};
 use crate::night::spend::{Prices, estimate_tokens};
+use crate::night::state::{Cursor, Source};
 use crate::wire::c4g::StopReason;
 use crate::wire::c7::{ProposalStatus, ProposeRequest, SeedbedDoneItem, SourceKind};
 use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Producer, ReadRequest};
 use crate::zone;
 
-/// Entries per stock page.
-const STOCK_PAGE: u64 = 500;
 /// The file of the units done, one `source<TAB>unit<TAB>seq` per line: a unit and the highest
 /// entry `seq` it covered.
 const DONE: &str = "queue-done.txt";
@@ -56,14 +55,26 @@ const PACK_SMALL: u64 = 2_500;
 /// Most units of one pack.
 const PACK_UNITS: usize = 16;
 
-/// What became of a unit in this run.
+/// What became of a unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Pending,
     /// In a call in flight.
     Taken,
-    Done,
+    /// Done before this run, by an earlier night or the walk.
+    Earlier,
+    /// Sent by this run; in a dry run, estimated.
+    Sent,
+    /// Read by this run and without a text to send.
+    Blank,
     Failed,
+}
+
+impl State {
+    /// Whether nothing of the unit is left to send.
+    fn done(self) -> bool {
+        matches!(self, Self::Earlier | Self::Sent | Self::Blank)
+    }
 }
 
 /// One unit of the queue: a run of a session's or dialogue's messages, a whole document, a
@@ -128,15 +139,24 @@ impl Stock {
         (self.units.len() - 1) as u32
     }
 
-    /// Adds `seq` of `tokens` to the open unit of `session`, or to a new part when it would pass
-    /// [`UNIT_TOKENS`] or when the open unit is done and `cover` does not cover `seq`; the unit's
-    /// index. A new part is done when `cover` covers `seq` for its key.
-    fn message(&mut self, open: &str, base: Unit, seq: u64, tokens: u64, cover: &Cover) -> u32 {
+    /// The units `row` is in: its one unit, or every part of a document read in parts.
+    fn units_of(&self, row: &Row) -> &[Unit] {
+        if row.unit == u32::MAX {
+            return &[];
+        }
+        let first = row.unit as usize;
+        &self.units[first..first + row.parts.max(1) as usize]
+    }
+
+    /// Adds `item` of `tokens` to the open unit of `open`, or to a new part when it would pass
+    /// [`UNIT_TOKENS`] or when the open unit is done and `cover` does not cover `item`; the unit's
+    /// index. A new part is done when `cover` covers `item` for its key.
+    fn message(&mut self, open: &str, base: Unit, item: &Item, tokens: u64, cover: &Cover) -> u32 {
         if let Some(&at) = self.open.get(open) {
             let unit = &mut self.units[at as usize];
             let fits = unit.tokens + tokens <= UNIT_TOKENS || unit.seqs.is_empty();
-            if fits && (unit.state != State::Done || cover.covers(&unit.key, seq)) {
-                unit.seqs.push(seq);
+            if fits && (!unit.state.done() || cover.covers(&unit.key, item)) {
+                unit.seqs.push(item.seq);
                 unit.tokens += tokens;
                 unit.remember |= base.remember;
                 return at;
@@ -151,11 +171,11 @@ impl Stock {
         } else {
             format!("{}#{n}", base.key)
         };
-        let state = cover.state(&key, seq);
+        let state = cover.state(&key, item);
         let at = self.unit(Unit {
             key,
             part: n,
-            seqs: vec![seq],
+            seqs: vec![item.seq],
             tokens,
             state,
             ..base
@@ -171,15 +191,15 @@ impl Night<'_> {
         let garden = self.garden()?;
         let archive = self.archive()?;
         let dir = need(self.state.as_ref(), STATE)?;
+        let floor = self.cursor()?;
         self.pull(&archive);
-        let done_error = |e: std::io::Error| format!("{}: {e}", dir.join(DONE).display());
-        let mut done = read_done(&dir).map_err(done_error)?;
+        let mut done = self.done_before()?;
         self.people = people::Ledger::read(&dir)
             .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))?;
-        let mut stock = self.stock(&archive, &mut done)?;
+        let mut stock = self.stock(&archive, &mut done, &floor)?;
         if done.written.is_some() {
             done.settle_rest();
-            write_done(&dir, &done).map_err(done_error)?;
+            write_done(&dir, &done).map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
         }
         self.totals.stock_entries = stock.rows.len() as u64;
         self.totals.stock_groups = stock.groups.list.len() as u64;
@@ -209,9 +229,57 @@ impl Night<'_> {
         }
     }
 
+    /// The dry run of [`Night::queue`]: the same stock, then the calls of every pending unit by
+    /// rank, each read and priced by its prompt, up to `--limit-sessions` calls. The groups are
+    /// ranked without labels, and neither the budget nor the quotas stop it.
+    pub(super) fn dry_queue(&mut self) -> Result<Stop, Fail> {
+        let archive = self.archive()?;
+        let floor = self.cursor()?;
+        let mut done = self.done_before()?;
+        let mut stock = self.stock(&archive, &mut done, &floor)?;
+        let order = self.rank(&mut stock);
+        let queues = unit_order(&stock);
+        let mut estimate = Estimate {
+            items: stock.rows.len() as u64,
+            ..Estimate::default()
+        };
+        let limit = self.options.limit_sessions.unwrap_or(u64::MAX);
+        for &g in &order {
+            let mut next = 0;
+            while let Some(&u) = queues[g].get(next).filter(|_| self.tried < limit) {
+                if stock.units[u].state != State::Pending {
+                    next += 1;
+                    continue;
+                }
+                let units = self.pack(&stock, &queues[g], &mut next);
+                let Some(job) = self.prepare(&archive, &mut stock, &units)? else {
+                    continue;
+                };
+                estimate.sessions += job.units.len() as u64;
+                estimate.messages += job.kept as u64;
+                self.estimate_call(&mut estimate, QUEUE_SYSTEM, &job.prompt);
+                for &sent in &job.units {
+                    stock.units[sent].state = State::Sent;
+                }
+            }
+        }
+        self.count_sources(&stock);
+        self.print(Stage::History, &estimate)?;
+        Ok(Stop::Done)
+    }
+
+    /// The units earlier nights marked done; none without a state directory.
+    fn done_before(&self) -> Result<Done, Fail> {
+        self.state.as_ref().map_or_else(
+            || Ok(Done::default()),
+            |dir| read_done(dir).map_err(|e| format!("{}: {e}", dir.join(DONE).display())),
+        )
+    }
+
     /// Takes stock of every source the archive names, page by page with the head of each text,
-    /// each unit `done` covers already done; settles the two-field lines of every source listed.
-    fn stock(&mut self, archive: &Archive, done: &mut Done) -> Result<Stock, Fail> {
+    /// each unit `done` or the walk's cursor `floor` covers already done; settles the two-field
+    /// lines of every source listed.
+    fn stock(&mut self, archive: &Archive, done: &mut Done, floor: &Cursor) -> Result<Stock, Fail> {
         let sources = self.send(Repeat::Always, || archive.sources())?;
         let mut stock = Stock::default();
         let mut seen = Seen::default();
@@ -226,7 +294,7 @@ impl Night<'_> {
                     archive.list(&ListRequest {
                         source: source.source.clone(),
                         after: Some(after),
-                        limit: Some(STOCK_PAGE),
+                        limit: Some(LIST_PAGE),
                         text_chars: Some(HEAD_CHARS),
                         lengths: Some(true),
                     })
@@ -240,6 +308,7 @@ impl Night<'_> {
                         done,
                         source: &source.source,
                         legacy,
+                        floor: floor.get(&source.source),
                     };
                     take(
                         &mut stock,
@@ -264,7 +333,7 @@ impl Night<'_> {
             "entries": stock.rows.len(),
             "groups": stock.groups.list.len(),
             "units": stock.units.len(),
-            "done_before": stock.units.iter().filter(|u| u.state == State::Done).count(),
+            "done_before": stock.units.iter().filter(|u| u.state.done()).count(),
         });
         self.line(&line)?;
         Ok(stock)
@@ -653,7 +722,7 @@ impl Night<'_> {
             let unit = stock.units[u].clone();
             let messages = self.read_unit(archive, &job.source, &unit)?;
             if messages.is_empty() {
-                stock.units[u].state = State::Done;
+                stock.units[u].state = State::Blank;
                 continue;
             }
             job.units.push(u);
@@ -862,7 +931,7 @@ impl Night<'_> {
             );
             let put = self.send(Repeat::Always, || archive.forest_put(&record))?;
             forest.get_or_insert(put.id);
-            stock.units[u].state = State::Done;
+            stock.units[u].state = State::Sent;
             whole += 1;
             append_done(dir, &job.source, &unit)
                 .map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
@@ -991,7 +1060,7 @@ impl Night<'_> {
         Ok(messages)
     }
 
-    /// The entries of `seqs` of `source`, read from the first to the last in pages.
+    /// The entries of the ascending `seqs` of `source`, read over their [`runs`].
     fn entries(
         &mut self,
         archive: &Archive,
@@ -999,39 +1068,38 @@ impl Night<'_> {
         seqs: &[u64],
         shape: Shape,
     ) -> Result<Vec<Listed>, Fail> {
-        let (Some(&first), Some(&last)) = (seqs.first(), seqs.last()) else {
-            return Ok(Vec::new());
-        };
         let text_chars = if shape == Shape::Message {
             self.settings.message_chars as u64
         } else {
             DOC_CHARS
         };
         let mut out = Vec::new();
-        let mut after = first - 1;
-        loop {
-            let page = self.send(Repeat::Always, || {
-                archive.list(&ListRequest {
-                    source: source.to_owned(),
-                    after: Some(after),
-                    limit: Some(STOCK_PAGE.min(last - after)),
-                    text_chars: Some(text_chars),
-                    lengths: None,
-                })
-            })?;
-            for entry in page.entries {
-                after = entry.seq;
-                if entry.seq > last {
-                    return Ok(out);
-                }
-                if seqs.binary_search(&entry.seq).is_ok() {
-                    out.push(entry);
-                }
-            }
-            if !page.more || after >= last {
-                return Ok(out);
+        for (first, last) in runs(seqs) {
+            let mut after = first - 1;
+            while after < last {
+                let page = self.send(Repeat::Always, || {
+                    archive.list(&ListRequest {
+                        source: source.to_owned(),
+                        after: Some(after),
+                        limit: Some(last - after),
+                        text_chars: Some(text_chars),
+                        lengths: None,
+                    })
+                })?;
+                let end = page.entries.last().map(|e| e.seq);
+                // A page of a sparse source reaches past the run, into the next one's entries.
+                out.extend(
+                    page.entries
+                        .into_iter()
+                        .filter(|e| e.seq <= last && seqs.binary_search(&e.seq).is_ok()),
+                );
+                let Some(end) = end.filter(|_| page.more) else {
+                    break;
+                };
+                after = end;
             }
         }
+        Ok(out)
     }
 
     /// The forest record of `unit`: its summary and each linked entry once.
@@ -1104,7 +1172,7 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
     for unit in &stock.units {
         let at = &mut units_of[unit.group as usize];
         at.0 += 1;
-        at.1 += usize::from(unit.state == State::Done);
+        at.1 += usize::from(unit.state.done());
     }
     let groups: Vec<Value> = order
         .iter()
@@ -1115,7 +1183,7 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
         "sources": stock.sources,
         "entries": stock.rows.len(),
         "units": stock.units.len(),
-        "units_done": stock.units.iter().filter(|u| u.state == State::Done).count(),
+        "units_done": stock.units.iter().filter(|u| u.state.done()).count(),
         "groups": groups,
     });
     write_file(dir, "queue.json", &serde_json::to_vec_pretty(&queue)?)?;
@@ -1124,7 +1192,7 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
     for &g in order {
         for &u in &queues[g] {
             let unit = &stock.units[u];
-            if unit.state == State::Done {
+            if unit.state.done() {
                 continue;
             }
             place += 1;
@@ -1141,10 +1209,9 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
     write_file(dir, "queue-units.tsv", text.as_bytes())?;
     let mut text = String::from("source\tseq\tstate\trank\n");
     for row in &stock.rows {
-        let state = if row.verdict == Verdict::Kept && row.unit < u32::MAX {
-            let first = row.unit as usize;
-            let parts = &stock.units[first..first + row.parts.max(1) as usize];
-            let done = parts.iter().filter(|u| u.state == State::Done).count();
+        let parts = stock.units_of(row);
+        let state = if row.verdict == Verdict::Kept && !parts.is_empty() {
+            let done = parts.iter().filter(|u| u.state.done()).count();
             if done == parts.len() {
                 "sent"
             } else if done > 0 {
@@ -1169,7 +1236,8 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
 }
 
 impl Night<'_> {
-    /// The counts of each source for the summary line: entries sent and entries screened.
+    /// The counts of each source for the summary line. An entry counts by its units: not reached
+    /// while one is left, taken when this run sent one, else earlier.
     fn count_sources(&mut self, stock: &Stock) {
         let mut counts: Vec<tally::SourceCounts> = stock
             .sources
@@ -1179,13 +1247,16 @@ impl Night<'_> {
             .collect();
         for row in &stock.rows {
             let c = &mut counts[row.source as usize];
-            let sent = row.unit != u32::MAX
-                && stock.units[row.unit as usize].state == State::Done
-                && row.verdict == Verdict::Kept;
-            if sent {
-                c.taken += 1;
-            } else if row.verdict == Verdict::Kept {
+            let units = stock.units_of(row);
+            let any = |state: State| units.iter().any(|u| u.state == state);
+            if row.verdict != Verdict::Kept {
+                c.skip(tally::Skip::Role, 1);
+            } else if units.is_empty() || units.iter().any(|u| !u.state.done()) {
                 c.skip(tally::Skip::NotReached, 1);
+            } else if any(State::Sent) {
+                c.taken += 1;
+            } else if any(State::Earlier) {
+                c.skip(tally::Skip::Earlier, 1);
             } else {
                 c.skip(tally::Skip::Role, 1);
             }
@@ -1239,6 +1310,11 @@ fn take(
     if verdict != Verdict::Kept {
         return;
     }
+    let item = Item {
+        seq: entry.seq,
+        session: key.session(),
+        who: entry.who.as_deref(),
+    };
     let owner = inventory::owner_role(entry.who.as_deref());
     let remember = owner && key.shape == Shape::Message && inventory::asks_to_remember(&entry.text);
     {
@@ -1280,7 +1356,7 @@ fn take(
                 ..base
             };
             let open = format!("{s}\u{1f}{}", base.key);
-            let u = stock.message(&open, base, entry.seq, unit_tokens, cover);
+            let u = stock.message(&open, base, &item, unit_tokens, cover);
             stock.rows[row].unit = u;
         }
         Shape::Document => {
@@ -1296,7 +1372,7 @@ fn take(
                 let first = stock.units.len() as u32;
                 for part in 1..=parts {
                     let name = format!("{}#p{part}", key.unit);
-                    let state = cover.state(&name, entry.seq);
+                    let state = cover.state(&name, &item);
                     stock.unit(Unit {
                         key: name,
                         seqs: vec![entry.seq],
@@ -1313,7 +1389,7 @@ fn take(
                 let u = stock.unit(Unit {
                     seqs: vec![entry.seq],
                     tokens: inventory::tokens_of(&entry.text, len.min(DOC_CHARS)),
-                    state: cover.state(&key.unit, entry.seq),
+                    state: cover.state(&key.unit, &item),
                     ..base
                 });
                 stock.rows[row].unit = u;
@@ -1381,8 +1457,14 @@ fn resolve_slices(stock: &mut Stock, done: &Done) {
             done,
             source: &source,
             legacy: 0,
+            floor: None,
         };
-        let u = stock.message(&open, base, row.seq, slice.tokens, &cover);
+        let item = Item {
+            seq: row.seq,
+            session: None,
+            who: None,
+        };
+        let u = stock.message(&open, base, &item, slice.tokens, &cover);
         stock.rows[slice.row].unit = u;
     }
     for unit in &mut stock.units {
@@ -1754,30 +1836,67 @@ impl Done {
     }
 }
 
-/// What earlier nights did of the entries of one source.
+/// What [`Cover`] reads of an entry.
+struct Item<'a> {
+    seq: u64,
+    /// The session of a chat message, [`inventory::Key::session`].
+    session: Option<&'a str>,
+    who: Option<&'a str>,
+}
+
+/// What earlier nights and the walk of ADR-0078 did of the entries of one source.
 struct Cover<'a> {
     done: &'a Done,
     source: &'a str,
     /// The last `seq` of the source the archive stored by the time [`Done::written`].
     legacy: u64,
+    /// Where the walk stands in the source, when it walked it.
+    floor: Option<&'a Source>,
 }
 
 impl Cover<'_> {
-    /// Whether the unit `unit` was done with the entry `seq`: a line of the unit covers every
-    /// `seq` up to its own, a two-field line every `seq` up to [`Cover::legacy`].
-    fn covers(&self, unit: &str, seq: u64) -> bool {
+    /// Whether the unit `unit` was done with the entry `item`: a line of the unit covers every
+    /// `seq` up to its own, a two-field line every `seq` up to [`Cover::legacy`], and the walk
+    /// what [`Cover::walked`] names, whatever the unit.
+    fn covers(&self, unit: &str, item: &Item) -> bool {
         let key = done_key(self.source, unit);
-        self.done.seqs.get(&key).is_some_and(|&at| seq <= at)
-            || (seq <= self.legacy && self.done.legacy.contains(&key))
+        self.done.seqs.get(&key).is_some_and(|&at| item.seq <= at)
+            || (item.seq <= self.legacy && self.done.legacy.contains(&key))
+            || self.walked(item)
     }
 
-    fn state(&self, unit: &str, seq: u64) -> State {
-        if self.covers(unit, seq) {
-            State::Done
+    /// Whether the walk sent `item`: a message of the owner or the assistant in a session, up to
+    /// the walk's `after`, outside the closed windows its session or a part of it failed in.
+    fn walked(&self, item: &Item) -> bool {
+        let (Some(floor), Some(session)) = (self.floor, item.session) else {
+            return false;
+        };
+        item.seq <= floor.after
+            && matches!(item.who, Some("user" | "assistant"))
+            && !floor.retry.iter().any(|window| {
+                window.after < item.seq
+                    && item.seq <= window.end
+                    && window.failed.iter().any(|(key, _)| names(key, session))
+            })
+    }
+
+    fn state(&self, unit: &str, item: &Item) -> State {
+        if self.covers(unit, item) {
+            State::Earlier
         } else {
             State::Pending
         }
     }
+}
+
+/// Whether the walk's `key` is `session` or a part `<session>#<n>` of it.
+fn names(key: &str, session: &str) -> bool {
+    key.strip_prefix(session).is_some_and(|part| {
+        part.is_empty()
+            || part
+                .strip_prefix('#')
+                .is_some_and(|n| n.parse::<u64>().is_ok())
+    })
 }
 
 /// `source<TAB>unit`, the unit's tabs and line ends made spaces so that a line parses back.
@@ -1882,11 +2001,13 @@ mod tests {
             done: &done,
             source: "dialogue",
             legacy: 0,
+            floor: None,
         };
         let notes_cover = Cover {
             done: &done,
             source: "notes",
             legacy: 0,
+            floor: None,
         };
         let entries = [
             listed(
@@ -1971,6 +2092,7 @@ mod tests {
             done: &done,
             source: "d",
             legacy: 0,
+            floor: None,
         };
         let text = "a".repeat(3000);
         for seq in 1..=60 {

@@ -90,6 +90,24 @@ install sets `"*"` (section 9).
    anew in three fields, each such line with the last `seq` its source held by then (0 for a
    source the archive no longer names).
 
+   What the walk of ADR-0078 sent is a floor under the queue. Where the state directory holds the
+   walk's `cursor.json`, a chat message with a session before the last `/` of its id is done when
+   its `seq` is at most its source's `after`, its `who` is `user` or `assistant`, and no `retry`
+   window that holds it names its session, or a part of it, as failed. Everything else before
+   `after` is queued: files, mail, events, messages of an id without `/` and other people's turns,
+   such a turn in a part with the messages that follow it, the owner's included. The sessions of a
+   window the walk left open are sent once more. The queue never writes `cursor.json`, and one
+   that is not the walk's format fails the stage.
+
+   Each source's counts name as `taken` the entries this run sent and as `earlier` those an
+   earlier night or the walk covered; an entry with a unit still left is `not_reached`.
+
+   `--dry-run` takes the same stock without the archive's pull and prints the pending units
+   (`sessions`), their messages, their calls and what those cost, each call priced by the prompt
+   it would send. It calls no model and writes nothing, and without a state directory nothing is
+   done yet. Labels and quotas are not estimated: the groups are ranked without labels, and the
+   budget stops nothing. `--limit-sessions` bounds the calls, as it does in a run.
+
 7. **Parallel calls and packs (v1.1).** Stage c keeps up to `night.concurrency` extraction calls
    in flight (C9 0.34.0, default 4, 1 to 16), each on a group no other call in flight holds, so
    a group's units still go one after the other. Every call reserves its estimated input from
@@ -169,8 +187,9 @@ install sets `"*"` (section 9).
    install (`deploy/paseka.toml.in`, profile full) writes `sources = "*"`. An existing install
    keeps the list its `paseka.toml` names, since a rerun of `deploy/bootstrap.sh` keeps every key
    it finds, and so the walk of ADR-0078: switching changes what a night sends to the model,
-   which an owner chooses. The migration is one line, `sources = "*"` in `[night]`; the walk's
-   cursors stay in the night's state and serve a list again if the owner goes back. A
+   which an owner chooses. The migration is one line, `sources = "*"` in `[night]`: the walk's
+   cursors stay in the night's state as the floor of section 6, so the queue sends only what the
+   walk did not, and serve a list again if the owner goes back. A
    `night.sources` left out still sorts no history.
 
 ## Consequences
@@ -178,7 +197,9 @@ install sets `"*"` (section 9).
 - The measure against the baseline is in section 9 and the report of the card that ran it
   (paseka-evals `garden-baseline/`, same archives, same gold sets, same 3 million input tokens).
 - Out of scope: the later nights that work through the queue in the
-  background and a budget from the owner's plan (issue:7e91f030e098fe656b11); a dry run of the
-  queue; mail bodies and attachments beyond their text.
+  background and a budget from the owner's plan (issue:7e91f030e098fe656b11); mail bodies and
+  attachments beyond their text.
 - The stock reads every text's head once per run: on an archive of half a million entries that is
-  about 1,000 `list` pages.
+  about 1,000 `list` pages. A unit's texts are read over runs of near `seq`s, so a thread or a day
+  of a few entries far apart costs a page per run and none between them. A dry run also reads the
+  text of every pending unit.

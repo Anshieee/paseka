@@ -16,6 +16,26 @@ const CONNECT: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(120);
 /// Most bytes of an answer: a C7 or C10 body.
 const MAX_BODY: usize = 1024 * 1024;
+/// Entries per C10 `list` page.
+pub(crate) const LIST_PAGE: u64 = 500;
+/// Most entries between two wanted ones that one `list` reads over.
+const RUN_GAP: u64 = 32;
+
+/// The runs `(first, last)` of ascending `seqs`, each within one `list` page and with gaps of at
+/// most [`RUN_GAP`].
+pub(crate) fn runs(seqs: &[u64]) -> Vec<(u64, u64)> {
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for &seq in seqs {
+        match runs
+            .last_mut()
+            .filter(|run| seq - run.1 <= RUN_GAP && seq - run.0 < LIST_PAGE)
+        {
+            Some(run) => run.1 = seq,
+            None => runs.push((seq, seq)),
+        }
+    }
+    runs
+}
 
 /// Why a call failed.
 #[derive(Debug)]
