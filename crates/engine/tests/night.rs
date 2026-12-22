@@ -4,9 +4,8 @@
 //! and then leaving its batch, a candidate that breaks its schema dropped alone, the screen
 //! dropping candidates about the assistant or an outsider in stages a and c, a batch whose
 //! answer hits `max_tokens` split in halves down to one record, the forget
-//! queue cleared, three sessions into candidates and forest records with a rerun sending nothing
-//! and a rerun of a session replacing its record, a failed session not stopping the walk and
-//! retried on later runs until given up, the
+//! queue cleared, three sessions into candidates and forest records with a rerun sending nothing,
+//! a failed session not stopping the night and tried again on every later one, the
 //! spend limit stopping a run that the next run resumes, a dry run sending and writing
 //! nothing, and the judge of stage d (ADR-0096): hinted facts in calls of whole entities into
 //! `reconcile_done` with its counts, a malformed answer leaving its facts, and its own budget;
@@ -15,11 +14,12 @@
 //! pairs, a budget of its own, its own model label and timeouts, and its dry run; and the merge
 //! pass over stage e's walk with its report of every pair, judging only or applying; and a call
 //! answered `busy` or whose connection was lost sent again with a bounded backoff where a repeat
-//! applies nothing twice; and the archive's pull before stage c, its dialogue read by the walk and
-//! a failed pull named in the summary while the walk goes on; and stage c's counts per source in
-//! the summary line and the `total` line, an empty source and one a session limit left unreached;
-//! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over the
-//! whole archive with parallel calls on groups of their own under one budget, packs of a
+//! applies nothing twice; and the archive's pull before stage c, its dialogue read by the stage and
+//! a failed pull named in the summary while the stage goes on; and stage c's counts per source in
+//! the summary line and the `total` line, an empty source and one a session limit left unfinished;
+//! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over a list
+//! of sources, a source left out of it untouched and its done lines kept, or over the whole
+//! archive, with parallel calls on groups of their own under one budget, packs of a
 //! group's small units, two parallel callers stating one fact in different words leaving
 //! one fact once the judge merged them, and caller threads the OS refuses, and a unit an earlier
 //! night did sending only the entries it gained since, also from a two-field done line, with what
@@ -42,10 +42,11 @@ use fake_gateway::{
     Answer, FakeGateway, Request, STREAM_HEAD, Scratch, chunk, json_bytes, line, route, stop, text,
     usage_of,
 };
+use paseka_engine::config::Config;
 use paseka_engine::gateway::Client;
 use paseka_engine::night::extract::{self, About, Gateway};
 use paseka_engine::night::spend::Prices;
-use paseka_engine::night::{self, GIVE_UP_AFTER, Options, Pass, PassTotals, Settings, Stage, Stop};
+use paseka_engine::night::{self, Options, Pass, PassTotals, Settings, Stage, Stop};
 use paseka_engine::wire::c4g::StopReason;
 use paseka_engine::wire::{c7, c10};
 use serde_json::{Value, json};
@@ -566,8 +567,6 @@ impl Rig {
             judge_max_usd: 1.0,
             judge_batch: 25,
             sources: vec!["old-runtime".to_owned()],
-            separator: "/".to_owned(),
-            roles: vec!["user".to_owned(), "assistant".to_owned()],
             message_chars: 3_000,
             retry_base: Duration::from_millis(1),
             hint_wait: Duration::from_secs(10),
@@ -1064,14 +1063,15 @@ fn about_screen(stage: &str) -> Vec<(String, Value)> {
 }
 
 /// The example answer of the system prompt of the first turn `gateway` received, the text after
-/// its last `using no other keys:` line, once the prompt is checked to define `about`.
-fn about_example(gateway: &FakeGateway) -> String {
+/// its last `using no other keys:` line, once the prompt is checked to define `about` and to hold
+/// each of `rules`.
+fn about_example(gateway: &FakeGateway, rules: &[&str]) -> String {
     let turn: Value = serde_json::from_slice(&gateway.requests()[0].body).unwrap();
     let system = turn["system"].as_str().unwrap();
     assert!(system.contains("about: one of owner, person, world, assistant, outsider"));
-    assert!(system.contains("outsider for a person or family the owner only discussed"));
-    assert!(system.contains("relatives, age or plans is written on that person's entity"));
-    assert!(system.contains("never on the owner's entity"));
+    for rule in rules {
+        assert!(system.contains(rule), "{rule}");
+    }
     system
         .rsplit_once("using no other keys:\n")
         .unwrap()
@@ -1107,7 +1107,14 @@ fn stage_a_drops_candidates_about_the_assistant_or_an_outsider_before_the_garden
     }
     let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
     assert_eq!(stop, Stop::Done);
-    let example = about_example(&rig.gateway);
+    let example = about_example(
+        &rig.gateway,
+        &[
+            "outsider for a person or family the owner only discussed",
+            "relatives, age or plans is written on that person's entity",
+            "never on the owner's entity",
+        ],
+    );
     let example = extract::parse_seed(&example, &["seed:1".to_owned()]).unwrap();
     assert_eq!(example.records[0][0].about, About::Person);
     let state = rig.state.lock().unwrap();
@@ -1161,7 +1168,13 @@ fn stage_c_drops_candidates_about_the_assistant_or_an_outsider_before_propose() 
     let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
     let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
-    let example = about_example(&rig.gateway);
+    let example = about_example(
+        &rig.gateway,
+        &[
+            "outsider for a person the owner only discussed",
+            "relatives, age or plans goes on that person's entity",
+        ],
+    );
     let example = extract::parse_history(&example, 3).unwrap();
     assert_eq!(example.candidates[0].about, About::Person);
     let state = rig.state.lock().unwrap();
@@ -1503,9 +1516,7 @@ fn three_sessions_become_candidates_and_summaries_and_a_rerun_sends_nothing() {
         .collect();
     assert_eq!(sessions.len(), 3);
     assert_eq!(sessions[0]["forest"], 1);
-    assert_eq!(sessions[0]["forest_status"], "stored");
     assert_eq!(sessions[0]["from"], "2023-11-14T22:30:01Z");
-    assert_eq!(sessions[0]["to"], "2023-11-14T22:30:03Z");
     let puts = forest_puts(&rig.archive);
     assert_eq!(puts.len(), 3);
     let run = path
@@ -1695,7 +1706,7 @@ fn town_of(prompt: &str) -> String {
     format!("Ada Example lives in Town {town}.")
 }
 
-/// Stage c over the whole archive keeps `night.concurrency` calls in flight, each on a group
+/// Stage c keeps `night.concurrency` calls in flight, each on a group
 /// of its own, and one budget stops them all: no call starts once the spend and the calls in
 /// flight reach it, every call that started is charged and stored, and the next run sends the
 /// rest.
@@ -2307,7 +2318,8 @@ fn the_spend_limit_stops_a_run_mid_way_and_the_next_run_resumes() {
         last["messages"][0]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("Session: s-3")
+            .contains("Unit: s-2\n"),
+        "the night sends the first and the last session before the middle one"
     );
 }
 
@@ -2323,14 +2335,13 @@ fn limit_sessions_ends_the_history_after_n_sessions() {
     assert_eq!(rig.turns(), 1);
 }
 
-/// A `sources` item of the `total` line: `source`, `state`, `taken`, and the reasons
-/// `role`, `no_session` and `not_reached` with every other reason at 0.
+/// A `sources` item of the `total` line: `source`, `state`, `taken`, and the reasons `role`,
+/// `earlier` and `not_reached`.
 fn source_counts(source: &str, state: &str, taken: u64, skipped: [u64; 3]) -> Value {
-    let [role, no_session, not_reached] = skipped;
+    let [role, earlier, not_reached] = skipped;
     json!({"source": source, "state": state, "taken": taken,
-        "skipped": role + no_session + not_reached,
-        "reasons": {"role": role, "no_session": no_session, "given_up": 0, "waiting": 0,
-            "earlier": 0, "not_reached": not_reached}})
+        "skipped": role + earlier + not_reached,
+        "reasons": {"role": role, "earlier": earlier, "not_reached": not_reached}})
 }
 
 #[test]
@@ -2342,23 +2353,21 @@ fn stage_c_counts_per_source_what_it_took_and_skipped_and_names_an_empty_source(
     assert_eq!(stop, Stop::Done);
     let line = totals.line(&stop, 1.0);
     assert!(
-        line.ends_with(
-            " in 1 s; old-runtime taken 6 skipped 6 (role 3, no_session 3); nowhere empty"
-        ),
+        line.ends_with(" in 1 s; old-runtime taken 6 skipped 6 (role 6); nowhere empty"),
         "{line}"
     );
     let total = report(path.as_ref().unwrap()).pop().unwrap();
     assert_eq!(
         total["sources"],
         json!([
-            source_counts("old-runtime", "walked", 6, [3, 3, 0]),
+            source_counts("old-runtime", "walked", 6, [6, 0, 0]),
             source_counts("nowhere", "empty", 0, [0, 0, 0]),
         ])
     );
 }
 
 #[test]
-fn a_session_limit_in_the_first_source_leaves_its_rest_and_the_second_not_reached() {
+fn a_session_limit_leaves_the_rest_of_its_source_not_reached_and_names_an_empty_source() {
     let rig = Rig::new(vec![turn(&history_answer(1), 100, 10)], history());
     let mut settings = rig.settings();
     settings.sources = vec!["old-runtime".to_owned(), "nowhere".to_owned()];
@@ -2367,8 +2376,7 @@ fn a_session_limit_in_the_first_source_leaves_its_rest_and_the_second_not_reache
     let line = totals.line(&stop, 1.0);
     assert!(
         line.ends_with(
-            " in 1 s; old-runtime taken 2 skipped 10 (role 3, no_session 3, not_reached 4) \
-             stopped; nowhere not_reached"
+            " in 1 s; old-runtime taken 2 skipped 10 (role 6, not_reached 4) stopped; nowhere empty"
         ),
         "{line}"
     );
@@ -2376,8 +2384,8 @@ fn a_session_limit_in_the_first_source_leaves_its_rest_and_the_second_not_reache
     assert_eq!(
         total["sources"],
         json!([
-            source_counts("old-runtime", "stopped", 2, [3, 3, 4]),
-            source_counts("nowhere", "not_reached", 0, [0, 0, 0]),
+            source_counts("old-runtime", "stopped", 2, [6, 0, 4]),
+            source_counts("nowhere", "empty", 0, [0, 0, 0]),
         ])
     );
 }
@@ -2399,7 +2407,7 @@ fn a_dry_run_sends_nothing_and_writes_nothing() {
     assert_eq!(path, None);
     let line = totals.line(&stop, 1.0);
     assert!(
-        line.ends_with(" in 1 s; old-runtime taken 6 skipped 6 (role 3, no_session 3)"),
+        line.ends_with(" in 1 s; old-runtime taken 6 skipped 6 (role 6)"),
         "{line}"
     );
     assert_eq!(
@@ -2441,33 +2449,6 @@ fn a_dry_run_sends_nothing_and_writes_nothing() {
     );
 }
 
-#[test]
-fn a_session_sent_again_after_a_cursor_reset_replaces_its_forest_record() {
-    let rig = Rig::new(
-        (1..=4)
-            .map(|n| turn(&history_answer(n.min(3)), 100, 10))
-            .collect(),
-        history(),
-    );
-    let (stop, _, _) = rig.run(&rig.settings(), &[Stage::History], None);
-    assert_eq!(stop, Stop::Done);
-    // The owner resets the cursor: the first session is sent again.
-    std::fs::remove_file(rig.dir.path("night").join("cursor.json")).unwrap();
-    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], Some(1));
-    assert_eq!(stop, Stop::SessionLimit);
-    assert_eq!(totals.sessions, 1);
-    let puts = forest_puts(&rig.archive);
-    assert_eq!(puts.len(), 4);
-    assert_eq!(puts[3].session, "s-1");
-    assert_eq!(puts[3].links, puts[0].links);
-    let line = report(path.as_ref().unwrap())
-        .into_iter()
-        .find(|l| l["type"] == "session")
-        .unwrap();
-    assert_eq!(line["forest"], 4);
-    assert_eq!(line["forest_replaced"], json!([1]));
-}
-
 /// Five sessions of one kept message pair each.
 fn five_sessions() -> Vec<c10::Listed> {
     let mut entries = Vec::new();
@@ -2483,32 +2464,27 @@ fn five_sessions() -> Vec<c10::Listed> {
     entries
 }
 
+/// The session sent second is malformed on three nights and answered on the fourth.
 #[test]
-fn a_failed_session_does_not_stop_the_walk_and_is_retried_until_given_up() {
+fn a_failed_session_does_not_stop_the_night_and_is_tried_again_on_every_later_one() {
+    const FAILED_NIGHTS: usize = 3;
     let malformed = || turn("not json", 100, 10);
     let mut script = vec![turn(&history_answer(1), 100, 10), malformed(), malformed()];
-    script.extend((3..=5).map(|n| turn(&history_answer(n), 100, 10)));
-    for _ in 1..GIVE_UP_AFTER {
+    script.extend((2..=4).map(|n| turn(&history_answer(n), 100, 10)));
+    for _ in 1..FAILED_NIGHTS {
         script.extend([malformed(), malformed()]);
     }
+    script.push(turn(&history_answer(5), 100, 10));
     let rig = Rig::new(script, five_sessions());
     let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
     assert_eq!(stop, Stop::DoneWithFailures);
     assert_eq!(rig.turns(), 6);
     assert_eq!(
-        (
-            totals.sessions,
-            totals.malformed,
-            totals.waiting,
-            totals.given_up
-        ),
-        (4, 1, 1, 0)
+        (totals.sessions, totals.malformed, totals.waiting),
+        (4, 1, 1)
     );
-    let sessions: Vec<String> = forest_puts(&rig.archive)
-        .into_iter()
-        .map(|p| p.session)
-        .collect();
-    assert_eq!(sessions, ["s-1", "s-3", "s-4", "s-5"]);
+    let done: Vec<String> = sessions(&rig).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(done, ["s-1", "s-2", "s-3", "s-4"]);
     let total = report(path.as_ref().unwrap()).pop().unwrap();
     assert_eq!(
         (&total["stop"], &total["waiting"]),
@@ -2517,50 +2493,35 @@ fn a_failed_session_does_not_stop_the_walk_and_is_retried_until_given_up() {
     let line = totals.line(&stop, 1.0);
     assert!(line.starts_with("paseka-engine night: done_with_failures "));
     assert!(line.contains(" malformed 1 ") && line.contains(" waiting 1 "));
+    assert!(
+        line.ends_with("; old-runtime taken 8 skipped 2 (not_reached 2) stopped"),
+        "{line}"
+    );
 
-    // The dry run counts the waiting session as one to send again.
-    let options = Options {
-        dry_run: true,
-        stages: vec![Stage::History],
-        limit_sessions: None,
-    };
-    let mut out = Vec::new();
-    night::run(&rig.settings(), &options, None, &mut out);
-    let dry: Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!((&dry["sessions"], &dry["waiting"]), (&json!(1), &json!(1)));
+    let (_, dry) = dry_queue(&rig.settings(), None);
+    assert_eq!(dry["sessions"], 1);
 
-    for run in 2..=GIVE_UP_AFTER {
+    for night in 2..=FAILED_NIGHTS {
         let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
-        assert_eq!(rig.turns(), 6 + 2 * (run as usize - 1));
-        assert_eq!((totals.sessions, totals.malformed), (0, 1));
+        assert_eq!(stop, Stop::DoneWithFailures);
+        assert_eq!(rig.turns(), 6 + 2 * (night - 1));
+        assert_eq!(
+            (totals.sessions, totals.malformed, totals.waiting),
+            (0, 1, 1)
+        );
         let session = report(path.as_ref().unwrap())
             .into_iter()
             .find(|l| l["type"] == "session")
             .unwrap();
-        assert_eq!(session["session"], "s-2");
-        if run < GIVE_UP_AFTER {
-            assert_eq!(stop, Stop::DoneWithFailures);
-            assert_eq!((totals.waiting, totals.given_up), (1, 0));
-            assert_eq!(session["outcome"], "left");
-        } else {
-            assert_eq!(stop, Stop::Done);
-            assert_eq!((totals.waiting, totals.given_up), (0, 1));
-            assert_eq!(session["outcome"], "given_up");
-        }
+        assert_eq!(
+            (&session["session"], &session["outcome"]),
+            (&json!("s-5"), &json!("left"))
+        );
     }
-    let turns = rig.turns();
     let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
-    assert_eq!(
-        rig.turns(),
-        turns,
-        "a rerun after the give-up sends nothing"
-    );
-    assert_eq!(
-        (totals.sessions, totals.malformed, totals.waiting),
-        (0, 0, 0)
-    );
-    assert_eq!(forest_puts(&rig.archive).len(), 4);
+    assert_eq!((totals.sessions, totals.waiting), (1, 0));
+    assert_eq!(forest_puts(&rig.archive).len(), 5);
 }
 
 /// A garden fact as `reconcile_take` gives it.
@@ -3699,7 +3660,7 @@ fn health(sync_error: Option<&'static str>) -> fake_gateway::Responder {
 }
 
 #[test]
-fn stage_c_reads_the_dialogue_the_archive_pulls_before_its_first_window() {
+fn stage_c_reads_the_dialogue_the_archive_pulls_before_its_stock() {
     let rig = Rig::with_archive(three_answers(), fake_archive(Vec::new(), history()));
     let mut settings = rig.settings();
     settings.sources = vec!["dialogue".to_owned()];
@@ -3714,13 +3675,13 @@ fn stage_c_reads_the_dialogue_the_archive_pulls_before_its_first_window() {
         .collect();
     assert_eq!(
         sessions,
-        ["s-1", "s-2", "s-3"].map(|s| ("dialogue".to_owned(), s.to_owned()))
+        ["s-1", "s-3", "s-2"].map(|s| ("dialogue".to_owned(), s.to_owned()))
     );
     assert_eq!((totals.sessions, totals.pulled), (3, 12));
     assert_eq!(totals.pull_error, None);
     let line = totals.line(&stop, 1.0);
     assert!(
-        line.ends_with(" in 1 s; dialogue taken 6 skipped 6 (role 3, no_session 3)"),
+        line.ends_with(" in 1 s; dialogue taken 6 skipped 6 (role 6)"),
         "{line}"
     );
     let total = report(path.as_ref().unwrap()).pop().unwrap();
@@ -3756,7 +3717,7 @@ fn a_pull_the_engine_did_not_finish_is_named_and_the_history_reads_the_archive_a
     let line = totals.line(&stop, 1.0);
     assert!(
         line.ends_with(&format!(
-            " in 1 s; archive pull failed: {why}; old-runtime taken 6 skipped 6 (role 3, no_session 3)"
+            " in 1 s; archive pull failed: {why}; old-runtime taken 6 skipped 6 (role 6)"
         )),
         "{line}"
     );
@@ -3790,7 +3751,7 @@ fn a_pull_busy_on_every_try_is_named_with_its_tries_and_the_history_goes_on() {
     );
 }
 
-/// A rig of stage c over the whole archive `entries`, its model stating one fact a call.
+/// A rig of stage c over every source of `entries`, its model stating one fact a call.
 fn queue_rig(entries: &fake_archive::Entries) -> (Rig, Settings) {
     let rig = Rig::with_archive(Vec::new(), archive_over(entries, Vec::new()));
     parallel_model(&rig.gateway, 1_000, 1, town_of);
@@ -3936,6 +3897,22 @@ fn a_done_source_of_ids_without_a_separator_sends_only_its_new_entry() {
     assert_eq!((totals.sessions, totals.messages), (1, 1));
 }
 
+/// Writes `lines` to the `queue-done.txt` of `rig` as a night at `written` left it; its path.
+fn done_file(rig: &Rig, lines: &str, written: f64) -> PathBuf {
+    let dir = rig.dir.path("night");
+    std::fs::create_dir_all(&dir).unwrap();
+    let done = dir.join("queue-done.txt");
+    std::fs::write(&done, lines).unwrap();
+    let at = std::time::UNIX_EPOCH + Duration::from_secs_f64(written);
+    std::fs::File::options()
+        .write(true)
+        .open(&done)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    done
+}
+
 /// A two-field line of `queue-done.txt` covers its unit's entries stored by the time the file
 /// was last written; the night after rewrites it with each unit's last `seq`, so a later entry is
 /// sent whenever it was stored.
@@ -3972,17 +3949,7 @@ fn a_two_field_done_line_covers_what_was_stored_before_the_file_was_written() {
         ],
     );
     let (rig, settings) = queue_rig(&entries);
-    let dir = rig.dir.path("night");
-    std::fs::create_dir_all(&dir).unwrap();
-    let done = dir.join("queue-done.txt");
-    std::fs::write(&done, "chats\tfamily\n").unwrap();
-    let at = std::time::UNIX_EPOCH + Duration::from_secs_f64(written);
-    std::fs::File::options()
-        .write(true)
-        .open(&done)
-        .unwrap()
-        .set_modified(at)
-        .unwrap();
+    let done = done_file(&rig, "chats\tfamily\n", written);
     let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
     let prompts_now = prompts(&rig);
@@ -4021,6 +3988,39 @@ fn a_two_field_done_line_covers_what_was_stored_before_the_file_was_written() {
     assert!(prompts[1].contains("family 5:"), "{}", prompts[1]);
     assert!(!prompts[1].contains("family 4:"), "{}", prompts[1]);
     assert_eq!(totals.messages, 1);
+}
+
+/// Two nights over a list write `queue-done.txt` anew without reading the source of its two-field
+/// line; the line then still covers what was stored by its own time and nothing stored since.
+#[test]
+fn a_two_field_done_line_of_a_source_the_list_leaves_out_covers_the_same_entries_after_it() {
+    let written = 1_700_000_100.0;
+    let before = written - 50.0;
+    let after = written + 50.0;
+    let entries = fake_archive::of_sources(vec![
+        ("chats", said(1, "family/1", before, "I live in Town 1.")),
+        ("chats", said(2, "family/2", before, "I like tea.")),
+        ("chats", said(3, "family/3", after, "I moved to Town 3.")),
+        ("notes", said(4, "diary/1", before, "I bought a bike.")),
+    ]);
+    let (rig, whole) = queue_rig(&entries);
+    done_file(&rig, "chats\tfamily\n", written);
+    let listed = Settings {
+        sources: vec!["notes".to_owned()],
+        ..whole.clone()
+    };
+    let diary = ("diary".to_owned(), vec![4]);
+    for _ in 0..2 {
+        let (stop, _, _) = rig.run(&listed, &[Stage::History], None);
+        assert_eq!(stop, Stop::Done);
+        assert_eq!(sessions(&rig), std::slice::from_ref(&diary));
+    }
+    let family = ("family#2".to_owned(), vec![3]);
+    for _ in 0..2 {
+        let (stop, _, _) = rig.run(&whole, &[Stage::History], None);
+        assert_eq!(stop, Stop::Done);
+        assert_eq!(sessions(&rig), [diary.clone(), family.clone()]);
+    }
 }
 
 /// The `seq`s of each forest record by its session, in the order of the sessions.
@@ -4211,6 +4211,92 @@ fn a_fact_a_named_counterpart_states_of_a_person_cites_their_message() {
         proposed,
         [("Ada Example lives in Town 3.", evidence.as_str())]
     );
+}
+
+#[test]
+fn a_list_of_sources_sends_their_files_mail_and_counterparts_and_no_other_source() {
+    let at = 1_700_000_000.0;
+    let bo = "Bo Example <bo@example.invalid>";
+    let house = "The house\n\nThe keys are in Town 2.";
+    let entries = fake_archive::of_sources(vec![
+        (
+            "notes",
+            of_kind("text/markdown", 1, "diary/one.md", None, at, "Town 1."),
+        ),
+        (
+            "post",
+            of_kind("message/rfc822", 2, "18c1", Some(bo), at, house),
+        ),
+        ("chats", entry(3, "bo/1", "user", at, "Any news?")),
+        (
+            "chats",
+            entry(4, "bo/2", "Bo Example", at, "I moved to Town 3."),
+        ),
+        ("other", entry(5, "cy/1", "user", at, "I live in Town 4.")),
+    ]);
+    let rig = Rig::with_archive(Vec::new(), archive_over(&entries, Vec::new()));
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    let path = rig.dir.path("paseka.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "[qb]\nsocket = \"{}\"\n[garden]\nsocket = \"{}\"\n[memory]\nsocket = \"{}\"\n\
+             [night]\nstate = \"{}\"\nsources = \"post,notes,chats\"\n",
+            rig.gateway.socket().display(),
+            rig.garden.socket().display(),
+            rig.archive.socket().display(),
+            rig.dir.path("night").display(),
+        ),
+    )
+    .unwrap();
+    let config = Config::read(Some(&path), &|_| None).unwrap();
+    let settings = Settings::read(&config, &|_| None).unwrap();
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        sessions(&rig),
+        [
+            ("bo".to_owned(), vec![3, 4]),
+            ("diary/one.md".to_owned(), vec![1]),
+            ("thread:\"the house\"".to_owned(), vec![2]),
+        ]
+    );
+    let prompts = prompts(&rig);
+    assert_eq!(prompts.len(), 3);
+    for (unit, text) in [
+        ("Unit: diary/one.md\n", "Town 1."),
+        ("Unit: thread:\"the house\"\n", "Town 2."),
+        ("Unit: bo\n", "Bo Example: I moved to Town 3."),
+    ] {
+        assert!(
+            prompts.iter().any(|p| p.contains(unit) && p.contains(text)),
+            "{unit}: {prompts:?}"
+        );
+    }
+    let mut read: Vec<String> = rig
+        .archive
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/list")
+        .map(|r| serde_json::from_slice::<c10::ListRequest>(&r.body).unwrap())
+        .map(|list| list.source)
+        .collect();
+    read.sort_unstable();
+    read.dedup();
+    assert_eq!(read, ["chats", "notes", "post"]);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(" in 1 s; post taken 1; notes taken 1; chats taken 2"),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    let named: Vec<&Value> = total["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["source"])
+        .collect();
+    assert_eq!(named, ["post", "notes", "chats"]);
 }
 
 /// Writes the walk's `cursor.json` into the state directory of `rig` and returns its path; each of
@@ -4426,17 +4512,17 @@ fn a_dry_run_of_the_queue_counts_what_the_run_then_sends_and_writes_nothing() {
     let (rig, mut settings) = queue_rig(&entries);
     settings.pack_tokens = 8_000;
     let counts = |line: &Value| {
-        ["items", "sessions", "messages", "calls", "waiting"].map(|key| line[key].as_u64().unwrap())
+        ["items", "sessions", "messages", "calls"].map(|key| line[key].as_u64().unwrap())
     };
     let (segments, whole) = dry_queue(&settings, None);
     assert_eq!(whole["stage"], "c");
-    assert_eq!(counts(&whole), [6, 6, 6, 2, 0]);
+    assert_eq!(counts(&whole), [6, 6, 6, 2]);
     assert!(whole["tokens_in"].as_u64().unwrap() > 0, "{whole}");
     assert!(whole["tokens_out"].as_u64().unwrap() > 0, "{whole}");
     assert!(whole["usd"].as_f64().unwrap() > 0.0, "{whole}");
     assert_eq!(segments, "; chats taken 6");
     let (segments, first) = dry_queue(&settings, Some(1));
-    assert_eq!(counts(&first), [6, 3, 3, 1, 0]);
+    assert_eq!(counts(&first), [6, 3, 3, 1]);
     assert_eq!(
         segments,
         "; chats taken 3 skipped 3 (not_reached 3) stopped"
@@ -4454,7 +4540,7 @@ fn a_dry_run_of_the_queue_counts_what_the_run_then_sends_and_writes_nothing() {
     let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
     assert_eq!((totals.sessions, totals.messages, totals.calls), (6, 6, 2));
-    assert_eq!(counts(&dry_queue(&settings, None).1), [6, 0, 0, 0, 0]);
+    assert_eq!(counts(&dry_queue(&settings, None).1), [6, 0, 0, 0]);
 }
 
 #[test]

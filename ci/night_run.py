@@ -225,14 +225,16 @@ def merge_answer(prompt: str) -> dict:
 
 
 def history_answer(prompt: str) -> dict:
-    session = next(line[len("Session: "):] for line in prompt.splitlines()
-                   if line.startswith("Session: "))
+    """Stage c: one fact of a person close to the owner, whom one fact gives a card."""
+    session = next(line[len("Unit: "):] for line in prompt.splitlines()
+                   if line.startswith("Unit: "))
     n = session.rsplit("-", 1)[-1]
     return {
         "summary": f"In session {session} the owner said where Ilsa Varn {n} lives.",
         "candidates": [{"entity": f"Ilsa Varn {n}", "kind": "person",
                         "fact": f"Ilsa Varn {n} lives in Linden Town.", "message": 1,
-                        "attribute": "home_city", "confidence": 0.9, "about": "person"}],
+                        "attribute": "home_city", "confidence": 0.9, "about": "person",
+                        "type": "place", "mine": True, "matters": 3, "close": True}],
     }
 
 
@@ -325,6 +327,7 @@ class Bed:
         return [f for f in found if not f.get("unprocessed")]
 
     def put_session(self, n: int) -> None:
+        """Session ``n`` in a conversation of its own, so that the night sends it in one call."""
         def put(external_id: str, who: str, at: int, text: str) -> None:
             body = {"source": SOURCE, "external_id": external_id, "who": who, "at": at,
                     "kind": "text/plain", "text": text,
@@ -333,10 +336,10 @@ class Bed:
             if answer.get("status") != "stored":
                 raise Failure(f"put {external_id}: {answer}")
         at = SESSION_AT + n * 1_000
-        put(f"s-{n}", "system", at, f"session s-{n}")
-        put(f"s-{n}/m-1", "user", at + 1, f"Ilsa Varn {n} lives in Linden Town now.")
-        put(f"s-{n}/m-2", "tool", at + 2, f"tool output {n} with secret-looking noise")
-        put(f"s-{n}/m-3", "assistant", at + 3, f"Noted, Ilsa Varn {n} is in Linden Town.")
+        put(f"c-{n}/s-{n}", "system", at, f"session s-{n}")
+        put(f"c-{n}/s-{n}/m-1", "user", at + 1, f"Ilsa Varn {n} lives in Linden Town now.")
+        put(f"c-{n}/s-{n}/m-2", "tool", at + 2, f"tool output {n} with secret-looking noise")
+        put(f"c-{n}/s-{n}/m-3", "assistant", at + 3, f"Noted, Ilsa Varn {n} is in Linden Town.")
 
 
 def dry_run(bed: Bed) -> str:
@@ -432,8 +435,8 @@ def history(bed: Bed) -> str:
     for hit in hits:
         n = int(hit["session"].rsplit("-", 1)[-1])
         links = [link["external_id"] for link in hit["links"]]
-        if (not hit["text"].startswith(f"In session s-{n} ")
-                or links != [f"s-{n}/m-1", f"s-{n}/m-3"]
+        if (not hit["text"].startswith(f"In session c-{n}/s-{n} ")
+                or links != [f"c-{n}/s-{n}/m-1", f"c-{n}/s-{n}/m-3"]
                 or hit["from"] != SESSION_AT + n * 1_000 + 1
                 or hit["producer"]["run"] != report.stem):
             raise Failure(f"forest record of session s-{n}: {hit}")
@@ -457,9 +460,10 @@ def spend(bed: Bed) -> str:
         bed.put_session(n)
     before = bed.gateway.count()
     # 400,000 input tokens cost 0.4 USD at the default price: the second call starts under the
-    # limit of 0.5 and reaches it.
+    # limit of 0.5 and reaches it. One caller, since calls in flight reserve only their estimates.
     bed.gateway.input = 400_000
-    _, total = bed.night("--stage", "c", env={"PASEKA_NIGHT_MAX_USD": "0.5"})
+    _, total = bed.night("--stage", "c", env={"PASEKA_NIGHT_MAX_USD": "0.5",
+                                              "PASEKA_NIGHT_CONCURRENCY": "1"})
     bed.gateway.input = 1_000
     if total["stop"] != "spend_limit" or total["sessions"] != 2:
         raise Failure(f"spend-limited run: {total}")
