@@ -1,7 +1,11 @@
 //! The weekly limit of the subscriptions a route runs on, in USD at given prices. For one login
 //! it is the cost of the tokens the gateway's ledger counts since the login's weekly window
 //! opened, over the share of that window qbd says is used. The last valid estimate of each login
-//! is kept in [`FILE`] of the state directory and stands in for at most 14 days.
+//! is kept with its vendor in [`FILE`] of the state directory and stands in for at most 14 days.
+//!
+//! When qbd answers, only the logins it names count, each by its estimate of now, else by its
+//! stored one. When its state cannot be had, the stored estimates of the route's vendors count
+//! alone. A login without either estimate is left out of the limit and counted.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -64,35 +68,85 @@ pub enum Limit {
         usd: f64,
         /// The used share of the limit, from 0 to 1.
         used: f64,
+        /// How many logins of the route's vendors have no estimate, or only a stored one that is
+        /// too old, and are not in the limit.
+        left_out: usize,
     },
-    /// At least one login counts by its stored estimate.
+    /// At least one login counts by its stored estimate; every one does without qbd's state.
     Stored {
         /// The limit in USD.
         usd: f64,
         /// The Unix time of the oldest stored estimate used.
         oldest: u64,
+        /// How many logins of the route's vendors have no estimate, or only a stored one that is
+        /// too old, and are not in the limit. Without qbd's state only the stored ones are known.
+        left_out: usize,
     },
     /// No login counts: the reason, never holding the bearer.
     Unknown(String),
 }
 
 /// The last valid estimate of a login.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Estimate {
+    /// The login's vendor.
+    vendor: String,
     /// The limit in USD.
     usd: f64,
     /// The Unix time it was made.
     at: u64,
 }
 
+impl Estimate {
+    /// Whether it still stands in at `now`.
+    fn counts_at(&self, now: u64) -> bool {
+        now.saturating_sub(self.at) <= MAX_AGE_S
+    }
+}
+
 /// The weekly limit of the logins of the vendors `query.route` runs on. Valid estimates are
 /// stored; a store that cannot be written is one stderr line and does not change the answer.
 pub fn weekly_limit(query: &Query<'_>) -> Limit {
     let gateway = Client::new(query.gateway, CONNECT, IDLE);
-    let found = vendors(&gateway, query.route).and_then(|vendors| logins(query, &vendors));
-    match found {
-        Ok(logins) => sum(&gateway, &logins, query),
-        Err(reason) => Limit::Unknown(reason),
+    let vendors = match vendors(&gateway, query.route) {
+        Ok(vendors) => vendors,
+        Err(reason) => return Limit::Unknown(reason),
+    };
+    let mut logins = match logins(query) {
+        Ok(logins) => logins,
+        Err(reason) => return stored(&vendors, reason, query),
+    };
+    logins.retain(|login| vendors.contains(&login.vendor));
+    if logins.is_empty() {
+        return Limit::Unknown("qbd has no login of the route's vendors".to_owned());
+    }
+    sum(&gateway, &logins, query)
+}
+
+/// The limit over the stored estimates of `vendors` alone; `reason` is why qbd's state cannot be
+/// had.
+fn stored(vendors: &BTreeSet<String>, reason: String, query: &Query<'_>) -> Limit {
+    let known = match load(query.state) {
+        Ok(known) => known,
+        Err(unread) => return Limit::Unknown(format!("{reason}; {unread}")),
+    };
+    let (mut usd, mut left_out) = (0.0, 0);
+    let mut oldest: Option<u64> = None;
+    for last in known.values().filter(|e| vendors.contains(&e.vendor)) {
+        if last.counts_at(query.now) {
+            usd += last.usd;
+            oldest = Some(oldest.map_or(last.at, |at| at.min(last.at)));
+        } else {
+            left_out += 1;
+        }
+    }
+    match oldest {
+        Some(oldest) => Limit::Stored {
+            usd,
+            oldest,
+            left_out,
+        },
+        None => Limit::Unknown(reason),
     }
 }
 
@@ -104,11 +158,13 @@ fn sum(gateway: &Client, logins: &[LoginState], query: &Query<'_>) -> Limit {
     };
     let (mut total, mut spent) = (0.0, 0.0);
     let mut fresh = false;
+    let mut left_out = 0;
     let mut oldest: Option<u64> = None;
     for login in logins {
         let reason = match spending(gateway, login, query) {
             Ok((cost, share)) => {
                 let estimate = Estimate {
+                    vendor: login.vendor.clone(),
                     usd: cost / share,
                     at: query.now,
                 };
@@ -120,8 +176,9 @@ fn sum(gateway: &Client, logins: &[LoginState], query: &Query<'_>) -> Limit {
             }
             Err(reason) => reason,
         };
-        let reason = match known.get(&login.login) {
-            Some(last) if query.now.saturating_sub(last.at) <= MAX_AGE_S => {
+        let last = known.get(&login.login);
+        let reason = match last.filter(|last| last.vendor == login.vendor) {
+            Some(last) if last.counts_at(query.now) => {
                 total += last.usd;
                 oldest = Some(oldest.map_or(last.at, |at| at.min(last.at)));
                 continue;
@@ -129,6 +186,7 @@ fn sum(gateway: &Client, logins: &[LoginState], query: &Query<'_>) -> Limit {
             Some(_) => format!("{reason}; its stored estimate is over 14 days old"),
             None => reason,
         };
+        left_out += 1;
         if !reasons.contains(&reason) {
             reasons.push(reason);
         }
@@ -137,10 +195,15 @@ fn sum(gateway: &Client, logins: &[LoginState], query: &Query<'_>) -> Limit {
         eprintln!("paseka-engine: weekly limit: {FILE} is not written: {e}");
     }
     match oldest {
-        Some(oldest) => Limit::Stored { usd: total, oldest },
+        Some(oldest) => Limit::Stored {
+            usd: total,
+            oldest,
+            left_out,
+        },
         None if fresh => Limit::Current {
             usd: total,
             used: spent / total,
+            left_out,
         },
         None => Limit::Unknown(reasons.join("; ")),
     }
@@ -182,8 +245,8 @@ fn vendors(gateway: &Client, route: &str) -> Result<BTreeSet<String>, String> {
         .ok_or_else(|| format!("the gateway names no vendor of route `{route}`"))
 }
 
-/// The logins of `vendors` in qbd's state, at least one.
-fn logins(query: &Query<'_>, vendors: &BTreeSet<String>) -> Result<Vec<LoginState>, String> {
+/// The logins of qbd's state.
+fn logins(query: &Query<'_>) -> Result<Vec<LoginState>, String> {
     let text = fs::read_to_string(query.bearer_file)
         .map_err(|e| format!("the qbd bearer file cannot be read: {}", e.kind()))?;
     let bearer = text.trim();
@@ -205,15 +268,7 @@ fn logins(query: &Query<'_>, vendors: &BTreeSet<String>) -> Result<Vec<LoginStat
     }
     let state: StateResponse =
         serde_json::from_slice(&body).map_err(|_| "qbd's state is malformed".to_owned())?;
-    let logins: Vec<LoginState> = state
-        .logins
-        .into_iter()
-        .filter(|login| vendors.contains(&login.vendor))
-        .collect();
-    if logins.is_empty() {
-        return Err("qbd has no login of the route's vendors".to_owned());
-    }
-    Ok(logins)
+    Ok(state.logins)
 }
 
 /// The cost of the tokens of `login` since its weekly window opened and the used share of that
@@ -298,6 +353,7 @@ fn parse(bytes: &[u8]) -> Option<BTreeMap<String, Estimate>> {
         .iter()
         .map(|(login, entry)| {
             let estimate = Estimate {
+                vendor: entry.get("vendor")?.as_str()?.to_owned(),
                 usd: entry.get("usd")?.as_f64().filter(|usd| *usd > 0.0)?,
                 at: entry.get("at")?.as_u64()?,
             };
@@ -310,7 +366,10 @@ fn parse(bytes: &[u8]) -> Option<BTreeMap<String, Estimate>> {
 fn save(dir: &Path, known: &BTreeMap<String, Estimate>) -> io::Result<()> {
     let logins: serde_json::Map<String, Value> = known
         .iter()
-        .map(|(login, last)| (login.clone(), json!({"usd": last.usd, "at": last.at})))
+        .map(|(login, last)| {
+            let entry = json!({"vendor": last.vendor, "usd": last.usd, "at": last.at});
+            (login.clone(), entry)
+        })
         .collect();
     let mut bytes = serde_json::to_vec(&json!({"version": VERSION, "logins": logins}))?;
     bytes.push(b'\n');
