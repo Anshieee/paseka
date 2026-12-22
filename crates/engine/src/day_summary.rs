@@ -29,7 +29,7 @@ use crate::agent::{side_turn, text_message};
 use crate::config::{self, Config, Fault, Setting};
 use crate::gateway::Client;
 use crate::journal::{self, Journal, unix_now};
-use crate::night::client::Archive;
+use crate::night::client::{Archive, LIST_PAGE, runs};
 use crate::night::inventory::{self, Shape, Verdict};
 use crate::tools::{Interrupt, random_hex};
 use crate::{night, plugin_host};
@@ -71,10 +71,6 @@ pub const MAX_TOKENS: u64 = 2_000;
 pub const TIMEOUT: Duration = Duration::from_secs(300);
 /// The connect deadline of the gateway and of the engine's socket.
 const CONNECT: Duration = Duration::from_secs(5);
-/// Entries per archive `list` page.
-const LIST_PAGE: u64 = 500;
-/// Most entries between two kept ones that one `list` of the second pass reads over.
-const RUN_GAP: u64 = 32;
 /// The plugin host's deadline for the `days` of one day.
 const PLUGINS_DEADLINE: Duration = Duration::from_secs(30);
 /// Most bytes of the plugin host's answer.
@@ -904,7 +900,12 @@ fn texts(archive: &Archive, source: &str, seqs: &[u64]) -> Result<Vec<Listed>, S
             let Some(end) = page.entries.last().map(|e| e.seq) else {
                 break;
             };
-            entries.extend(page.entries.into_iter().filter(|e| wanted.contains(&e.seq)));
+            // A page of a sparse source reaches past the run, into the next one's entries.
+            entries.extend(
+                page.entries
+                    .into_iter()
+                    .filter(|e| e.seq <= last && wanted.contains(&e.seq)),
+            );
             if end <= after || !page.more {
                 break;
             }
@@ -912,22 +913,6 @@ fn texts(archive: &Archive, source: &str, seqs: &[u64]) -> Result<Vec<Listed>, S
         }
     }
     Ok(entries)
-}
-
-/// The runs `(first, last)` of ascending `seqs`, each within one `list` page and with gaps of at
-/// most [`RUN_GAP`].
-fn runs(seqs: &[u64]) -> Vec<(u64, u64)> {
-    let mut runs: Vec<(u64, u64)> = Vec::new();
-    for &seq in seqs {
-        match runs
-            .last_mut()
-            .filter(|run| seq - run.1 <= RUN_GAP && seq - run.0 < LIST_PAGE)
-        {
-            Some(run) => run.1 = seq,
-            None => runs.push((seq, seq)),
-        }
-    }
-    runs
 }
 
 /// The kind of an entry of `source`: `mail` for a source named for mail, `chat` for a message,

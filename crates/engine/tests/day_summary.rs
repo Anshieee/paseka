@@ -177,6 +177,40 @@ fn a_missing_day_is_written_once_from_the_owners_records_and_then_read_from_its_
 }
 
 #[test]
+fn a_record_of_a_source_with_gaps_is_read_once() {
+    let model = FakeGateway::start(vec![text_step(SUMMARY)]);
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a Unix time of a synthetic record, far inside f64"
+    )]
+    let noon = NOON as f64;
+    let mail = |seq: u64, text| {
+        let id = format!("inbox/{seq}");
+        entry(seq, &id, "Alex <alex@example.invalid>", noon, text)
+    };
+    let records = fake_archive::start(&fake_archive::entries(
+        "mail",
+        vec![
+            mail(1, "The review moves to Thursday."),
+            mail(30, "The keys are in the red box."),
+            mail(100, "The boat is moored in Town 2."),
+        ],
+    ));
+    let dir = Scratch::new();
+    let engine = serve(&dir, &model, &records);
+
+    ask(&engine, DAY, true);
+    let ready = settled(&engine, DAY);
+    assert_eq!(ready.state, DaySummaryState::Ready, "{:?}", ready.reason);
+    let sent = turns(&model);
+    assert_eq!(sent.len(), 1);
+    let input = String::from_utf8_lossy(&sent[0]);
+    for text in ["to Thursday.", "in the red box.", "in Town 2."] {
+        assert_eq!(input.matches(text).count(), 1, "{text}: {input}");
+    }
+}
+
+#[test]
 fn a_malformed_answer_twice_fails_the_day_without_a_file_and_is_not_asked_again_at_once() {
     let model = FakeGateway::start(vec![
         text_step("I cannot summarize this day."),
