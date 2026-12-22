@@ -17,8 +17,9 @@ there, and ``paseka-engine night`` of RELEASE_DIR against them, and checks:
   nothing, and a forest record forgotten through ``forest_forget`` leaves the search;
 - the spend limit stops a run after the call that reaches it, and the next run sends only the
   rest;
-- stage d (ADR-0096): facts without an attribute get lexical hints from the garden's worker, the
-  judge's verdicts merge a duplicate into the earlier fact silently and record a contradiction
+- stage d (ADR-0096): facts without an attribute get lexical hints from `reconcile_take`, none
+  that still waits for the judge is found by `search`, and the judge's verdicts let them in,
+  merge a duplicate into the earlier fact silently and record a contradiction
   with its reason for the digest, `reconcile_review` lists both, `reconcile_undo` brings the
   merged fact back, and `health` counts it all;
 - stage e and ``merge-pass`` (ADR-0178): ``merge_take`` offers a diminutive pair and a
@@ -40,7 +41,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 from annotations import Notices, annotate
@@ -479,12 +479,12 @@ def judge(bed: Bed) -> str:
     _, total = bed.night("--stage", "a")
     if total["accepted"] != 4:
         raise Failure(f"stage a before the judge: {total}")
-    # The garden's worker hints the three later facts lexically on its own thread.
-    deadline = time.monotonic() + 30
-    while len(bed.garden("reconcile_take", {})["items"]) < 3:
-        if time.monotonic() > deadline:
-            raise Failure(f"hinted facts: {bed.garden('reconcile_take', {})}")
-        time.sleep(0.1)
+    # Without an embedder `reconcile_take` hints every waiting fact itself; the first has nothing
+    # to be compared with and enters the garden.
+    hinted = bed.garden("reconcile_take", {})["items"]
+    found = [f["fact"] for f in bed.facts("Wren Hollis")]
+    if len(hinted) != 3 or found != ["Wren Hollis has a dog called Biscuit."]:
+        raise Failure(f"before the judge: {len(hinted)} facts hinted, search found {found}")
     before = bed.gateway.count()
     _, total = bed.night("--stage", "d")
     if bed.gateway.count() - before != 1:
@@ -533,6 +533,11 @@ def merges(bed: Bed) -> str:
     _, total = bed.night("--stage", "a")
     if total["accepted"] != len(PEOPLE):
         raise Failure(f"stage a before the merges: {total}")
+    # Stage d lets the facts in: without a verdict each is compatible with its hints.
+    _, total = bed.night("--stage", "d")
+    left = bed.garden("health", {})["reconcile"]
+    if total["merged"] or total["contradictions"] or (left["waiting"], left["hinted"]) != (0, 0):
+        raise Failure(f"stage d before the merges: {total}, {left}")
     kern = entity_of(bed, "Alexander Kern cello", "Alexander Kern plays the cello.")
     sasha = entity_of(bed, "Sasha Kern bicycle", "Sasha Kern rides a green bicycle.")
     yulia = entity_of(bed, "Yulia Ivanova chemistry", "Yulia Ivanova teaches chemistry.")

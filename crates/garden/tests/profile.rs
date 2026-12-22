@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use paseka_garden::edge::{Edge, EdgeConfig};
 use paseka_garden::miss::Inbox;
@@ -22,7 +23,7 @@ use paseka_garden::store::{Store, Writer, starting_domains};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Schedule, Wake, Worker};
 use serde_json::{Value, json};
-use support::{Fake, Scratch, call};
+use support::{Fake, Scratch, call, settle, settle_over};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -55,8 +56,9 @@ fn profile(scratch: &Scratch, char_limit: usize) -> Arc<Profile> {
     Arc::new(Profile::new(scratch.core(), char_limit))
 }
 
-/// The answer of `server` to `candidate` on the night path: written by `propose`, then
-/// processed at once by `seedbed_done`; a candidate refused at the write answers its refusal.
+/// The answer of `server` to `candidate` on the night path: written by `propose`, processed at
+/// once by `seedbed_done` and let in by the judge; a candidate refused at the write answers its
+/// refusal.
 fn decided(server: &mut Server<Fake>, candidate: &Value) -> c7::ProposeResponse {
     let written: c7::ProposeResponse =
         serde_json::from_slice(&call(server, "propose", candidate)).unwrap();
@@ -66,6 +68,7 @@ fn decided(server: &mut Server<Fake>, candidate: &Value) -> c7::ProposeResponse 
     let items = json!({"items": [{"ref": written.proposal_id}]});
     let mut done: c7::SeedbedDoneResponse =
         serde_json::from_slice(&call(server, "seedbed_done", &items)).unwrap();
+    settle_over(|method, body| call(server, method, body));
     done.items.remove(0).outcomes.remove(0)
 }
 
@@ -170,6 +173,48 @@ fn pinned_current_facts_render_by_entity_name_then_first_pin_with_private_ones_a
         None,
         "an unpinned fact has no flag"
     );
+}
+
+#[test]
+fn a_pinned_fact_enters_the_file_when_it_leaves_the_judges_queue_and_wakes_the_worker() {
+    let scratch = Scratch::new();
+    let clock = Fake::at(NOW);
+    let core = profile(&scratch, 1375);
+    let wake = Arc::new(Wake::default());
+    let uid = rustix::process::geteuid().as_raw();
+    let garden = open(&scratch.settings(), None).unwrap();
+    let mut server = Server::new(garden, uid, TIMEOUT, Arc::clone(&wake), clock.clone())
+        .with_profile(Arc::clone(&core));
+    let written = |server: &mut Server<Fake>, text: &str| {
+        let record = call(server, "propose", &pinned("Ada Example", text));
+        let record: c7::ProposeResponse = serde_json::from_slice(&record).unwrap();
+        let items = json!({"items": [{"ref": record.proposal_id}]});
+        let done = call(server, "seedbed_done", &items);
+        let mut done: c7::SeedbedDoneResponse = serde_json::from_slice(&done).unwrap();
+        wake.wait(Duration::ZERO);
+        done.items.remove(0).outcomes.remove(0).fact_id.unwrap()
+    };
+
+    written(&mut server, "Ada keeps bees.");
+    assert_eq!(scratch.read_core(), "", "the fact waits for the judge");
+    call(&mut server, "reconcile_take", &json!({}));
+    assert_eq!(scratch.read_core(), "Ada Example: Ada keeps bees.");
+    assert!(wake.wait(Duration::ZERO), "the fact without a hint is in");
+
+    let choir = written(&mut server, "Ada sings in a choir.");
+    call(&mut server, "reconcile_take", &json!({}));
+    assert_eq!(scratch.read_core(), "Ada Example: Ada keeps bees.");
+    wake.wait(Duration::ZERO);
+    let compatible = json!({"judge": "scripted", "items": [{"fact_id": choir, "verdicts": []}]});
+    call(&mut server, "reconcile_done", &compatible);
+    assert_eq!(
+        scratch.read_core(),
+        entries(&[
+            "Ada Example: Ada keeps bees.",
+            "Ada Example: Ada sings in a choir.",
+        ])
+    );
+    assert!(wake.wait(Duration::ZERO), "the judged fact is in");
 }
 
 #[test]
@@ -317,6 +362,7 @@ fn a_reader_sees_the_old_or_the_new_file_whole_and_the_file_stays_owner_only() {
             paseka_garden::edge::Outcome::Accepted { .. }
         ));
     }
+    settle(&mut store, NOW - 100);
     fs::create_dir_all(scratch.core().parent().unwrap()).unwrap();
     fs::write(scratch.core(), "an older file").unwrap();
     fs::set_permissions(scratch.core(), fs::Permissions::from_mode(0o644)).unwrap();

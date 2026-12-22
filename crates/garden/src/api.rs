@@ -407,18 +407,6 @@ pub struct ReconcileDone {
     pub failed: Option<EdgeError>,
 }
 
-impl ReconcileDone {
-    /// Whether this call retracted a fact (a merge or a supersede).
-    pub fn retracted(&self) -> bool {
-        self.items.iter().flat_map(|i| &i.outcomes).any(|o| {
-            matches!(
-                o.applied,
-                c7::ReconcileApplied::Merged | c7::ReconcileApplied::Superseded
-            )
-        })
-    }
-}
-
 /// What `merge_done` applied, in the request's order up to the first failure.
 #[derive(Debug)]
 pub struct MergeDone {
@@ -614,10 +602,12 @@ impl<R: Retriever> Garden<R> {
     }
 
     /// Active tier: full facts for `q` with their proof counts, best first, as the garden knew
-    /// them at `as_of` (else `now`); a pinned fact and a fact of a kind with
-    /// `recheck_before_acting` carry the flag. A seedbed record is a fact `seed:<seq>` marked
-    /// `unprocessed`, and `disputed` with `conflicts_with` when it disputes a current fact; once
-    /// processed, a record of a curated document is one marked `passage`.
+    /// them at `as_of` (else `now`), without those waiting for the night's judge now; a pinned
+    /// fact and a fact of a kind with `recheck_before_acting` carry the flag. A seedbed record is
+    /// a fact `seed:<seq>` marked `unprocessed`, and `disputed` with `conflicts_with` when it
+    /// disputes a current fact, until it is processed and, unless its evidence is a history item,
+    /// the judge has settled the facts it became; from then on a record of a curated document is
+    /// one marked `passage`.
     /// Secret-pointer and private facts only with `private`. A non-trivial query that finds
     /// neither facts nor records is queued as a miss ([`miss::queue`]) unless `no_miss` is set;
     /// a trivial prompt (a greeting, an acknowledgement, a slash command) gets nothing and no
@@ -1041,7 +1031,8 @@ impl<R: Retriever> Garden<R> {
         })
     }
 
-    /// Night stage: unless `hint` is false, first gives lexical hints, at `now`, to the facts that get them
+    /// Night stage: unless `hint` is false, first hints again, at `now`, the facts whose hints
+    /// are all closed ([`judge::hint_again`]) and gives lexical hints to the facts that get them
     /// ([`judge::hint_lexically`], at most [`judge::LEXICAL_PER_TAKE`]), then answers the first
     /// `limit` (default 50, at most 100) facts waiting with their hints for the judge after
     /// queue place `after`, in queue order ([`judge::waiting`]).
@@ -1057,6 +1048,7 @@ impl<R: Retriever> Garden<R> {
         let (all, ready) = self.retriever.hint_basis();
         let mut store = self.conn.write();
         if req.hint != Some(false) {
+            judge::hint_again(&mut store, self.config.edge, ready.as_deref(), now)?;
             judge::hint_lexically(&mut store, self.config.edge, all, ready.as_deref(), now)?;
         }
         let limit = req
@@ -1690,7 +1682,7 @@ fn record_fact(
     score: f32,
     known_at: UnixTime,
 ) -> c7::Fact {
-    let passage = r.processed_by(known_at);
+    let passage = r.settled_by(known_at);
     let c = r.candidate;
     let conflicts_with = r.conflicts_with.filter(|_| !passage);
     c7::Fact {

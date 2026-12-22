@@ -4,8 +4,9 @@
 //! read leak test over it and the garden of the merge rule with its judge's queue, the entity,
 //! fact and candidate builders and the seedbed record
 //! writer, the synthetic garden of the decision journal with its decisions, the garden that
-//! keeps an owner with its bulk import through the night's path, and the gardens fed the same
-//! records that a rebuild from the archive compares, with the old one's decisions.
+//! keeps an owner with its bulk import through the night's path, the judge without verdicts that
+//! lets every waiting fact in, and the gardens fed the same records that a rebuild from the
+//! archive compares, with the old one's decisions.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -24,6 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_SEEDBED_BATCH};
 use paseka_garden::edge::{Edge, EdgeConfig, Hinted};
 use paseka_garden::embed::HashEmbedder;
+use paseka_garden::judge;
 use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, GrantTarget, Posted, Provenance,
@@ -305,6 +307,51 @@ pub(crate) fn bulk_import(
         outcomes.extend(answer.items.into_iter().flat_map(|item| item.outcomes));
     }
     outcomes
+}
+
+/// Lets every fact waiting for the night's judge into the garden of `store` at `now`: hints it
+/// lexically and judges it with no verdict.
+pub(crate) fn settle(store: &mut Store, now: i64) {
+    let config = EdgeConfig::default();
+    judge::hint_again(store, config, None, now).unwrap();
+    judge::hint_lexically(store, config, true, None, now).unwrap();
+    loop {
+        let hinted = judge::waiting(store, 0, 100).unwrap();
+        if hinted.is_empty() {
+            break;
+        }
+        for w in hinted {
+            let compatible = c7::ReconcileJudged {
+                fact_id: w.fact.id.0,
+                verdicts: Vec::new(),
+            };
+            judge::apply(store, config, &compatible, "scripted", now).unwrap();
+        }
+    }
+    let left = judge::stats(store).unwrap();
+    assert_eq!((left.waiting, left.hinted), (0, 0), "facts still wait");
+}
+
+/// [`settle`] over C7, where `ask` answers a method's body from a daemon without an embedder.
+pub(crate) fn settle_over(mut ask: impl FnMut(&str, &serde_json::Value) -> Vec<u8>) {
+    loop {
+        let taken = ask("reconcile_take", &serde_json::json!({}));
+        let taken: c7::ReconcileTakeResponse = serde_json::from_slice(&taken).unwrap();
+        if taken.items.is_empty() {
+            break;
+        }
+        let compatible: Vec<_> = taken
+            .items
+            .iter()
+            .map(|i| serde_json::json!({"fact_id": i.fact.fact_id, "verdicts": []}))
+            .collect();
+        let request = serde_json::json!({"judge": "scripted", "items": compatible});
+        ask("reconcile_done", &request);
+    }
+    let health: c7::Health =
+        serde_json::from_slice(&ask("health", &serde_json::json!({}))).unwrap();
+    let left = health.reconcile.unwrap();
+    assert_eq!((left.waiting, left.hinted), (0, 0), "facts still wait");
 }
 
 /// An in-memory store holding the people `(id, name)`.
@@ -795,7 +842,7 @@ pub(crate) fn admin_section(source_ref: &str) -> c7::ProposeRequest {
 }
 
 /// Processes the record `r` of `c` through `seedbed_done` at `now` into the one fact
-/// [`ADMIN_FACT`] from the `source_ref` of `c`.
+/// [`ADMIN_FACT`] from the `source_ref` of `c`, and lets it in ([`settle`]).
 pub(crate) fn lift_admin_fact(g: &mut Garden, r: &str, c: &c7::ProposeRequest, now: i64) {
     let done = c7::SeedbedDoneRequest {
         items: vec![c7::SeedbedDoneItem {
@@ -808,6 +855,7 @@ pub(crate) fn lift_admin_fact(g: &mut Garden, r: &str, c: &c7::ProposeRequest, n
     };
     let items = g.garden_seedbed_done(&done, now).unwrap().items;
     assert_eq!(items[0].outcomes[0].status, c7::ProposalStatus::Accepted);
+    settle(&mut g.store_mut(), now);
 }
 
 /// One entity of a merge as `merge_review` and `merge_undo` name it.

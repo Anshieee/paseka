@@ -389,6 +389,19 @@ def night(sock: str, batch: int = 100) -> dict[str, int]:
                 counts[o["status"]] = counts.get(o["status"], 0) + 1
 
 
+def judge(sock: str, batch: int = 100) -> int:
+    """The night's judge without a verdict over every fact with hints, which lets it into the
+    garden (ADR-0096 section 1); how many. A fact still waiting for its hints stays out."""
+    judged = 0
+    while True:
+        taken, _ = call(sock, "reconcile_take", {"limit": batch, "hint": False})
+        items = [{"fact_id": i["fact"]["fact_id"], "verdicts": []} for i in taken["items"]]
+        if not items:
+            return judged
+        call(sock, "reconcile_done", {"judge": "scripted", "items": items})
+        judged += len(items)
+
+
 def timed_search(sock: str, op: str, text: str, k: int | None = None) -> tuple[dict | None, float, str | None]:
     body = {"q": text, "no_miss": True} if op == "search" else {"q": text}
     if k and op == "search":

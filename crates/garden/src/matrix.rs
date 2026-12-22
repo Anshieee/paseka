@@ -1,5 +1,6 @@
 //! The resident dense matrix of the daemon (ADR-0047 section 3c): the vectors of one model's
-//! current versions, and of versions closed after its last sync, as one f32 block in memory.
+//! current versions, and of versions closed after its last sync, as one f32 block in memory. A
+//! fact waiting for the night's judge has no row (ADR-0096 section 1).
 //! A search at or after that sync scans it in place of decoding vectors from SQLite; the worker
 //! is its only writer.
 
@@ -109,7 +110,8 @@ impl Matrix {
     }
 
     /// Brings the matrix to the store at `now`: drops the rows [`Store::resident_keys`] no
-    /// longer lists and adds the ones it lists anew. Nothing to do before the first
+    /// longer lists and adds the ones it lists anew, a fact that left the judge's queue among
+    /// them. Nothing to do before the first
     /// [`Matrix::rebuild`].
     ///
     /// # Errors

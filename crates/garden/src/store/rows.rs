@@ -15,17 +15,45 @@ pub(super) const FACT_COLS: &str = "f.id, f.entity, f.text, f.domain, f.attribut
     f.observed_at, f.expires_at, f.sensitivity, f.vault_ref, f.superseded_by, f.quote, \
     f.proof_count, f.confidence";
 
+/// The part of `holds!` without the end of the transaction axis: valid at `?1`, written by `?2`
+/// and not expired then.
+#[rustfmt::skip]
+macro_rules! stands {
+    ($a:literal, $recorded:literal) => {
+        concat!(
+            $a, ".valid_from <= ?1 AND (", $a, ".valid_to IS NULL OR ?1 < ", $a, ".valid_to)",
+            " AND ", $a, ".", $recorded, " <= ?2",
+            " AND (", $a, ".expires_at IS NULL OR ?2 < ", $a, ".expires_at)"
+        )
+    };
+}
+
 /// SQL form of [`Times::holds`] over alias `$a`, whose transaction axis runs from `$recorded` to
 /// `$superseded`, with `?1` = `valid_at` and `?2` = `known_at`.
 #[rustfmt::skip]
 macro_rules! holds {
     ($a:literal, $recorded:literal, $superseded:literal) => {
         concat!(
-            $a, ".valid_from <= ?1 AND (", $a, ".valid_to IS NULL OR ?1 < ", $a, ".valid_to)",
-            " AND ", $a, ".", $recorded, " <= ?2",
-            " AND (", $a, ".", $superseded, " IS NULL OR ?2 < ", $a, ".", $superseded, ")",
-            " AND (", $a, ".expires_at IS NULL OR ?2 < ", $a, ".expires_at)"
+            stands!($a, $recorded),
+            " AND (", $a, ".", $superseded, " IS NULL OR ?2 < ", $a, ".", $superseded, ")"
         )
+    };
+}
+
+/// SQL over the seedbed record alias `s`: a fact its processing wrote waits for the night's
+/// judge, itself or as a whole copy an entity merge or its undo moved. The edge names a fact
+/// `f<id>` after its proposal row and a copy `f<id>~<time>`, so the short queue leads to the
+/// proposal by its key; `edge_proposal` has no index on `seed`. `CROSS JOIN` keeps that order.
+macro_rules! seed_waits {
+    () => {
+        "(s.processed_at IS NOT NULL AND s.seq IN (
+            SELECT p.seed FROM reconcile_queue q
+            CROSS JOIN edge_proposal p ON p.id = CAST(substr(q.fact, 2) AS INTEGER)
+            CROSS JOIN facts w ON w.id = q.fact
+            CROSS JOIN facts o ON o.id = p.fact_id
+            WHERE p.status = 'accepted' AND p.seed IS NOT NULL AND w.superseded_at IS NULL
+              AND (w.id = o.id OR substr(w.id, 1, length(o.id) + 1) = o.id || '~')
+              AND w.valid_from = o.valid_from AND w.valid_to IS o.valid_to))"
     };
 }
 
@@ -40,8 +68,19 @@ macro_rules! visible {
 /// [`Fact::holds`] over alias `f`.
 pub(super) const HOLDS: &str = holds!("f", "recorded_at", "superseded_at");
 
+/// A fact over alias `f` that does not wait for the night's judge (ADR-0096 section 1). Every
+/// reader of facts adds it to its query; the edge, the hints, the judge, `forget`, merges and
+/// expiry do not, since they work on the waiting facts too.
+pub(crate) const JUDGED: &str = "NOT EXISTS (SELECT 1 FROM reconcile_queue q WHERE q.fact = f.id)";
+
 /// A seedbed record over alias `s` holds from its writing to its processing.
 pub(super) const SEED_HOLDS: &str = holds!("s", "written_at", "processed_at");
+
+/// [`SEED_HOLDS`] whether or not the record was processed.
+pub(super) const SEED_STANDS: &str = stands!("s", "written_at");
+
+/// A processed seedbed record over alias `s` with a fact that waits for the night's judge.
+pub(super) const SEED_WAITS: &str = seed_waits!();
 
 pub(super) const VISIBLE: &str = visible!("f");
 
@@ -54,8 +93,11 @@ pub(super) const SEED_KEPT: &str =
 /// A seedbed record over alias `s` the night processed at or before `?2` = `known_at`.
 pub(super) const SEED_PROCESSED: &str = "s.processed_at <= ?2";
 
-pub(super) const SEED_COLS: &str = "s.seq, s.candidate, s.entity, s.conflicts_with, s.sensitivity, \
-    s.written_at, s.valid_from, s.valid_to, s.expires_at, s.processed_at, s.outcome";
+pub(super) const SEED_COLS: &str = concat!(
+    "s.seq, s.candidate, s.entity, s.conflicts_with, s.sensitivity, s.written_at, s.valid_from, \
+     s.valid_to, s.expires_at, s.processed_at, s.outcome, ",
+    seed_waits!()
+);
 
 pub(super) fn exists(c: &Connection, sql: &str, key: &str) -> Result<bool, StoreError> {
     Ok(c.query_row(sql, [key], |_| Ok(())).optional()?.is_some())
@@ -126,6 +168,7 @@ struct RawSeed {
     expires_at: Option<UnixTime>,
     processed_at: Option<UnixTime>,
     outcome: Option<String>,
+    waits: bool,
 }
 
 /// The rows of `forget_queue` that `tail`, the query's clauses after `FROM`, selects.
@@ -172,6 +215,7 @@ pub(super) fn query_seeds(
             expires_at: r.get(8)?,
             processed_at: r.get(9)?,
             outcome: r.get(10)?,
+            waits: r.get(11)?,
         })
     })?;
     rows.map(|r| decode_seed(r?)).collect()
@@ -208,6 +252,7 @@ fn decode_seed(raw: RawSeed) -> Result<SeedRecord, StoreError> {
         valid_to: raw.valid_to,
         expires_at: raw.expires_at,
         processed,
+        waits: raw.waits,
     })
 }
 

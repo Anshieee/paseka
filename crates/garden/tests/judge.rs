@@ -10,7 +10,7 @@ use paseka_garden::api::{ApiError, Garden};
 use paseka_garden::edge::{Edge, EdgeConfig, Hinted, proof_count};
 use paseka_garden::model::FactId;
 use paseka_garden::wire::c7;
-use support::{current, hint, lexical_garden};
+use support::{current, hint, lexical_garden, settle};
 
 const DAY: i64 = 86_400;
 const T0: i64 = 1_800_000_000;
@@ -560,6 +560,7 @@ fn a_supersede_the_rank_forbids_is_recorded_as_a_contradiction_search_shows() {
     assert_eq!(digest[0].conflicts_with.as_deref(), Some(tea.as_str()));
     assert_eq!(digest[0].note.as_deref(), Some("tea only vs coffee"));
 
+    settle(&mut g.store_mut(), T0 + 2 * DAY);
     let found = g
         .garden_search(
             &c7::SearchRequest {

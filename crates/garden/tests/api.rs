@@ -14,7 +14,7 @@ use paseka_garden::rerank::{NoReranker, Reranker};
 use paseka_garden::search::{Hit, PointerGate, SearchError};
 use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
-use support::{ADMIN_FACT, ADMIN_SECTION, admin_section, lift_admin_fact};
+use support::{ADMIN_FACT, ADMIN_SECTION, admin_section, lift_admin_fact, settle};
 
 fn garden(config: ApiConfig) -> Garden {
     garden_with(config, Box::new(NoReranker))
@@ -63,8 +63,8 @@ fn propose(g: &mut Garden, entity: &str, fact: &str, now: i64) -> c7::ProposeRes
     decided(g, &req, now)
 }
 
-/// The answer to `req` on the night path at `now`: written into the seedbed, then processed at
-/// once; a candidate refused at the write answers its refusal.
+/// The answer to `req` on the night path at `now`: written into the seedbed, processed at once
+/// and let in by the judge; a candidate refused at the write answers its refusal.
 fn decided(g: &mut Garden, req: &c7::ProposeRequest, now: i64) -> c7::ProposeResponse {
     let written = g.garden_propose(req, now).unwrap();
     if written.status != c7::ProposalStatus::Seeded {
@@ -77,6 +77,7 @@ fn decided(g: &mut Garden, req: &c7::ProposeRequest, now: i64) -> c7::ProposeRes
         }],
     };
     let mut items = g.garden_seedbed_done(&done, now).unwrap().items;
+    settle(&mut g.store_mut(), now);
     items.remove(0).outcomes.remove(0)
 }
 
