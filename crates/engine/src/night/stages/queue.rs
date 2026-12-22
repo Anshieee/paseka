@@ -402,7 +402,7 @@ impl Night<'_> {
             .map(|u| u.tokens)
             .sum();
         let price = self.settings.prices.input.max(f64::MIN_POSITIVE);
-        let budget = ((self.budget.limit - self.budget.spent).max(0.0) / price * 1e6) as u64;
+        let budget = (self.budget.left() / price * 1e6) as u64;
         if left <= budget {
             return Ok(());
         }
@@ -517,7 +517,7 @@ impl Night<'_> {
             left[unit.group as usize] += unit.tokens;
         }
         let price = self.settings.prices.input.max(f64::MIN_POSITIVE);
-        let budget = ((self.budget.limit - self.budget.spent).max(0.0) / price * 1e6) as u64;
+        let budget = (self.budget.left() / price * 1e6) as u64;
         let scores: Vec<f64> = groups.iter().map(|g| g.score).collect();
         let quotas = inventory::quotas(&scores, &left, budget);
         for (group, quota) in groups.iter_mut().zip(quotas) {

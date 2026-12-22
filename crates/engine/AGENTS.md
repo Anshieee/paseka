@@ -106,7 +106,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   its verdicts applied, counted in `judge_dropped`; an answer deciding no fact is malformed) and
   hands the verdicts with its own counts to `reconcile_done`; it spends from `night.judge_max_usd`,
   a budget of its own, and runs after stage a or c met their limit; facts it leaves wait in the
-  garden. Its report lines hold counts and refs, never fact text. The judge's accuracy is measured
+  garden, are counted in `deferred`, and are judged by the next night before it extracts, also on
+  the extraction's money (ADR-0186 section 8). Its report lines hold counts and refs, never fact
+  text. The judge's accuracy is measured
   outside CI by `ci/judge_eval.py`. Stage e, the "same entity?" judge (ADR-0178,
   `night/stages/merge.rs`, its judge `night/merge_judge.rs`, its prompt `night/merge_judge.txt`,
   `merge_judge::MERGE_PROMPT_VERSION`), runs after stage d: it takes the pairs of entities that may

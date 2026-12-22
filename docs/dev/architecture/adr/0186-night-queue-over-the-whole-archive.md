@@ -151,16 +151,30 @@ bounds what a night reads and changes nothing else. The template of a new instal
    with kept text. The owner decided (messages 20111 and 20113):
    - *The judge by load.* Every fact the garden accepts counts a reserve of 450 estimated judge
      tokens (`Settings::judge_reserve_tokens`); once the reserve of the run's accepted facts
-     passes the judge's own `judge_max_usd`, the excess moves from the extraction's `max_usd` to
-     the judge's budget, as far as the extraction has budget left, so the extraction stops
-     sooner rather than leave its facts unjudged, and a light night loses nothing. The garden's `reconcile_take` gives each dense hint its
+     passes what the judge's `judge_max_usd` has left, the excess moves from the extraction's
+     `max_usd` to the judge's budget, as far as the extraction has budget left, so the
+     extraction stops sooner rather than leave its facts unjudged, and a light night loses
+     nothing. The garden's `reconcile_take` gives each dense hint its
      cosine to the new fact in `score` (0 for a lexical hint, as before); the night asks its
      judge only about the hints at 0.90 or closer (`judge_min_cosine`, measured on the e5
      encoder: the near-duplicates of the v1.1 gardens were 0.92 and over, different facts of one
      entity from 0.84 up) and hands a fact with no such hint to `reconcile_done` as compatible,
      with no call, under the label `cosine<0.90 <encoder>`. Once its budget is spent the walk
-     goes on screening without calls. What it leaves stays in the garden's queue, and the next
-     night judges it first, before any extraction (`judge_backlog_first`).
+     goes on screening without calls. What it leaves stays in the garden's queue, out of every
+     reader's sight.
+   - *The backlog first.* A night judges the facts earlier nights left before any label or
+     extraction call (`judge_backlog_first`): on the judge's budget, then on the extraction's,
+     from which each call moves only what it cost over the judge's own. When neither has the
+     money for the next call, the run sends no label or extraction call and stops as
+     `spend_limit`; stages b, d and e still run. A call malformed twice and a fact an answer
+     leaves undecided wait without holding the extraction back. Money only moves between the
+     two budgets, so stages a, c and d together have `max_usd` plus `judge_max_usd`;
+     `judge_reserved` in the `total` counts all that moved, for the backlog and for the reserve.
+   - *What a night defers.* A run with stage d reads the garden's `health` once after its last
+     stage, however the stages ended, and reports `deferred`, the facts still in the queue
+     (`reconcile.waiting` plus `reconcile.hinted`), in the `total` and, above 0, on the summary
+     line. A failed read leaves it null, is named on the line and in `deferred_error`, and does
+     not change the run's stop.
    - *A fact-level screen in the same call.* `QUEUE_SYSTEM` asks each candidate's `type`
      (milestone, work, relation, preference, state, event, place, decision, contact, other),
      `mine` (it concerns the owner or a close person) and `matters` (0 to 3, how much it will

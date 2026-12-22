@@ -215,6 +215,8 @@ Stages a and b keep no cursor: the garden's `processed_at` and `taken_at` are th
 The one-line summary on stderr: `ulei-engine night: <stop> taken <n> proposed <n> accepted <n>
 digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> waiting <n> judged <n>
 tokens <in>/<out> usd <x> [repeated <n>] in <s> s`, then `: <error>` when the run failed,
+`; <n> facts deferred to the next night` when stage d left any, or that their count could not be
+read (ADR-0186 section 8),
 `; archive pull failed: <error>` when the pull before stage c failed (section 2),
 `; hint wait timed out after <s> s with <n> waiting` when the wait for hints before stage d ran
 out (section 2), and, when stage c is selected, one segment per source it reads, a list in

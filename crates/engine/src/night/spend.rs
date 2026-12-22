@@ -96,6 +96,12 @@ impl Budget {
         self.spent + estimate < self.limit
     }
 
+    /// USD not spent yet.
+    #[must_use]
+    pub fn left(&self) -> f64 {
+        (self.limit - self.spent).max(0.0)
+    }
+
     /// Adds the cost of a finished call.
     pub fn charge(&mut self, usd: f64) {
         self.spent += usd;
