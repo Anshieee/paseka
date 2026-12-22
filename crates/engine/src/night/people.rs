@@ -1,4 +1,4 @@
-//! The night's ledger of people (ADR-0186 section 8): stage c over the whole archive gives a
+//! The night's ledger of people (ADR-0186 section 8): stage c gives a
 //! person a card in the garden only when a fact plainly shows the person matters to the owner or
 //! when enough facts about the person gathered; until then their facts wait here, in
 //! `people.json` of the state directory, without a card, and every run counts them again at its

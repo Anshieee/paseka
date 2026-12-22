@@ -252,8 +252,11 @@ verify_interval = 86400
 # paseka-engine night, the night gardener (ADR-0078), run by paseka-night.timer; it also reads
 # `qb.socket`, `garden.socket` and `memory.socket`; stage c stores each session's summary in the
 # forest of `memory.socket` (ADR-0079). The unit sets PASEKA_NIGHT_STATE to its state
-# directory $XDG_STATE_HOME/paseka/night. Prices are USD per million tokens of `route`'s model.
-# Setup, the dry run and the first pass over an imported history: docs/dev/runbooks/night-gardener.md.
+# directory $XDG_STATE_HOME/paseka/night. `sources` lists the archive sources whose history stage c
+# sorts, or is "*" for every source of the archive; it reads their files, mail, calendar events and
+# conversations and sends what matters most first (ADR-0186). Prices are USD per million tokens of
+# `route`'s model. Setup, the dry run and the first pass over an imported history:
+# docs/dev/runbooks/night-gardener.md.
 [night]
 route = "small"
 state = "/srv/example/state/night"
@@ -271,12 +274,13 @@ seed_batch = 20
 judge_max_usd = "0.5"
 judge_batch = 25
 sources = "dialogue,old-runtime"
+# `separator` and `roles` have no effect; a file that sets them still loads.
 separator = "/"
 roles = "user,assistant"
 message_chars = 3000
-# With sources = "*" (ADR-0186): extraction calls in flight at once, one budget for all.
+# Extraction calls of stage c in flight at once, one budget for all (ADR-0186).
 concurrency = 4
-# With sources = "*": facts about a person held before the person gets a card (ADR-0186 section 8).
+# Facts about a person held before the person gets a card (ADR-0186 section 8).
 person_min_facts = 3
 
 # paseka-memory serve: the archive and, in the same file, the forest of session summaries the night

@@ -70,20 +70,20 @@ price_cache_write = "<cache write price>"
 sources = "*"
 ```
 
-`sources = "*"` takes stock of every source of the archive and sends the groups that matter most
-first, the rest staying as a queue in `state` (ADR-0186); the template of a new install writes it.
-It reads mail by thread and calendar events by the day they happen, one session each. The archive
-gives no thread id, so a thread is the mails of one source with the same subject, reply and
-forward marks left out: unrelated mails of one subject are read together, and a reply under a new
-subject apart.
-A list such as `"dialogue,<SOURCE>"` walks only those sources, session by session (ADR-0078): an
-install made before ADR-0186 keeps the list it has, since a rerun of `deploy/bootstrap.sh` keeps
-every key. To move such an install to the queue, set `sources = "*"` in its `[night]`; the next
-night takes stock. The walk's cursors stay in `state`, so putting the list back resumes the walk.
-`state` is the unit's state directory; the unit also sets `PASEKA_NIGHT_STATE` to it. An archive
-whose `external_id` has another separator than `/` between session and message sets `separator`.
-Tool output and system text stay out of the transcripts unless `roles` names them; a message is
-cut at `message_chars` (default 3,000).
+`sources` names what stage c reads: `"*"` every source of the archive, which the template of a new
+install writes, or a list such as `"dialogue,<SOURCE>"` those sources only. The night takes stock of
+them and sends the groups that matter most first, the rest staying as a queue in `state`
+(ADR-0186). It reads files, mail by thread, calendar events by the day they happen, one session
+each, and every author's messages of a conversation. The archive gives no thread id, so a thread is
+the mails of one source with the same subject, reply and forward marks left out: unrelated mails of
+one subject are read together, and a reply under a new subject apart.
+A rerun of `deploy/bootstrap.sh` keeps the list an install has. Changing the list sends no unit
+again: `state` keeps what was done of every source, listed or not. What an earlier release sorted
+of a listed source, by its `cursor.json` in `state`, is not sent again either; the files, mail,
+calendar events and other people's turns it left out of that source are.
+`state` is the unit's state directory; the unit also sets `PASEKA_NIGHT_STATE` to it. Tool output
+and system text stay out of the transcripts; a message is cut at `message_chars` (default 3,000).
+The keys `separator` and `roles` have no effect; a `paseka.toml` that sets them still loads.
 
 Roll back: remove the section.
 
@@ -94,24 +94,22 @@ PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine night --
 ```
 
 Expected: exit 0 and one JSON line per stage: `b` the forget rows waiting, `a` the seedbed
-records and the calls they make, `c` the sessions (or parts), messages and calls of the history
-not yet sorted, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
-`c` also counts in `waiting` the sessions among them that failed before and are tried again;
+records and the calls they make, `c` the units of the history not yet sorted (`sessions`), their
+messages and calls, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
 `d` the facts already hinted for the judge and its calls (ADR-0096), with no wait for the
 hints of new facts (section 6); `e` the pairs of entities
 one `merge_take` offers and the merge judge's calls over them (ADR-0178).
 Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
 counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
-`<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only. The summary
+`<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty calls only. The summary
 line on stderr ends with the source segments of section 4, counting as taken what a run would
 send.
 
-With `sources = "*"` (ADR-0186) `items` counts every entry of the archive, `sessions` the units no
-earlier night and no walk before the switch did, and `calls` is smaller than `sessions` when small
-units share a call; `--limit-sessions` then bounds the calls, and `waiting` is 0. Labels and quotas
-are not estimated: a run whose budget does not fit every unit also spends up to 12% of it on label
-calls, and sends the units in another order. The dry run reads the text of every pending unit,
-so it takes longer the more is left.
+Of stage `c`, `items` counts every entry of the sources read, `sessions` the units no earlier night
+did, the failed ones among them, and `calls` is smaller than `sessions` when small units share a
+call. Labels and quotas are not estimated: a run whose budget does not fit every unit also spends
+up to 12% of it on label calls, and sends the units in another order. The dry run reads the text of
+every pending unit, so it takes longer the more is left.
 
 Roll back: nothing to undo.
 
@@ -125,8 +123,8 @@ journalctl --user -u paseka-night -n 5
 Expected: the start returns once the run ends; the journal's last line is
 `paseka-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
 dropped <n> cleared <n> sessions <n> waiting <n> judged <n> tokens <in>/<out> usd <x> in <s> s`,
-then one segment per source of `night.sources` and `; report <file>`. `<stop>` is `done`;
-`done_with_failures` when `waiting` sessions or parts of the history failed and are tried again on
+then one segment per source read, a list in its order, and `; report <file>`. `<stop>` is `done`;
+`done_with_failures` when `waiting` units of the history failed and are tried again on
 the next runs, or when an answer of
 the garden or the archive over the client's body limit (1 MiB) ended a stage early; or `spend_limit`
 when the budget ran out first. All three are clean ends with exit 0. A garden answer `busy` and a
@@ -157,22 +155,17 @@ model on its own thread) and the OS error (`why`); the stage still ran to its en
 `night.concurrency` or raise the unit's `TasksMax` in a drop-in.
 
 Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`, with only
-`taken <n>` when nothing was skipped and ` stopped` at its end when the run stopped inside the
-source; `; <source> empty` when the archive listed nothing new for it; `; <source> not_reached`
-when the run stopped before it. The reasons (ADR-0078 section 5): `role` (a role outside
-`night.roles` or blank text), `no_session` (no session key in `external_id`), `given_up`,
-`waiting`, `earlier` (done by an earlier run) and `not_reached`. With `sources = "*"` `role` counts
-the entries the screen dropped, `earlier` those an earlier night sent or, before the switch from a
-list, the walk whose `cursor.json` is in the state directory, and `not_reached` those left in the
-queue. A part of a session starts at its first message the walk did not send and holds every one
-after it, so `taken` may count some the walk sent. A source with nothing new reads `taken 0` with
-its past in `earlier`. A source
-that reads `empty` night after night while it should have new history is a misspelt name in
-`night.sources` or a source the archive no longer imports: the archive answers both as it answers
-a source with nothing new. A source whose entries all land in `role` or `no_session` has a
-`night.roles` or `night.separator` that does not match its entries.
+`taken <n>` when nothing was skipped and ` stopped` at its end when units of the source are left in
+the queue; `; <source> empty` when the archive holds no entry of it; `; <source> not_reached`
+when the run failed before it counted its stock. The reasons (ADR-0078 section 5): `role` counts
+the entries the screen dropped (tool output, duplicates, blank text and the like), `earlier` those
+an earlier night sent, the ones of an earlier release's `cursor.json` among them, and `not_reached`
+those left in the queue. A part of a session starts at its first message not sent before and holds
+every one after it, so `taken` may count some an earlier release sent. A source with nothing new
+reads `taken 0` with its past in `earlier`. A source that reads `empty` while it should have history
+is a misspelt name in `night.sources` or a source the archive does not import.
 
-To try a few sessions first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
+To try a few calls first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
 night --stage c --limit-sessions 5`.
 
 Roll back: the garden keeps what the run proposed; a fact is withdrawn with the engine's `forget`
@@ -190,18 +183,17 @@ last `total` line:
   night. An answer that hits `max_tokens` is not asked again: the batch's line reads `split` and
   its two halves follow as lines of their own, halved again down to one record. A single record
   whose answer still hits `max_tokens` is `left` with `why` `the answer hit max_tokens`.
-- `session`: a session or part of the history with its source, time span, messages, the id of
-  its forest record (`forest`, `forest_status`, and `forest_replaced` when it replaced records of
-  an earlier run), candidates and their outcomes; `left` when malformed, `given_up` after three
-  failed nights (the cursor drops it; its items stay in the archive). A `left` session does not
-  stop the run: the walk goes on with the next session, and the session is tried again first on
-  each later run.
+- `session`: a call of stage c, one unit of the history or a pack of small ones (`units`), with its
+  source, group, first unit (`session`), messages, the id of its first forest record (`forest`),
+  candidates and their outcomes; `left` with `why` when its answer was malformed twice. A `left`
+  unit does not stop the run: the night goes on with the next one, and the unit stays in the queue
+  and is tried again on each later run.
 - `dropped` on a `seedbed` or `session` line: the candidates of its answer dropped for breaking
   their schema, each with `why`, `key` and `value` (a number or a short word such as
   an unknown kind, never the fact's text); the rest of the answer went on (ADR-0078 section 3).
 - `total`: the run's counts, `stop`, tokens and `usd`; `split` counts the batches split,
   `dropped` the candidates dropped for breaking their schema,
-  `given_up` the sessions given up in this run and `waiting` the sessions still left to try again;
+  `waiting` the units of the history that failed in this run and are tried again;
   `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
   holds why that pull failed (`null` when it did not); `sources` holds the source segments'
   counts, one object per source with `source`, `state`, `taken`, `skipped` and `reasons`;
@@ -220,7 +212,7 @@ The summaries are in the forest (ADR-0079), section 5a.
 
 ## 5a. Checking the forest after a night
 
-Each session or part stage c sent is a forest record in the archive's file: its summary, time
+Each unit stage c sent is a forest record in the archive's file: its summary, time
 span, the run and route that made it, and links to the archive items it compresses. With the
 `c10` helper of `docs/dev/runbooks/memory-archive.md` section 5:
 
@@ -232,17 +224,17 @@ c10 forest_search '{"q":"<WORD>","source":"<SOURCE>","since":<UNIX_FROM>,"until"
 
 Expected: `forest` in `health` is about the `sessions` of the run reports since the first night;
 `forest_search` answers `hits`, each with `session`, `text`, `from`, `to`, `producer` (`run` names
-the report `runs/<run>.jsonl`) and `links`. A session sent again (a reset cursor, a run killed
-before its cursor was written) replaces its record: the report line's `forest_replaced` names the
-old records, which stay in the file and are never found. To the owner bot: `Search the archive
+the report `runs/<run>.jsonl`) and `links`. A unit sent again (a run killed
+before it wrote the unit to `queue-done.txt`) replaces its record: the old one stays in the file
+and is never found. To the owner bot: `Search the archive
 for <WORD>`; the answer's `forest` list holds the record with its `forest:<id>` ref and
 `archive:<id>` refs, and the archive is not searched.
 
 Fail: `forest` absent from `health` after a run with `sessions` above 0: the run's `total` line
 has `stop` `failed` and its stderr line names the archive's error (`journalctl --user -u
-paseka-night.service`); the unsent session waits for the next run. A `forest_put` refused
+paseka-night.service`); the unsent unit waits for the next run. A `forest_put` refused
 `not_found` names an entry deleted from the archive during the run; the next run sends that
-session again without it.
+unit again without it.
 
 Forget a summary with the engine's `forget` and its ref `forest:<id>`; `undo` brings it back. A
 summary of a dialogue session that holds a message forgotten in the journal is never shown by
@@ -494,16 +486,16 @@ PASEKA_NIGHT_MAX_USD=<BUDGET> PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night \
   ~/.local/bin/paseka-engine night --stage c
 ```
 
-The cursor `<STATE_HOME>/paseka/night/cursor.json` holds per source the `seq` all earlier entries
-of which are done, the window being walked and, under `retry`, the failed sessions of earlier
-windows with their failure counts. A run stopped by the limit, a timeout or a kill resumes at the
-next unsent session; no session is sent twice. A failed session does not stop the pass; it waits
-in `retry` until it is done or given up after three runs. A pass larger than one night's
-budget continues on the next nights. Check the dry run of step 3 again between runs: its stage `c`
-shrinks to the history still unsorted.
+The queue is in `<STATE_HOME>/paseka/night/`: `queue-done.txt` names the units done,
+`queue-units.tsv` those left, in the order the next runs take them, and `queue.json` the groups by
+rank. A run stopped by the limit, a timeout or a kill resumes at the next unsent unit; no unit done
+is sent twice. A failed unit does not stop the pass; it stays in the queue until it is done. A pass
+larger than one night's budget continues on the next nights. Check the dry run of step 3 again
+between runs: its stage `c` shrinks to the history still unsorted.
 
-Roll back: stop the run (`systemctl --user stop paseka-night.service`); the cursor stays consistent.
-Deleting `cursor.json` would send the history again.
+Roll back: stop the run (`systemctl --user stop paseka-night.service`); the queue stays consistent.
+Deleting `queue-done.txt` would send the history again, and so would deleting a `cursor.json` an
+earlier release left there.
 
 A garden rebuilt from the archive (a new store, then this pass) ends with the owner's decisions of
 the old store applied again (ADR-0178 section 10). The daemon is the one process that opens its

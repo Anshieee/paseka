@@ -4,7 +4,7 @@
 //! (ADR-0079), all within the spend limit, stage d waits for the hints of the facts this run
 //! proposed and judges the new facts the garden hinted within a spend limit of its own
 //! (ADR-0096), and stage e judges the pairs of entities that may be one within another
-//! (ADR-0178); or, with `--dry-run`, the same walk read only with estimates. A merge pass runs stage e alone with a report of its own.
+//! (ADR-0178); or, with `--dry-run`, the same stages read only with estimates. A merge pass runs stage e alone with a report of its own.
 
 mod merge;
 mod queue;
@@ -22,15 +22,13 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::config::{self, Setting};
-use crate::night::client::{self, Archive, Garden, LIST_PAGE};
+use crate::night::client::{self, Archive, Garden};
 use crate::night::extract::{
-    self, About, CallError, Candidate, Dropped, HISTORY_SYSTEM, History, MAX_FACT_CHARS, Model,
-    Reply, SEED_SYSTEM, Seed,
+    self, About, CallError, Candidate, Dropped, MAX_FACT_CHARS, Model, Reply, SEED_SYSTEM, Seed,
 };
 use crate::night::judge::{self, JUDGE_SYSTEM, PROMPT_VERSION};
-use crate::night::render::{self, Part, Session};
 use crate::night::spend::{Budget, estimate_output, estimate_tokens};
-use crate::night::state::{self, Cursor, Report, Source};
+use crate::night::state::{self, Report};
 use crate::night::{MAX_JUDGE_BATCH, MAX_SEED_BATCH, STATE, Settings};
 use crate::wire::c4g::StopReason;
 use crate::wire::c7::{
@@ -39,17 +37,11 @@ use crate::wire::c7::{
     ReconcileItem, ReconcileJudged, ReconcileTakeRequest, SeedRecord, SeedbedDoneItem,
     SeedbedDoneRequest, SeedbedTakeRequest, SourceKind,
 };
-use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Producer};
-use crate::zone;
 
-/// Most entries of one window of a history walk.
-pub const WINDOW: usize = 1_000;
 /// The `why` of an answer that hit `max_tokens`.
 const MAX_TOKENS: &str = "the answer hit max_tokens";
 /// Rows per forget page.
 const FORGET_PAGE: u64 = 100;
-/// Runs a session may fail in before the cursor passes it.
-pub const GIVE_UP_AFTER: u32 = 3;
 /// Most tries of one call to the garden, the archive or the gateway: the waits between them
 /// total at most 31 times [`Settings::retry_base`].
 pub const TRIES: u32 = 6;
@@ -110,7 +102,7 @@ pub struct Options {
     pub dry_run: bool,
     /// The stages to run; they run in the order f, b, a, c, d, e whatever the order given.
     pub stages: Vec<Stage>,
-    /// Most sessions or parts stage c sends.
+    /// Most calls stage c makes for its units.
     pub limit_sessions: Option<u64>,
 }
 
@@ -119,13 +111,13 @@ pub struct Options {
 pub enum Stop {
     /// Every selected stage ran to its end.
     Done,
-    /// Every selected stage ran, but sessions or parts of the history failed and wait for a later
+    /// Every selected stage ran, but units of the history failed and wait for a later
     /// run (`waiting` in the totals), or an answer of the garden or the archive over the
     /// client's body limit ended a stage early (`over_limit` in the totals).
     DoneWithFailures,
     /// The spend reached the limit, or the next call would pass it.
     SpendLimit,
-    /// Stage c sent `--limit-sessions` sessions.
+    /// Stage c made `--limit-sessions` calls.
     SessionLimit,
     /// A daemon, the gateway or the state directory failed.
     Failed(String),
@@ -168,11 +160,9 @@ pub struct Totals {
     pub screened_assistant: u64,
     /// Candidates about a person outside the owner's life, dropped before the garden.
     pub screened_outsider: u64,
-    /// Candidates that state a passing state, dropped before the garden (stage c over the whole
-    /// archive).
+    /// Candidates that state a passing state, dropped before the garden (stage c).
     pub screened_moment: u64,
-    /// Candidates describing code, scripts or configs, dropped before the garden (stage c over
-    /// the whole archive).
+    /// Candidates describing code, scripts or configs, dropped before the garden (stage c).
     pub screened_code: u64,
     /// Candidates the model marked as not concerning the owner or a close person (`mine` false),
     /// dropped before the garden.
@@ -202,7 +192,7 @@ pub struct Totals {
     pub judge_backlog: u64,
     /// USD the extraction moved to the judge's budget, a reserve per accepted fact.
     pub judge_reserved: f64,
-    /// Entries the stock of the whole archive took (stage c over the whole archive).
+    /// Entries the stock of stage c took.
     pub stock_entries: u64,
     /// Groups of the stock.
     pub stock_groups: u64,
@@ -216,11 +206,9 @@ pub struct Totals {
     pub forget_rows: u64,
     /// Facts the forget queue closed.
     pub cleared: u64,
-    /// Sessions or parts sent.
+    /// Units of the history sent.
     pub sessions: u64,
-    /// Sessions or parts given up.
-    pub given_up: u64,
-    /// Sessions or parts of the history that failed and wait for a later run, as the run ends.
+    /// Units of the history that failed and wait for a later run, as the run ends.
     pub waiting: u64,
     /// History messages sent.
     pub messages: u64,
@@ -273,8 +261,8 @@ pub struct Totals {
     /// Why that pull failed, with the archive's `sync_error`; stage c then read the archive as it
     /// was.
     pub pull_error: Option<String>,
-    /// Stage c's counts of every configured source, in configuration order; empty when stage c
-    /// is not selected.
+    /// Stage c's counts of every source it reads, a list in configuration order; empty when
+    /// stage c is not selected.
     pub sources: Vec<SourceCounts>,
     /// Seconds stage d waited for the hints of the facts this run proposed.
     pub hint_wait: f64,
@@ -396,7 +384,6 @@ impl Totals {
             "forget_rows": self.forget_rows,
             "cleared": self.cleared,
             "sessions": self.sessions,
-            "given_up": self.given_up,
             "waiting": self.waiting,
             "messages": self.messages,
             "calls": self.calls,
@@ -455,12 +442,10 @@ impl Totals {
 /// The estimates of one stage of a dry run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Estimate {
-    /// Seedbed records, forget rows or history entries walked.
+    /// Seedbed records, forget rows or history entries read.
     pub items: u64,
-    /// Sessions or parts.
+    /// Units of the history.
     pub sessions: u64,
-    /// Of `sessions`, those that failed in an earlier run and are tried again (stage c).
-    pub waiting: u64,
     /// History messages.
     pub messages: u64,
     /// Model calls.
@@ -573,7 +558,7 @@ struct Night<'a> {
     report: Option<Report>,
     state: Option<PathBuf>,
     started: i64,
-    /// Sessions and parts stage c has tried in this run, for `--limit-sessions`.
+    /// Calls stage c has made for its units in this run, for `--limit-sessions`.
     tried: u64,
     out: &'a mut dyn Write,
     /// The report of a merge pass, with a line per pair; `None` in a night.
@@ -585,7 +570,7 @@ struct Night<'a> {
     /// The garden's facts waiting for hints before this run proposed any; `None` when stage d
     /// does not wait for hints.
     hint_baseline: Option<u64>,
-    /// The ledger of people of stage c over the whole archive (ADR-0186 section 8).
+    /// The ledger of people of stage c (ADR-0186 section 8).
     people: crate::night::people::Ledger,
     /// The facts this run accepted, counted against the judge's reserve.
     reserved_facts: u64,
@@ -829,7 +814,7 @@ impl Night<'_> {
     }
 
     fn print(&mut self, stage: Stage, estimate: &Estimate) -> Result<(), Fail> {
-        let mut line = json!({
+        let line = json!({
             "stage": stage.letter(),
             "items": estimate.items,
             "sessions": estimate.sessions,
@@ -839,9 +824,6 @@ impl Night<'_> {
             "tokens_out": estimate.tokens_out,
             "usd": estimate.usd,
         });
-        if stage == Stage::History {
-            line["waiting"] = estimate.waiting.into();
-        }
         writeln!(self.out, "{line}").map_err(|e| format!("stdout: {e}"))
     }
 
@@ -1541,104 +1523,16 @@ impl Night<'_> {
 
     // Stage c.
 
-    fn transcript_budget(&self) -> u64 {
-        self.settings
-            .max_prompt_tokens
-            .saturating_sub(estimate_tokens(HISTORY_SYSTEM))
-    }
-
-    /// The entries of `source` after `after`: up to `end` when given, else a new window of at
-    /// most [`WINDOW`] entries.
-    fn window(
-        &mut self,
-        archive: &Archive,
-        source: &str,
-        after: u64,
-        end: Option<u64>,
-    ) -> Result<Vec<Listed>, Fail> {
-        let mut entries: Vec<Listed> = Vec::new();
-        let mut cursor = after;
-        loop {
-            let text_chars = Some(self.settings.message_chars as u64);
-            let page = self.send(Repeat::Always, || {
-                archive.list(&ListRequest {
-                    source: source.to_owned(),
-                    after: Some(cursor),
-                    limit: Some(LIST_PAGE),
-                    text_chars,
-                    lengths: None,
-                })
-            })?;
-            let more = page.more;
-            for entry in page.entries {
-                if end.is_some_and(|end| entry.seq > end) {
-                    return Ok(entries);
-                }
-                cursor = entry.seq;
-                entries.push(entry);
-                if end.is_none() && entries.len() >= WINDOW {
-                    return Ok(entries);
-                }
-            }
-            if !more || end.is_some_and(|end| cursor >= end) {
-                return Ok(entries);
-            }
-        }
-    }
-
-    fn sessions(&self, entries: &[Listed]) -> Vec<Session> {
-        let s = self.settings;
-        render::group(entries, &s.separator, &s.roles, s.message_chars)
-    }
-
-    fn parts(&self, source: &str, sessions: &[Session]) -> Vec<Part> {
-        sessions
-            .iter()
-            .flat_map(|session| render::parts(source, session, self.transcript_budget()))
-            .collect()
-    }
-
-    /// The walk's cursor; a fresh one without a state directory or a cursor in it.
-    fn cursor(&self) -> Result<Cursor, Fail> {
-        self.state.as_ref().map_or_else(
-            || Ok(Cursor::default()),
-            |dir| Cursor::load(dir).map_err(|e| format!("{}: {e}", dir.display())),
-        )
-    }
-
     fn history(&mut self) -> Result<Stop, Fail> {
         if self.settings.sources.is_empty() {
             return Ok(Stop::Done);
         }
-        if self.settings.every_source() {
-            return self.queue();
-        }
-        let garden = self.garden()?;
-        let archive = self.archive()?;
-        let dir = need(self.state.as_ref(), STATE)?;
-        let mut cursor = self.cursor()?;
-        let save = |cursor: &Cursor| {
-            cursor
-                .save(&dir)
-                .map_err(|e| format!("{}: {e}", dir.join(state::CURSOR).display()))
-        };
-        self.pull(&archive);
-        let stop = self.walk(&garden, &archive, &mut cursor, &save);
-        let sources = &self.settings.sources;
-        self.totals.waiting = sources
-            .iter()
-            .filter_map(|s| cursor.get(s))
-            .map(Source::waiting)
-            .sum();
-        match stop? {
-            Stop::Done if self.totals.waiting > 0 => Ok(Stop::DoneWithFailures),
-            stop => Ok(stop),
-        }
+        self.queue()
     }
 
-    /// Has the archive pull the engine's dialogue, so the walk reads it up to the run's start. A
+    /// Has the archive pull the engine's dialogue, so stage c reads it up to the run's start. A
     /// pull is idempotent, so it is sent again after either failure. A failed pull is kept with
-    /// the archive's `sync_error` in `pull_error`, and the walk reads the archive as it is.
+    /// the archive's `sync_error` in `pull_error`, and stage c reads the archive as it is.
     fn pull(&mut self, archive: &Archive) {
         let mut errors = Vec::new();
         match self.send(Repeat::Always, || archive.sync()) {
@@ -1660,361 +1554,12 @@ impl Night<'_> {
         self.totals.pull_error = Some(errors.join("; "));
     }
 
-    /// Walks every source: first the failed sessions and parts of closed windows, then the
-    /// windows after the cursor. A failed one does not stop the walk; its window closes with
-    /// it kept for the next run.
-    fn walk(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        cursor: &mut Cursor,
-        save: &dyn Fn(&Cursor) -> Result<(), Fail>,
-    ) -> Result<Stop, Fail> {
-        for at in 0..self.settings.sources.len() {
-            // Stopped until the walk reads the source to its end.
-            self.totals.sources[at].reach = Reach::Stopped;
-            if let Some(stop) = self.retries(garden, archive, cursor, save, at)? {
-                return Ok(stop);
-            }
-            if let Some(stop) = self.windows(garden, archive, cursor, save, at)? {
-                return Ok(stop);
-            }
-            self.totals.sources[at].reach = Reach::Walked;
-        }
-        Ok(Stop::Done)
-    }
-
-    /// Tries again the failed sessions and parts of the closed windows of source `at`; the stop
-    /// when the session limit or the budget ends the run first.
-    fn retries(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        cursor: &mut Cursor,
-        save: &dyn Fn(&Cursor) -> Result<(), Fail>,
-        at: usize,
-    ) -> Result<Option<Stop>, Fail> {
-        let settings = self.settings;
-        let source = &settings.sources[at];
-        // A snapshot: the cursor drops each key once it is done or given up.
-        for retry in cursor.source(source).retry.clone() {
-            let entries = self.window(archive, source, retry.after, Some(retry.end))?;
-            let parts = self.parts(source, &self.sessions(&entries));
-            // A key no longer in its window (its entries were deleted) has no part and is dropped.
-            let tried: Vec<_> = retry
-                .failed
-                .iter()
-                .map(|(key, failures)| (key, *failures, parts.iter().find(|p| &p.key == key)))
-                .collect();
-            for part in tried.iter().filter_map(|t| t.2) {
-                self.totals.sources[at].pending(part);
-            }
-            for (key, failures, part) in tried {
-                let done = match part {
-                    Some(part) => match self.attempt(garden, archive, source, part, failures)? {
-                        Ok(done) => done,
-                        Err(stop) => return Ok(Some(stop)),
-                    },
-                    None => true,
-                };
-                let given_up = !done && failures + 1 >= GIVE_UP_AFTER;
-                self.totals.given_up += u64::from(given_up);
-                if let Some(part) = part {
-                    self.totals.sources[at].settle(part, outcome(done, given_up));
-                }
-                cursor
-                    .source(source)
-                    .retried(retry.end, key, done || given_up);
-                save(cursor)?;
-            }
-        }
-        Ok(None)
-    }
-
-    /// Walks the windows of source `at` after its cursor; the stop when the session limit or the
-    /// budget ends the run first.
-    fn windows(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        cursor: &mut Cursor,
-        save: &dyn Fn(&Cursor) -> Result<(), Fail>,
-        at: usize,
-    ) -> Result<Option<Stop>, Fail> {
-        let settings = self.settings;
-        let source = &settings.sources[at];
-        loop {
-            let st = cursor.source(source).clone();
-            let entries = self.window(archive, source, st.after, st.window_end)?;
-            let Some(last) = entries.last().map(|e| e.seq) else {
-                if st.window_end.is_some() {
-                    cursor.source(source).close();
-                    save(cursor)?;
-                }
-                return Ok(None);
-            };
-            if st.window_end.is_none() {
-                cursor.source(source).open(last);
-                save(cursor)?;
-            }
-            let sessions = self.sessions(&entries);
-            let parts = self.parts(source, &sessions);
-            self.totals.sources[at].window(entries.len(), &sessions, &parts, &st.done);
-            for part in &parts {
-                if cursor.source(source).is_done(&part.key) {
-                    continue;
-                }
-                let failures = cursor.source(source).failures(&part.key);
-                let done = match self.attempt(garden, archive, source, part, failures)? {
-                    Ok(done) => done,
-                    Err(stop) => return Ok(Some(stop)),
-                };
-                let st = cursor.source(source);
-                let given_up = !done && st.fail(&part.key) >= GIVE_UP_AFTER;
-                if done || given_up {
-                    st.done.push(part.key.clone());
-                }
-                self.totals.given_up += u64::from(given_up);
-                self.totals.sources[at].settle(part, outcome(done, given_up));
-                save(cursor)?;
-            }
-            // Every part of the window was tried in this run: the failed ones move to the
-            // retries of the next run.
-            cursor.source(source).close();
-            save(cursor)?;
-        }
-    }
-
-    /// Sends `part`: whether it is done, or the stop when the session limit or the budget ends
-    /// the run first.
-    fn attempt(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        source: &str,
-        part: &Part,
-        failures: u32,
-    ) -> Result<Result<bool, Stop>, Fail> {
-        if self.options.limit_sessions.is_some_and(|n| self.tried >= n) {
-            return Ok(Err(Stop::SessionLimit));
-        }
-        if self.budget.exhausted() {
-            return Ok(Err(Stop::SpendLimit));
-        }
-        self.tried += 1;
-        Ok(
-            match self.session(garden, archive, source, part, failures)? {
-                Sent::Done => Ok(true),
-                Sent::Failed => Ok(false),
-                Sent::OverBudget => Err(Stop::SpendLimit),
-            },
-        )
-    }
-
-    /// Sends one session or part, hands its candidates to the garden and stores its summary in
-    /// the forest.
-    fn session(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        source: &str,
-        part: &Part,
-        failures: u32,
-    ) -> Result<Sent, Fail> {
-        let count = part.messages.len();
-        let (answer, attempts, usage) =
-            self.extract(HISTORY_SYSTEM, &part.transcript, false, |text| {
-                extract::parse_history(text, count)
-            })?;
-        let span = part.span();
-        let time = zone::rfc3339_f64;
-        let mut line = json!({
-            "type": "session",
-            "source": source,
-            "session": part.session,
-            "part": part.index,
-            "parts": part.count,
-            "messages": count,
-            "from": span.map(|(from, _)| time(from)),
-            "to": span.map(|(_, to)| time(to)),
-            "attempts": attempts,
-            "tokens_in": usage.0,
-            "tokens_out": usage.1,
-            "usd": usage.2,
-        });
-        let History {
-            summary,
-            candidates,
-            dropped,
-        } = match answer {
-            Extracted::OverBudget => return Ok(Sent::OverBudget),
-            Extracted::Failed(why) => {
-                self.totals.malformed += 1;
-                let given_up = failures + 1 >= GIVE_UP_AFTER;
-                line["outcome"] = if given_up { "given_up" } else { "left" }.into();
-                line["why"] = why.into();
-                self.line(&line)?;
-                return Ok(Sent::Failed);
-            }
-            Extracted::Answer(history) => history,
-        };
-        self.totals.sessions += 1;
-        self.totals.messages += count as u64;
-        let mut seeded: Vec<String> = Vec::new();
-        let mut refused = 0u64; // answered `rejected` by `propose`
-        for candidate in &candidates {
-            let Some(message) = candidate.message.and_then(|n| part.messages.get(n - 1)) else {
-                continue;
-            };
-            let proposal = history_proposal(candidate, &message.id, message.at);
-            let Some(request) = self.totals.screen(proposal) else {
-                continue;
-            };
-            let answer = self.send(Repeat::Busy, || garden.propose(&request))?;
-            if answer.status == ProposalStatus::Seeded {
-                if !seeded.contains(&answer.proposal_id) {
-                    seeded.push(answer.proposal_id);
-                }
-            } else {
-                self.totals.proposed += 1;
-                self.totals.count(&answer);
-                refused += 1;
-            }
-        }
-        let items: Vec<SeedbedDoneItem> = seeded
-            .iter()
-            .map(|r| SeedbedDoneItem {
-                r#ref: r.clone(),
-                candidates: None,
-            })
-            .collect();
-        let stats = if items.is_empty() {
-            json!({})
-        } else {
-            self.done(garden, &items)?
-        };
-        let record = self.forest_record(source, part, summary, span);
-        let forest = self.send(Repeat::Always, || archive.forest_put(&record))?;
-        line["outcome"] = "done".into();
-        line["forest"] = forest.id.into();
-        line["forest_status"] = forest.status.as_str().into();
-        if let Some(replaced) = forest.replaced {
-            line["forest_replaced"] = replaced.into();
-        }
-        line["candidates"] = candidates.len().into();
-        line["refused_at_propose"] = refused.into();
-        line["outcomes"] = stats;
-        self.drops(&mut line, &dropped);
-        self.line(&line)?;
-        Ok(Sent::Done)
-    }
-
-    /// The forest record of `part` of `source`: its summary, span and messages, made by this run
-    /// on the night's route.
-    fn forest_record(
-        &self,
-        source: &str,
-        part: &Part,
-        summary: String,
-        span: Option<(f64, f64)>,
-    ) -> ForestPutRequest {
-        let run = self
-            .report
-            .as_ref()
-            .and_then(|r| r.path().file_stem())
-            .and_then(|stem| stem.to_str())
-            .map_or_else(
-                || format!("{}-{}", self.started, std::process::id()),
-                str::to_owned,
-            );
-        ForestPutRequest {
-            source: source.to_owned(),
-            session: part.session.clone(),
-            text: summary,
-            from: span.map(|(from, _)| from),
-            to: span.map(|(_, to)| to),
-            links: part
-                .messages
-                .iter()
-                .map(|m| ForestLink {
-                    seq: m.seq,
-                    id: m.id.clone(),
-                })
-                .collect(),
-            producer: Producer {
-                run,
-                route: self.settings.route.clone(),
-            },
-        }
-    }
-
     fn dry_history(&mut self) -> Result<Stop, Fail> {
-        let mut estimate = Estimate::default();
-        if self.settings.every_source() {
-            return self.dry_queue();
-        }
         if self.settings.sources.is_empty() {
-            self.print(Stage::History, &estimate)?;
+            self.print(Stage::History, &Estimate::default())?;
             return Ok(Stop::Done);
         }
-        let archive = self.archive()?;
-        let cursor = self.cursor()?;
-        let limit = self.options.limit_sessions.unwrap_or(u64::MAX);
-        let settings = self.settings;
-        'sources: for (at, source) in settings.sources.iter().enumerate() {
-            // Stopped until the walk reads the source to its end.
-            self.totals.sources[at].reach = Reach::Stopped;
-            let mut st = cursor.get(source).cloned().unwrap_or_default();
-            for retry in &st.retry {
-                let entries = self.window(&archive, source, retry.after, Some(retry.end))?;
-                let parts: Vec<Part> = self
-                    .parts(source, &self.sessions(&entries))
-                    .into_iter()
-                    .filter(|p| retry.failed.iter().any(|(k, _)| *k == p.key))
-                    .collect();
-                for part in &parts {
-                    self.totals.sources[at].pending(part);
-                }
-                for part in &parts {
-                    if estimate.sessions >= limit {
-                        break 'sources;
-                    }
-                    estimate.sessions += 1;
-                    estimate.waiting += 1;
-                    estimate.messages += part.messages.len() as u64;
-                    self.estimate_call(&mut estimate, HISTORY_SYSTEM, &part.transcript);
-                    self.totals.sources[at].settle(part, None);
-                }
-            }
-            loop {
-                let entries = self.window(&archive, source, st.after, st.window_end)?;
-                let Some(last) = entries.last().map(|e| e.seq) else {
-                    break;
-                };
-                estimate.items += entries.len() as u64;
-                let sessions = self.sessions(&entries);
-                let parts = self.parts(source, &sessions);
-                self.totals.sources[at].window(entries.len(), &sessions, &parts, &st.done);
-                for part in &parts {
-                    if st.is_done(&part.key) {
-                        continue;
-                    }
-                    if estimate.sessions >= limit {
-                        break 'sources;
-                    }
-                    estimate.sessions += 1;
-                    estimate.waiting += u64::from(st.failures(&part.key) > 0);
-                    estimate.messages += part.messages.len() as u64;
-                    self.estimate_call(&mut estimate, HISTORY_SYSTEM, &part.transcript);
-                    self.totals.sources[at].settle(part, None);
-                }
-                st.window_end = Some(last);
-                st.close();
-            }
-            self.totals.sources[at].reach = Reach::Walked;
-        }
-        self.print(Stage::History, &estimate)?;
-        Ok(Stop::Done)
+        self.dry_queue()
     }
 }
 
@@ -2029,24 +1574,6 @@ fn hint_waiting(health: &Health) -> Result<Option<u64>, Fail> {
         .as_ref()
         .map(|r| Some(r.waiting))
         .ok_or_else(|| "garden: health has no reconcile counts".to_owned())
-}
-
-/// The skip reason of a tried part's messages: `None` when the part is done.
-fn outcome(done: bool, given_up: bool) -> Option<Skip> {
-    if done {
-        None
-    } else if given_up {
-        Some(Skip::GivenUp)
-    } else {
-        Some(Skip::Waiting)
-    }
-}
-
-/// How sending one session or part ended.
-enum Sent {
-    Done,
-    Failed,
-    OverBudget,
 }
 
 fn fact_text(fact: &str) -> String {

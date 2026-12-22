@@ -1,10 +1,10 @@
-//! Stage c over the whole archive (ADR-0186): with `night.sources`
-//! set to `*` the night takes stock of every source the archive names, screens duplicates and
-//! machine output without the model, has the model label samples of each group within a share
-//! of the budget, ranks the groups, spends the rest of the budget across them by rank and
-//! writes the queue of what is left to the state directory: `queue.json` (the groups by rank),
-//! `queue-units.tsv` (the units left, in the order a later night takes them), `entries.tsv`
-//! (what became of each entry) and `queue-done.txt` (the units done, read by the next night).
+//! Stage c (ADR-0186): the night takes stock of the sources `night.sources` lists, or of every
+//! source the archive names when it is `*`, screens duplicates and machine output without the
+//! model, has the model label samples of each group within a share of the budget, ranks the
+//! groups, spends the rest of the budget across them by rank and writes the queue of what is left
+//! to the state directory: `queue.json` (the groups by rank), `queue-units.tsv` (the units left,
+//! in the order a later night takes them), `entries.tsv` (what became of each entry) and
+//! `queue-done.txt` (the units done, read by the next night).
 
 #![allow(
     clippy::cast_precision_loss,
@@ -44,7 +44,8 @@ use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Produc
 use crate::zone;
 
 /// The file of the units done, one `source<TAB>unit<TAB>seq` per line: a unit and the highest
-/// entry `seq` it covered.
+/// entry `seq` it covered. A line `source<TAB>unit<TAB>@time` covers the unit's entries stored by
+/// `time`, in seconds since the epoch, until a night takes stock of the source.
 const DONE: &str = "queue-done.txt";
 /// Most share of the extraction budget the units that ask to remember take before the rest.
 const REMEMBER_SHARE: f64 = 0.15;
@@ -211,7 +212,7 @@ impl Stock {
 }
 
 impl Night<'_> {
-    /// Stage c over the whole archive.
+    /// Stage c.
     pub(super) fn queue(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let archive = self.archive()?;
@@ -221,9 +222,12 @@ impl Night<'_> {
         let mut done = self.done_before()?;
         self.people = people::Ledger::read(&dir)
             .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))?;
+        let unsettled = !done.legacy.is_empty();
         let mut stock = self.stock(&archive, &mut done, &floor)?;
-        if done.written.is_some() {
-            done.settle_rest();
+        if unsettled {
+            if self.settings.every_source() {
+                done.settle_rest();
+            }
             write_done(&dir, &done).map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
         }
         self.totals.stock_entries = stock.rows.len() as u64;
@@ -293,6 +297,14 @@ impl Night<'_> {
         Ok(Stop::Done)
     }
 
+    /// The walk's cursor; a fresh one without a state directory or a cursor in it.
+    fn cursor(&self) -> Result<Cursor, Fail> {
+        self.state.as_ref().map_or_else(
+            || Ok(Cursor::default()),
+            |dir| Cursor::load(dir).map_err(|e| format!("{}: {e}", dir.display())),
+        )
+    }
+
     /// The units earlier nights marked done; none without a state directory.
     fn done_before(&self) -> Result<Done, Fail> {
         self.state.as_ref().map_or_else(
@@ -301,23 +313,34 @@ impl Night<'_> {
         )
     }
 
-    /// Takes stock of every source the archive names, page by page with the head of each text,
-    /// each unit `done` covers already done, and leaves out what the walk's cursor `floor` covers;
-    /// settles the two-field lines of every source listed.
+    /// The sources stage c reads: those `night.sources` lists, in its order, or every source the
+    /// archive names.
+    fn sources(&mut self, archive: &Archive) -> Result<Vec<String>, Fail> {
+        if !self.settings.every_source() {
+            return Ok(self.settings.sources.clone());
+        }
+        let named = self.send(Repeat::Always, || archive.sources())?;
+        Ok(named.sources.into_iter().map(|s| s.source).collect())
+    }
+
+    /// Takes stock of [`Night::sources`], page by page with the head of each text, each unit
+    /// `done` covers already done, and leaves out what the walk's cursor `floor` covers; settles
+    /// the lines of `done` that cover a time of every source read.
     fn stock(&mut self, archive: &Archive, done: &mut Done, floor: &Cursor) -> Result<Stock, Fail> {
-        let sources = self.send(Repeat::Always, || archive.sources())?;
+        let sources = self.sources(archive)?;
         let mut stock = Stock::default();
         let mut seen = Seen::default();
         let message_chars = self.settings.message_chars as u64;
-        for (s, source) in sources.sources.iter().enumerate() {
+        for (s, source) in sources.iter().enumerate() {
             let s = s as u16;
-            stock.sources.push(source.source.clone());
+            stock.sources.push(source.clone());
+            let written = done.written(source);
             let mut after = 0;
             let mut legacy = 0;
             loop {
                 let page = self.send(Repeat::Always, || {
                     archive.list(&ListRequest {
-                        source: source.source.clone(),
+                        source: source.clone(),
                         after: Some(after),
                         limit: Some(LIST_PAGE),
                         text_chars: Some(HEAD_CHARS),
@@ -326,19 +349,19 @@ impl Night<'_> {
                 })?;
                 for entry in &page.entries {
                     after = entry.seq;
-                    if done.written.is_some_and(|at| entry.put_at <= at) {
+                    if written.is_some_and(|at| entry.put_at <= at) {
                         legacy = entry.seq;
                     }
                     let cover = Cover {
                         done,
-                        source: &source.source,
+                        source,
                         legacy,
                     };
                     take(
                         &mut stock,
                         &mut seen,
                         s,
-                        &source.source,
+                        source,
                         entry,
                         message_chars,
                         &cover,
@@ -348,8 +371,8 @@ impl Night<'_> {
                     break;
                 }
             }
-            leave_walked(&mut stock, floor.get(&source.source));
-            done.settle(&source.source, legacy);
+            leave_walked(&mut stock, floor.get(source));
+            done.settle(source, legacy);
         }
         resolve_slices(&mut stock, done);
         let line = json!({
@@ -806,7 +829,6 @@ impl Night<'_> {
         let Some(mut job) = flight.take(id, &self.settings.prices) else {
             return Err(format!("night: an answer to no call ({id})"));
         };
-        self.totals.repeated += u64::from(tries - 1);
         let reply = match reply {
             Ok(reply) => reply,
             Err(CallError::TooLong(_)) => {
@@ -1171,7 +1193,7 @@ impl Night<'_> {
     }
 }
 
-/// The screen of stage c over the whole archive on the model's own marks (ADR-0186 section 8):
+/// The screen of stage c on the model's own marks (ADR-0186 section 8):
 /// a fact the model says concerns neither the owner nor a close person, or that will matter in a
 /// month less than `least` (the second of it for a retold fact), never reaches the garden.
 fn weigh(
@@ -1481,7 +1503,7 @@ fn walked(floor: &Source, session: &str, seq: u64) -> bool {
         && !floor.retry.iter().any(|window| {
             window.after < seq
                 && seq <= window.end
-                && window.failed.iter().any(|(key, _)| names(key, session))
+                && window.failed.iter().any(|key| names(key, session))
         })
 }
 
@@ -1598,7 +1620,8 @@ impl Pool {
         }
     }
 
-    /// The next answer: the inline call made now, else the first a caller hands back.
+    /// The next answer: the inline call made now, else the first a caller hands back, whose
+    /// repeats are counted here as [`Night::call_model`] counts the inline ones.
     fn answer(&mut self, night: &mut Night<'_>) -> Result<Answered, Fail> {
         match self {
             Self::Inline(queue) => {
@@ -1608,9 +1631,13 @@ impl Pool {
                 let (reply, tries) = night.call_model(QUEUE_SYSTEM, &prompt)?;
                 Ok((id, reply, tries))
             }
-            Self::Threads { answers, .. } => answers
-                .recv()
-                .map_err(|_| "night: the extraction callers stopped".to_owned()),
+            Self::Threads { answers, .. } => {
+                let answered = answers
+                    .recv()
+                    .map_err(|_| "night: the extraction callers stopped".to_owned())?;
+                night.totals.repeated += u64::from(answered.2 - 1);
+                Ok(answered)
+            }
         }
     }
 }
@@ -1874,11 +1901,9 @@ fn lines_of(text: &str, seq: u64, id: &str, at: Option<f64>, name: &str) -> Vec<
 struct Done {
     /// The highest entry `seq` each unit covered, by [`done_key`].
     seqs: HashMap<String, u64>,
-    /// The units of two-field lines not yet settled, by [`done_key`].
-    legacy: HashSet<String>,
-    /// When [`DONE`] was last written, in seconds since the epoch; `Some` only when it holds a
-    /// two-field line.
-    written: Option<f64>,
+    /// The time each line not yet settled covers its unit up to, by [`done_key`]; a two-field
+    /// line covers it up to the last write of [`DONE`].
+    legacy: HashMap<String, f64>,
 }
 
 impl Done {
@@ -1887,12 +1912,22 @@ impl Done {
         *at = (*at).max(seq);
     }
 
-    /// Gives each two-field line of `source` the `seq` of `legacy`.
+    /// The time the lines of `source` not yet settled cover, the earliest when they differ.
+    fn written(&self, source: &str) -> Option<f64> {
+        let prefix = format!("{source}\t");
+        self.legacy
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .map(|(_, &at)| at)
+            .reduce(f64::min)
+    }
+
+    /// Gives each line of `source` not yet settled the `seq` of `legacy`.
     fn settle(&mut self, source: &str, legacy: u64) {
         let prefix = format!("{source}\t");
         let keys: Vec<String> = self
             .legacy
-            .iter()
+            .keys()
             .filter(|k| k.starts_with(&prefix))
             .cloned()
             .collect();
@@ -1902,10 +1937,10 @@ impl Done {
         }
     }
 
-    /// Gives each two-field line of a source the archive no longer names the `seq` 0: it covers
-    /// no entry.
+    /// Gives each line still not settled once the stock read every source the archive names the
+    /// `seq` 0: it covers no entry.
     fn settle_rest(&mut self) {
-        for key in std::mem::take(&mut self.legacy) {
+        for key in std::mem::take(&mut self.legacy).into_keys() {
             self.mark(key, 0);
         }
     }
@@ -1915,17 +1950,17 @@ impl Done {
 struct Cover<'a> {
     done: &'a Done,
     source: &'a str,
-    /// The last `seq` of the source the archive stored by the time [`Done::written`].
+    /// The last `seq` of the source the archive stored by [`Done::written`].
     legacy: u64,
 }
 
 impl Cover<'_> {
     /// Whether the unit `unit` was done with the entry `seq`: a line of the unit covers every
-    /// `seq` up to its own, a two-field line every `seq` up to [`Cover::legacy`].
+    /// `seq` up to its own, one not yet settled every `seq` up to [`Cover::legacy`].
     fn covers(&self, unit: &str, seq: u64) -> bool {
         let key = done_key(self.source, unit);
         self.done.seqs.get(&key).is_some_and(|&at| seq <= at)
-            || (seq <= self.legacy && self.done.legacy.contains(&key))
+            || (seq <= self.legacy && self.done.legacy.contains_key(&key))
     }
 
     fn state(&self, unit: &str, seq: u64) -> State {
@@ -1942,8 +1977,9 @@ fn done_key(source: &str, unit: &str) -> String {
     format!("{source}\t{}", unit.replace(['\t', '\n'], " "))
 }
 
-/// Reads [`DONE`]: `source<TAB>unit<TAB>seq` lines and two-field `source<TAB>unit` lines, the
-/// latter covering what the archive stored until the file was last written.
+/// Reads [`DONE`]: `source<TAB>unit<TAB>seq` lines, `source<TAB>unit<TAB>@time` lines and
+/// two-field `source<TAB>unit` lines, the latter covering what the archive stored until the file
+/// was last written.
 fn read_done(dir: &Path) -> std::io::Result<Done> {
     let path = dir.join(DONE);
     let text = match std::fs::read_to_string(&path) {
@@ -1952,6 +1988,7 @@ fn read_done(dir: &Path) -> std::io::Result<Done> {
         Err(e) => return Err(e),
     };
     let mut done = Done::default();
+    let mut bare = Vec::new();
     for line in text.lines().filter(|l| !l.is_empty()) {
         let Some((source, rest)) = line.split_once('\t') else {
             return Err(std::io::Error::new(
@@ -1959,21 +1996,26 @@ fn read_done(dir: &Path) -> std::io::Result<Done> {
                 format!("a line without a unit: {line:?}"),
             ));
         };
-        let marked = rest
-            .rsplit_once('\t')
-            .and_then(|(unit, seq)| seq.parse::<u64>().ok().map(|seq| (unit, seq)));
-        if let Some((unit, seq)) = marked {
+        let Some((unit, mark)) = rest.rsplit_once('\t') else {
+            bare.push(done_key(source, rest));
+            continue;
+        };
+        if let Ok(seq) = mark.parse::<u64>() {
             done.mark(done_key(source, unit), seq);
+        } else if let Some(at) = mark.strip_prefix('@').and_then(|at| at.parse().ok()) {
+            done.legacy.insert(done_key(source, unit), at);
         } else {
-            done.legacy.insert(done_key(source, rest));
+            bare.push(done_key(source, rest));
         }
     }
-    if !done.legacy.is_empty() {
+    if !bare.is_empty() {
         let written = std::fs::metadata(&path)?
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)
-            .map_err(std::io::Error::other)?;
-        done.written = Some(written.as_secs_f64());
+            .map_err(std::io::Error::other)?
+            .as_secs_f64();
+        done.legacy
+            .extend(bare.into_iter().map(|key| (key, written)));
     }
     Ok(done)
 }
@@ -1993,14 +2035,15 @@ fn append_done(dir: &Path, source: &str, unit: &Unit) -> std::io::Result<()> {
     writeln!(file, "{}\t{last}", done_key(source, &unit.key))
 }
 
-/// Writes [`DONE`] anew from `done`'s settled lines.
+/// Writes [`DONE`] anew from `done`, each line not yet settled with the time it covers, which
+/// the write itself would move for a two-field line.
 fn write_done(dir: &Path, done: &Done) -> std::io::Result<()> {
-    let mut lines: Vec<(&String, &u64)> = done.seqs.iter().collect();
-    crate::sort::sort_by(&mut lines, |a, b| a.0.cmp(b.0));
-    let mut text = String::new();
-    for (key, seq) in lines {
-        let _ = writeln!(text, "{key}\t{seq}");
-    }
+    let settled = done.seqs.iter().map(|(key, seq)| format!("{key}\t{seq}"));
+    let timed = done.legacy.iter().map(|(key, at)| format!("{key}\t@{at}"));
+    let mut lines: Vec<String> = settled.chain(timed).collect();
+    crate::sort::sort(&mut lines);
+    let mut text = lines.join("\n");
+    text.push('\n');
     write_file(dir, DONE, text.as_bytes())
 }
 

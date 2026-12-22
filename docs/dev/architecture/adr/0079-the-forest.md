@@ -40,11 +40,11 @@ What decides the design:
 ### 1. A record per sent part, in the archive's file
 
 A forest record is the summary of one unit the night sends: a session, or one part of it. It
-holds its `source`, its `session` key (the part of the entries' `external_id` before the last
-separator, ADR-0078 section 2), its `text`, its span `from` and `to` (the earliest and latest
-`at` of its messages, absent when none has one), its links to the archive entries it compresses
-(each entry's `seq` and item `id`), its producer (the night run's id, the report file's name
-without `.jsonl`, and the model route) and the time it was stored.
+holds its `source`, its `session` key (the unit's key, ADR-0186 sections 1 and 6), its `text`, its
+span `from` and `to` (the earliest and latest `at` of its messages, absent when none has one), its
+links to the archive entries it compresses (each entry's `seq` and item `id`), its producer (the
+night run's id, the report file's name without `.jsonl`, and the model route) and the time it was
+stored.
 
 The records live in the archive's SQLite file, in tables that schema version 5 adds: `forest`,
 `forest_links`, `forest_superseded`, the FTS5 table `forest_fts` (the archive's tokenizer
@@ -108,11 +108,11 @@ it so. A writer of another uid is refused `forbidden`.
 ### 4. The night writes the forest
 
 Stage c stores the summary of each sent unit with `forest_put` after its candidates went to the
-garden and before the cursor marks it done: the unit's messages as links, its span, the run's id
-and `night.route`. A failed put stops the run as any daemon failure does (exit 1); the unit is
+garden and before `queue-done.txt` marks it done: the unit's messages as links, its span, the run's
+id and `night.route`. A failed put stops the run as any daemon failure does (exit 1); the unit is
 not marked done, and the next run sends it again, which section 2 makes a replace. The run
-report's `session` line carries `forest` (the record's id), `forest_status` and, when it replaced
-records, `forest_replaced`, instead of the summary. `--dry-run` writes nothing.
+report's `session` line carries `forest`, the record's id (the first one of a pack), instead of the
+summary. `--dry-run` writes nothing.
 
 ### 5. The engine
 

@@ -1,8 +1,7 @@
-//! The night's queue over the whole archive (ADR-0186): with
-//! `night.sources = "*"` stage c finds every source of the archive itself, takes stock of every
-//! entry, groups the entries by the shape of their key (a chat or a session family, a folder of
-//! files, the slices of one file), screens duplicates and machine output without the model, has
-//! the model label samples of each group, ranks the groups by six criteria and spends the budget
+//! The night's queue (ADR-0186): stage c takes stock of every entry of the sources it reads,
+//! groups the entries by the shape of their key (a chat or a session family, a folder of files,
+//! the slices of one file), screens duplicates and machine output without the model, has the
+//! model label samples of each group, ranks the groups by six criteria and spends the budget
 //! across them by rank. This module holds its pure parts: keys, the screen, the stock, labels,
 //! scores, quotas and the order of a group's units; `stages::queue` drives it.
 
@@ -21,7 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::night::spend::{WEIGHT_PER_TOKEN, weight};
 use crate::sort;
 
-/// The value of `night.sources` that has stage c walk every source of the archive.
+/// The value of `night.sources` that has stage c read every source of the archive.
 pub const ALL: &str = "*";
 /// Characters of each entry's head the stock reads.
 pub const HEAD_CHARS: u64 = 400;

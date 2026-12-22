@@ -23,14 +23,16 @@ byte that may matter at least once, and chooses what matters on its own:
 
 ## Decision
 
-One value, `night.sources = "*"`, has stage c run the queue (`night/inventory.rs`,
-`night/stages/queue.rs`); a list of sources keeps the walk of ADR-0078. The template of a new
-install sets `"*"` (section 9).
+Stage c runs the queue (`night/inventory.rs`, `night/stages/queue.rs`) over the sources
+`night.sources` names: every source of the archive for `"*"`, the listed ones for a list, which
+bounds what a night reads and changes nothing else. The template of a new install sets `"*"`
+(section 9).
 
-1. **Stock of the whole archive.** C10 gains `sources` (every source with its entries and last
+1. **Stock of the archive.** C10 gains `sources` (every source with its entries and last
    `seq`) and `list`'s `lengths` (each entry's whole text length), C10 0.8.0, additive. The night
-   lists every entry of every source with the head of its text (400 characters) and puts it in
-   a group by its key (`inventory::key`):
+   takes the sources from `sources` for `"*"` and from `night.sources` for a list, in its order;
+   no other source is listed, sent, counted or labelled. It lists every entry of each with the head
+   of its text (400 characters) and puts it in a group by its key (`inventory::key`):
    - a mail (`kind` `message/rfc822`, whatever its source and id) is in the thread of its base
      subject: the first line of its text without reply and forward marks and bracketed tags,
      compared without case and outer spaces (RFC 5256 section 2.1), its first 300 bytes. A mail
@@ -50,7 +52,7 @@ install sets `"*"` (section 9).
    - any other such id is a message of its source's one dialogue (the legacy dialogue whose ids
      have no separator).
 
-   Every entry lands in exactly one group: the stock covers the archive whole.
+   Every entry lands in exactly one group: the stock covers each source whole.
 2. **Screen without the model.** The same item a second time (its SHA-256), the slices of a file
    whose whole text the stock holds with the same head, service roles (`tool`, `system`,
    session rows), scheduled sessions (`cron_`), hidden tool directories, installed code and code
@@ -87,11 +89,16 @@ install sets `"*"` (section 9).
    messages, a thread's new mail, a day's new events, a file's new slices) open a new part of it (`family#2`) that the
    next night queues. A line of two fields `source<TAB>unit` covers the unit's entries the archive
    stored by the time `queue-done.txt` was last written; the night that reads one writes the file
-   anew in three fields, each such line with the last `seq` its source held by then (0 for a
-   source the archive no longer names).
+   anew in three fields, each such line of a source it takes stock of with the last `seq` the
+   source held by then. Such a line of a source a list leaves out becomes
+   `source<TAB>unit<TAB>@<time>`, that time in seconds since the epoch, and covers the same entries
+   until a night takes stock of the source and gives it a `seq`. A night over `"*"` gives 0 to a
+   line of a source the archive no longer names. The lines of the sources a list leaves out stay in
+   `queue-done.txt`; the other three files hold the sources of the run alone.
 
-   What the walk of ADR-0078 sent is a floor under the queue. Where the state directory holds the
-   walk's `cursor.json`, the floor covers a chat message with a session before the last `/` of its
+   What the walk sent, the session-by-session pass over a list that a release before this section
+   ran, is a floor under the queue. Where the state directory holds the walk's `cursor.json`, the
+   floor covers a chat message with a session before the last `/` of its
    id when its `seq` is at most its source's `after`, its `who` is `user` or `assistant`, and no
    `retry` window that holds it names its session, or a part of it, as failed. Everything else
    before `after` is queued: files, mail, events, messages of an id without `/` and other people's
@@ -106,7 +113,8 @@ install sets `"*"` (section 9).
    never writes `cursor.json`, and one that is not the walk's format fails the stage.
 
    Each source's counts name as `taken` the entries this run sent and as `earlier` those an
-   earlier night or the walk covered; an entry with a unit still left is `not_reached`.
+   earlier night or the walk covered; an entry with a unit still left is `not_reached`. A listed
+   name the archive does not hold reads `empty`.
 
    `--dry-run` takes the same stock without the archive's pull and prints the pending units
    (`sessions`), their messages, their calls and what those cost, each call priced by the prompt
@@ -192,20 +200,28 @@ install sets `"*"` (section 9).
    accepts; later changes are measured on their own before they land. The template of a new
    install (`deploy/paseka.toml.in`, profile full) writes `sources = "*"`. An existing install
    keeps the list its `paseka.toml` names, since a rerun of `deploy/bootstrap.sh` keeps every key
-   it finds, and so the walk of ADR-0078: switching changes what a night sends to the model,
-   which an owner chooses. The migration is one line, `sources = "*"` in `[night]`: the walk's
-   cursors stay in the night's state as the floor of section 6, so the queue does not
-   send the walk's history again, and serve a list again if the owner goes back. A
+   it finds. The list bounds the sources of the night and nothing else, so an owner who wants a
+   source left alone leaves it out, and `sources = "*"` in `[night]` opens the rest. A
    `night.sources` left out still sorts no history.
+
+   A host whose list the walk read does not send again what the floor of section 6 covers. After the
+   upgrade its nights send, within the same `max_usd`, what the walk left out of the listed
+   sources: files, mail, calendar events, messages of an id without `/`, and other people's turns,
+   each with the part of its session from that turn on. The sessions of a window the walk left open
+   are sent once more, and those that failed in a closed one are sent from that window. The C9 keys
+   `night.separator` and `night.roles` have no effect: the key of an entry (section 1) and the
+   screen (section 2) decide what is a session and who is kept.
 
 ## Consequences
 
+- One path sorts the history whatever `night.sources` holds, so a listed source and the same source
+  under `"*"` are read, screened, counted and estimated alike.
 - The measure against the baseline is in section 9 and the report of the card that ran it
   (paseka-evals `garden-baseline/`, same archives, same gold sets, same 3 million input tokens).
 - Out of scope: the later nights that work through the queue in the
   background and a budget from the owner's plan (issue:7e91f030e098fe656b11); mail bodies and
   attachments beyond their text.
-- The stock reads every text's head once per run: on an archive of half a million entries that is
-  about 1,000 `list` pages. A unit's texts are read over runs of near `seq`s, so a thread or a day
-  of a few entries far apart costs a page per run and none between them. A dry run also reads the
-  text of every pending unit.
+- The stock reads every text's head of the sources it takes once per run: on an archive of half a
+  million entries that is about 1,000 `list` pages. A unit's texts are read over runs of near
+  `seq`s, so a thread or a day of a few entries far apart costs a page per run and none between
+  them. A dry run also reads the text of every pending unit.
