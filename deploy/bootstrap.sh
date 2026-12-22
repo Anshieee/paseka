@@ -64,7 +64,7 @@
 # keys of the answers and adds the template's keys it lacks; a paseka.toml of other bytes is kept
 # as paseka.toml.bak.<UTC time> before it is replaced. api.qbd_bearer_file, the bearer root mode
 # makes at ~/.config/qb/credentials/qbd-bearer, is among the template's keys only while that file
-# is there. It then enables and starts the units of the
+# is there. The account install then enables and starts the units of the
 # profile with systemctl --user, restarts the enabled ones when a binary, a unit, paseka.toml or the
 # token changed or install.sh removed a file or switched the hive's current release, disables those
 # of another profile, and keeps the

@@ -692,8 +692,8 @@ def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool, window: 
     ``web_helper`` naming an installed executable and, for profile full only, the tables [memory],
     [garden], [night] and [connectors] of the template, [night] without a budget and the last
     enabling gmail and calendar on the google grant's secrets, which the installed
-    ``paseka-connectors list`` lists from the connectors directory install.sh filled (issue
-    #1016). No [api] table, as the home has no qbd bearer."""
+    ``paseka-connectors list`` lists from the connectors directory install.sh filled.
+    No [api] table, as the home has no qbd bearer."""
     config = tomllib.loads(toml.read_text(encoding="utf-8"))
     engine = config.get("engine", {})
     windows = {a: engine.get("routes", {}).get(a, {}).get("context_length") for a in ROUTES}
