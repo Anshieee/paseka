@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-11-22
 Affects: crates/core, crates/contracts, crates/connector-test, crates/connector-custom, contract:C11, contract:C9, dep:landlock, dep:ulei-contracts, dep:serde, dep:serde_json, dep:rustix, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, .github/workflows/ci.yml
 Takes over: ADR-0059, ADR-0061, ADR-0063, ADR-0064, ADR-0065, ADR-0067 (the last section).
-Amended by: the amendment of 2026-12-17 in section 5.4 (the owner's `secrets` make up a run's key from the stash, written into a key file of that run only; C9 0.36.0, C11 0.3.1); ADR-0191 (section 10: a connector binary that links TLS has a size row; section 5.3: the broker answers `BrokerCall`s with the grant it holds, checked against the registry's operations and the caller's policy; section 5.4: a key that is a grant of the registry reaches only the broker, never a key file); ADR-0193 (section 7 and "From ADR-0067": the MCP wrapper example is the custom connector wrapper `crates/connector-custom`, mapped by a recipe and read-only by code).
+Amended by: the amendment of 2026-12-17 in section 5.4 (the owner's `secrets` make up a run's key from the stash, written into a key file of that run only; C9 0.36.0, C11 0.3.1); the amendment of 2026-12-24 in section 3 (a `put` the archive does not answer is sent again for 30 s, so a restart of the archive does not end the run `archive`); ADR-0191 (section 10: a connector binary that links TLS has a size row; section 5.3: the broker answers `BrokerCall`s with the grant it holds, checked against the registry's operations and the caller's policy; section 5.4: a key that is a grant of the registry reaches only the broker, never a key file); ADR-0193 (section 7 and "From ADR-0067": the MCP wrapper example is the custom connector wrapper `crates/connector-custom`, mapped by a recipe and read-only by code).
 
 ## Context
 
@@ -167,6 +167,17 @@ per connector `[connectors.<name>]` with `key_file` or `secrets` (section 5.4), 
   `external_id` logged and the run continues (the archive keeps a record's first bytes, ADR-0051
   section 2); any other failure, or C10 not answering, ends the run `archive` with the cursor
   unchanged.
+- The archive's restart (amendment of 2026-12-24, issue #1034): a `put` the archive does not
+  answer (the connect fails, the 10 s bound passes, or the connection ends before the whole
+  answer) is sent again 1 s later while a new try starts within 30 s of the first; only then does
+  the run end `archive`, its reason naming the last failure and the number of tries. An install
+  restarts `paseka-memory` while the runner's first runs go, and the new archive accepts only after
+  its start's pull of the dialogue (about 14 s seen). A `put` is idempotent (C10 dedup), so one
+  stored without an answer comes back `duplicate`; any answer, an error included, ends the wait.
+  Rejected: ordering the units (`After=paseka-memory.service`), since bootstrap starts the runner
+  and restarts the archive in two calls and the archive's `Type=exec` is started before it
+  accepts; and holding the first runs until the archive answers once, which the old archive, still
+  up for a moment, passes.
 - Cursor: kept by the runner (never by the connector or in C10) in
   `<connectors.state>/<name>/runner.json` (written through a rename) with the last start and
   `not_before` (section 4), outside the data directory. It moves to a `checkpoint`'s or `done`'s

@@ -39,6 +39,8 @@ const MAX_JOB_OUTPUT_CHARS: usize = 8192;
 const MAX_QUEUE: u64 = 32;
 
 const CHUNK: usize = 8 * 1024;
+/// What [`Error::Malformed`] says when the peer closed the connection before the whole answer.
+pub(crate) const END_OF_STREAM: &str = "end of stream before the whole response";
 
 /// Why a C6 call failed.
 #[derive(Debug)]
@@ -551,7 +553,7 @@ fn read_some(
         .map_err(connected)?;
     let mut chunk = [0u8; CHUNK];
     match stream.read(&mut chunk[..max.min(CHUNK)]) {
-        Ok(0) => Err(Error::Malformed("end of stream before the whole response")),
+        Ok(0) => Err(Error::Malformed(END_OF_STREAM)),
         Ok(n) => {
             buf.extend_from_slice(&chunk[..n]);
             Ok(())
