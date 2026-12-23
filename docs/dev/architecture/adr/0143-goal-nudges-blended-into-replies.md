@@ -687,7 +687,7 @@ offered again in a reply that day.
    `goal_nudges.last_morning_day`).
    `goals_context` reads the goals from the store
    in-process (`Host::open` opens `aims.sqlite`); the scheduled run creates and moves them.
-   The plugin host's binary budget is 10 MiB by the owner's decision (`docs/budgets.md`).
+   The plugin host's binary budget is 3.75 MiB (`docs/budgets.md`).
 7. **The due-day message.** On a goal's due day, at the lone message's check time (three hours
    before the quiet window starts) and whether or not `goal_nudges_lone_message` is on,
    `paseka-plugins serve` sends one C1 `goal_nudge` event when the goal's `due` reminder of that

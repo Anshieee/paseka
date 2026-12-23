@@ -13,7 +13,7 @@ tag ``final-2026``. The ``ReadWritePaths=`` lines ``paseka-backup plan`` prints 
 The first start copies a 64 MiB WAL database while a thread commits rows to another WAL database;
 it must end ``Result=success`` with a ``backup`` snapshot of exactly the directories, the spool
 copies and ``manifest.json`` in the first repository, a copy of it in the second, a 0600 key, and
-its own ``VmHWM`` in its final journal line at most 24 MiB. That snapshot is tagged
+its own ``VmHWM`` in its final journal line at most 14 MiB. That snapshot is tagged
 ``final-2026`` by hand. The directories are deleted and ``paseka-backup restore local TARGET``
 brings them back: every plain file with its bytes and mode, every database at its source path with
 its rows and ``integrity_check``, the WAL database with every row committed before the start and
@@ -126,7 +126,7 @@ PROPERTIES = {
 FAMILIES = {"AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK"}
 # ADR-0118 section 13: the run's own VmHWM on a run that copies a 64 MiB WAL database.
 BIG_BYTES = 64 << 20
-VMHWM_MAX_KB = 24 << 10
+VMHWM_MAX_KB = 14 << 10
 ROWS_BEFORE = 1000
 INBOX_ROWS = 100
 SMALL_ROWS = 10

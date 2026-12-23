@@ -274,7 +274,7 @@ Runs:
 
 `idle_deliver` in `ci/inbox_load.py` also reads the VmHWM of `serve` with `inbox.deliver` at the end of
 its 10 s idle window and prints `deliver_vmhwm_kb`; `ci/budgets.sh` prints it next to the
-idle wake-ups line and fails when it exceeds `ULEI_INBOX_MAX_RSS_KB` (4096 kB). No limit is
+idle wake-ups line and fails when it exceeds `ULEI_INBOX_MAX_RSS_KB` (3328 kB). No limit is
 raised.
 
 ### 8. Implementation cards, in order

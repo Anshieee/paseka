@@ -26,4 +26,4 @@ their offset and `timeMin` is written in UTC.
 - The day counts have one implementation for the connector and the modules that already link
   `paseka-civil`; no copy goes into `connector-google`.
 - `paseka-civil` links no workspace crate and has no dependency, so the connector's binaries gain
-  only the few functions they call, within the 3 MiB row of ADR-0191 section 10.
+  only the few functions they call, within the 768 KiB rows of ADR-0191 section 10.

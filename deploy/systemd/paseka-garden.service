@@ -51,7 +51,7 @@ UMask=0077
 # With the embedder (ADR-0075 section 3): bge-m3 int8, about 570 MB, resident in the helper, a
 # transient second copy while ONNX Runtime optimises the graph at load, the activations of a
 # batch of 8 inputs of 512 tokens, and the daemon's resident matrix of 4 KiB per vector. Without
-# it the daemon stays within its 4 MiB VmHWM budget (ADR-0047 section 7).
+# it the daemon stays within its 4,352 kB VmHWM budget (ADR-0047 section 7).
 MemoryMax=3G
 # The daemon's main, worker and pipe threads, the helper's main thread, its inter-op thread and
 # garden.embedder.threads intra-op threads, with room for a restart of the helper.

@@ -444,9 +444,9 @@ Rejected:
 
 - `ulei-memory`: a section in `ci/budgets.sh` driven by a new stdlib `ci/memory_run.py` on the
   runner disk: a synthetic `ulei.toml`, a fresh archive filled through `put` with 10,000 synthetic
-  items, a fake C6 socket serving `raw_sessions`. Limits: static musl binary 2,621,440 B, VmHWM
-  after 10^4 `put`, `search` and `read` 4,096 kB, median spawn to the first `200` of `health`
-  10,000 us, 0 voluntary context switches in 10 s idle (ADR-0001's daemon row); p50 of `put`
+  items, a fake C6 socket serving `raw_sessions`. Limits: static musl binary 2,097,152 B, VmHWM
+  after 10^4 `put`, `search` and `read` 3,456 kB, median spawn to the first `200` of `health`
+  10,000 us, 0 voluntary context switches in 10 s idle (both ADR-0001's daemon row); p50 of `put`
   10,000 us and of `search` 20,000 us, connect to last byte (the garden's figures, ADR-0047
   section 7); wchar per stored `put` 131,072 B (ADR-0007). Expected size: the inbox-shaped base of
   ADR-0047 section 1 (1.65 MB), FTS5 (140 KB), `miniz_oxide` (37 KB, section 9) and the archive

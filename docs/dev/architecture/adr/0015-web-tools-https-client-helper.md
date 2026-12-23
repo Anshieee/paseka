@@ -127,13 +127,14 @@ Budget row of `ulei-web`, added to `ci/budgets.sh` by the implementing change:
 | Measure | Limit | Environment variable |
 |---|---|---|
 | Static size | ≤ 2,752,512 B since ADR-0185 (aws-lc-rs); 2,097,152 B (2 MiB) before, statically linked | `ULEI_WEB_MAX_BINARY_BYTES` |
-| Peak RSS of one `web_extract` whose Exa reply is at the 16 MiB cap | ≤ 81,920 kB | `ULEI_WEB_MAX_RSS_KB` |
+| Peak RSS of one `web_extract` whose Exa reply is at the 16 MiB cap | ≤ 47,104 kB | `ULEI_WEB_MAX_RSS_KB` |
 
 The helper has no idle state: it exists only during a call.
 
 - Size: the limit leaves 451,544 B over the gnu measurement. The margin covers the musl
   difference and the ported shaping code.
-- RSS: the limit leaves 13,148 kB over the 68,772 kB measured at a 16,700,000-byte reply.
+- RSS: the limit leaves 10,120 kB over the 36,984 kB `ci/web_rss.py` measured at a
+  16,700,000-byte reply.
 - CI: `ci/web_rss.py` serves the reply from a fake Exa on loopback plain http to the helper
   built with the `web-loopback-http` test switch (ADR-0021, below) and reads the helper's peak RSS
   with GNU `time`. The shipped `web` build takes only `https://` base URLs and trusts only the

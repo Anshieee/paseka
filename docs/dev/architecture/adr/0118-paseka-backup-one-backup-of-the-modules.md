@@ -745,7 +745,7 @@ it is) or `"caller"`; any other value is refused at load with `stdout must be "c
 
 | Binary | Static size | Peak RSS | IO |
 |---|---|---|---|
-| `paseka-backup` | at most 2 MiB (`ci/budgets.sh`, `PASEKA_BACKUP_MAX_BINARY_BYTES`) | its own `VmHWM` at most 24 MiB in a run that copies a 64 MiB WAL database, restic's processes not counted (its final line, checked by `ci/backup_run.py`) | a run whose databases are unchanged writes no byte to their spool copies (same inode and modification time) |
+| `paseka-backup` | at most 2 MiB (`ci/budgets.sh`, `PASEKA_BACKUP_MAX_BINARY_BYTES`) | its own `VmHWM` at most 14 MiB in a run that copies a 64 MiB WAL database, restic's processes not counted (its final line, checked by `ci/backup_run.py`) | a run whose databases are unchanged writes no byte to their spool copies (same inode and modification time) |
 
 It is a oneshot: no wake-up or cold-start row.
 

@@ -269,7 +269,7 @@ The sections named below are those of the retired record, so an old reference st
   facts, keeps the unweighted fusion. Rejected: a dedup of near-duplicates, which added nothing on
   top of the weight, and another `source_kind` for history facts.
 - Section 2, the archive's unit: `MemoryHigh=128M` and `MemoryMax=256M` in
-  `deploy/systemd/paseka-memory.service`. The daemon's own memory keeps its 4 MiB budget (ADR-0051
+  `deploy/systemd/paseka-memory.service`. The daemon's own memory keeps its 3,456 kB budget (ADR-0051
   section 7); the rest is page cache, which the cgroup charges. Under the first limit of 32 MB the
   index pages of a 4.8 GB archive were reclaimed all the time, and a cold `health` took 30 s.
   `MemoryHigh` is the working set the kernel keeps, `MemoryMax` at twice that the hard stop. A slow
