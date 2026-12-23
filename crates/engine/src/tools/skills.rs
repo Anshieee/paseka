@@ -20,7 +20,7 @@ use super::{
 use crate::skills::frontmatter::{self, Mapping, Yaml};
 use crate::skills::{
     SUPPORT_DIRS, Skills, in_excluded_dir, index_files, is_support_path, matches_platform, py_str,
-    read_text, truthy,
+    read_frontmatter, read_text, read_text_head, truthy,
 };
 
 /// Longest skill name `skills_list` shows; a longer one is cut.
@@ -173,10 +173,9 @@ fn find_all(skills: &Skills) -> Vec<Listed> {
         if in_excluded_dir(&skill_md) {
             continue;
         }
-        let Ok(text) = read_text(&skill_md, true) else {
+        let Ok(head) = read_text_head(&skill_md, LIST_SCAN_CHARS) else {
             continue;
         };
-        let head: String = text.chars().take(LIST_SCAN_CHARS).collect();
         let (fm, body) = frontmatter::parse(&head);
         if !matches_platform(&fm) {
             continue;
@@ -343,7 +342,7 @@ impl SkillView {
             Ok(found) => found,
             Err(refusal) => return (refusal, None),
         };
-        let content = match read_text(&skill_md, true) {
+        let content = match read_text(&skill_md) {
             Ok(content) => content,
             Err(e) => {
                 let error = format!(
@@ -588,9 +587,7 @@ fn candidates(
             add(Some(parent), skill_md);
             continue;
         }
-        let fm = read_text(&skill_md, true)
-            .map(|text| frontmatter::parse(&text).0)
-            .unwrap_or_default();
+        let fm = read_frontmatter(&skill_md, true).unwrap_or_default();
         if matches!(frontmatter::get(&fm, "name"), Some(Yaml::Str(n)) if n == name) {
             add(Some(parent), skill_md);
         }
@@ -696,7 +693,7 @@ fn linked_file(
             None,
         );
     }
-    let content = match read_text(&target, true) {
+    let content = match read_text(&target) {
         Ok(content) => content,
         Err(e) => {
             return (

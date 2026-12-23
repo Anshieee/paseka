@@ -1,7 +1,8 @@
 //! `skills_list` and `skill_view` through the registry on the synthetic fixture skills
 //! directory: the listing and its cuts, the skill view with its frontmatter fields and linked
 //! files, linked files, the refusals of paths outside a skill, missing, disabled and foreign
-//! skills, the repeat-view dedup, files that are not text and the usage log of served skills.
+//! skills, the repeat-view dedup, files that are not text or cannot be read, the lookup by a
+//! frontmatter name in long files and the usage log of served skills.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -70,7 +71,7 @@ impl Fixture {
         self.root.path("skills").join(rel).display().to_string()
     }
 
-    fn write(&self, rel: &str, text: &str) {
+    fn write(&self, rel: &str, text: &(impl AsRef<[u8]> + ?Sized)) {
         let path = self.root.path("skills").join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
@@ -269,6 +270,76 @@ fn skill_view_finds_a_skill_by_path_by_frontmatter_name_and_by_category_prefix()
     );
     let coalesced = f.view(json!({"name": "household:laundry"}));
     assert_eq!(field(&coalesced, "status"), json!("unchanged"));
+}
+
+#[test]
+fn skill_view_finds_a_frontmatter_name_in_a_long_file_in_any_encoding_and_line_break() {
+    let shown: &[u8] = b"---\nname: shown\n---\n";
+    let crlf: &[u8] = b"---\r\nname: shown\r\n---\r\n";
+    let bom: &[u8] = b"\xef\xbb\xbf";
+    let long = "A line of the body.\n".repeat(2000);
+    let body = long.as_bytes();
+    let cases: [(&str, &[&[u8]], bool); 7] = [
+        ("CRLF", &[crlf, body], true),
+        ("a byte order mark", &[bom, shown, body], true),
+        ("two byte order marks", &[bom, bom, shown, body], true),
+        (
+            "three byte order marks",
+            &[bom, bom, bom, shown, body],
+            false,
+        ),
+        (
+            "invalid frontmatter",
+            &[b"---\nowner: \xff\n", &shown[4..], body],
+            true,
+        ),
+        ("invalid body", &[shown, body, b"\xff"], true),
+        ("no closing line", &[b"---\nname: shown\n", body], false),
+    ];
+    for (what, parts, found) in cases {
+        let f = Fixture::new();
+        f.write("odd/SKILL.md", &parts.concat());
+        let view = f.view(json!({"name": "shown"}));
+        assert_eq!(field(&view, "success"), json!(found), "{what}");
+        if found {
+            assert_eq!(field(&view, "skill_dir"), json!(f.at("odd")), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_skill_file_that_cannot_be_read_is_neither_listed_nor_in_the_way_of_another() {
+    let f = Fixture::new();
+    for (name, target) in [("device", "/dev/zero"), ("failing", "/proc/self/mem")] {
+        let dir = f.root.path("skills").join(name);
+        fs::create_dir(&dir).unwrap();
+        symlink(target, dir.join("SKILL.md")).unwrap();
+    }
+    assert_eq!(field(&f.call("skills_list", json!({})), "count"), json!(6));
+    let view = f.view(json!({"name": "compost-heap"}));
+    assert_eq!(field(&view, "skill_dir"), json!(f.at("garden/compost")));
+}
+
+#[test]
+fn skills_list_reads_a_frontmatter_of_four_thousand_characters_and_no_longer_one() {
+    let head = "---\nname: wide\ndescription: Kept.\n# ";
+    let tail = "\n---\n";
+    let fill = 4000 - head.len() - tail.len();
+    for (fill, name, description) in [(fill, "wide", "Kept."), (fill + 1, "odd", "---")] {
+        let f = Fixture::new();
+        let text = format!(
+            "{head}{}{tail}{}",
+            "\u{1f33f}".repeat(fill),
+            "Body.\n".repeat(4000)
+        );
+        f.write(
+            "odd/SKILL.md",
+            &format!("\u{feff}{}", text.replace('\n', "\r\n")),
+        );
+        let skills = field(&f.call("skills_list", json!({})), "skills");
+        let listed = json!({"name": name, "description": description, "category": null});
+        assert!(skills.as_array().unwrap().contains(&listed), "{skills}");
+    }
 }
 
 #[test]

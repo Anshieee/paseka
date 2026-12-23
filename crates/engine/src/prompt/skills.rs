@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::skills::frontmatter::{self, Mapping};
-use crate::skills::{Skills, index_files, matches_platform, py_str, read_text, truthy};
+use crate::skills::{Skills, index_files, matches_platform, py_str, read_frontmatter, truthy};
 use crate::tools::{file_name, py_strip};
 
 /// Longest description of a skill in the index; a longer one is cut to end in `...`.
@@ -120,10 +120,7 @@ pub(super) fn index(skills: &Skills, web: bool, manage: bool) -> String {
 /// The frontmatter and index description of a skill file shown on this platform; a file
 /// that cannot be read shows with neither.
 fn parse_skill_file(path: &Path) -> Option<(Mapping, String)> {
-    let Ok(text) = read_text(path, false) else {
-        return Some((Vec::new(), String::new()));
-    };
-    let (frontmatter, _) = frontmatter::parse(&text);
+    let frontmatter = read_frontmatter(path, false).unwrap_or_default();
     if !matches_platform(&frontmatter) {
         return None;
     }
@@ -149,10 +146,9 @@ fn prompt_description(frontmatter: &Mapping) -> String {
 fn category_descriptions(dir: &Path) -> BTreeMap<String, String> {
     let mut descriptions = BTreeMap::new();
     for file in index_files(dir, "DESCRIPTION.md") {
-        let Ok(text) = read_text(&file, false) else {
+        let Ok(frontmatter) = read_frontmatter(&file, false) else {
             continue;
         };
-        let (frontmatter, _) = frontmatter::parse(&text);
         let Some(description) = frontmatter::get(&frontmatter, "description").filter(|v| truthy(v))
         else {
             continue;

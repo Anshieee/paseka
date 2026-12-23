@@ -6,14 +6,14 @@
 
 pub mod frontmatter;
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
 
 use frontmatter::{Mapping, Yaml};
 use paseka_contracts::generated::c4g::{BlockType, Message, Role};
 
-use crate::tools::{normalize_line_endings, repr};
+use crate::tools::{is_py_space, normalize_line_endings, repr};
 
 /// Directories no scan enters: version control, environments, caches and archives.
 const EXCLUDED_DIRS: [&str; 14] = [
@@ -48,6 +48,12 @@ const PLATFORM_MAP: [(&str, &str); 3] = [
 
 /// The platform the engine runs on, as the `platforms` key names it after mapping.
 const PLATFORM: &str = "linux";
+
+/// Most bytes [`read_frontmatter`] reads at a time.
+const READ_CHUNK: usize = 8192;
+
+/// The byte order mark of UTF-8.
+const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// The skills directory and the skills turned off in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,13 +157,11 @@ pub(crate) fn matches_platform(frontmatter: &Mapping) -> bool {
     })
 }
 
-/// The text of the file at `path` with universal newlines: lossy UTF-8 without a leading byte
-/// order mark when `lossy`, else strict UTF-8.
+/// The file at `path`, open for reading.
 ///
 /// # Errors
-/// The read failure; invalid UTF-8 when not `lossy`; a file that is neither regular nor a
-/// directory, which a read could block on.
-pub(crate) fn read_text(path: &Path, lossy: bool) -> io::Result<String> {
+/// The open failure; a file that is neither regular nor a directory, which a read could block on.
+fn open(path: &Path) -> io::Result<File> {
     let kind = fs::metadata(path)?.file_type();
     if !kind.is_file() && !kind.is_dir() {
         return Err(io::Error::other(format!(
@@ -165,14 +169,109 @@ pub(crate) fn read_text(path: &Path, lossy: bool) -> io::Result<String> {
             path.display()
         )));
     }
-    let bytes = fs::read(path)?;
-    let text = if lossy {
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-        String::from_utf8_lossy(bytes).into_owned()
-    } else {
-        String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+    File::open(path)
+}
+
+/// The text of the file at `path` with universal newlines: lossy UTF-8 without a leading byte
+/// order mark.
+///
+/// # Errors
+/// The failure to open or read the file, which a directory gives too.
+pub(crate) fn read_text(path: &Path) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    open(path)?.read_to_end(&mut bytes)?;
+    Ok(decode(&bytes))
+}
+
+/// The first `chars` characters of [`read_text`], from no more bytes than they can take.
+///
+/// # Errors
+/// As [`read_text`].
+pub(crate) fn read_text_head(path: &Path, chars: usize) -> io::Result<String> {
+    let most = BOM.len() + chars * char::MAX.len_utf8();
+    let mut bytes = Vec::new();
+    open(path)?.take(most as u64).read_to_end(&mut bytes)?;
+    Ok(decode(&bytes).chars().take(chars).collect())
+}
+
+fn decode(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
+    normalize_line_endings(&String::from_utf8_lossy(bytes), "\n")
+}
+
+/// The frontmatter of the file at `path` as [`frontmatter::parse`] finds it in the text of
+/// [`read_text`] when `lossy`, else in its strict UTF-8 text with the byte order mark. Memory
+/// holds the file up to the closing `---` line, or to its end without one, and one chunk.
+///
+/// # Errors
+/// A failure to open the file or to read any part of it; when not `lossy`, invalid UTF-8 anywhere
+/// in a file that opens with `---`.
+pub(crate) fn read_frontmatter(path: &Path, lossy: bool) -> io::Result<Mapping> {
+    let mut file = open(path)?;
+    let mut fill = |chunk: &mut Vec<u8>| {
+        let room = READ_CHUNK - chunk.len();
+        file.by_ref().take(room as u64).read_to_end(chunk)
     };
-    Ok(normalize_line_endings(&text, "\n"))
+    let mut chunk = Vec::with_capacity(READ_CHUNK);
+    fill(&mut chunk)?;
+    if lossy && chunk.starts_with(BOM) {
+        chunk.drain(..BOM.len());
+    }
+    let start = chunk.strip_prefix(BOM).unwrap_or(&chunk);
+    if !start.starts_with(b"---") {
+        return Ok(Vec::new());
+    }
+    let (mut head, mut line, mut closed) = (Vec::new(), 0, false);
+    loop {
+        let whole = if lossy {
+            chunk.len()
+        } else {
+            whole_chars(&chunk)?
+        };
+        if !closed {
+            for piece in chunk[..whole].split_inclusive(|b| matches!(b, b'\n' | b'\r')) {
+                head.extend_from_slice(piece);
+                if matches!(piece.last(), Some(b'\n' | b'\r')) {
+                    closed = line > 0 && closes(&head[line..]);
+                    if closed {
+                        break;
+                    }
+                    line = head.len();
+                }
+            }
+        }
+        chunk.drain(..whole);
+        if fill(&mut chunk)? == 0 {
+            break;
+        }
+    }
+    if !chunk.is_empty() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if !closed {
+        return Ok(Vec::new());
+    }
+    let text = normalize_line_endings(&String::from_utf8_lossy(&head), "\n");
+    Ok(frontmatter::parse(&text).0)
+}
+
+/// Length of `bytes` without a character cut at their end.
+///
+/// # Errors
+/// Bytes that no continuation makes UTF-8.
+fn whole_chars(bytes: &[u8]) -> io::Result<usize> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(text.len()),
+        Err(e) if e.error_len().is_none() => Ok(e.valid_up_to()),
+        Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e)),
+    }
+}
+
+/// Whether `line`, its line break included, is a closing line to [`frontmatter::parse`].
+fn closes(line: &[u8]) -> bool {
+    line.strip_prefix(b"---")
+        .and_then(|rest| std::str::from_utf8(rest).ok())
+        .is_some_and(|rest| rest.chars().all(is_py_space))
 }
 
 /// Python's truth value of `value`: null and empty values are false.
