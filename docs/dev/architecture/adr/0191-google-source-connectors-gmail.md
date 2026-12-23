@@ -148,12 +148,12 @@ whose refresh is refused, whose grant lacks the scope or whose secret is missing
 
 ### 4. Why the TLS is in a separate binary
 
-`paseka-connectors` keeps its 2,621,440 B budget (ADR-0056 section 8), and rustls with aws-lc-rs
+`paseka-connectors` keeps its 1,572,864 B budget (ADR-0056 section 8), and rustls with aws-lc-rs
 and its roots is about 1.5 MB, as `paseka-web` shows (ADR-0185). So the matching and the policy
 stay in `paseka-connectors`, and the grant, the refresh and the TLS are in its sibling
 `paseka-connectors-https`, a binary of `paseka-core` that alone links `paseka-https`. The other
 binaries of `paseka-core` link no TLS (ADR-0159 section 6); `ci/budgets.sh` checks that
-`paseka-connectors` contains no rustls. `paseka-connectors-https` is at most 3,145,728 B and runs
+`paseka-connectors` contains no rustls. `paseka-connectors-https` is at most 2,752,512 B and runs
 only while a run with a grant runs; the engine links none of it.
 
 ### 5. The `gmail` manifest
@@ -256,7 +256,8 @@ run the holder's `serve` in process against the same loopback fake.
 ### 10. Budgets
 
 `paseka-connector-gmail`, `paseka-connector-calendar` and `paseka-connectors-https`, static musl
-release binaries, are each at most 3,145,728 B (3 MiB), each against its own limit
+release binaries, are at most 786,432 B (768 KiB) for each connector and 2,752,512 B for
+`paseka-connectors-https`, each against its own limit
 (`PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES`, `PASEKA_CONNECTOR_CALENDAR_MAX_BINARY_BYTES`,
 `PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES`); `paseka-connectors` keeps its limits. Section
 `paseka-connector-gmail` of `ci/budgets.sh` measures the three in job `budgets-1`. A run and its holder have no RSS or wake-up row:

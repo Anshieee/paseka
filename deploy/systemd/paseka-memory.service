@@ -44,7 +44,7 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 MemoryDenyWriteExecute=yes
 UMask=0077
-# The daemon's own memory stays within the 4 MiB VmHWM budget (ADR-0051 section 7); the rest
+# The daemon's own memory stays within the 3,456 kB VmHWM budget (ADR-0051 section 7); the rest
 # is page cache, which the cgroup charges. The index pages of a multi-GB archive must stay warm:
 # under 32M they were reclaimed all the time and a cold health took about 30 s. Above
 # MemoryHigh the kernel reclaims cache first; MemoryMax is the hard stop (ADR-0081).

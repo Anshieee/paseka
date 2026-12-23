@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-16
 Affects: crates/contracts, crates/core, crates/hive, crates/memory, crates/runtime-adapters, crates/channels, crates/glue, dep:ulei-contracts, dep:serde, dep:serde_json, dep:jsonschema, dep:toml
-Amended by: ADR-0053 (`ulei-engine` is held to 4 MiB static instead of the daemon row's 2.5 MiB).
+Amended by: ADR-0053 (`ulei-engine` is held to 5 MiB static instead of the daemon row's 2.5 MiB).
 Amended by: ADR-0068 (decision 5: the Python task hive lives in `hive-py/` next to the stdlib tools of `ci/` until step P6).
 Amended by: ADR-0072 (section 3: library crates, class `"lib"`, depend on no workspace crate; a module may also depend on a library that lists it in `users`).
 Amended by: ADR-0104 (section 3: binary packages, class `"bin"`, hold binaries of the one module they name and may depend on it; section 8 and the budget table: the package `ulei-garden-embed` at opt-level 3 and its row).
@@ -76,7 +76,7 @@ Enforced by `ci/budgets.sh` in the `budgets` job; never raised to make CI green.
 |---|---|---|---|---|
 | `ulei` CLI (S0, `--version`) | ≤ 512 KiB | ≤ 1 MiB | median ≤ 3 ms incl. spawn | ≤ 40 syscalls, 0 file opens |
 | every daemon (from S1) | ≤ 2.5 MiB | ≤ 4 MiB after 10⁴ requests | ≤ 10 ms to ready | 0 wake-ups/s idle; write bytes per event declared in its ADR |
-| `ulei-garden-embed`, the garden's embedder helper (ADR-0104) | ≤ 2 MiB | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 |
+| `ulei-garden-embed`, the garden's embedder helper (ADR-0104) | ≤ 1.125 MiB | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 |
 
 Measured on the skeleton (local, 2026-11-16): 373 KiB, 256 kB, 0.5 ms, 22 syscalls.
 
@@ -109,7 +109,7 @@ The sections named below are those of the retired record, so an old reference st
   run and reports it with the RSS and the wake-ups in the engine's budgets annotation.
 - Section 4: `ulei-engine` takes the "every daemon" row except for its static size, which is at
   most 5,242,880 B (5 MiB, the owner's decision of 2026-12-21 for rusqlite 0.44 with the bundled
-  SQLite 3.55, PR #1041; it was 4 MiB, ADR-0027). Idle RSS is at most 4,096 kB, and idle
+  SQLite 3.55, PR #1041; ADR-0027). Idle RSS is at most 4,096 kB, and idle
   means 0 voluntary context switches over 10 s.
 - Idle is each waiting state, and each is held to both limits: `run` blocked on the gateway socket
   before any answer, and `serve` listening with no turn and one held `inbox_turns` (ADR-0036

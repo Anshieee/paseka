@@ -152,7 +152,7 @@ goals run shows the source's status `error` with the run's reason.
 ### 7. Budget
 
 `paseka-connector-custom` has its own row in `ci/budgets.sh`, measured in job `budgets-1`: the
-static release binary at most 1 MiB (1,048,576 B), and statically linked. It has no RSS or wake-up
+static release binary at most 768 KiB (786,432 B), and statically linked. It has no RSS or wake-up
 row: it lives only during a run, bounded by its unit's `MemoryMax` (ADR-0056 section 8).
 
 ### 8. What plugs in later

@@ -149,12 +149,13 @@ engine's idle RSS therefore follows its `.text` size closely: every 100 KB of co
 
 The sections named below are those of the retired record, so an old reference still finds its rule.
 
-### From ADR-0053: `ulei-engine` static size limit of 4 MiB
+### From ADR-0053: `ulei-engine` static size limit
 
-- By the owner's decision of 2026-11-22 the static size limit of `ulei-engine` is 4,194,304 B (4
-  MiB), the default of `ULEI_ENGINE_MAX_BINARY_BYTES` in `ci/budgets.sh`, in place of the 2.5 MiB
-  daemon row of ADR-0001. Its idle RSS (4,096 kB) and idle wake-up (0) limits stay, as does every
-  other binary's row. A raise of a budget is the owner's word, never a way to make CI green.
+- By the owner's decision of 2026-12-21 (ADR-0001, "From ADR-0010") the static size limit of
+  `ulei-engine` is 5,242,880 B (5 MiB), the default of `ULEI_ENGINE_MAX_BINARY_BYTES` in
+  `ci/budgets.sh`, in place of the 2.5 MiB daemon row of ADR-0001. Its idle RSS (4,096
+  kB) and idle wake-up (0) limits stay, as does every other binary's row. A raise of a
+  budget is the owner's word, never a way to make CI green.
 
 ### From ADR-0132: `paseka-tg` size: opt-level "z" for the package `paseka-channels`
 

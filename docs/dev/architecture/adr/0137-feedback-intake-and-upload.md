@@ -111,8 +111,8 @@ request with no registration and nothing public.
     when it holds `rustls`; the uploader `paseka-feedback-upload` is its own binary with a first
     budget of 2 MiB (measured 1,696,688 B at opt-level `z`: the floor of the ADR-0015 stack of
     ureq, rustls, ring and webpki roots on its own, which `paseka-tg` carries as well; compiling
-    out the stack's log statements changed nothing); `paseka-intake` gets 2 MiB (measured
-    1,483,520 B). No existing budget is raised.
+    out the stack's log statements changed nothing); `paseka-intake` gets 1,835,008 B
+    (1.75 MiB; first measured 1,483,520 B). No existing budget is raised.
 
 ## Consequences
 

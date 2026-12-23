@@ -619,10 +619,10 @@ widen the Landlock paths the test proves.
 
 ### 8. Budgets
 
-`ulei-connectors serve` is a daemon under ADR-0001's row: static musl binary at most 2,621,440 B,
-VmHWM at most 4,096 kB after 100 runs of the test connector and after one MCP page of ten items
-of about 1 MiB and one over the cap, median spawn to its ready line at
-most 10,000 us, 0 voluntary context switches in 10 s with nothing due, wchar per run at most
+`ulei-connectors serve` is a daemon under ADR-0001's row but for its static size: static musl
+binary at most 1,572,864 B, VmHWM at most 4,096 kB after 100 runs of the test connector and
+after one MCP page of ten items of about 1 MiB and one over the cap, median spawn to its ready line
+at most 10,000 us, 0 voluntary context switches in 10 s with nothing due, wchar per run at most
 16,384 B (its log line and cursor file). A section of `ci/budgets.sh` with the stdlib driver
 `ci/connectors_budget.py` measures it; the per-run lines run in job `systemd-units`, on the musl
 release build (amendment 2026-12-06: on that job's faster build of `ci/release.sh`, LTO off and

@@ -302,7 +302,7 @@ rewrites in place every document that describes what it changes.
    refused, never answers, a non-2xx answer, a malformed body), exit 0, 1 and 2, the missing
    sibling. Budget: the `ulei` section unchanged with its size, and a `ulei status` line in the
    `ulei-inbox` section against stdlib fake sockets: syscalls printed, 1 file open, peak RSS at
-   most 4,096 kB.
+   most 3,328 kB.
 
 Not decided here: removing the engine's `ULEI_*` setting variables, under which a `ulei status`
 run from a shell can read other sockets than a unit that sets them.

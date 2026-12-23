@@ -175,9 +175,9 @@ section 1 removes the plugin prompts from this page; it keeps the core prompts o
   profiles. The unit writes only `%S/paseka/api`.
 - Budgets (`ci/budgets.sh`, `ci/api_budget.py` on a fake host socket): static binary at most
   1.5 MiB with the client's files (about 100 KiB of them); VmHWM of `serve` after 200 requests,
-  among them tool answers of 256 KiB, at most 4 MiB, the row of every daemon (ADR-0053); median
-  spawn to the ready line at most 10 ms; 0 voluntary context switches in 10 s idle. A daemon of
-  this size fits the `lite` profile's 4 GiB beside the others (ADR-0091).
+  among them tool answers of 256 KiB, at most 2,304 kB; median spawn to the ready
+  line at most 10 ms; 0 voluntary context switches in 10 s idle. A daemon of this size fits the
+  `lite` profile's 4 GiB beside the others (ADR-0091).
 
 ### 8. The agents' board (amendment, 2026-11-30)
 
