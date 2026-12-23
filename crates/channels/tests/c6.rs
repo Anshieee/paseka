@@ -24,8 +24,8 @@ use paseka_channels::c6::Client;
 use paseka_channels::ingress::{Command, MessageKind, Output, Turn};
 use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
 use paseka_channels::tg::{
-    Dispatch, EMPTY_ANSWER, FailureReply, Hold, Link, Outbound, SentTexts, refusal_line,
-    spawn_vital, switch_line,
+    Dispatch, EMPTY_ANSWER, FailureReply, Hold, Link, Outbound, QUOTA_RESET_RU, QUOTA_RU,
+    SentTexts, refusal_line, spawn_vital, switch_line,
 };
 use paseka_civil::Zone;
 use paseka_contracts::config::Language;
@@ -1290,7 +1290,7 @@ fn quota_exhausted_gives_the_reset_in_the_owners_zone_without_the_route_and_noth
     );
     // Winter time: UTC+2, and the day changes with the zone.
     let winter = "quota exhausted on route main; nearest reset 2026-12-16 23:30:00 UTC";
-    let ru = include_str!("../src/tg/quota_reset.ru.txt")
+    let ru = QUOTA_RESET_RU
         .trim_end()
         .replace("{time}", "17.12.2026 01:30");
     assert_eq!(shown_for_quota(Language::Ru, winter), [sent(7, &ru)]);
@@ -1307,7 +1307,7 @@ fn quota_exhausted_without_a_reset_time_says_so_without_the_route() {
              Please try again later."
         )]
     );
-    let ru = include_str!("../src/tg/quota.ru.txt").trim_end();
+    let ru = QUOTA_RU.trim_end();
     assert_eq!(shown_for_quota(Language::Ru, line), [sent(7, ru)]);
 }
 

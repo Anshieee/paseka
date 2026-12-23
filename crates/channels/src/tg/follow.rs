@@ -36,9 +36,9 @@ const GATEWAY_ERROR: &str = "gateway error ";
 /// What precedes the reset time in the engine's quota line.
 const NEAREST_RESET: &str = "; nearest reset ";
 /// The Russian of the quota text with its reset time at `{time}`, a locale file.
-const QUOTA_RESET_RU: &str = include_str!("quota_reset.ru.txt");
+pub const QUOTA_RESET_RU: &str = include_str!("quota_reset.ru.txt");
 /// The Russian of the quota text without a reset time, a locale file.
-const QUOTA_RU: &str = include_str!("quota.ru.txt");
+pub const QUOTA_RU: &str = include_str!("quota.ru.txt");
 /// The classes of a transient gateway error, which the engine resends before it gives up.
 const TRANSIENT_CLASSES: &[&str] = &["unavailable", "overloaded"];
 /// How the message of qb's own busy `overloaded` starts (qb's `GATEWAY_BUSY`), as opposed to a
