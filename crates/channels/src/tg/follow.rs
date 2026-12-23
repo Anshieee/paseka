@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use paseka_civil::{Zone, days_from_civil};
 use paseka_contracts::config::Language;
 use paseka_contracts::generated::c6::{ProviderSignals, TurnEventsRequest, TurnOutcome, TurnState};
 
@@ -32,6 +33,12 @@ pub const EMPTY_ANSWER: &str = "⚠️ The model returned no response after proc
 
 /// The engine's failure line names the C4G class after this prefix (`Ended::Gateway`).
 const GATEWAY_ERROR: &str = "gateway error ";
+/// What precedes the reset time in the engine's quota line.
+const NEAREST_RESET: &str = "; nearest reset ";
+/// The Russian of the quota text with its reset time at `{time}`, a locale file.
+const QUOTA_RESET_RU: &str = include_str!("quota_reset.ru.txt");
+/// The Russian of the quota text without a reset time, a locale file.
+const QUOTA_RU: &str = include_str!("quota.ru.txt");
 /// The classes of a transient gateway error, which the engine resends before it gives up.
 const TRANSIENT_CLASSES: &[&str] = &["unavailable", "overloaded"];
 /// How the message of qb's own busy `overloaded` starts (qb's `GATEWAY_BUSY`), as opposed to a
@@ -70,6 +77,7 @@ pub(super) struct Followers {
     client: c6::Client,
     outbox: Outbox,
     language: Language,
+    zone: Zone,
     back: Back,
     chats: HashMap<i64, Reader>,
 }
@@ -82,12 +90,20 @@ struct Reader {
 
 impl Followers {
     /// Readers over `client` that render through `outbox` with the failure replies in
-    /// `language` and hand a turn the engine handed back to the engine thread through `back`.
-    pub(super) fn new(client: c6::Client, outbox: Outbox, language: Language, back: Back) -> Self {
+    /// `language`, the reset time of an exhausted quota in `zone`, and hand a turn the engine
+    /// handed back to the engine thread through `back`.
+    pub(super) fn new(
+        client: c6::Client,
+        outbox: Outbox,
+        language: Language,
+        zone: Zone,
+        back: Back,
+    ) -> Self {
         Self {
             client,
             outbox,
             language,
+            zone,
             back,
             chats: HashMap::new(),
         }
@@ -109,6 +125,7 @@ impl Followers {
                     outbox: self.outbox.clone(),
                     cancel: cancel.clone(),
                     language: self.language,
+                    zone: self.zone.clone(),
                     back: self.back.clone(),
                     chat_id,
                 };
@@ -147,6 +164,7 @@ struct Follow {
     outbox: Outbox,
     cancel: Cancel,
     language: Language,
+    zone: Zone,
     back: Back,
     chat_id: i64,
 }
@@ -304,7 +322,7 @@ impl Follow {
         } else {
             self.show_empty(reply_to, shown)?;
         }
-        if let Some(text) = outcome_text(outcome, line, self.language) {
+        if let Some(text) = outcome_text(outcome, line, self.language, &self.zone) {
             self.reply(reply_to, text)?;
         }
         if let Some(switch) = signals.and_then(|s| s.model_switch.as_ref()) {
@@ -382,12 +400,17 @@ pub(super) fn read_turn(
 }
 
 /// The owner's text for how a turn ended, the reference's normalisation of an empty answer:
-/// the quota line as is, the failure texts for `failed` and `context_exhausted` with the
-/// failure replies in `language`, nothing for the outcomes whose answer is `final`, for
-/// `interrupted` and for `lost`, which only a detached turn's card carries.
-fn outcome_text(outcome: TurnOutcome, line: Option<&str>, language: Language) -> Option<String> {
+/// the quota text of the quota line with its reset time in `zone`, the failure texts for
+/// `failed` and `context_exhausted`, both in `language`, nothing for the outcomes whose answer
+/// is `final`, for `interrupted` and for `lost`, which only a detached turn's card carries.
+fn outcome_text(
+    outcome: TurnOutcome,
+    line: Option<&str>,
+    language: Language,
+    zone: &Zone,
+) -> Option<String> {
     match outcome {
-        TurnOutcome::QuotaExhausted => line.map(str::to_owned),
+        TurnOutcome::QuotaExhausted => line.map(|line| quota_text(line, language, zone)),
         TurnOutcome::Failed | TurnOutcome::ContextExhausted => {
             line.map(|line| failure_text(line, language).to_owned())
         }
@@ -397,6 +420,57 @@ fn outcome_text(outcome: TurnOutcome, line: Option<&str>, language: Language) ->
         | TurnOutcome::Interrupted
         | TurnOutcome::Lost => None,
     }
+}
+
+/// The owner's text of the engine's quota line (`quota exhausted on route <route>; nearest
+/// reset <YYYY-MM-DD HH:MM:SS> UTC`, `Ended::QuotaExhausted`) in `language`: without the
+/// route, with the reset time in the owner's `zone`, or the text without a time when the line
+/// gives none.
+fn quota_text(line: &str, language: Language, zone: &Zone) -> String {
+    let Some(reset) = quota_reset(line) else {
+        return match language {
+            Language::Ru => QUOTA_RU.trim_end().to_owned(),
+            Language::En => "⏳ The model's usage limit is used up, and the gateway did not say \
+                             when it resets. Please try again later."
+                .to_owned(),
+        };
+    };
+    let time = zone.local(reset).dmy_hm();
+    match language {
+        Language::Ru => QUOTA_RESET_RU.trim_end().replace("{time}", &time),
+        Language::En => format!(
+            "⏳ The model's usage limit is used up. It resets at {time} (your time); please \
+             write again after that."
+        ),
+    }
+}
+
+/// The Unix time of the reset in the engine's quota line: the `YYYY-MM-DD HH:MM:SS UTC` after
+/// [`NEAREST_RESET`].
+fn quota_reset(line: &str) -> Option<i64> {
+    let (_, rest) = line.split_once(NEAREST_RESET)?;
+    let (date, rest) = rest.split_once(' ')?;
+    let (time, rest) = rest.split_once(' ')?;
+    if !rest.starts_with("UTC") {
+        return None;
+    }
+    let numbers = |text: &str, sep: char| -> Option<[i64; 3]> {
+        let mut parts = text.split(sep).map(str::parse::<i64>);
+        let parsed = [
+            parts.next()?.ok()?,
+            parts.next()?.ok()?,
+            parts.next()?.ok()?,
+        ];
+        parts.next().is_none().then_some(parsed)
+    };
+    let [year, month, day] = numbers(date, '-')?;
+    let [hour, minute, second] = numbers(time, ':')?;
+    let valid = (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && (0..24).contains(&hour)
+        && (0..60).contains(&minute)
+        && (0..60).contains(&second);
+    valid.then(|| days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 /// Whether `line` names one of `classes` as its gateway class: `gateway error <class>:`.

@@ -59,15 +59,20 @@ impl Harness {
 
     /// The harness whose failure replies are in `language`.
     fn in_language(call_timeout: Duration, language: Language) -> Self {
-        Self::with(call_timeout, language, Hold::DEFAULT)
+        Self::with(call_timeout, language, Zone::utc(), Hold::DEFAULT)
+    }
+
+    /// The harness whose replies are in `language` with their times in `zone`.
+    fn in_zone(call_timeout: Duration, language: Language, zone: Zone) -> Self {
+        Self::with(call_timeout, language, zone, Hold::DEFAULT)
     }
 
     /// The harness whose engine thread holds work for an engine away by `hold`.
     fn holding(call_timeout: Duration, hold: Hold) -> Self {
-        Self::with(call_timeout, Language::En, hold)
+        Self::with(call_timeout, Language::En, Zone::utc(), hold)
     }
 
-    fn with(call_timeout: Duration, language: Language, hold: Hold) -> Self {
+    fn with(call_timeout: Duration, language: Language, zone: Zone, hold: Hold) -> Self {
         let bot = FakeBotApi::start();
         let mut config = Config::new("123456:TEST", Some(&bot.base_url()));
         config.read_timeout = Duration::from_secs(2);
@@ -76,9 +81,8 @@ impl Harness {
         let outbound = Outbound::start(Arc::new(sender), SentTexts::new()).expect("outbound");
         let socket = Socket::new("c6");
         let client = Client::new(&socket.0, Duration::from_secs(1), call_timeout).expect("client");
-        let link =
-            Link::start_holding(client, outbound.outbox(), Zone::utc(), language, true, hold)
-                .expect("link");
+        let link = Link::start_holding(client, outbound.outbox(), zone, language, true, hold)
+            .expect("link");
         Self {
             bot,
             clock,
@@ -1251,12 +1255,12 @@ fn no_typing_reaches_telegram_after_the_final_answer() {
     assert_eq!(typing_calls(&requests[final_at..], CHAT), 0);
 }
 
-#[test]
-fn quota_exhausted_gives_exactly_its_line_and_nothing_is_retried() {
-    let mut h = Harness::new(Duration::from_secs(2));
+/// What the owner is sent for one `quota_exhausted` turn whose line is `line`, with the
+/// replies in `language` and their times in the eastern European zone; nothing is retried.
+fn shown_for_quota(language: Language, line: &str) -> Vec<(Option<i64>, String)> {
+    let mut h = Harness::in_zone(Duration::from_secs(2), language, eastern_european_zone());
     let engine = h.engine();
     script_sends(&h.bot, 1);
-    let line = "quota exhausted on route main; nearest reset 2026-09-21 18:00:00 UTC";
     engine.script("submit_turn", accepted(0));
     engine.script(
         "turn_events",
@@ -1266,10 +1270,70 @@ fn quota_exhausted_gives_exactly_its_line_and_nothing_is_retried() {
             &[start(), end(2, "quota_exhausted", Some(line))],
         ),
     );
-    h.turn(7, "сделай", None);
+    h.turn(7, "go", None);
     h.bot.wait_sent(1);
-    assert_eq!(h.finish_with_typing_stopped(), [sent(7, line)]);
+    let shown = h.finish_with_typing_stopped();
     assert_eq!(engine.methods(), ["submit_turn", "turn_events"]);
+    shown
+}
+
+#[test]
+fn quota_exhausted_gives_the_reset_in_the_owners_zone_without_the_route_and_nothing_is_retried() {
+    let line = "quota exhausted on route main; nearest reset 2026-09-21 18:00:00 UTC";
+    assert_eq!(
+        shown_for_quota(Language::En, line),
+        [sent(
+            7,
+            "⏳ The model's usage limit is used up. It resets at 21.09.2026 21:00 (your time); \
+             please write again after that."
+        )]
+    );
+    // Winter time: UTC+2, and the day changes with the zone.
+    let winter = "quota exhausted on route main; nearest reset 2026-12-16 23:30:00 UTC";
+    let ru = include_str!("../src/tg/quota_reset.ru.txt")
+        .trim_end()
+        .replace("{time}", "17.12.2026 01:30");
+    assert_eq!(shown_for_quota(Language::Ru, winter), [sent(7, &ru)]);
+}
+
+#[test]
+fn quota_exhausted_without_a_reset_time_says_so_without_the_route() {
+    let line = "quota exhausted on route main; the gateway gave no reset time";
+    assert_eq!(
+        shown_for_quota(Language::En, line),
+        [sent(
+            7,
+            "⏳ The model's usage limit is used up, and the gateway did not say when it resets. \
+             Please try again later."
+        )]
+    );
+    let ru = include_str!("../src/tg/quota.ru.txt").trim_end();
+    assert_eq!(shown_for_quota(Language::Ru, line), [sent(7, ru)]);
+}
+
+/// A zone with only a POSIX rule: UTC+2, UTC+3 from the last Sunday of March to the last of
+/// October.
+fn eastern_european_zone() -> Zone {
+    let mut tzif = Vec::new();
+    let counts = [0u32, 0, 0, 0, 1, 4];
+    let header = |out: &mut Vec<u8>| {
+        out.extend_from_slice(b"TZif2");
+        out.extend_from_slice(&[0; 15]);
+        for c in counts {
+            out.extend_from_slice(&c.to_be_bytes());
+        }
+    };
+    let data = |out: &mut Vec<u8>| {
+        out.extend_from_slice(&7200i32.to_be_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(b"EET\0");
+    };
+    header(&mut tzif);
+    data(&mut tzif);
+    header(&mut tzif);
+    data(&mut tzif);
+    tzif.extend_from_slice(b"\nEET-2EEST,M3.5.0/3,M10.5.0/4\n");
+    Zone::from_tzif(&tzif).expect("tzif")
 }
 
 /// What the owner is sent for one accepted turn whose events after `start` are `events`.

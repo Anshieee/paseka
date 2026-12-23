@@ -20,6 +20,8 @@ locale crates/channels/src/uncertain_full.ru.txt
 locale crates/channels/src/tg/auth.ru.txt
 locale crates/channels/src/tg/dashboard.ru.txt
 locale crates/channels/src/tg/gateway_busy.ru.txt
+locale crates/channels/src/tg/quota.ru.txt
+locale crates/channels/src/tg/quota_reset.ru.txt
 locale crates/channels/src/tg/r2.ru.txt
 locale crates/channels/src/tg/restarting.ru.txt
 locale crates/channels/src/tg/signals.ru.txt
@@ -127,7 +129,7 @@ debt   crates/channels/src/tg/feedback.rs 3
 debt   crates/channels/src/tg/guest_gate.rs 1
 debt   crates/channels/src/tg/provider.rs 9
 debt   crates/channels/src/tg/stash.rs 38
-debt   crates/channels/tests/c6.rs 53
+debt   crates/channels/tests/c6.rs 52
 debt   crates/channels/tests/e2e.rs 51
 debt   crates/channels/tests/ingress.rs 66
 debt   crates/contracts/src/generated/c12.rs 2
