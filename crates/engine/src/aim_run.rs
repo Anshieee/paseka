@@ -694,13 +694,9 @@ impl Run {
         outcome.asked = all > 0;
         let mut taken = vec![0_usize; reads.len()];
         let deadline = Instant::now() + Duration::from_secs_f64(RUN_TIME);
-        // The halves of the batches whose answers were cut, innermost last: the most items of
-        // one half and the count of items shown once the cut batch is read.
-        let mut halves: Vec<(usize, usize)> = Vec::new();
+        let mut halves = Halves::default();
         loop {
-            let most = halves
-                .last()
-                .map_or(usize::MAX, |&(most, end)| most.min(end - outcome.shown));
+            let most = halves.most(outcome.shown);
             let shown = Shown::next(&reads, &taken, self.input_bytes, most);
             if shown.items.is_empty() {
                 break;
@@ -721,15 +717,13 @@ impl Run {
                 }
                 Decided::Cut => {
                     outcome.cut += 1;
-                    let n = shown.items.len();
-                    if n == 1 {
-                        outcome.stopped = Some(format!(
-                            "{CUT}, {MAX_TOKENS} tokens, on one item; it is left for the next run"
-                        ));
-                        break;
+                    if halves.split(shown.items.len(), outcome.shown) {
+                        continue;
                     }
-                    halves.push((n.div_ceil(2), outcome.shown + n));
-                    continue;
+                    outcome.stopped = Some(format!(
+                        "{CUT}, {MAX_TOKENS} tokens, on one item; it is left for the next run"
+                    ));
+                    break;
                 }
             }
             outcome.batches += 1;
@@ -739,9 +733,7 @@ impl Run {
             outcome.shown_to = at(shown.items.last()).or(outcome.shown_to);
             taken = shown.taken;
             ledger.commit(start, &moved(&reads, &taken))?;
-            while halves.last().is_some_and(|&(_, end)| end <= outcome.shown) {
-                halves.pop();
-            }
+            halves.read(outcome.shown);
         }
         outcome.left_out = all - outcome.shown;
         outcome.behind_from = reads
@@ -846,6 +838,36 @@ impl Run {
     fn list(&self, state: AimState) -> Result<AimsList, String> {
         let answer = self.host(&json!({"op": "aims_list", "state": state}), "aims_list")?;
         serde_json::from_value(answer).map_err(|e| format!("aims_list: malformed answer: {e}"))
+    }
+}
+
+/// The halves of the batches whose answers were cut, innermost last: the most items of one half
+/// and the count of the run's items shown once its cut batch is read.
+#[derive(Default)]
+struct Halves(Vec<(usize, usize)>);
+
+impl Halves {
+    /// The most items of the next batch once `shown` items are read.
+    fn most(&self, shown: usize) -> usize {
+        self.0
+            .last()
+            .map_or(usize::MAX, |&(most, end)| most.min(end - shown))
+    }
+
+    /// Reads the cut batch of `n` items after `shown` as its halves; `false` for one item.
+    fn split(&mut self, n: usize, shown: usize) -> bool {
+        if n < 2 {
+            return false;
+        }
+        self.0.push((n.div_ceil(2), shown + n));
+        true
+    }
+
+    /// Forgets the cut batches read once `shown` items are.
+    fn read(&mut self, shown: usize) {
+        while self.0.last().is_some_and(|&(_, end)| end <= shown) {
+            self.0.pop();
+        }
     }
 }
 
