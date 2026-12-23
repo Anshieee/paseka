@@ -964,7 +964,8 @@ jobs:
   # ------------------------------------------------------------------ snapshot evals
 
   # ADR-0180 section 5 items 1 and 2, as in ci.yml: the four binaries, one build each so that no
-  # feature unification changes them, and the pin line of ci/paseka-evals-snapshots.pin.
+  # feature unification changes them, and the pin line of ci/paseka-evals-snapshots.pin (its shape
+  # is ci/paseka_evals_pin_check.py's).
   evals-snapshot-bin:
     if: (github.event_name != 'workflow_dispatch' || inputs.evals_snapshot)
     runs-on: ubuntu-24.04
@@ -976,14 +977,8 @@ jobs:
         with:
           persist-credentials: false
       - id: pin
-        run: |
-          read -r line < ci/paseka-evals-snapshots.pin
-          shape='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+ [0-9a-f]{64}$'
-          if ! [[ "$line" =~ $shape ]]; then
-            echo "::error title=evals-snapshot::ci/paseka-evals-snapshots.pin holds no '<owner>/<repo> <tag> <sha256>' line"
-            exit 1
-          fi
-          echo "line=$line" >> "$GITHUB_OUTPUT"
+        name: The pin line of ci/paseka-evals-snapshots.pin
+        run: python3 ci/paseka_evals_pin_check.py --snapshot-line .
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable

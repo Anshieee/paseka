@@ -185,7 +185,6 @@ debt   docs/dev/architecture/adr/0130-paseka-api-and-the-web-client.md 2
 debt   docs/dev/architecture/adr/0139-one-evening-summary-and-enum-labels.md 4
 debt   docs/dev/architecture/adr/archive/0141-activity-plugin-sport-and-movement.md 9
 debt   docs/dev/architecture/adr/0142-finances-plugin.md 6
-debt   docs/dev/architecture/adr/0143-goal-nudges-blended-into-replies.md 26
 debt   docs/dev/architecture/adr/0144-plugin-finances-crate.md 5
 debt   docs/dev/architecture/adr/0147-plugin-activity-crate.md 4
 debt   docs/dev/architecture/adr/archive/0148-finances-receipts-and-the-assistants-orders.md 2

@@ -41,8 +41,9 @@ jobs:
   # commit and runs in full.
   #
   # The snapshot evals (`evals-snapshot-bin`, `evals-snapshot`, `night-replay`) run only when a
-  # pull request or a push touches crates/garden, crates/memory or a paseka-evals pin (`evals`);
-  # a manual run, an empty diff or a selector error runs them as well.
+  # pull request or a push touches crates/garden, crates/memory or a paseka-evals pin with a path
+  # outside the docs allowlist (`evals`), so a docs-only pull request never runs them; a manual
+  # run, an empty diff or a selector error runs them as well.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -735,7 +736,8 @@ jobs:
 
   # ADR-0180 section 5 items 1 and 2: the binaries of the snapshot evals, one build each so that no
   # feature unification changes them, and the pin line of ci/paseka-evals-snapshots.pin. Only when
-  # the change touches the garden, the memory or a paseka-evals pin (`evals` of ci/ci_selection.py).
+  # the change touches the garden, the memory or a paseka-evals pin (`evals` of ci/ci_selection.py)
+  # outside the docs allowlist. The pin line's shape is ci/paseka_evals_pin_check.py's.
   # Informational: no job depends on these three but each other, and none is a required check.
   evals-snapshot-bin:
     needs: changes
@@ -749,14 +751,8 @@ jobs:
         with:
           persist-credentials: false
       - id: pin
-        run: |
-          read -r line < ci/paseka-evals-snapshots.pin
-          shape='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+ [0-9a-f]{64}$'
-          if ! [[ "$line" =~ $shape ]]; then
-            echo "::error title=evals-snapshot::ci/paseka-evals-snapshots.pin holds no '<owner>/<repo> <tag> <sha256>' line"
-            exit 1
-          fi
-          echo "line=$line" >> "$GITHUB_OUTPUT"
+        name: The pin line of ci/paseka-evals-snapshots.pin
+        run: python3 ci/paseka_evals_pin_check.py --snapshot-line .
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
