@@ -5,6 +5,9 @@
 //! older Rust links the binaries unpacked, as packed they would start with no address relocated.
 //! A build script, because CI's `RUSTFLAGS` override the rustflags of a target.
 
+// Cargo reads the directives from stdout; clippy exempts only a script named `build.rs` itself.
+#![allow(clippy::print_stdout)]
+
 use std::env;
 use std::process::Command;
 
