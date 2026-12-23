@@ -7,8 +7,6 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Arc, Barrier};
-use std::thread;
 use std::time::Duration;
 
 use paseka_garden::api::Garden;
@@ -1648,26 +1646,16 @@ fn impatient(path: &Path) -> Store {
     other
 }
 
-/// Runs the lexical hint of `id` on the store at `path` on its own thread and, once the hint
-/// has been under way for a moment, `meanwhile` on this one; what `meanwhile` answered, whether
-/// the hint was still running after it, and what the hint answered.
-fn during_hint<T>(path: &Path, id: &FactId, meanwhile: impl FnOnce() -> T) -> (T, bool, Hinted) {
+/// Runs the lexical hint of `id` on the store at `path` and, once its retrieval has read and
+/// before its unit of work, `meanwhile`; what `meanwhile` answered and what the hint answered.
+fn during_hint<T>(path: &Path, id: &FactId, meanwhile: impl FnOnce() -> T) -> (T, Hinted) {
     let mut store = Store::open(path).unwrap();
-    let id = id.clone();
-    let start = Arc::new(Barrier::new(2));
-    let hinting = thread::spawn({
-        let start = Arc::clone(&start);
-        move || {
-            let mut edge = Edge::new(&mut store, EdgeConfig::default());
-            start.wait();
-            edge.hint(&id, None, 40).unwrap()
-        }
-    });
-    start.wait();
-    thread::sleep(Duration::from_millis(5));
-    let answered = meanwhile();
-    let running = !hinting.is_finished();
-    (answered, running, hinting.join().unwrap())
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    let mut answered = None;
+    let hinted = edge
+        .hint_between(id, None, 40, || answered = Some(meanwhile()))
+        .unwrap();
+    (answered.expect("the hint ran its retrieval"), hinted)
 }
 
 /// While a hint's retrieval reads the facts of many entities sharing a name, a write through a
@@ -1682,11 +1670,10 @@ fn a_hint_retrieval_leaves_the_store_open_to_another_writer() {
         .conn()
         .execute_batch("CREATE TABLE probe (n INTEGER)")
         .unwrap();
-    let (wrote, running, hinted) = during_hint(&scratch.store(), &new, || {
+    let (wrote, hinted) = during_hint(&scratch.store(), &new, || {
         other.conn().execute("INSERT INTO probe (n) VALUES (1)", [])
     });
     assert_eq!(wrote.unwrap(), 1, "the write did not wait for the hint");
-    assert!(running, "the write landed while the hint was retrieving");
     let Hinted::Hints(hints, Basis::Lexical) = hinted else {
         panic!("lexical hints expected, got {hinted:?}");
     };
@@ -1702,17 +1689,13 @@ fn a_row_resolved_during_the_retrieval_gets_no_hints() {
     let scratch = Scratch::new();
     let new = namesakes(&scratch.store());
     let other = impatient(&scratch.store());
-    let (resolved, running, hinted) = during_hint(&scratch.store(), &new, || {
+    let (resolved, hinted) = during_hint(&scratch.store(), &new, || {
         other.conn().execute(
             "DELETE FROM reconcile_queue WHERE fact = ?1 AND state = 'waiting'",
             [&new.0],
         )
     });
     assert_eq!(resolved.unwrap(), 1, "the row was resolved while it waited");
-    assert!(
-        running,
-        "the row was resolved while the hint was retrieving"
-    );
     assert_eq!(hinted, Hinted::Gone);
     assert_eq!(hints_of(&other, &new), []);
     assert_eq!(state_of(&other, &new), None);

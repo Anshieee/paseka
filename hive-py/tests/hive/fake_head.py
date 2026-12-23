@@ -4,7 +4,8 @@
 Behaviour is chosen by tokens in the card title: [ok] [never] [round2] [crash] [exit1]
 [reviewfail] [reviewround2] [sleep]. Writes REPORT.md / REVIEW.md in cwd.
 A worker whose cwd has a `hold-r<round>` FIFO writes work-r<round>.txt, writes its round into the
-`ready-r<round>` FIFO and blocks until a byte is written to `hold-r<round>`. The report lists the work-*
+`ready-r<round>` FIFO and blocks until a byte is written to `hold-r<round>`; with [ignore-term] it ignores SIGTERM
+from before it writes `ready-r<round>`, so only that byte ends it. The report lists the work-*
 files it found and copies the prompt's owner clarifications verbatim, except in a round named by
 [noquote-r<round>], as a `> ` blockquote with [blockquote]; [noreport-r<round>] writes no REPORT.md in that round; [placeholder-r<round>] opens that
 round's report with an unfinished-placeholder RESULT line. A first worker call with [poisoned] or [errorend], and
@@ -16,6 +17,7 @@ stream lines a head prints, for tests that need a head.log without a head.
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import textwrap
@@ -104,6 +106,8 @@ def main():
     if not reviewer and os.path.exists(f'hold-r{rnd}'):
         open(f'work-r{rnd}.txt', 'w').write(f'draft of round {rnd}\n')
         hold = os.open(f'hold-r{rnd}', os.O_RDWR)  # open before ready, read after: a release byte cannot be missed
+        if '[ignore-term]' in title:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
         with open(f'ready-r{rnd}', 'w') as f:
             f.write(str(rnd))
         os.read(hold, 1)

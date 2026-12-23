@@ -20,8 +20,8 @@
 mod common;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -926,12 +926,39 @@ impl Drop for Daemon {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// Starts `paseka-plugins serve` on `config`, whose `plugins.listen` asks for port 0, and returns
+/// it with the MCP port it bound, read from its ready line: no port is chosen before the daemon
+/// binds it, so no other listener can take it in between.
+fn serve_daemon(config: &Path) -> (Daemon, u16) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
+        .arg("serve")
+        .arg("--config")
+        .arg(config)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let daemon = Daemon(child);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            eprintln!("{line}");
+            let port = line
+                .strip_prefix("paseka-plugins: ready: mcp ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|addr| addr.parse::<std::net::SocketAddr>().ok())
+                .map(|addr| addr.port());
+            if let Some(port) = port {
+                let _ = tx.send(port);
+            }
+        }
+    });
+    let port = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the daemon's ready line");
+    assert_ne!(port, 0, "the ready line names the bound port");
+    (daemon, port)
 }
 
 struct Http {
@@ -1011,12 +1038,11 @@ fn cli(config: &Path, args: &[&str]) -> String {
 #[test]
 fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     let (scratch, settings) = install("daemon");
-    let port = free_port();
     let config = scratch.0.join("paseka.toml");
     fs::write(
         &config,
         format!(
-            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:{port}\"\nenv_file = \"{}\"\n",
+            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:0\"\nenv_file = \"{}\"\n",
             scratch.0.join("skills").display(),
             settings.dir.display(),
             settings.state.display(),
@@ -1025,14 +1051,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         ),
     )
     .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
-        .arg("serve")
-        .arg("--config")
-        .arg(&config)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _daemon = Daemon(child);
+    let (_daemon, port) = serve_daemon(&config);
     let until = Instant::now() + Duration::from_secs(20);
     while std::os::unix::net::UnixStream::connect(&settings.socket).is_err() {
         assert!(Instant::now() < until, "the daemon did not start");
@@ -1247,7 +1266,6 @@ fn hive_calls(log: &Path) -> usize {
 #[test]
 fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     let (scratch, settings) = install("series");
-    let port = free_port();
     let hive = scratch.0.join("hive.sh");
     fs::write(&hive, FAKE_HIVE).unwrap();
     let hive_config = scratch.0.join("hive.toml");
@@ -1256,7 +1274,7 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     fs::write(
         &config,
         format!(
-            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:{port}\"\nenv_file = \"{}\"\n\n[hive_mcp]\nhive_command = \"/bin/sh {}\"\nhive_config = \"{}\"\n",
+            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:0\"\nenv_file = \"{}\"\n\n[hive_mcp]\nhive_command = \"/bin/sh {}\"\nhive_config = \"{}\"\n",
             scratch.0.join("skills").display(),
             settings.dir.display(),
             settings.state.display(),
@@ -1267,14 +1285,7 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
         ),
     )
     .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
-        .arg("serve")
-        .arg("--config")
-        .arg(&config)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _daemon = Daemon(child);
+    let (_daemon, port) = serve_daemon(&config);
     let until = Instant::now() + Duration::from_secs(20);
     while std::os::unix::net::UnixStream::connect(&settings.socket).is_err() {
         assert!(Instant::now() < until, "the daemon did not start");

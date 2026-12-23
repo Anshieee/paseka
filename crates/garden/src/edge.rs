@@ -761,7 +761,26 @@ impl<'a> Edge<'a> {
         model: Option<&str>,
         now: UnixTime,
     ) -> Result<Hinted, EdgeError> {
+        self.hint_between(id, model, now, || {})
+    }
+
+    /// [`Edge::hint`] with `between` run once its retrieval has read and before its one unit
+    /// of work: the window in which another writer may change the store. Its tests run their
+    /// competing write there instead of guessing the window with a sleep.
+    ///
+    /// # Errors
+    ///
+    /// As [`Edge::hint`].
+    #[doc(hidden)]
+    pub fn hint_between(
+        &mut self,
+        id: &FactId,
+        model: Option<&str>,
+        now: UnixTime,
+        between: impl FnOnce(),
+    ) -> Result<Hinted, EdgeError> {
         let found = self.nearest_of(id, model, now)?;
+        between();
         self.write_hints(id, found, model, now)
     }
 

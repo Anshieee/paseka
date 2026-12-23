@@ -1664,14 +1664,7 @@ fn a_miss_over_the_outbox_cap_drops_the_oldest_with_one_stderr_line() {
 /// An executable shell script `name` in the scratch directory running `body`.
 fn script(scratch: &Scratch, name: &str, body: &str) -> PathBuf {
     let path = scratch.0.join(name);
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(&path)
-        .unwrap()
-        .write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
-        .unwrap();
+    scripted::executable(&path, &format!("#!/bin/sh\n{body}\n"));
     path
 }
 

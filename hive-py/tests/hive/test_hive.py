@@ -2529,6 +2529,25 @@ def test_more_active_steers_than_failure_budget_finish_once(env, live):
     assert [s['delivery'] for s in json.loads(c['outbox'][0]['payload'])['steers']] == ['acknowledged'] * 3
 
 
+def test_a_burst_of_stops_leaves_the_runner_able_to_finish(env, live):
+    """The dispatcher repeats a steer stop on each of its passes, so a SIGTERM can reach a runner while its handler for
+    the previous one runs. The nested handler must not deadlock on the runner's stop flag (it did on a threading.Event,
+    leaving the runner alive and its head unsignalled). The head ignores SIGTERM, so every signal of the burst lands
+    while it is held; its release then lets the runner record the stopped run and exit."""
+    cfg, conn, d = env
+    cid = mk(conn, '[ok] [ignore-term] stopped many times')
+    live.hold(cid, 1)
+    d.tick()
+    live.ready(cid, 1)
+    run = run_of(conn, cid, 1)
+    for _ in range(2000):
+        os.kill(live.procs[run['id']].pid, signal.SIGTERM)
+    live.release(cid, 1)
+    live.finish(run['id'])
+    row = run_of(conn, cid, 1)
+    assert row['status'] == 'exited' and row['error'] == 'stopped by SIGTERM'
+
+
 def test_more_late_steers_than_failure_budget_are_each_acknowledged(env):
     cfg, conn, d = env
     cfg['max_rounds'] = 1
