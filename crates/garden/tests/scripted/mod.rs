@@ -37,11 +37,6 @@ pub(crate) fn close_when(words: &[&str]) -> String {
     )
 }
 
-/// Sleeps `seconds` before answering each call.
-pub(crate) fn slow(seconds: &str) -> String {
-    format!("sleep {seconds}; {ANSWER}")
-}
-
 /// Writes the ready line the helpers of `dir` send from their next start: both digests made of
 /// `digit`.
 pub(crate) fn set_identity(dir: &Path, digit: char) {
@@ -104,6 +99,13 @@ pub(crate) fn script(dir: &Path, name: &str, per_call: &str) -> PathBuf {
         identity.display(),
         log.display()
     );
+    executable(&path, &body);
+    path
+}
+
+/// Writes `body` to the new file `path`, executable by its owner alone; refuses a file that is
+/// already there.
+pub(crate) fn executable(path: &Path, body: &str) {
     // A child forked by another test thread inherits every open descriptor until its exec, so a
     // script written through one in this process can fail to start with ETXTBSY; a separate
     // writer keeps the write descriptor out of this process.
@@ -113,7 +115,7 @@ pub(crate) fn script(dir: &Path, name: &str, per_call: &str) -> PathBuf {
             "set -C; umask 077; cat > \"$1\" && chmod 700 \"$1\"",
             "sh",
         ])
-        .arg(&path)
+        .arg(path)
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
@@ -124,7 +126,6 @@ pub(crate) fn script(dir: &Path, name: &str, per_call: &str) -> PathBuf {
         .write_all(body.as_bytes())
         .unwrap();
     assert!(writer.wait().unwrap().success(), "{}", path.display());
-    path
 }
 
 /// Starts the script at `path`, each call with `deadline`.

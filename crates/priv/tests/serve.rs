@@ -80,7 +80,7 @@ timeout_s = 1
 
 [[command]]
 id = "slow"
-argv = ["/bin/sleep", "2"]
+argv = ["/bin/sleep", "30"]
 
 [[command]]
 id = "yes"
@@ -395,6 +395,29 @@ fn kills_at_the_timeout_and_cuts_at_the_cap() {
     );
 }
 
+/// The pid of a child of `parent` whose cmdline is `cmdline`, if one runs now.
+fn child_with(parent: u32, cmdline: &[u8]) -> Option<i32> {
+    fs::read_dir("/proc")
+        .expect("proc")
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .find(|pid| {
+            // Field 4 of `stat`, after the parenthesised command name, is the parent's pid.
+            let ppid = fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|s| {
+                    s.rsplit_once(')')?
+                        .1
+                        .split_whitespace()
+                        .nth(1)?
+                        .parse::<u32>()
+                        .ok()
+                });
+            ppid == Some(parent)
+                && fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c == cmdline)
+        })
+}
+
 #[test]
 fn one_command_at_a_time() {
     let d = Daemon::start(uid());
@@ -405,19 +428,18 @@ fn one_command_at_a_time() {
         .stdout(Stdio::null())
         .spawn()
         .expect("first");
-    let until = Instant::now() + Duration::from_secs(5);
-    // The first holds the lock once its child exists.
-    while !fs::read_dir("/proc")
-        .expect("proc")
-        .flatten()
-        .any(|e| fs::read(e.path().join("cmdline")).is_ok_and(|c| c == b"/bin/sleep\x002\x00"))
-    {
-        assert!(Instant::now() < until, "the first command never started");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // The first holds the lock once the daemon's own child runs; that child sleeps until it is
+    // stopped below, so the second call meets the lock however slow the host is.
+    let mut slow = None;
+    wait_until("the daemon's child of the first command", || {
+        slow = child_with(d.child.id(), b"/bin/sleep\x0030\x00");
+        slow.is_some()
+    });
     assert_refused(&d.client(&["run", "echo"]), "busy");
     assert_eq!(d.last_audit()["decision"], "refused:busy");
-    assert_eq!(first.wait().expect("first").code(), Some(0));
+    let slow = rustix::process::Pid::from_raw(slow.expect("pid")).expect("pid");
+    rustix::process::kill_process(slow, rustix::process::Signal::TERM).expect("stop the first");
+    assert_eq!(first.wait().expect("first").code(), Some(128 + 15));
     assert_eq!(d.client(&["run", "echo"]).status.code(), Some(0));
 }
 

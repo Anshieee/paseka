@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -80,6 +81,32 @@ def read_env_files(files):
     return env
 
 
+class Stop:
+    """The runner's stop flag, set by its SIGTERM handler. A Python signal handler runs again inside itself when a second
+    SIGTERM lands while it runs (the dispatcher repeats a stop on each of its passes), so setting the flag takes no lock:
+    a `threading.Event` there waits forever on the lock its interrupted `set()` holds, and the head never gets its SIGTERM.
+    `set()` writes a byte into a non-blocking pipe, which wakes `wait()`; `is_set()` and `wait()` answer like an Event's."""
+
+    def __init__(self):
+        self.flag = False
+        self.r, self.w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+
+    def set(self):
+        self.flag = True
+        try:
+            os.write(self.w, b'x')
+        except BlockingIOError:  # the pipe is full: a byte is already there to wake wait()
+            pass
+
+    def is_set(self):
+        return self.flag
+
+    def wait(self, timeout=None):
+        if not self.flag:
+            select.select([self.r], [], [], timeout)
+        return self.flag
+
+
 def outlive_leftovers(unit, stopping):
     """Stay the main process of the run's unit while its cgroup holds processes the head left running, until they
     end or a stop arrives: systemd kills the unit's cgroup only when its main process exits or the unit is stopped."""
@@ -101,7 +128,7 @@ def main(argv=None):
     run_dir = Path(row['run_dir'])
     job = json.loads((run_dir / 'job.json').read_text())
     script_cfg = store.load_config(a.config) if job.get('script', False) else None
-    proc, stopping = None, threading.Event()
+    proc, stopping = None, Stop()
     session = None
 
     def term(*_):

@@ -150,34 +150,82 @@ fn a_helper_that_exits_on_a_call_breaks_the_pipe_and_one_that_exits_while_idle_r
     assert!(!scripted::alive(scripted::pid(&dir.0, "idle")));
 }
 
+/// Polls `ready` every 10 ms; panics with `what` when it does not hold within 10 s.
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let since = Instant::now();
+    while !ready() {
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "{what} within 10 s"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Runs `call` on a thread of its own and returns it with the `/proc` path of that thread.
+fn traced_call<T: Send + 'static>(
+    call: impl FnOnce() -> T + Send + 'static,
+) -> (scripted::Call<T>, PathBuf) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let call = scripted::call(move || {
+        let _ = tx.send(fs::read_link("/proc/thread-self").unwrap());
+        call()
+    });
+    (call, PathBuf::from("/proc").join(rx.recv().unwrap()))
+}
+
+/// Whether the thread at `task` sleeps: a call that waits for the pipe sleeps on its condition
+/// variable, and nothing before that wait in the call sleeps.
+fn sleeping(task: &std::path::Path) -> bool {
+    fs::read_to_string(task.join("stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('S'))
+    })
+}
+
 #[test]
 fn a_waiting_query_takes_the_pipe_before_a_waiting_passage() {
     let dir = ModelDir::new();
-    let path = scripted::script(&dir.0, "slow", &scripted::slow("0.4"));
-    let helper = Arc::new(scripted::start(&path, CALL_DEADLINE).unwrap());
+    // Every call waits until the file `go` exists, so the first holds the pipe until the test
+    // has the other two waiting for it.
+    let go = dir.0.join("go");
+    let gated = format!(
+        "while [ ! -e '{}' ]; do sleep 0.01; done; {}",
+        go.display(),
+        scripted::ANSWER
+    );
+    let path = scripted::script(&dir.0, "gated", &gated);
+    // A deadline no wait of the test comes near: the first call is held, not slow.
+    let helper = Arc::new(scripted::start(&path, Duration::from_secs(60)).unwrap());
     assert!(
         !helper.has_lanes(),
         "a ready line without lanes keeps one call at a time"
     );
     let passage = |text: &'static str| {
         let helper = Arc::clone(&helper);
-        scripted::call(move || helper.embed_passages(&[text]).unwrap())
+        traced_call(move || helper.embed_passages(&[text]).unwrap())
     };
-    let first = passage("first passage");
-    thread::sleep(Duration::from_millis(100));
-    let second = passage("second passage");
-    thread::sleep(Duration::from_millis(100));
-    assert_eq!(helper.embed_query("the query").unwrap(), [1.0]);
+    let (first, _) = passage("first passage");
+    wait_until("the first passage on the pipe", || {
+        texts(&dir.0, "gated") == ["first passage"]
+    });
+    let (second, waiting) = passage("second passage");
+    wait_until("the second passage waiting for the pipe", || {
+        sleeping(&waiting)
+    });
+    let (query, asking) = {
+        let helper = Arc::clone(&helper);
+        traced_call(move || helper.embed_query("the query").unwrap())
+    };
+    wait_until("the query waiting for the pipe", || sleeping(&asking));
+    fs::write(&go, "").unwrap();
     first.answer("the first passage");
+    assert_eq!(query.answer("the query"), [1.0]);
     second.answer("the second passage");
-    let texts: Vec<String> = scripted::log(&dir.0, "slow")
-        .iter()
-        .map(|line| {
-            let request: serde_json::Value = serde_json::from_str(line).unwrap();
-            request["texts"][0].as_str().unwrap().to_owned()
-        })
-        .collect();
-    assert_eq!(texts, ["first passage", "the query", "second passage"]);
+    assert_eq!(
+        texts(&dir.0, "gated"),
+        ["first passage", "the query", "second passage"]
+    );
 }
 
 /// The texts of the requests the script `name` of `dir` has read, in order.

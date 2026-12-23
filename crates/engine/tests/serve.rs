@@ -347,12 +347,11 @@ fn an_interrupt_answers_before_the_turn_unwinds_and_a_later_turn_runs_in_the_sam
     assert!(answer.interrupted);
     assert_eq!(answer.turn.as_deref(), Some(first.as_str()));
     assert_eq!((answer.dropped, answer.queue_depth), (None, 0));
-    // The turn waits for the answer to its cancel, so it cannot have ended yet.
+    // The turn waits for the answer to its cancel, at most `CANCEL_TIMEOUT`, which a loaded
+    // host can outlast between these calls: what follows holds whether the turn still unwinds
+    // or has ended. The state while it unwinds is pinned without a timeout by
+    // `the_server_answers_an_interrupt_while_its_turn_unwinds_and_reports_it_running`.
     cancel_arrived(&fake);
-    let unwinding = status(s, "chat", Some(&first));
-    assert!(unwinding.running);
-    assert_eq!(unwinding.turn.unwrap().state, TurnState::Running);
-    assert_eq!(unwinding.last_turn, None);
     let again = interrupt(s, "chat");
     assert!(!again.interrupted);
     assert_eq!(
@@ -481,15 +480,14 @@ fn an_interrupt_drops_the_queue_head_and_the_rest_run_in_order_after_the_turn() 
     assert_eq!(answer.turn.as_deref(), Some(first.as_str()));
     assert_eq!(answer.dropped.as_deref(), Some(queued[0].as_str()));
     assert_eq!(answer.queue_depth, 2);
+    // As in the test above, the turn may outlast or not the cancel timeout from here on; the
+    // queue while it unwinds is pinned by
+    // `the_queue_waits_for_an_interrupted_turn_that_unwinds_and_then_runs_in_order`.
     cancel_arrived(&fake);
     let dropped = report(s, "chat", &queued[0]);
     assert_eq!(dropped.state, TurnState::Dropped);
     assert!(dropped.ended.unwrap() <= now());
     assert_eq!(dropped.outcome, None);
-    let waiting = status(s, "chat", Some(&queued[1]));
-    assert_eq!((waiting.running, waiting.queue_depth), (true, 2));
-    assert_eq!(waiting.turn.unwrap().state, TurnState::Queued);
-    assert_eq!(turns(&fake).len(), 1, "nothing starts before the turn ends");
 
     fake.answer_cancels();
     let last = ended(s, "chat", &queued[2]);
@@ -1878,6 +1876,159 @@ fn an_interrupt_after_the_turn_finished_neither_claims_it_nor_drops_the_queue_he
         !handles[1].interrupt(),
         "the server finished the handle once the runner returned"
     );
+}
+
+/// The first turn says it started and then waits for a release, as an interrupted turn waits
+/// for qb's answer to its cancel, but with no timeout; it ends interrupted when its handle was
+/// interrupted. Later turns complete at once. The prompts of all turns are kept in run order.
+struct Unwinding {
+    started: Mutex<SyncSender<()>>,
+    release: Mutex<Receiver<()>>,
+    prompts: Mutex<Vec<String>>,
+}
+
+impl Unwinding {
+    fn new() -> (Arc<Self>, Receiver<()>, SyncSender<()>) {
+        let (started, on_start) = mpsc::sync_channel(1);
+        let (release, on_release) = mpsc::sync_channel(1);
+        let runner = Arc::new(Self {
+            started: Mutex::new(started),
+            release: Mutex::new(on_release),
+            prompts: Mutex::new(Vec::new()),
+        });
+        (runner, on_start, release)
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        self.prompts.lock().unwrap().clone()
+    }
+}
+
+impl Runner for Unwinding {
+    fn run(
+        &self,
+        input: &Input,
+        interrupt: &Interrupt,
+        _: &Detach,
+        _: &mut dyn FnMut(&str),
+    ) -> Ending {
+        let first = {
+            let mut prompts = self.prompts.lock().unwrap();
+            prompts.push(input.request.prompt.clone());
+            prompts.len() == 1
+        };
+        if first {
+            self.started.lock().unwrap().send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+        }
+        if interrupt.is_interrupted() {
+            ending(TurnOutcome::Interrupted)
+        } else {
+            ending(TurnOutcome::Completed)
+        }
+    }
+}
+
+#[test]
+fn the_server_answers_an_interrupt_while_its_turn_unwinds_and_reports_it_running() {
+    let dir = Scratch::new();
+    let (runner, on_start, release) = Unwinding::new();
+    let server = server_with(&dir, runner.clone(), own_uid(), READ_TIMEOUT);
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
+    let interrupt = || -> InterruptResponse {
+        serde_json::from_slice(&call("interrupt", json!({"session": "chat"}))).unwrap()
+    };
+    let status = |turn: Option<&str>| -> SessionStatus {
+        let body = match turn {
+            Some(turn) => json!({"session": "chat", "turn": turn}),
+            None => json!({"session": "chat"}),
+        };
+        serde_json::from_slice(&call("status", body)).unwrap()
+    };
+    let submitted: SubmitTurnResponse = serde_json::from_slice(&call(
+        "submit_turn",
+        json!({"session": "chat", "prompt": "first"}),
+    ))
+    .unwrap();
+    let first = submitted.turn.unwrap();
+    on_start.recv_timeout(LIVENESS).unwrap();
+
+    let answer = interrupt();
+    assert!(answer.interrupted);
+    assert_eq!(answer.turn.as_deref(), Some(first.as_str()));
+    assert_eq!((answer.dropped, answer.queue_depth), (None, 0));
+    // The runner has not returned: the turn unwinds until the release below.
+    let unwinding = status(Some(&first));
+    assert!(unwinding.running);
+    assert_eq!(unwinding.turn.unwrap().state, TurnState::Running);
+    assert_eq!(unwinding.last_turn, None);
+    let again = interrupt();
+    assert!(!again.interrupted);
+    assert_eq!(
+        (again.turn, again.dropped, again.queue_depth),
+        (None, None, 0)
+    );
+
+    release.send(()).unwrap();
+    let report = until_ended(&first, || status(Some(&first)).turn.unwrap());
+    assert_eq!(report.outcome, Some(TurnOutcome::Interrupted));
+    let idle = status(None);
+    assert!(!idle.running);
+    assert_eq!(idle.last_turn, Some(report));
+    assert_eq!(runner.prompts(), ["first"]);
+}
+
+#[test]
+fn the_queue_waits_for_an_interrupted_turn_that_unwinds_and_then_runs_in_order() {
+    let dir = Scratch::new();
+    let (runner, on_start, release) = Unwinding::new();
+    let server = server_with(&dir, runner.clone(), own_uid(), READ_TIMEOUT);
+    let call = |method: &str, body: Value| call_server(&server, method, &body).body;
+    let submit = |prompt: &str| -> String {
+        let answer: SubmitTurnResponse = serde_json::from_slice(&call(
+            "submit_turn",
+            json!({"session": "chat", "prompt": prompt}),
+        ))
+        .unwrap();
+        answer.turn.unwrap()
+    };
+    let status = |turn: &str| -> SessionStatus {
+        serde_json::from_slice(&call("status", json!({"session": "chat", "turn": turn}))).unwrap()
+    };
+    let first = submit("first");
+    on_start.recv_timeout(LIVENESS).unwrap();
+    let queued: Vec<String> = ["second", "third", "fourth"]
+        .into_iter()
+        .map(&submit)
+        .collect();
+
+    let answer: InterruptResponse =
+        serde_json::from_slice(&call("interrupt", json!({"session": "chat"}))).unwrap();
+    assert!(answer.interrupted);
+    assert_eq!(answer.turn.as_deref(), Some(first.as_str()));
+    assert_eq!(answer.dropped.as_deref(), Some(queued[0].as_str()));
+    assert_eq!(answer.queue_depth, 2);
+    assert_eq!(status(&queued[0]).turn.unwrap().state, TurnState::Dropped);
+    let waiting = status(&queued[1]);
+    assert_eq!((waiting.running, waiting.queue_depth), (true, 2));
+    assert_eq!(waiting.turn.unwrap().state, TurnState::Queued);
+    assert_eq!(
+        runner.prompts(),
+        ["first"],
+        "nothing starts before the turn ends"
+    );
+
+    release.send(()).unwrap();
+    let last = until_ended(&queued[2], || status(&queued[2]).turn.unwrap());
+    let third = until_ended(&queued[1], || status(&queued[1]).turn.unwrap());
+    let interrupted = until_ended(&first, || status(&first).turn.unwrap());
+    assert_eq!(interrupted.outcome, Some(TurnOutcome::Interrupted));
+    assert_eq!(third.outcome, Some(TurnOutcome::Completed));
+    assert_eq!(last.outcome, Some(TurnOutcome::Completed));
+    assert!(interrupted.ended.unwrap() <= third.ended.unwrap());
+    assert!(third.ended.unwrap() <= last.ended.unwrap());
+    assert_eq!(runner.prompts(), ["first", "third", "fourth"]);
+    assert_eq!(status(&queued[0]).turn.unwrap().state, TurnState::Dropped);
 }
 
 /// The first turn panics once released; later turns complete at once.

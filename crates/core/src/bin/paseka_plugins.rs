@@ -189,6 +189,8 @@ fn serve(flag: Option<&Path>) -> ExitCode {
         Ok(tcp) => tcp,
         Err(e) => return fail(&format!("bind {}: {e}", settings.listen)),
     };
+    // The ready line names the bound address, so `plugins.listen` may ask for port 0.
+    let mcp_addr = tcp.local_addr().unwrap_or(settings.listen);
     let socket = match client::bind(&settings.socket) {
         Ok(socket) => socket,
         Err(e) => return fail(&e),
@@ -238,7 +240,7 @@ fn serve(flag: Option<&Path>) -> ExitCode {
         .collect();
     say(&format!(
         "ready: mcp {} socket {} plugins [{}]",
-        host.settings().listen,
+        mcp_addr,
         host.settings().socket.display(),
         names.join(", ")
     ));
