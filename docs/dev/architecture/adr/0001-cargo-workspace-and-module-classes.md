@@ -74,7 +74,7 @@ Enforced by `ci/budgets.sh` in the `budgets` job; never raised to make CI green.
 
 | Binary | Static size | Peak RSS | Cold start | IO |
 |---|---|---|---|---|
-| `ulei` CLI (S0, `--version`) | ≤ 512 KiB | ≤ 1 MiB | median ≤ 3 ms incl. spawn | ≤ 40 syscalls, 0 file opens |
+| `ulei` CLI (S0, `--version`) | ≤ 512 KiB | ≤ 512 KiB | median ≤ 3 ms incl. spawn | ≤ 40 syscalls, 0 file opens |
 | every daemon (from S1) | ≤ 2.5 MiB | ≤ 4 MiB after 10⁴ requests | ≤ 10 ms to ready | 0 wake-ups/s idle; write bytes per event declared in its ADR |
 | `ulei-garden-embed`, the garden's embedder helper (ADR-0104) | ≤ 1.125 MiB | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 |
 
