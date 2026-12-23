@@ -708,8 +708,12 @@ daily change), Litestream ships only the WAL frames written since its last sync.
   the parent's without `PATH` and any `LITESTREAM_...`, plus `PATH` with `$HOME/.local/bin` first,
   `LITESTREAM_AGE_IDENTITY`, `LITESTREAM_AGE_RECIPIENT` and, with R2, `LITESTREAM_ACCESS_KEY_ID` and
   `LITESTREAM_SECRET_ACCESS_KEY`; no key is in an argv, the config or an output line. `replicate`
-  replaces itself with `litestream replicate -config <file>`, so the unit's signals reach
-  Litestream.
+  runs `litestream replicate -config <file>` as its child and waits for it, exiting 0 when
+  Litestream exits 0 and 1 otherwise. A stop of the unit signals every process of its control
+  group: `replicate` ends by the SIGTERM, which systemd counts as a clean stop, while Litestream
+  gets the same signal and ships its last WAL segments. Amended 2026-12-24 (issue #943): it
+  replaced itself with Litestream before, and Litestream 0.3.14 exits 1 when its closing
+  checkpoint is cancelled at a stop, which failed the unit on every planned stop.
 - `replica-watch` runs once. A database's lag is the newer modification time of it and its `-wal`
   minus the latest `end` of `litestream generations` (0 when later; that output must be the header
   `name generation lag start end` and five columns per generation with RFC 3339 times). A check is

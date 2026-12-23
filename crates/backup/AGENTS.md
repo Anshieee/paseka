@@ -41,9 +41,10 @@ gives restic the excludes of their files and shadow directory and, without an R2
 replicas' directory, and prints the age key's line and the lines of the drop-in of
 `paseka-backup-replicate.service`. `src/age.rs` writes and reads the replicas' age identity beside the password
 file and computes its recipient (X25519 and Bech32 in Rust, no age package); `src/litestream.rs`
-is `replicate`, which checks each database's WAL header and replaces itself with
-`litestream replicate`, and `replica-restore`, which runs `litestream restore`, checks the output
-and checkpoints its WAL into it, leaving no `-wal` or `-shm` beside it; `src/replica.rs` is
+is `replicate`, which checks each database's WAL header and runs `litestream replicate` as its
+child, so that a stop's SIGTERM ends it cleanly whatever Litestream exits with, and
+`replica-restore`, which runs `litestream restore`, checks the output and checkpoints its WAL into
+it, leaving no `-wal` or `-shm` beside it; `src/replica.rs` is
 `replica-watch`, the lag of each replica from `litestream generations` and the replicate unit's
 state from `systemctl --user show`, alerting once per episode through its
 state file in the cache directory, and `replica-check`, which restores each replica after the

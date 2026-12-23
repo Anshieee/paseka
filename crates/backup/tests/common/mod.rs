@@ -467,8 +467,11 @@ pub(crate) fn put_r2_entry(root: &Root) {
 
 /// A litestream that records its argv, its environment and the config file of `-config` with its
 /// mode, and answers `version`, `replicate`, `restore` and `generations` as Litestream 0.3 does.
-/// `replicate` prints one line and exits `FAKE_LITESTREAM_EXIT`. `restore` copies the database of
-/// its last argument with its `-wal` file, when it has one, to `-o`, making its directory; with
+/// `replicate` prints one line and exits `FAKE_LITESTREAM_EXIT`; with `FAKE_LITESTREAM_UNTIL_STOPPED`
+/// set it writes `replicating` beside its calls and runs until a SIGTERM, which it answers as
+/// Litestream 0.3.14 does when its closing checkpoint is cancelled: it writes `stopped` and exits
+/// 1. `restore` copies the database of its last argument with its `-wal` file, when it has one, to
+/// `-o`, making its directory; with
 /// `-timestamp` before `FAKE_LITESTREAM_START` or after `FAKE_LITESTREAM_END`, compared as text, it
 /// answers that no backup matches, and it fails when `FAKE_LITESTREAM_FAIL_RESTORE` is set.
 /// `generations` lists one generation from `FAKE_LITESTREAM_START` to `FAKE_LITESTREAM_END`, or
@@ -500,6 +503,11 @@ version)
   echo "@VERSION@" ;;
 replicate)
   echo "fake litestream: replicating"
+  if [ -n "${FAKE_LITESTREAM_UNTIL_STOPPED:-}" ]; then
+    trap 'echo "level=ERROR msg=\"failed to run\" error=\"checkpoint: mode=PASSIVE err=release read lock: context canceled\"" >&2; echo TERM > "$calls/stopped"; exit 1' TERM
+    : > "$calls/replicating"
+    while :; do sleep 0.05; done
+  fi
   exit "${FAKE_LITESTREAM_EXIT:-0}" ;;
 restore)
   if [ -n "${FAKE_LITESTREAM_FAIL_RESTORE:-}" ]; then

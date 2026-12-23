@@ -8,7 +8,6 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -39,8 +38,15 @@ pub(crate) struct Litestream {
     config: PathBuf,
 }
 
-/// `paseka-backup replicate`: checks that every replicated database is in WAL mode, then replaces
-/// this process with `litestream replicate`. Returns the exit code of a refusal.
+/// `paseka-backup replicate`: checks that every replicated database is in WAL mode, then runs
+/// `litestream replicate` and waits for it. Returns the exit code of a refusal, 0 when Litestream
+/// exits 0 and 1 when it fails.
+///
+/// It stays Litestream's parent with the default action of SIGTERM and SIGINT, so a stop of the
+/// unit, which signals every process of its control group, ends this process by the signal, a
+/// clean stop to systemd, while Litestream gets the same signal and ships its last WAL segments.
+/// Litestream 0.3.14 exits 1 when its closing checkpoint is cancelled at a stop (issue #943); as
+/// the unit's main process that exit would fail the unit and start its `OnFailure=` alert.
 pub fn replicate(
     config: &Config,
     dirs: &Dirs,
@@ -72,17 +78,30 @@ pub fn replicate(
     if report.failures() > 0 {
         return 1;
     }
-    let e = litestream
+    let status = litestream
         .command()
         .arg("replicate")
         .arg("-config")
         .arg(&litestream.config)
-        .exec();
-    eprintln!(
-        "paseka-backup: replicate: {} cannot be run: {e}",
-        shown(&litestream.program)
-    );
-    1
+        .status();
+    match status {
+        Ok(status) if status.success() => 0,
+        Ok(status) => {
+            eprintln!(
+                "paseka-backup: replicate: {} {}",
+                shown(&litestream.program),
+                ended(status)
+            );
+            1
+        }
+        Err(e) => {
+            eprintln!(
+                "paseka-backup: replicate: {} cannot be run: {e}",
+                shown(&litestream.program)
+            );
+            1
+        }
+    }
 }
 
 /// `paseka-backup replica-restore DB OUTPUT [TIME]`: `litestream restore` of the replicated `db`
