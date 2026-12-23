@@ -1,5 +1,6 @@
 //! `paseka-aims`: the core's goals' run (ADR-0189 section 11). With no argument, as the hive's
-//! series starts it, or with `run`, it runs once and prints its outcome; `register` makes that
+//! series starts it, or with `run`, it runs once and prints its outcome on stdout, a failed one
+//! also on stderr, so the card's report says why it failed; `register` makes that
 //! series through the hive's CLI and `unregister` stops it; `--version` prints the build identity.
 
 #![forbid(unsafe_code)]
@@ -49,11 +50,17 @@ fn main() -> ExitCode {
         Command::Register(cron) => register(config, &cron),
         Command::Unregister => unregister(config),
     };
-    let written = if code == 0 {
+    let to_stdout = if code == EXIT_USAGE {
+        Ok(())
+    } else {
         writeln!(std::io::stdout(), "{line}")
+    };
+    let to_stderr = if code == 0 {
+        Ok(())
     } else {
         writeln!(std::io::stderr(), "{line}")
     };
+    let written = to_stdout.and(to_stderr);
     if written.is_err() {
         return ExitCode::FAILURE;
     }
