@@ -208,12 +208,12 @@ fn decode(bytes: &[u8]) -> String {
 /// in a file that opens with `---`.
 pub(crate) fn read_frontmatter(path: &Path, lossy: bool) -> io::Result<Mapping> {
     let mut file = open(path)?;
-    let mut fill = |chunk: &mut Vec<u8>| {
+    let mut read_more = |chunk: &mut Vec<u8>| {
         let room = READ_CHUNK - chunk.len();
         file.by_ref().take(room as u64).read_to_end(chunk)
     };
     let mut chunk = Vec::with_capacity(READ_CHUNK);
-    fill(&mut chunk)?;
+    read_more(&mut chunk)?;
     if lossy && chunk.starts_with(BOM) {
         chunk.drain(..BOM.len());
     }
@@ -241,7 +241,7 @@ pub(crate) fn read_frontmatter(path: &Path, lossy: bool) -> io::Result<Mapping> 
             }
         }
         chunk.drain(..whole);
-        if fill(&mut chunk)? == 0 {
+        if read_more(&mut chunk)? == 0 {
             break;
         }
     }
