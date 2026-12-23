@@ -761,8 +761,8 @@ impl Package {
         }
         let path = self.dir.join(file);
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let doc: Value =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let doc: Value = serde_json::from_slice(text.as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         doc.pointer(pointer)
             .cloned()
             .ok_or_else(|| format!("{}: no {pointer}", path.display()))
@@ -790,7 +790,7 @@ impl Package {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        serde_json::from_str(&text)
+        serde_json::from_slice(text.as_bytes())
             .map(Some)
             .map_err(|e| format!("{}: {e}", path.display()))
     }

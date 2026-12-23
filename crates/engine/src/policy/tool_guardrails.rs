@@ -500,7 +500,7 @@ fn nonzero_exit(call: &ToolCall, content: &str) -> bool {
     if call.name != "terminal" {
         return false;
     }
-    match serde_json::from_str::<Map<String, Value>>(content) {
+    match serde_json::from_slice::<Map<String, Value>>(content.as_bytes()) {
         Ok(result) => match result.get("exit_code") {
             None | Some(Value::Null) => false,
             Some(code) => code.as_f64() != Some(0.0),
@@ -563,7 +563,7 @@ fn recovery_hint(tool: &str, count: usize) -> String {
 
 /// SHA-256 of a result: of its canonical JSON when it parses as JSON, else of its text.
 fn result_hash(result: &str) -> [u8; 32] {
-    let digest = match serde_json::from_str::<Value>(result) {
+    let digest = match serde_json::from_slice::<Value>(result.as_bytes()) {
         Ok(value) => {
             let mut text = String::new();
             canonical(&value, &mut text);

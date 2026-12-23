@@ -102,7 +102,7 @@ pub fn aim_tools() -> Vec<Value> {
         json!({
             "name": name,
             "description": description,
-            "inputSchema": serde_json::from_str::<Value>(schema).unwrap_or_default(),
+            "inputSchema": serde_json::from_slice::<Value>(schema.as_bytes()).unwrap_or_default(),
         })
     })
     .collect()

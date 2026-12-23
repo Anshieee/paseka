@@ -9,6 +9,7 @@
 //! (ADR-0195 section 3); `exec` is the launcher of one program run.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;

@@ -3,6 +3,7 @@
 //! series through the hive's CLI and `unregister` stops it; `--version` prints the build identity.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 use std::ffi::OsString;
 use std::io::Write as _;

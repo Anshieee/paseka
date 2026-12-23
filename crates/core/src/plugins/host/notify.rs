@@ -210,7 +210,7 @@ impl Host {
             );
             return Ok(());
         }
-        let payload: Map<String, Value> = serde_json::from_str(&due.payload)
+        let payload: Map<String, Value> = serde_json::from_slice(due.payload.as_bytes())
             .map_err(|e| internal(format!("notify {n}: payload: {e}")))?;
         let field = |key: &str| payload.get(key).and_then(Value::as_str);
         let text = field("text").ok_or_else(|| internal(format!("notify {n}: no text")))?;

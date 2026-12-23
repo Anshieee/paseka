@@ -4,6 +4,7 @@
 //! post-install checks.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 use std::ffi::OsStr;
 use std::io::Write;

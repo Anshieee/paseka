@@ -18,3 +18,5 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
+# The list in `clippy.toml` is for shipped binaries (ADR-0027 section 5, R2).
+disallowed_methods = "allow"

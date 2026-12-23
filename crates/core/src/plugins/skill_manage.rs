@@ -82,7 +82,7 @@ const SCHEMA: &str = r#"{"type":"object","properties":{
 
 /// The tool as `tools/list` shows it.
 pub fn tool() -> Value {
-    let schema: Value = serde_json::from_str(SCHEMA).unwrap_or_else(|_| json!({}));
+    let schema: Value = serde_json::from_slice(SCHEMA.as_bytes()).unwrap_or_else(|_| json!({}));
     json!({"name": SKILL_MANAGE, "description": DESCRIPTION, "inputSchema": schema})
 }
 

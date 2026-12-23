@@ -456,7 +456,7 @@ pub fn tokens_of(head: &str, len: u64) -> u64 {
 /// longer ones are read, and the owner's lines are marked.
 #[must_use]
 pub fn chat_line(line: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    let value: Value = serde_json::from_slice(line.trim().as_bytes()).ok()?;
     let map = value.as_object()?;
     if map.get("svc").is_some_and(|v| !v.is_null()) {
         return None;
@@ -519,7 +519,7 @@ pub fn owner_share_of_export(head: &str) -> Option<f64> {
     let mut mine = 0u64;
     let mut all = 0u64;
     for line in head.lines() {
-        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
+        let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(line.trim().as_bytes()) else {
             continue;
         };
         if let Some(me) = map.get("me").and_then(Value::as_bool) {
@@ -749,8 +749,9 @@ Answer with one JSON object and nothing else: {\"groups\":[{\"g\":1,\"what\":\".
 pub fn parse_labels(text: &str, count: usize) -> Result<Vec<(usize, Label)>, &'static str> {
     let start = text.find('{').ok_or("no JSON object")?;
     let end = text.rfind('}').ok_or("no JSON object")?;
-    let value: Value = serde_json::from_str(text.get(start..=end).ok_or("no JSON object")?)
-        .map_err(|_| "not JSON")?;
+    let value: Value =
+        serde_json::from_slice(text.get(start..=end).ok_or("no JSON object")?.as_bytes())
+            .map_err(|_| "not JSON")?;
     let groups = value
         .get("groups")
         .and_then(Value::as_array)

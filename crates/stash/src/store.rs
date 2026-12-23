@@ -342,7 +342,7 @@ fn sync_dir(dir: &Path) -> Result<(), StoreError> {
 }
 
 fn parse_records(text: &str) -> Option<Vec<Record>> {
-    let doc: Value = serde_json::from_str(text).ok()?;
+    let doc: Value = serde_json::from_slice(text.as_bytes()).ok()?;
     if doc.get("v")?.as_u64()? != FORMAT_VERSION {
         return None;
     }

@@ -237,7 +237,7 @@ impl Journal {
         )?;
         rows.map(|row| {
             let (n, message, live) = row?;
-            Ok((n, serde_json::from_str(&message)?, live))
+            Ok((n, serde_json::from_slice(message.as_bytes())?, live))
         })
         .collect()
     }

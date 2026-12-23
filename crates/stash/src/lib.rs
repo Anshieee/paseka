@@ -17,6 +17,8 @@
 //! The crate reads no environment or config and opens no socket: the caller hands it the
 //! directory and the values ([`default_dir`] takes the variables as arguments).
 
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};

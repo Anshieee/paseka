@@ -598,7 +598,8 @@ impl Journal {
             .conn
             .prepare("SELECT message FROM messages WHERE session=?1 AND active=1 ORDER BY seq")?;
         let rows = stmt.query_map([session.cast_signed()], |r| r.get::<_, String>(0))?;
-        rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
+        rows.map(|text| Ok(serde_json::from_slice(text?.as_bytes())?))
+            .collect()
     }
 
     /// Every message record of session `session`, live and archived, in `seq` order.
@@ -705,7 +706,10 @@ impl Journal {
             )
             .optional()?
             .flatten();
-        Ok(usage.as_deref().map(serde_json::from_str).transpose()?)
+        Ok(usage
+            .as_deref()
+            .map(|text| serde_json::from_slice(text.as_bytes()))
+            .transpose()?)
     }
 
     /// The rough tokens the live set of session `session` must reach before its next proactive
@@ -1369,5 +1373,5 @@ fn next_turn(conn: &Connection, session: u64) -> Result<u64, Error> {
 }
 
 fn object(text: &str) -> Result<Map<String, Value>, Error> {
-    Ok(serde_json::from_str(text)?)
+    Ok(serde_json::from_slice(text.as_bytes())?)
 }

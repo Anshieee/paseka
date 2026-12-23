@@ -351,7 +351,7 @@ impl State {
         let Ok(text) = fs::read_to_string(state_dir.join(STATE)) else {
             return Self::default();
         };
-        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        let Ok(value) = serde_json::from_slice::<Value>(text.as_bytes()) else {
             return Self::default();
         };
         Self {

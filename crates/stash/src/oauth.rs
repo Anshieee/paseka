@@ -37,7 +37,7 @@ impl Client {
     /// # Errors
     /// [`NOT_A_WEB_CLIENT`] when `value` is not the JSON of a Web application client.
     pub fn parse(value: &str) -> Result<Self, &'static str> {
-        let json: Value = serde_json::from_str(value).map_err(|_| NOT_A_WEB_CLIENT)?;
+        let json: Value = serde_json::from_slice(value.as_bytes()).map_err(|_| NOT_A_WEB_CLIENT)?;
         let text = |key: &str| {
             json["web"][key]
                 .as_str()
@@ -81,7 +81,7 @@ impl Grant {
     /// `value` is not the JSON object of [`Grant::to_json`].
     pub fn parse(value: &str) -> Result<Self, &'static str> {
         const BAD: &str = "is not the grant paseka writes";
-        let json: Value = serde_json::from_str(value).map_err(|_| BAD)?;
+        let json: Value = serde_json::from_slice(value.as_bytes()).map_err(|_| BAD)?;
         match (json["refresh_token"].as_str(), json["scope"].as_str()) {
             (Some(refresh_token), Some(scope)) if !refresh_token.is_empty() => Ok(Self {
                 refresh_token: refresh_token.to_owned(),

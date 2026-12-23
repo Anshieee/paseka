@@ -199,7 +199,7 @@ impl Forms {
         if payload.len() > MAX_PAYLOAD_BYTES {
             return Err(FormError::TooLarge);
         }
-        let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(payload) else {
+        let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(payload.as_bytes()) else {
             return Err(FormError::Malformed);
         };
         if fields.get("v").and_then(Value::as_u64) != Some(VERSION) {
@@ -307,7 +307,7 @@ fn bytes(fields: &Map<String, Value>, key: &str) -> Result<Vec<u8>, FormError> {
 /// `comment`.
 fn parse_secret(plain: &[u8]) -> Result<Secret, FormError> {
     let text = std::str::from_utf8(plain).map_err(|_| FormError::Malformed)?;
-    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(text) else {
+    let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(text.as_bytes()) else {
         return Err(FormError::Malformed);
     };
     let field = |key: &str| fields.get(key).and_then(Value::as_str).map(str::to_owned);

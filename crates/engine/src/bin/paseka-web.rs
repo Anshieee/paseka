@@ -3,6 +3,7 @@
 //! `paseka-web --version` prints the build identity and reads no stdin.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};

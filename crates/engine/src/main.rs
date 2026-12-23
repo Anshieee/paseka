@@ -9,6 +9,7 @@
 //! detached turn (ADR-0140); `--version` prints the version; anything else is a usage error.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};

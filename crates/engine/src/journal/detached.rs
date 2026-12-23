@@ -260,7 +260,7 @@ fn request(conn: &Connection, parent: u64, parent_turn: u64) -> Result<Vec<Messa
         |r| r.get::<_, String>(0),
     )?;
     let mut messages = rows
-        .map(|text| Ok(serde_json::from_str(&text?)?))
+        .map(|text| Ok(serde_json::from_slice(text?.as_bytes())?))
         .collect::<Result<Vec<Message>, Error>>()?;
     messages.pop();
     Ok(messages)

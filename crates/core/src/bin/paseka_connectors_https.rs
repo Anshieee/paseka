@@ -4,6 +4,7 @@
 //! `--version` alone prints the build identity, as every released binary does (ADR-0109).
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 use std::process::ExitCode;
 

@@ -122,7 +122,8 @@ pub fn register(
     settings: &Settings,
     broker: &Broker,
 ) -> Result<(), DuplicateTool> {
-    let definitions: Vec<Value> = serde_json::from_str(DEFINITIONS).unwrap_or_default();
+    let definitions: Vec<Value> =
+        serde_json::from_slice(DEFINITIONS.as_bytes()).unwrap_or_default();
     for definition in definitions {
         let gmail = definition["gmail"] == Value::Bool(true);
         if (gmail && settings.gmail) || (!gmail && settings.calendar) {
@@ -204,12 +205,12 @@ impl super::Tool for ConnectorTool {
     fn definition(&self) -> c4g::Tool {
         let mut properties = match &self.definition["properties"] {
             Value::Object(p) => p.clone(),
-            _ => serde_json::from_str(LETTER).unwrap_or_default(),
+            _ => serde_json::from_slice(LETTER.as_bytes()).unwrap_or_default(),
         };
         if self.definition["gated"] == Value::Bool(true) {
             properties.insert(
                 "confirm".to_owned(),
-                serde_json::from_str(CONFIRM).unwrap_or_default(),
+                serde_json::from_slice(CONFIRM.as_bytes()).unwrap_or_default(),
             );
         }
         let mut schema = Map::new();

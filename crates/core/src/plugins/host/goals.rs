@@ -744,7 +744,7 @@ impl Host {
             if only.is_some_and(|only| only != id) {
                 continue;
             }
-            let items: Vec<GoalOfferEntry> = serde_json::from_str(&text)
+            let items: Vec<GoalOfferEntry> = serde_json::from_slice(text.as_bytes())
                 .map_err(|e| format!("the items of goal offer {id}: {e}"))?;
             ids.extend(
                 items
@@ -799,7 +799,7 @@ impl Host {
         rows.into_iter()
             .filter(|(plugin, _)| self.enabled(plugin))
             .filter_map(|(plugin, text)| {
-                serde_json::from_str::<GoalState>(&text)
+                serde_json::from_slice::<GoalState>(text.as_bytes())
                     .ok()
                     .map(|s| (plugin, s))
             })
@@ -1015,7 +1015,7 @@ impl Host {
             (report, registry.offer_items(id).map_err(internal)?)
         };
         let items: Vec<GoalOfferEntry> = match items {
-            Some(text) => serde_json::from_str(&text)
+            Some(text) => serde_json::from_slice(text.as_bytes())
                 .map_err(|e| internal(format!("the items of goal offer {id}: {e}")))?,
             None => Vec::new(),
         };
