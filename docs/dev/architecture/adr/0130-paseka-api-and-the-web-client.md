@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-30
 Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, contract:C12, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
-Amended by: ADR-0177 (section 1: the plugin prompt ops are removed, so `/api/prompts` and the plugin prompt list and editor of Settings > Advanced are gone; the core prompts' routes `/api/core-prompts` of ADR-0138 stay).
+Amended by: ADR-0196 (section 5: the client's files live in `crates/dashboard`, deflated at build time); ADR-0177 (section 1: the plugin prompt ops are removed, so `/api/prompts` and the plugin prompt list and editor of Settings > Advanced are gone; the core prompts' routes `/api/core-prompts` of ADR-0138 stay).
 Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0129 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
 
 ## Context
@@ -122,8 +122,9 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 - Vanilla JS and CSS, no build step, no npm dependency, no CDN, no web font: `index.html`,
   `app.js` (pages and routing), `views.js` (the component renderers), `i18n.js`, `base.css`,
   `icon.svg` and the three themes `theme-tetrad.css` (notebook),
-  `theme-schitok.css` (panel), `theme-spisok.css` (calm list), under `crates/api/src/web/`,
-  embedded with `include_bytes!` and served with their sha256 as a strong `ETag`,
+  `theme-schitok.css` (panel), `theme-spisok.css` (calm list), under `crates/dashboard/src/web/`,
+  embedded as deflate streams made at build time (ADR-0196) and served with their sha256 as a
+  strong `ETag`,
   `Cache-Control: no-cache` and a `Content-Security-Policy` of `default-src 'self'` (no inline
   script, no inline style attribute set by markup, no frame ancestors).
 - Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/settings/secretary`

@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-11-24
 Affects: xtask, AGENTS.md, crates/infer, crates/garden, dep:ulei-infer, dep:serde_json, dep:rustix
 Takes over: ADR-0166 (the last section).
+Amended by: ADR-0196 (section 4: a library may have a build script).
 
 Amends ADR-0001 section 3 (and the class list of ADR-0001 section 2 and ADR-0002).
 
@@ -44,8 +45,9 @@ a speech-to-text port in another module. Under ADR-0001 neither may depend on it
    library from becoming a shared state or helper dump used by every module.
 4. **Pure computation.** A library holds no process, socket, wire protocol, config or environment
    reading (`ulei.toml`, C9); it knows no module names, paths or the reference agent; it opens
-   only paths its caller hands it. It has no binary target and no build script; tests, examples
-   and benches are fine, and its integration tests may read the environment.
+   only paths its caller hands it. It has no binary target; tests, examples
+   and benches are fine, and its integration tests may read the environment. Its build script
+   `build.rs`, if any, only turns the crate's own files into `OUT_DIR` (ADR-0196).
 5. **Budgets stay per binary.** A library has no budget row; the binaries that link it carry its
    size and RSS in theirs.
 6. **Everything else of ADR-0001 section 3 holds**: no module to module dependency, `xtask` is
@@ -55,12 +57,12 @@ a speech-to-text port in another module. Under ADR-0001 neither may depend on it
 `cargo xtask arch` enforces:
 
 - a library has no workspace dependency, `contracts = []`, a `users` list naming existing module
-  crates, and only `lib`, `test`, `example` and `bench` targets;
+  crates, and only `lib`, `test`, `example`, `bench` and `custom-build` targets;
 - a module's dependency on a library is red unless the library's `users` names the module;
 - every file of a library's `src/` is free of `std::env`, `env::var`, `std::process`,
   `process::Command`, `std::net`, `os::unix::net`, Unix and TCP/UDP socket types and `ulei.toml`,
   on top of the bans every crate keeps (`#[path]`, `include!`, Hermes, personal paths, vendor
-  hosts).
+  hosts); `build.rs` keeps the same bans except those on the environment.
 
 `cargo xtask module-map` shows the class as `lib (users: ...)`.
 

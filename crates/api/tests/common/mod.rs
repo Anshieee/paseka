@@ -1,5 +1,5 @@
 //! Helpers shared by the `paseka-api` integration tests: an owner-only scratch directory short
-//! enough for the fakes' Unix sockets.
+//! enough for the fakes' Unix sockets, and the text of a file of the web client.
 
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
@@ -11,6 +11,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The longest base kept: with the directory name and a socket file name it stays within the
 /// 107 bytes a Unix socket path may have.
 const MAX_BASE: usize = 48;
+
+/// The text of the client's file at the request path `path`, as it is served.
+#[allow(dead_code, reason = "only some test crates read the client")]
+pub(crate) fn asset_text(path: &str) -> String {
+    let (index, _) = paseka_api::assets::find(path).expect("a file of the client");
+    let served = paseka_api::assets::served(index).expect("a served file");
+    String::from_utf8(served.plain()).expect("UTF-8")
+}
 
 /// A fresh 0700 directory, removed on drop.
 pub(crate) struct Scratch(pub(crate) PathBuf);

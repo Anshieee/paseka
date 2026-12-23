@@ -21,7 +21,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   on the consent page's cross-site redirect, gets one page that reloads it from this origin
   (`paseka_bounced=1`); the host gets the session's sha256 id, never the token.
   Never log a token, a cookie, a request body or a host answer.
-- **The web client** lives in `src/web/` and is embedded with `include_bytes!`: vanilla JS and
+- **The web client** lives in `crates/dashboard/src/web/`, embedded deflated (ADR-0196): vanilla JS and
   CSS, no build step, no npm, no CDN, no web font, no inline script or style (the CSP is
   `default-src 'self'`). One renderer per C12 component in `views.js`, registered as
   `RENDERERS.<type> = `; `assets::tests` checks that every component type has one. A plugin tab
@@ -40,7 +40,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   price or a payment.
 - **Today and the calendar** (ADR-0187): `GET /api/days?from=&to=` asks the host's `days` (every enabled plugin's
   `[days]` tool, C12 `Days`) and passes its answer unchanged. Today's tiles, the week matrix, the month grid and the
-  day page (`src/web/calendar.js`) read only that answer: a cell is coloured only by the plugin's `DayState` (`met`
+  day page (`calendar.js`) read only that answer: a cell is coloured only by the plugin's `DayState` (`met`
   green, `missed` amber, `no_data` grey, `open` plain), today and later days never; the totals are the plugin's
   `DayTotal`. The client computes dates only: the week is the 7 days ending on its day by default, or the calendar
   week from Monday or Sunday by the browser's setting `paseka.week`; a month grid is whole weeks, at most 42 days.
@@ -78,15 +78,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   field by field from the contract types: names, models, efforts, states, shares and wall times,
   never a credential path, key, token, bearer or amount of money. `api.models_edit = false`
   refuses the switch before the engine is asked.
-- Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`, and `rustix`
-  (`net`, for `SO_PEERCRED`, ADR-0138), and `miniz_oxide` (deflate for gzip, ADR-0146). No HTTP
-  framework, async runtime or TLS crate; a new one needs an ADR.
+- Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`, `rustix`
+  (`net`, for `SO_PEERCRED`, ADR-0138), `miniz_oxide` (deflate for gzip, ADR-0146) and
+  `paseka-dashboard` (the client's files, ADR-0196). No HTTP framework, async runtime or TLS
+  crate; a new one needs an ADR.
 - **Round trips and transport** (ADR-0146): `GET /api/bootstrap` gives the session, settings and
   plugins at once, and the client asks a page's data beside it; `POST /api/plugins/<p>/calls`
   passes 1 to 32 calls to the host one by one, unchanged, and the client merges a view's
-  identical calls into one batch. The embedded files are gzip-compressed once (`src/gzip.rs`) and
-  named in `index.html` with `?v=<assets::version>`, served `immutable` with that version and
-  `no-cache` without it; JSON answers of 1 KiB or more go compressed to a client that takes gzip.
+  identical calls into one batch. The embedded files go out as their stored deflate streams
+  (`src/assets.rs`), inflated for a client without gzip, and are named in `index.html` with
+  `?v=<assets::version>`, served `immutable` with that version and `no-cache` without it; JSON answers of 1 KiB or more go compressed to a client that takes gzip.
   Connections stay open (HTTP/1.1 keep-alive, 5 s idle, at most 100 requests) while fewer than
   six are being served.
 - The client socket types of `plugin_client`: `host.rs` builds each request as a `ClientRequest` (a value of the

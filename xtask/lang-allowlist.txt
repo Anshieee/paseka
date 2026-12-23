@@ -14,7 +14,7 @@
 
 # Locale files.
 locale README.ru.md
-locale crates/api/src/web/i18n.js
+locale crates/dashboard/src/web/i18n.js
 locale crates/channels/src/uncertain.ru.txt
 locale crates/channels/src/uncertain_full.ru.txt
 locale crates/channels/src/tg/auth.ru.txt
@@ -111,10 +111,10 @@ debt   ci/judge_eval.py 2
 debt   contracts/c12-plugin.schema.json 2
 debt   crates/api/src/board/view.rs 18
 debt   crates/api/src/gzip.rs 1
-debt   crates/api/src/web/app.js 5
-debt   crates/api/src/web/base.css 1
-debt   crates/api/src/web/index.html 2
-debt   crates/api/src/web/views.js 4
+debt   crates/dashboard/src/web/app.js 5
+debt   crates/dashboard/src/web/base.css 1
+debt   crates/dashboard/src/web/index.html 2
+debt   crates/dashboard/src/web/views.js 4
 debt   crates/api/tests/api.rs 38
 debt   crates/channels/src/alert.rs 2
 debt   crates/channels/src/ingress/command.rs 20

@@ -3,7 +3,7 @@
 Status: accepted, archived: `AGENTS.md` hard rule 9 and `xtask/src/lang.rs`
 Date: 2026-12-01
 Affects: none
-Relates to: ADR-0113 (the old-name guard `cargo xtask names`, the pattern this guard follows), ADR-0126 and ADR-0129 (the plugins' manifests and views with their `_ru` and `"ru"` locale keys), ADR-0130 (the dashboard's locale file `crates/api/src/web/i18n.js`), ADR-0153 (the release of 2026-12-05)
+Relates to: ADR-0113 (the old-name guard `cargo xtask names`, the pattern this guard follows), ADR-0126 and ADR-0129 (the plugins' manifests and views with their `_ru` and `"ru"` locale keys), ADR-0130 (the dashboard's locale file `crates/dashboard/src/web/i18n.js`), ADR-0153 (the release of 2026-12-05)
 
 ## Context
 
@@ -29,7 +29,7 @@ Everything is written in English: identifiers, enum values, database keys, manif
 labels in code, comments, docs, ADRs, test names, commit messages and pull request titles.
 Russian may appear only:
 
-- in a **locale file**: the Russian of a translation (`crates/api/src/web/i18n.js`, `README.ru.md`),
+- in a **locale file**: the Russian of a translation (`crates/dashboard/src/web/i18n.js`, `README.ru.md`),
   and the Russian value of a locale key (`title_ru = ...`, `"ru": ...`) in a plugin's `.toml` or
   `.json` under `plugins/`;
 - as **Russian input** that code reads or a test feeds it: fixtures, evals, seeds, the eval

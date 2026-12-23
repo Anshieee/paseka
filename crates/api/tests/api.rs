@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -14,13 +15,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use common::Scratch;
+use common::{Scratch, asset_text};
 use paseka_api::config::Settings;
 use paseka_api::host::Socket;
 use paseka_api::http::{Request, Response};
 use paseka_api::server::Server;
 use paseka_api::session::{COOKIE, LOGIN_SECONDS};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 const HOST: &str = "127.0.0.1:8760";
 const NOW: u64 = 1_800_000_000;
@@ -780,10 +782,7 @@ fn the_logical_day_is_the_installs_not_the_browsers() {
 fn a_plugins_settings_form_has_one_place() {
     // ADR-0130 section 10 (the owner's remark 9): a plugin's form is drawn only on Settings →
     // Plugins → <plugin>; a view's `settings` component and the tab link there instead.
-    let text = |name: &str| {
-        let (_, asset) = paseka_api::assets::find(name).unwrap();
-        String::from_utf8_lossy(asset.bytes).into_owned()
-    };
+    let text = asset_text;
     let views = text("/views.js");
     let renderer = views
         .split("RENDERERS.settings = ")
@@ -817,16 +816,14 @@ fn a_plugins_settings_form_has_one_place() {
 fn the_settings_search_finds_the_evening_summary() {
     // ADR-0130 section 10 with ADR-0139: the summary's time lives on Settings → General, so the
     // search index of the general settings carries a row for it.
-    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
-    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let app = asset_text("/app.js");
     let index = app
         .split("function generalSettings() {")
         .nth(1)
         .and_then(|rest| rest.split("\n  }\n").next())
         .expect("the index of the general settings");
     assert!(index.contains("t('set_summary_time')"), "{index}");
-    let (_, asset) = paseka_api::assets::find("/i18n.js").unwrap();
-    let i18n = String::from_utf8_lossy(asset.bytes).into_owned();
+    let i18n = asset_text("/i18n.js");
     assert_eq!(i18n.matches("set_summary_time:").count(), 2, "ru and en");
     assert_eq!(i18n.matches("set_summary_words:").count(), 2, "ru and en");
 }
@@ -836,8 +833,7 @@ fn a_tab_change_asks_for_settings_and_plugins_at_once() {
     // Through the tunnel every request costs a round trip (~80 ms); the settings and the plugins
     // do not depend on each other, so a tab change and the first load ask for them together
     // instead of one after the other.
-    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
-    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let app = asset_text("/app.js");
     assert!(
         app.contains("Promise.all([refreshSettings(), loadPlugins()])"),
         "no joint refresh of the settings and the plugins"
@@ -869,8 +865,7 @@ fn a_tab_change_asks_for_settings_and_plugins_at_once() {
 fn a_views_identical_calls_go_once_in_one_batch() {
     // The nutrition tab's components asked 11 calls, 8 of them the same `nutrition_day`, each a
     // round trip: the calls of one drawing go as one `/calls` request, identical ones once.
-    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
-    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let app = asset_text("/app.js");
     let tab = app
         .split("function renderTab(name) {")
         .nth(1)
@@ -888,8 +883,7 @@ fn the_client_converts_no_epoch() {
     // Times are shown as the plugin or the API writes them in the install's zone (ADR-0130
     // section 4); a Date of Unix seconds would show them in the browser's zone.
     for name in ["/app.js", "/views.js", "/calendar.js"] {
-        let (_, asset) = paseka_api::assets::find(name).unwrap();
-        let text = String::from_utf8_lossy(asset.bytes);
+        let text = asset_text(name);
         for banned in [
             "* 1000",
             "*1000",
@@ -1020,12 +1014,12 @@ fn the_files_go_compressed_and_the_versioned_ones_are_immutable() {
     );
     assert_eq!(header(&app, "Content-Encoding"), Some("gzip"));
     assert_eq!(header(&app, "Vary"), Some("Accept-Encoding"));
-    let (_, file) = paseka_api::assets::find("/app.js").unwrap();
+    let file = asset_text("/app.js");
     assert!(
-        app.body.len() * 3 < file.bytes.len(),
+        app.body.len() * 3 < file.len(),
         "{} of {}",
         app.body.len(),
-        file.bytes.len()
+        file.len()
     );
     let tag = header(&app, "ETag").unwrap().to_owned();
     assert!(tag.ends_with("-gz\""), "{tag}");
@@ -1041,9 +1035,71 @@ fn the_files_go_compressed_and_the_versioned_ones_are_immutable() {
     let plain = bed
         .server
         .handle(&request("GET", "/app.js?v=000000000000", &[], ""));
-    assert_eq!(plain.body, file.bytes);
+    assert_eq!(plain.body, file.as_bytes());
     assert_eq!(header(&plain, "Content-Encoding"), None);
     assert_eq!(header(&plain, "Cache-Control"), Some("no-cache"));
+}
+
+/// Every file is served as its source, the index with the version of all of them in its links,
+/// plain and inflated from gzip, under the `ETag` of the plain bytes.
+#[test]
+fn every_file_of_the_client_is_served_as_its_source_plain_and_from_gzip() {
+    let hex = |bytes: &[u8]| {
+        bytes.iter().fold(String::new(), |mut out, b| {
+            write!(out, "{b:02x}").unwrap();
+            out
+        })
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dashboard/src/web");
+    let mut files: Vec<(&str, Vec<u8>)> = paseka_dashboard::ASSETS
+        .iter()
+        .map(|a| (a.path, fs::read(source.join(&a.path[1..])).unwrap()))
+        .collect();
+    assert_eq!(files.len(), fs::read_dir(&source).unwrap().count());
+    let mut all = Sha256::new();
+    for (path, bytes) in &files {
+        all.update(path);
+        all.update(Sha256::digest(bytes));
+    }
+    let version = hex(&all.finalize()[..6]);
+    assert_eq!(paseka_api::assets::version(), version);
+    let mut index = String::from_utf8(files[0].1.clone()).unwrap();
+    for (path, _) in &files[1..] {
+        index = index.replace(&format!("=\"{path}\""), &format!("=\"{path}?v={version}\""));
+    }
+    files[0].1 = index
+        .replacen("<html ", &format!("<html data-v=\"{version}\" "), 1)
+        .into_bytes();
+
+    let bed = bed(true);
+    for (path, want) in &files {
+        let tag = hex(&Sha256::digest(want)[..16]);
+        let plain = bed.server.handle(&request("GET", path, &[], ""));
+        assert_eq!(plain.status, 200, "{path}");
+        assert!(plain.body == *want, "{path} differs from its source");
+        assert_eq!(header(&plain, "Content-Encoding"), None, "{path}");
+        assert_eq!(header(&plain, "ETag"), Some(format!("\"{tag}\"").as_str()));
+        let gz = [("accept-encoding", "gzip")];
+        let zipped = bed.server.handle(&request("GET", path, &gz, ""));
+        assert_eq!(header(&zipped, "Content-Encoding"), Some("gzip"), "{path}");
+        assert_eq!(
+            header(&zipped, "ETag"),
+            Some(format!("\"{tag}-gz\"").as_str())
+        );
+        let (frame, trailer) = zipped.body.split_at(zipped.body.len() - 8);
+        let inflated = miniz_oxide::inflate::decompress_to_vec(&frame[10..]).unwrap();
+        assert!(inflated == *want, "{path} differs from its source in gzip");
+        assert_eq!(
+            trailer[..4],
+            paseka_api::gzip::crc32(want).to_le_bytes(),
+            "{path}"
+        );
+        assert_eq!(
+            trailer[4..],
+            u32::try_from(want.len()).unwrap().to_le_bytes(),
+            "{path}"
+        );
+    }
 }
 
 #[test]
@@ -1453,10 +1509,7 @@ fn a_hive_that_cannot_be_read_is_unavailable_and_none_is_not_configured() {
 fn the_assistants_settings_live_in_settings_with_the_warning() {
     // The owner's remark 13 (2026-12-01): the top tab "Advanced" moves into Settings as the
     // sub-tab "the assistant's settings"; its warning stays verbatim.
-    let text = |name: &str| {
-        let (_, asset) = paseka_api::assets::find(name).unwrap();
-        String::from_utf8_lossy(asset.bytes).into_owned()
-    };
+    let text = asset_text;
     let app = text("/app.js");
     let nav = app
         .split("function renderNav() {")
@@ -1497,8 +1550,7 @@ fn a_stat_never_says_unknown_twice() {
     // The owner's remark 10 (2026-12-01): an empty day's tile said «неизвестно» and, under its
     // target, «не известно» again. No value is a dash with the word only as its title, and a
     // state the plugin could not judge gets no line.
-    let (_, asset) = paseka_api::assets::find("/views.js").unwrap();
-    let views = String::from_utf8_lossy(asset.bytes).into_owned();
+    let views = asset_text("/views.js");
     // One stat is drawn by `drawStat`, which the stat renderer calls per stat (ADR-0147).
     let stat = views
         .split("function drawStat(")
@@ -1517,8 +1569,7 @@ fn the_models_page_compares_models_not_aliases() {
     // The red line "in the server settings: ..." is for a config that names another model than the
     // one in force. `chat` and `sonnet` both run claude-sonnet-5-5, so the line is for the
     // resolved model (and effort), not for two different aliases.
-    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
-    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let app = asset_text("/app.js");
     let row = app
         .split("function chatRow(")
         .nth(1)
@@ -1542,8 +1593,7 @@ fn the_models_page_compares_models_not_aliases() {
 fn the_save_button_does_not_squeeze_the_model_list() {
     // With "Сохранить" shown the list was left ~125 px and cut the name to «claude-sonn…»: the
     // button wraps under the list instead, and the list keeps a basis for a whole model name.
-    let (_, asset) = paseka_api::assets::find("/base.css").unwrap();
-    let css = String::from_utf8_lossy(asset.bytes).into_owned();
+    let css = asset_text("/base.css");
     let control = css
         .lines()
         .find(|l| l.starts_with(".mod-control {"))
@@ -1563,8 +1613,7 @@ fn the_views_draw_a_money_tab() {
     // «цель не задана»; a ledger record shows its `detail` line and, in a month's ledger, its
     // day; a list item's `share` is a bar; the columns keep the order the tool answers in
     // `metrics`; the tab's "Waiting for you" reads the `open` questions a plugin's waiting tool answers.
-    let (_, asset) = paseka_api::assets::find("/views.js").unwrap();
-    let views = String::from_utf8_lossy(asset.bytes).into_owned();
+    let views = asset_text("/views.js");
     let part = |start: &str| {
         views
             .split(start)
@@ -1596,8 +1645,7 @@ fn the_views_draw_a_money_tab() {
     let waiting = part("RENDERERS.waiting = ");
     assert!(waiting.contains("'open'"), "{waiting}");
     assert!(views.contains("Array.isArray(result.metrics)"));
-    let (_, asset) = paseka_api::assets::find("/base.css").unwrap();
-    let css = String::from_utf8_lossy(asset.bytes).into_owned();
+    let css = asset_text("/base.css");
     assert!(
         css.lines().any(|l| l.starts_with(".li-bar-fill {")),
         "no bar rule"
@@ -1636,8 +1684,7 @@ fn the_views_draw_the_owners_goals_and_a_settings_form() {
     // everything at once on a settings page and drops the plugin's form words before it saves;
     // the settings page draws the view `settings` under the typed settings, and the tab's gear
     // shows for it.
-    let (_, asset) = paseka_api::assets::find("/views.js").unwrap();
-    let views = String::from_utf8_lossy(asset.bytes).into_owned();
+    let views = asset_text("/views.js");
     let part = |start: &str| {
         views
             .split(start)
@@ -1663,8 +1710,7 @@ fn the_views_draw_the_owners_goals_and_a_settings_form() {
     ] {
         assert!(catalogue.contains(needle), "no {needle} in {catalogue}");
     }
-    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
-    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let app = asset_text("/app.js");
     assert!(app.contains("'/view/settings'"));
     assert!(app.contains("function hasSettingsView(p)"));
     assert!(app.contains("if (hasSettings(p)) {"));
@@ -1676,10 +1722,7 @@ fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
     // (switch, how often, a checkbox per enabled plugin with
     // goals, the lone message, N and M under «Подробнее»), and the quiet window sits in the block
     // Time beside the day start; the settings search has a row for each of them.
-    let text = |name: &str| {
-        let (_, asset) = paseka_api::assets::find(name).unwrap();
-        String::from_utf8_lossy(asset.bytes).into_owned()
-    };
+    let text = asset_text;
     let body = |src: &str, head: &str| {
         src.split(head)
             .nth(1)
@@ -1739,8 +1782,7 @@ fn a_refused_core_setting_says_it_was_not_saved() {
     // Live on 5wce: N = 9 was refused by the host and the note under "Goal nudges" said
     // «Не показано: …», the label of a block that failed to draw. A refusal is a save that did not
     // work, said as the plugins' settings say it: «Не получилось: …».
-    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
-    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let app = asset_text("/app.js");
     let core_save = app
         .split("function coreSave(key, value, note) {")
         .nth(1)
@@ -1756,10 +1798,7 @@ fn a_refused_core_setting_says_it_was_not_saved() {
 #[test]
 fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
     // ADR-0143 section 4: every value of the block has its label and its row in the search.
-    let text = |name: &str| {
-        let (_, asset) = paseka_api::assets::find(name).unwrap();
-        String::from_utf8_lossy(asset.bytes).into_owned()
-    };
+    let text = asset_text;
     let app = text("/app.js");
     let index = app
         .split("function generalSettings() {")

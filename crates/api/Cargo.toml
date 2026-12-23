@@ -17,6 +17,7 @@ path = "src/main.rs"
 miniz_oxide.workspace = true
 paseka-civil = { path = "../civil" }
 paseka-contracts.workspace = true
+paseka-dashboard = { path = "../dashboard" }
 rustix.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

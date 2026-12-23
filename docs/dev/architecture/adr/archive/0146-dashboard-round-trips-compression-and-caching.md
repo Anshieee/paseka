@@ -3,6 +3,7 @@
 Status: accepted, archived: `crates/api/AGENTS.md` and ADR-0130 section 4
 Date: 2026-12-01
 Affects: crates/api, dep:miniz_oxide, Cargo.lock, docs/dev/architecture/adr/0130-paseka-api-and-the-web-client.md
+Amended by: ADR-0196 (point 3: the embedded files are deflated at build time)
 Relates to: ADR-0130 (paseka-api and the web client), ADR-0145 (the hive's reader), ADR-0060 (`miniz_oxide` in the archive)
 
 ## Context
@@ -31,8 +32,9 @@ answer closed its connection. The owner approved item P1 of the audit on 2026-12
    a plugin is turned on or off. "Nutrition": one request instead of 11.
 3. **Compression.** `miniz_oxide` (already the archive's, ADR-0060; MIT/Apache-2.0/Zlib, no
    unsafe in its deflate) compresses into the gzip frame of RFC 1952 (`src/gzip.rs`, its CRC-32
-   written here). The embedded files are compressed once per daemon life at level 9; a JSON
-   answer of 1 KiB or more at level 3 per request. Both go only to a client whose
+   written here). The embedded files are stored as deflate streams made at build time at
+   level 9 (ADR-0196), `index.html` deflated again with its version links once per daemon life; a
+   JSON answer of 1 KiB or more is compressed at level 3 per request. Both go only to a client whose
    `Accept-Encoding` takes gzip, with `Vary: Accept-Encoding`; the compressed file has its own
    ETag (`"…-gz"`).
 4. **Immutable files.** `index.html` names every other file with `?v=<version>`, the first 12
@@ -53,7 +55,7 @@ answer closed its connection. The owner approved item P1 of the audit on 2026-12
   (304) and the API, without revalidating the five files. Measured in a browser on loopback, no
   file goes over the network on a reload.
 - The files are about four times smaller on the wire; the board and a card three to six times.
-- The daemon's binary gains `miniz_oxide`'s deflate (tens of KiB); the compressed files stay in
-  memory beside the embedded ones (about 50 KB).
+- The daemon's binary gains `miniz_oxide`'s deflate (tens of KiB); the embedded files are only
+  in their compressed form.
 - The owner's gate in front of the daemon opens one connection per request, so keep-alive pays
   off only for a front that reuses its connections; it costs nothing to the gate.

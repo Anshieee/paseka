@@ -1,0 +1,23 @@
+[package]
+name = "paseka-dashboard"
+description = "The files of the web dashboard, deflated at build time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+miniz_oxide.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0072).
+[package.metadata.paseka]
+class = "lib"
+role = "Web dashboard: the client's files, embedded as raw deflate streams made by its build script (ADR-0196)."
+contracts = []
+# Modules that may link this library; a new user needs an ADR (ADR-0072).
+users = ["paseka-api"]
