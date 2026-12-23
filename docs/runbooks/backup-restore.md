@@ -34,8 +34,9 @@ named by `<CONFIG_HOME>/paseka/hive.toml`, is built in). It runs the manifests'
 units run, or as SQL text of its rows for a state with `copy = "rows"` such as the hive's store,
 reusing a copy whose database is unchanged, streams each command state's output into
 `<SPOOL>`, and makes one restic snapshot per repository, or copies the snapshot of a repository's
-`copy_from` source. Then it removes the repository's stale locks with `restic unlock` (those of a
-restic of this host that no longer runs, or not refreshed for 30 minutes), forgets the host's
+`copy_from` source. Before the snapshot or copy it removes the repository's stale locks with
+`restic unlock` (those of a restic of this host that no longer runs, or not refreshed for 30
+minutes); after it, it forgets the host's
 `nightly` snapshots by the retention, never one carrying a tag of `keep_tags`, and runs
 `restic check`. A failed `unlock` is one `warning: unlock <REPO>: ...` line and the run goes on.
 The schema and its refusals are ADR-0118 section 4. A `<CONFIG_HOME>/paseka/backup.env` makes

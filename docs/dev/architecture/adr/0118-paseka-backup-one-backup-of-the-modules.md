@@ -500,8 +500,15 @@ data check, so that week's part is next read 28 weeks later.
 Before `forget` (2026-12-14), `restic unlock` without `--remove-all` removes stale locks only (of a
 process of this host that no longer runs, or not refreshed within restic's stale timeout): a restic
 killed by a signal leaves its lock, and an exclusive one would make `forget` wait out its
-`--retry-lock` and fail. A failed `unlock` is one line `warning: unlock <repo>: <reason>; forget
-runs anyway` and fails nothing.
+`--retry-lock` and fail. A failed `unlock` is one line `warning: unlock <repo>: <reason>; the run
+goes on` and fails nothing.
+
+Amended 2026-12-24 (issue #920): the `unlock` runs before the repository's `copy` or `backup`,
+after its init, instead of before `forget`. restic takes no lock over a stale exclusive one, so
+such a lock, of a killed `prune` say, failed the `backup` or `copy` and, with it, the retention
+that removed it, every night again. A child stopped at its timeout or a read error gets SIGINT,
+on which restic 0.16 and later removes its lock (it handles SIGTERM only since 0.17), and its
+process group SIGKILL 10 s later.
 
 ### 10. Restore
 

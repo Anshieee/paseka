@@ -1,7 +1,7 @@
 //! The children of a run: restic, the `[[pre]]` commands and the command states (ADR-0118
 //! sections 6 and 12.1). stdin is `/dev/null`, stdout is read in blocks until the reader stops,
-//! and every child runs in a process group of its own, killed at its timeout or when its output
-//! cannot be read.
+//! and every child runs in a process group of its own, stopped at its timeout or when its output
+//! cannot be read: SIGINT first, on which restic removes its lock, then SIGKILL.
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, PipeReader, Read};
@@ -23,6 +23,8 @@ pub(crate) const LINE_MAX: usize = 500;
 /// The bytes of one line kept before its newline; the rest of a longer line is dropped.
 const LINE_BYTES: usize = 64 << 10;
 const BLOCK: usize = 64 << 10;
+/// How long a child's process group has between SIGINT and SIGKILL.
+const GRACE: Duration = Duration::from_secs(10);
 
 /// Where a child's stderr goes.
 pub(crate) enum Stderr {
@@ -45,7 +47,7 @@ pub(crate) struct Ended {
 
 /// Runs `command`, giving each block of its stdout to `sink` until `sink` returns false or the
 /// output ends, then waits for it. At `timeout` the reading stops and its process group is
-/// killed, also while a process outside the group still holds a pipe.
+/// stopped by [`stop`], also while a process outside the group still holds a pipe.
 ///
 /// # Errors
 /// A pipe or the child cannot be made, or the child cannot be waited for.
@@ -92,7 +94,7 @@ fn run_reading(
     {
         Ok(exit) => exit,
         Err(e) => {
-            kill(pid);
+            stop(pid, GRACE);
             child.wait()?;
             return Err(e.into());
         }
@@ -110,7 +112,7 @@ fn run_reading(
         Some(Stop::Unread(e)) => (false, Some(e)),
     };
     if timed_out || unread.is_some() {
-        kill(pid);
+        stop(pid, GRACE);
     }
     let Watch {
         out,
@@ -235,9 +237,31 @@ impl Watch {
     }
 }
 
-/// Kills the process group of the unreaped child `pid`; until it is reaped its pid, and so its
-/// group, cannot be another process's. A group already gone is no error.
-fn kill(pid: Pid) {
+/// Stops the process group of the unreaped child `pid`; until it is reaped its pid, and so its
+/// group, cannot be another process's. SIGINT first, on which restic, since 0.16, removes its
+/// repository lock and exits (it handles SIGTERM only since 0.17), and a shell ends; then, once
+/// the child has exited or `grace` has passed, SIGKILL of the group for whatever is left. A child
+/// killed outright leaves its lock in the repository (issue #920). A group already gone is no
+/// error.
+fn stop(pid: Pid, grace: Duration) {
+    if kill_process_group(pid, Signal::INT).is_ok()
+        && let Ok(exit) = pidfd_open(pid, PidfdFlags::empty())
+    {
+        let until = Instant::now().checked_add(grace);
+        loop {
+            let left = until.map_or(Duration::ZERO, |until| {
+                until.saturating_duration_since(Instant::now())
+            });
+            let Ok(wait) = Timespec::try_from(left) else {
+                break;
+            };
+            let mut fds = [PollFd::from_borrowed_fd(exit.as_fd(), PollFlags::IN)];
+            // Readable once the child exits; zero ready at the end of the grace.
+            if poll(&mut fds, Some(&wait)) != Err(Errno::INTR) {
+                break;
+            }
+        }
+    }
     let _ = kill_process_group(pid, Signal::KILL);
 }
 
@@ -294,8 +318,61 @@ mod tests {
 
     use super::*;
 
+    /// `command` run with every read of its output failing.
+    fn unread(command: Command) -> Ended {
+        run_reading(
+            command,
+            &Stderr::Merged,
+            None,
+            |_| true,
+            |_, _| Err(std::io::Error::other("synthetic read error")),
+        )
+        .expect("run")
+    }
+
+    /// A restic stopped at a read error or its timeout gets SIGINT, on which it removes its
+    /// repository lock, before any SIGKILL (issue #920); this one records the signals it gets.
     #[test]
-    fn a_failed_read_kills_and_reaps_the_child_that_still_writes() {
+    fn a_stopped_child_gets_sigint_first_and_ends_on_its_own() {
+        let signals =
+            std::env::temp_dir().join(format!("paseka-backup-signals-{}", std::process::id()));
+        let _ = std::fs::remove_file(&signals);
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "trap 'echo INT >> \"$0\"; exit 130' INT; trap 'echo TERM >> \"$0\"; exit 143' TERM; \
+             echo restic output; while :; do sleep 0.05; done",
+        ]);
+        command.arg(&signals);
+
+        let ended = unread(command);
+
+        let got = std::fs::read_to_string(&signals).unwrap_or_default();
+        let _ = std::fs::remove_file(&signals);
+        assert_eq!((got.as_str(), ended.status.code()), ("INT\n", Some(130)));
+    }
+
+    /// A group that outlives the SIGINT by its grace is killed.
+    #[test]
+    fn a_child_that_ignores_sigint_is_killed_after_the_grace() {
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' INT; while :; do sleep 0.05; done"])
+            .process_group(0)
+            .spawn()
+            .expect("spawn");
+        let started = Instant::now();
+        // Give the shell the time to set its trap.
+        std::thread::sleep(Duration::from_millis(200));
+
+        stop(Pid::from_child(&child), Duration::from_millis(300));
+
+        let status = child.wait().expect("wait");
+        assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
+        assert!(started.elapsed() >= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_failed_read_stops_and_reaps_the_child_that_still_writes() {
         let mut command = Command::new("sh");
         command.args(["-c", "while :; do echo restic output; done"]);
         let ended = run_reading(
@@ -310,6 +387,6 @@ mod tests {
             ended.unread.map(|e| e.to_string()).as_deref(),
             Some("synthetic read error")
         );
-        assert_eq!(ended.status.signal(), Some(Signal::KILL.as_raw()));
+        assert_eq!(ended.status.signal(), Some(Signal::INT.as_raw()));
     }
 }

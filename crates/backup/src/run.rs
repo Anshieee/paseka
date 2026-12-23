@@ -1,9 +1,9 @@
 //! `paseka-backup backup` (ADR-0118 sections 6, 8, 9 and 11): the spool, restic and its password,
 //! the `[[pre]]` commands, the plan, the database copies and the command states, `manifest.json`
 //! and the stale spool files, the two lists, then per repository its init when it is a new local
-//! one or an `s3:` one its probe does not find, a `restic copy` of its source's new snapshot or a
-//! direct `restic backup`, and after its snapshot `unlock`, `forget` and `check`; then the night
-//! against its `[budget]` (ADR-0176).
+//! one or an `s3:` one its probe does not find, `unlock` of its stale locks, a `restic copy` of its
+//! source's new snapshot or a direct `restic backup`, and after its snapshot `forget` and `check`;
+//! then the night against its `[budget]` (ADR-0176).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -709,8 +709,8 @@ fn over_budget(
 /// A source repository's name and, when it got one this run, itself with its new snapshot id.
 type Source<'a> = (&'a str, Option<&'a (&'a Repository, String)>);
 
-/// One repository (section 6 step 10, sections 8 and 9): its init when it is a new local one, then
-/// a `restic copy` of its source's new snapshot, or a direct `restic backup` when it names no
+/// One repository (section 6 step 10, sections 8 and 9): its init when it is a new local one, the
+/// `unlock` of its stale locks, then a `restic copy` of its source's new snapshot, or a direct `restic backup` when it names no
 /// source, the source got no snapshot, its init with the source's chunker parameters fails or the
 /// copy fails; after a snapshot, its retention and check. Returns what a direct backup added.
 fn store(
@@ -744,6 +744,7 @@ fn store(
         Init::Plain => snapshot = None,
         Init::Failed => return None,
     }
+    unlock(restic, repository, report);
     if let Some((source, id)) = snapshot {
         match copy(restic, config, repository, source, id, report) {
             Ok(()) => {
@@ -822,10 +823,9 @@ fn init(
     }
 }
 
-/// Retention and check of a repository that got a snapshot (section 9): `unlock` of its stale
-/// locks, `forget` of this host's nightly snapshots, then `check`; on the prune day `forget --prune`
-/// and a second `check` reading the week's part of the data. A failed `unlock` is one warning line;
-/// any other failed call skips the rest.
+/// Retention and check of a repository that got a snapshot (section 9): `forget` of this host's
+/// nightly snapshots, then `check`; on the prune day `forget --prune` and a second `check` reading
+/// the week's part of the data. A failed call skips the rest.
 fn retain(
     restic: &Restic,
     config: &Config,
@@ -836,7 +836,6 @@ fn retain(
     let name = &repository.name;
     let kept = &config.retention;
     let prune = today.weekday() == kept.prune_weekday;
-    unlock(restic, repository, report);
     let mut forget = restic.command(Some(repository));
     forget
         .args(["forget", "--tag", NIGHTLY_TAG, "--host", &config.host])
@@ -877,9 +876,11 @@ fn retain(
     );
 }
 
-/// `restic unlock` of `repository` without `--remove-all`: it removes only stale locks, those of a
-/// dead process of this host or not refreshed within restic's stale timeout, such as the lock of a
-/// killed restic. Its failure is one warning line and fails nothing.
+/// `restic unlock` of `repository` without `--remove-all`, before its backup or copy: it removes
+/// only stale locks, those of a dead process of this host or not refreshed within restic's stale
+/// timeout, such as the lock of a killed restic. restic takes no lock over a stale one, so a stale
+/// exclusive lock, of a killed `prune` say, would fail the backup or copy and with it the retention
+/// that ran this unlock before (issue #920). Its failure is one warning line and fails nothing.
 fn unlock(restic: &Restic, repository: &Repository, report: &mut Report<impl Write>) {
     let name = &repository.name;
     let started = Instant::now();
@@ -900,9 +901,7 @@ fn unlock(restic: &Restic, repository: &Repository, report: &mut Report<impl Wri
         }
         Err(problem) => problem,
     };
-    report.line(format_args!(
-        "warning: {label}: {problem}; forget runs anyway"
-    ));
+    report.line(format_args!("warning: {label}: {problem}; the run goes on"));
 }
 
 /// One restic call of [`retain`]: its lines and phase under `<verb> <what>`, a failure line when

@@ -543,7 +543,9 @@ esac
 /// repository's `config`; `FAKE_RESTIC_EXIT` is its exit code. `cat config`, `init` and `backup`
 /// fail for a url in the blank-separated `FAKE_RESTIC_FAIL_REPOS`. `copy` fails when
 /// `FAKE_RESTIC_FAIL_COPY` is set; `FAKE_RESTIC_UNLOCK_EXIT`, `FAKE_RESTIC_FORGET_EXIT` and
-/// `FAKE_RESTIC_CHECK_EXIT` are the exit codes of `unlock`, `forget` and `check`.
+/// `FAKE_RESTIC_CHECK_EXIT` are the exit codes of `unlock`, `forget` and `check`. While the file
+/// `FAKE_RESTIC_STALE_LOCK` names exists, the repository holds a stale exclusive lock: `backup`,
+/// `copy`, `forget` and `check` fail as restic does on it, and `unlock` removes the file.
 /// `snapshots --json` lists one snapshot of the `--host` at [`SNAPSHOT_TIME`], none when
 /// `FAKE_RESTIC_NO_SNAPSHOT` is set; `FAKE_RESTIC_SNAPSHOTS_EXIT` is its exit code. `restore`
 /// copies the snapshot's tree, `@STORE@`, into `--target`, or only each `--include` pattern's
@@ -571,6 +573,16 @@ case $cmd in cat|init|backup)
   case " ${FAKE_RESTIC_FAIL_REPOS:-} " in
   *" $repo "*) echo "Fatal: unable to open repository at $repo" >&2; exit 1 ;;
   esac ;;
+esac
+case $cmd in backup|copy|forget|check)
+  if [ -n "${FAKE_RESTIC_STALE_LOCK:-}" ] && [ -e "$FAKE_RESTIC_STALE_LOCK" ]; then
+    echo "repo already locked, waiting up to 10m0s for the lock" >&2
+    echo "unable to create lock in backend: repository is already locked exclusively by PID 4242 on example-host by example (UID 1000, GID 1000)" >&2
+    echo "lock was created at 2026-01-01 03:00:00 (10h0m0s ago)" >&2
+    echo "storage ID 0123abcd" >&2
+    echo "the \`unlock\` command can be used to remove stale locks" >&2
+    exit 1
+  fi ;;
 esac
 case $cmd in
 version)
@@ -628,6 +640,7 @@ unlock)
     echo "Fatal: unable to open repository at $repo" >&2
     exit "$FAKE_RESTIC_UNLOCK_EXIT"
   fi
+  if [ -n "${FAKE_RESTIC_STALE_LOCK:-}" ]; then rm -f "$FAKE_RESTIC_STALE_LOCK"; fi
   echo "successfully removed 1 locks" ;;
 forget)
   echo "Applying Policy: keep daily, weekly and monthly snapshots"
