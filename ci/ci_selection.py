@@ -3,7 +3,8 @@
 A pull request whose old and new paths are all documentation runs only the fast jobs; anything
 else runs in full: a push, a manual run, an empty diff, an unknown or unsafe path, an unparsable
 diff or a git error. The snapshot evals run when a pull request or a push touches the garden,
-the memory or a paseka-evals pin, and on any doubt as above. Stdlib only. Writes
+the memory or a paseka-evals pin outside the docs allowlist, and on any doubt as above, so a
+docs-only pull request never runs them. Stdlib only. Writes
 `docs_only=true|false` and `evals=true|false` to `GITHUB_OUTPUT`, the plan as JSON to the path
 given as the only argument and a summary to `GITHUB_STEP_SUMMARY`.
 """
@@ -65,7 +66,7 @@ def documentation(path: str) -> bool:
 
 
 def evals_path(path: str) -> bool:
-    return EVALS.fullmatch(path) is not None
+    return EVALS.fullmatch(path) is not None and not documentation(path)
 
 
 def select(event: str, base_sha: str, run_git=git) -> dict:
@@ -101,7 +102,8 @@ def select(event: str, base_sha: str, run_git=git) -> dict:
 
 def summary(plan: dict) -> str:
     mode = "docs-only: heavy jobs skipped" if plan["docs_only"] else "full"
-    evals = "run" if plan["evals"] else "skipped: no path of the garden, the memory or an evals pin"
+    evals = ("run" if plan["evals"] else
+             "skipped: no path of the garden, the memory or an evals pin outside the docs allowlist")
     lines = ["## CI selection", "", f"- Mode: {mode}", f"- Reason: {plan['reason']}",
              f"- Snapshot evals: {evals}"]
     lines += [
