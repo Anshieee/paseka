@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: none
-Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only); the amendment of 2026-12-13 below (the bot pushes of gen.yml and backport.yml with the org's GitHub App, which also makes the release refs of cut.yml and release-gate.yml)
+Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only); the amendment of 2026-12-13 below (the bot pushes of gen.yml and backport.yml with the org's GitHub App, which also makes the release refs of cut.yml and release-gate.yml); ADR-0197 (heavy checks: the mutation testing of the Python hive runs weekly on `main`, in a workflow of its own)
 Takes over: ADR-0112, ADR-0120 (the last section).
 Amends: ADR-0112 (section 3, the tag's commit is an ancestor of `main`; section 6, a tag with `-` is a pre-release), ADR-0125 (section 3, when the `live` run runs)
 Relates to: ADR-0154 (plugin distribution), ADR-0003 and `ecosystem.lock` (qb pinned as a class-1 product), ADR-0128 (`pasekahq/paseka-stash`), ADR-0129 (the C12 contract and its version range), ADR-0120 (signed releases), ADR-0068 section 5 (a compatibility promise kept by additive changes), ADR-0074 and `deploy/rollback.sh` (the rollback)

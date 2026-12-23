@@ -71,7 +71,8 @@ e5-small model on x86_64, Linux aarch64 and Apple M1 (workflow `encoder.yml`, pa
 and, on demand and on each pull request into a release branch `release/*` only, mutation testing, fuzzing,
 ASan, TSan, Miri and the garden's end-to-end scenarios (workflow `assurance.yml`, nightly Rust only
 there; ADR-0087 E12a, `docs/dev/architecture/encoder/assurance.md`; ADR-0153, amendment of
-2026-12-08). Two eval profiles without a model run in CI, both informational (ADR-0125, amendment
+2026-12-08). Workflow `hive-mutants.yml` runs mutation testing of `hive-py/hive/` weekly (ADR-0197).
+Two eval profiles without a model run in CI, both informational (ADR-0125, amendment
 of 2026-12-11): `fast` in `ci.yml` (job `evals-fast`, artifact `evals-fast`) and `long` in
 `assurance.yml` (job `evals-long`). The snapshot evals of ADR-0180 (jobs `evals-snapshot` and
 `night-replay`: the paseka-evals workflows at `ci/paseka-evals.pin` on the snapshot set of

@@ -83,6 +83,7 @@ locally, CI runs them on every pull request.
 | `channels.yml` | daily, changes of `deploy/bootstrap.sh` | `bootstrap.sh` names the right release for each channel |
 | `canary.yml` | on demand, pull requests that change the canary | two red nights of `deploy/canary/` (a doctor that fails, an install that fails) and a green one on a disposable install |
 | `hardening.yml` | weekly, changes of `deploy/ansible/` | the hardening playbook on each supported distribution, x86_64 and aarch64 |
+| `hive-mutants.yml` | weekly, on demand, pull requests that change the run or the hive's test lock; never required | mutation testing of `hive-py/hive/` with mutmut in shards (`ci/hive_mutants.py`, ADR-0197), then one summary of the missed mutants; a pull request runs one small module |
 | `identity.yml` | every pull request and push to `main` | no commit address at localhost or a machine's host name |
 | `codeql.yml` | pull requests, pushes to `main`, weekly | CodeQL on the languages a change touches, weekly on all |
 | `workflow-lint.yml` | changes under `.github/` | zizmor and actionlint |

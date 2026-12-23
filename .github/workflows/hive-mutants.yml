@@ -1,0 +1,154 @@
+name: Hive mutants
+
+# ADR-0197: mutation testing of the Python hive. mutmut changes one expression of hive-py/hive/ at a
+# time and runs the tests of hive-py/tests that reach it; a change no test notices is a missed mutant.
+# Job `summary` prints one summary of all shards. A missed mutant fails nothing; a shard whose
+# unmutated suite fails, or that tests no mutant, does. Weekly over every module, by hand over the named
+# ones, and on a pull request that changes the run itself over one small module. Path-filtered, so not
+# a required check, and no part of `assurance.yml`, whose skipped jobs would refuse a release.
+
+on:
+  schedule:
+    - cron: "41 5 * * 0"
+  workflow_dispatch:
+    inputs:
+      modules:
+        description: File names of hive-py/hive/ separated by spaces, such as `judge.py gate.py`; empty for all
+        type: string
+        default: ""
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/hive-mutants.yml"
+      - "ci/hive_mutants.py"
+      - "ci/mutants_summary.py"
+      - "hive-py/requirements-test.lock"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MODULES: ${{ github.event_name == 'pull_request' && 'judge.py' || inputs.modules }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        name: Cut the modules into shards
+        run: |
+          shards=$(python3 ci/hive_mutants.py plan "$MODULES")
+          echo "shards=$shards" | tee -a "$GITHUB_OUTPUT"
+
+  mutants:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      # Runner budget: the account runs 20 jobs at once, shared with CI, and the matrices of
+      # `assurance.yml` take up to 14 of them (see mutants-infer there), so beside a full run of it 3
+      # here leave CI 3. Even with every shard at its time limit the weekly run then ends before
+      # Thursday's cut, which starts that full run.
+      max-parallel: 3
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pip's download cache; the installs below check every file against the lock's hashes.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('hive-py/requirements*.lock') }}
+          restore-keys: pip-${{ runner.os }}-
+      - name: Install both locks (the only step with network)
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/hive-py-venv"
+          "$RUNNER_TEMP/hive-py-venv/bin/pip" install --require-hashes --no-deps -r hive-py/requirements.lock
+          "$RUNNER_TEMP/hive-py-venv/bin/pip" install --require-hashes --no-deps -r hive-py/requirements-test.lock
+      - name: Stage the shard's tree
+        run: python3 ci/hive_mutants.py stage "$RUNNER_TEMP/hive-mutants" "$SHARD" "$MODULES"
+      # The namespace of job `hive-py` in ci.yml. The address-space cap ends a mutant that allocates
+      # without end before the runner's memory does. At the time limit (exit 124) mutmut stops with the
+      # results it has, and the mutants it did not reach count as NotChecked. After any other failure
+      # the results there are still converted, and the job fails.
+      - name: Mutants without network
+        run: |
+          rc=0
+          sudo unshare --net -- sh -c '
+            set -e
+            ip link set lo up
+            cd "$5"
+            exec setpriv --reuid="$1" --regid="$2" --groups="$3" -- \
+              env HOME="$4" prlimit --as=6442450944 -- timeout -s INT -k 60s 315m "$6" run
+          ' sh "$(id -u)" "$(id -g)" "$(id -G | tr ' ' ,)" "$HOME" "$RUNNER_TEMP/hive-mutants" \
+            "$RUNNER_TEMP/hive-py-venv/bin/mutmut" || rc=$?
+          echo "mutmut exit $rc"
+          python3 ci/hive_mutants.py convert "$RUNNER_TEMP/hive-mutants" "$RUNNER_TEMP/hive-mutants-out"
+          case "$rc" in 0 | 124) ;; *) exit "$rc" ;; esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: hive-mutants-${{ matrix.shard }}
+          path: ${{ runner.temp }}/hive-mutants-out/
+          retention-days: 30
+
+  summary:
+    needs: [plan, mutants]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A shard that left no artifact keeps an empty directory, which the summary names as a gap.
+      - name: A directory for every shard
+        env:
+          SHARDS: ${{ needs.plan.outputs.shards }}
+        run: jq -r '.[] | "shards/hive-mutants-\(.)"' <<< "$SHARDS" | xargs mkdir -p
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: hive-mutants-*
+          path: shards
+      # GitHub drops a step summary over 1 MiB, so the page gets what fits; the log and the artifact
+      # have all of it.
+      - name: Summary
+        run: |
+          env -u GITHUB_STEP_SUMMARY python3 ci/mutants_summary.py merge shards summary
+          uncovered=$(grep -c ': no covering test: ' summary/missed.txt || true)
+          printf '\nOf the %s missed mutants, %s have no covering test; the tests ran the others and passed.\n' \
+            "$(wc -l < summary/missed.txt)" "$uncovered" | tee -a summary/summary.md
+          cat summary/summary.md
+          if [ "$(stat -c %s summary/summary.md)" -le 1000000 ]; then
+            cat summary/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              head -c 1000000 summary/summary.md | sed '$d'
+              printf '\nCut here: the log of this step and the artifact hive-mutation-summary have the whole list.\n'
+              tail -n 1 summary/summary.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hive-mutation-summary
+          path: summary/
+          retention-days: 90
+      - name: Every shard ran
+        env:
+          RESULT: ${{ needs.mutants.result }}
+        run: test "$RESULT" = success
