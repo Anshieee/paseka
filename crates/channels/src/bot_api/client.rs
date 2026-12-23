@@ -1,9 +1,8 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! Blocking Bot API client: one call per method, the response envelope parsed into values.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -284,32 +283,6 @@ impl Client {
             out.write_all(&buf[..n])
                 .map_err(|e| self.error(ErrorKind::Io, &format!("write: {e}")))?;
         }
-    }
-
-    /// Downloads `file` into a new file at `dest` with mode 0600; removes it on failure.
-    ///
-    /// # Errors
-    ///
-    /// As [`Client::download`], and `Io` when `dest` exists or cannot be created.
-    pub fn download_to_path(&self, file: &FileInfo, dest: &Path) -> Result<u64, Error> {
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(dest)
-            .map_err(|e| self.error(ErrorKind::Io, &format!("create: {e}")))?;
-        let result = self
-            .download(file, &mut out)
-            .and_then(|n| match out.sync_all() {
-                Ok(()) => Ok(n),
-                Err(e) => Err(self.error(ErrorKind::Io, &format!("sync: {e}"))),
-            });
-        if result.is_err() {
-            drop(out);
-            // A partial file must not look like a finished attachment.
-            let _ = fs::remove_file(dest);
-        }
-        result
     }
 
     /// `sendDocument`, `sendPhoto`, `sendVoice`, `sendAudio` or `sendVideo` with the file

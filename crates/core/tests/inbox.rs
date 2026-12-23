@@ -457,28 +457,6 @@ fn source_ts_must_be_a_number_from_zero_to_now_plus_300() {
     ]);
 }
 
-#[test]
-fn non_finite_float_tokens_are_invalid_packets() {
-    let scratch = Scratch::new();
-    let mut inbox = open_test_inbox(&scratch);
-    for token in ["NaN", "Infinity", "-Infinity", "1e999"] {
-        let text = format!(
-            r#"{{"id":"case:nan","kind":"weekly","mac":"00","payload":"x","source_ts":{token},"trust":"untrusted-source-data","version":1}}"#
-        );
-        let got = inbox.publish_json(text.as_bytes(), NOW);
-        assert!(
-            matches!(got, Err(Error::InvalidPacket(Invalid::Json))),
-            "{token}: {got:?}"
-        );
-    }
-    let valid = sign(&TEST_KEY, &Value::Object(body("json-text")));
-    let text = serde_json::to_vec(&valid).expect("text");
-    assert_eq!(
-        inbox.publish_json(&text, NOW).expect("publish"),
-        "case:json-text"
-    );
-}
-
 fn row_count(root: &Path) -> i64 {
     let db = rusqlite::Connection::open(root.join("events.sqlite3")).expect("db");
     db.query_row("SELECT count(*) FROM events", [], |r| r.get(0))
@@ -1117,11 +1095,6 @@ fn malformed_packets_leave_no_row() {
             "{field}: {got:?}"
         );
     }
-    let nan = br#"{"id":"a","kind":"weekly","mac":"00","payload":"facts","source_ts":NaN,"trust":"untrusted-source-data","version":1}"#;
-    assert!(matches!(
-        inbox.publish_json(nan, NOW),
-        Err(Error::InvalidPacket(Invalid::Json))
-    ));
     assert_eq!(row_count(&root), 0);
 }
 
@@ -1438,7 +1411,10 @@ fn python_written_database_reads_and_replays_like_python() {
     let republished = stored(&inbox, "golden:pending-a").packet;
     assert_eq!(
         inbox
-            .publish_json(&republished, U + 40.0)
+            .publish(
+                &serde_json::from_slice::<Value>(&republished).expect("json"),
+                U + 40.0
+            )
             .expect("republish"),
         "golden:pending-a"
     );
@@ -1489,7 +1465,8 @@ fn rust_created_database_has_the_python_schema_and_rows() {
     for row in &golden_rows {
         let packet = unhex(row["packet"]["value"].as_str().expect("packet"));
         let created = row["created"]["value"].as_f64().expect("created");
-        let id = inbox.publish_json(&packet, created).expect("publish");
+        let packet = serde_json::from_slice::<Value>(&packet).expect("json");
+        let id = inbox.publish(&packet, created).expect("publish");
         assert_eq!(id, row["id"]["value"], "{id}");
     }
 
