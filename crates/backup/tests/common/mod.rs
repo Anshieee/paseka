@@ -469,11 +469,11 @@ pub(crate) fn put_r2_entry(root: &Root) {
 /// mode, and answers `version`, `replicate`, `restore` and `generations` as Litestream 0.3 does.
 /// `replicate` prints one line and exits `FAKE_LITESTREAM_EXIT`; with `FAKE_LITESTREAM_UNTIL_STOPPED`
 /// set it writes `replicating` beside its calls and runs until a SIGTERM, which it answers as
-/// Litestream 0.3.14 does when its closing checkpoint is cancelled: it writes `stopped` and exits
-/// 1. `restore` copies the database of its last argument with its `-wal` file, when it has one, to
-/// `-o`, making its directory; with
-/// `-timestamp` before `FAKE_LITESTREAM_START` or after `FAKE_LITESTREAM_END`, compared as text, it
-/// answers that no backup matches, and it fails when `FAKE_LITESTREAM_FAIL_RESTORE` is set.
+/// Litestream 0.3.14 does when its closing checkpoint is cancelled: it writes `stopped` and
+/// exits 1. `restore` copies the database of its last argument with its `-wal` file, when it has
+/// one, to `-o`, making its directory; with `-timestamp` before `FAKE_LITESTREAM_START` or after
+/// `FAKE_LITESTREAM_END`, compared as text, it answers that no backup matches, and it fails when
+/// `FAKE_LITESTREAM_FAIL_RESTORE` is set.
 /// `generations` lists one generation from `FAKE_LITESTREAM_START` to `FAKE_LITESTREAM_END`, or
 /// prints `FAKE_LITESTREAM_GENERATIONS` when that is set.
 const FAKE_LITESTREAM: &str = r#"#!/bin/sh
