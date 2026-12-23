@@ -1718,7 +1718,7 @@ pub fn register(cli: &HiveCli, dir: &Path, script: &Path, cron: &str) -> Result<
         "--json".to_owned(),
     ];
     let out = hive(cli, &args)?;
-    let card = serde_json::from_str::<Value>(out.trim())
+    let card = serde_json::from_slice::<Value>(out.trim().as_bytes())
         .ok()
         .and_then(|answer| answer.get("id")?.as_str().map(str::to_owned))
         .filter(|id| !id.is_empty())

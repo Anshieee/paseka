@@ -508,7 +508,8 @@ fn aim_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Aim> {
         done_when: r.get(2)?,
         next_step,
         due: r.get(5)?,
-        links: serde_json::from_str(&links).map_err(|_| corrupt("links are not a JSON list"))?,
+        links: serde_json::from_slice(links.as_bytes())
+            .map_err(|_| corrupt("links are not a JSON list"))?,
         state: State::parse(&state).ok_or_else(|| corrupt("an unknown state"))?,
         revision: r.get(8)?,
         created_at: r.get(9)?,
@@ -534,7 +535,8 @@ fn revision_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Revision> {
         revision: r.get(0)?,
         at: r.get(1)?,
         change: Change::parse(&change).ok_or_else(|| corrupt("an unknown change"))?,
-        previous: serde_json::from_str(&previous).map_err(|_| corrupt("previous is not JSON"))?,
+        previous: serde_json::from_slice(previous.as_bytes())
+            .map_err(|_| corrupt("previous is not JSON"))?,
         reason: r.get(4)?,
         source: r.get(5)?,
         actor: actor

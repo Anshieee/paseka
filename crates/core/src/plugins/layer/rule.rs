@@ -124,7 +124,8 @@ impl Schema {
     /// flat form, a missing `required`, `min` or `max` on a text or bool or above each other, a
     /// unit that is not a text of 1 to 200 characters.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let doc: Value = serde_json::from_str(text).map_err(|_| "it is not JSON".to_owned())?;
+        let doc: Value =
+            serde_json::from_slice(text.as_bytes()).map_err(|_| "it is not JSON".to_owned())?;
         let doc = doc.as_object().ok_or("it is not an object")?;
         if let Some(key) = doc
             .keys()

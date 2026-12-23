@@ -553,7 +553,7 @@ pub fn parse(
 ) -> Option<DaySummary> {
     let start = answer.find('{')?;
     let end = answer.rfind('}')?;
-    let value: Value = serde_json::from_str(answer.get(start..=end)?).ok()?;
+    let value: Value = serde_json::from_slice(answer.get(start..=end)?.as_bytes()).ok()?;
     let object = value.as_object()?;
     let text = object.get("text")?.as_str()?.trim();
     if text.is_empty() {

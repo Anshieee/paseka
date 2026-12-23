@@ -349,7 +349,7 @@ pub(super) fn corrupt(what: &str) -> rusqlite::Error {
 }
 
 fn json_map(text: &str) -> rusqlite::Result<Map<String, Value>> {
-    match serde_json::from_str(text) {
+    match serde_json::from_slice(text.as_bytes()) {
         Ok(Value::Object(m)) => Ok(m),
         _ => Err(corrupt("value is not a JSON object")),
     }
@@ -399,7 +399,7 @@ fn time_values(time: &Time) -> Vec<Sql> {
 
 /// The `day` of a record as delivered, none when it has none.
 fn delivered_day(delivered: &str) -> Option<String> {
-    let record: Value = serde_json::from_str(delivered).ok()?;
+    let record: Value = serde_json::from_slice(delivered.as_bytes()).ok()?;
     record.get("day")?.as_str().map(str::to_owned)
 }
 
@@ -739,7 +739,8 @@ impl Cx<'_> {
             }
             return Ok(Some(id));
         };
-        let same = serde_json::from_str::<Value>(&delivered).is_ok_and(|d| &d == p.delivered);
+        let same =
+            serde_json::from_slice::<Value>(delivered.as_bytes()).is_ok_and(|d| &d == p.delivered);
         if same && !removed {
             touch()?;
             return Ok(None);
@@ -1124,7 +1125,7 @@ impl Layer {
                 cause: Cause::parse(&cause).ok_or_else(|| corrupt("an unknown cause"))?,
                 source_ref: r.get(3)?,
                 reason: r.get(4)?,
-                previous: serde_json::from_str(&previous)
+                previous: serde_json::from_slice(previous.as_bytes())
                     .map_err(|_| corrupt("previous is not JSON"))?,
             })
         })?;
@@ -1144,7 +1145,7 @@ fn read(conn: &Connection, row: Row) -> Result<Record, Error> {
             source: r.get(0)?,
             writer: r.get(1)?,
             source_ref: r.get(2)?,
-            delivered: serde_json::from_str(&delivered)
+            delivered: serde_json::from_slice(delivered.as_bytes())
                 .map_err(|_| corrupt("delivered is not JSON"))?,
             last_seen: r.get(4)?,
             removed: r.get(5)?,

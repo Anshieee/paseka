@@ -712,7 +712,7 @@ fn shape(
         fields.push(("tool_name", json_str(name)));
     }
     if let Some(calls) = &m.tool_calls {
-        let calls: Value = serde_json::from_str(calls)?;
+        let calls: Value = serde_json::from_slice(calls.as_bytes())?;
         fields.push(("tool_calls", py_json(&calls)));
     }
     if anchor == Some(m.n) {

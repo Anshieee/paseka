@@ -222,7 +222,7 @@ pub fn create(
     now: i64,
 ) -> Result<String, String> {
     let out = run(cli, &create_args(wanted, tz, now))?;
-    let answer: Value = serde_json::from_str(out.trim())
+    let answer: Value = serde_json::from_slice(out.trim().as_bytes())
         .map_err(|_| "the hive's CLI create answered no JSON".to_owned())?;
     answer["id"]
         .as_str()

@@ -376,7 +376,7 @@ pub(crate) fn object(text: &str) -> Result<Map<String, Value>, Malformed> {
             .ok_or("unclosed code fence")?
             .trim();
     }
-    match serde_json::from_str(text) {
+    match serde_json::from_slice(text.as_bytes()) {
         Ok(Value::Object(map)) => Ok(map),
         Ok(_) => Err("answer is not a JSON object"),
         Err(_) => Err("answer is not JSON"),

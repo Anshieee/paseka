@@ -890,7 +890,7 @@ fn update_events(
 /// store did not hand on, which stays `uncertain`.
 fn handoff_original(id: &str, packet: &[u8]) -> Option<String> {
     let packet: Value = serde_json::from_slice(packet).ok()?;
-    let payload: Value = serde_json::from_str(packet["payload"].as_str()?).ok()?;
+    let payload: Value = serde_json::from_slice(packet["payload"].as_str()?.as_bytes()).ok()?;
     let original = payload["uncertain_event"].as_str()?;
     (uncertain_event_id(original) == id).then(|| original.to_owned())
 }

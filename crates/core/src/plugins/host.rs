@@ -850,8 +850,8 @@ impl Host {
         };
         let mut done = 0;
         for d in due {
-            let payload =
-                serde_json::from_str::<Map<String, Value>>(&d.payload).unwrap_or_default();
+            let payload = serde_json::from_slice::<Map<String, Value>>(d.payload.as_bytes())
+                .unwrap_or_default();
             let event = Event {
                 id: d.outbox_id.to_string(),
                 name: d.name.clone(),

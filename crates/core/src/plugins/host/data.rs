@@ -688,7 +688,7 @@ impl Host {
             .kept_type(data_type)
             .map_err(internal)?
             .ok_or_else(|| internal(format!("the layer keeps no {data_type}")))?;
-        let payload: Value = serde_json::from_str(&due.payload)
+        let payload: Value = serde_json::from_slice(due.payload.as_bytes())
             .map_err(|e| internal(format!("event {}: payload: {e}", due.outbox_id)))?;
         let records = payload
             .get("records")

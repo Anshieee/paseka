@@ -138,7 +138,7 @@ fn cut(text: &str, max: usize) -> String {
 pub fn story_of(answer: &str) -> Option<BugStory> {
     let start = answer.find('{')?;
     let end = answer.rfind('}')?;
-    let story: BugStory = serde_json::from_str(answer.get(start..=end)?).ok()?;
+    let story: BugStory = serde_json::from_slice(answer.get(start..=end)?.as_bytes()).ok()?;
     (!story.title.trim().is_empty()).then_some(story)
 }
 

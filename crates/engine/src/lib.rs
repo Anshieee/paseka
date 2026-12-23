@@ -4,6 +4,7 @@
 //! `AGENTS.md` and `docs/dev/architecture/adr/0001-*.md`.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 pub mod agent;
 pub mod aim_explore;

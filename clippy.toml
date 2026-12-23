@@ -1,2 +1,5 @@
 allow-unwrap-in-tests = true
 allow-print-in-tests = true
+disallowed-methods = [
+  { path = "serde_json::from_str", reason = "it links a second JSON reader beside the one of `serde_json::from_slice(text.as_bytes())` (ADR-0027 section 5, R2)" },
+]

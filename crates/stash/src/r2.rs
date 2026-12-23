@@ -95,7 +95,7 @@ impl Target {
     /// non-empty string without whitespace, an endpoint not `https://`, a bucket outside
     /// `[a-z0-9-]`.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(text) else {
+        let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(text.as_bytes()) else {
             return Err("the value is not a JSON object".to_owned());
         };
         let field = |name: &str| match fields.get(name) {

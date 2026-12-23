@@ -720,7 +720,8 @@ fn anchors(redactor: Redactor, rows: &[Row]) -> Anchors {
     for row in rows {
         for (id, name, input) in row.tool_uses() {
             let args = redact_compaction(redactor, &arguments(input));
-            let parsed: Value = serde_json::from_str(&args).unwrap_or(Value::String(args));
+            let parsed: Value =
+                serde_json::from_slice(args.as_bytes()).unwrap_or(Value::String(args));
             collect_paths_from_json(&parsed, &mut a.relevant_files);
             let input = match parsed {
                 Value::Object(map) => map,
@@ -880,7 +881,7 @@ pub(super) fn event_stub(text: &str, n: u64) -> String {
         .rev()
         .map(py_strip)
         .find(|line| line.starts_with('{'))
-        .and_then(|line| serde_json::from_str::<Map<String, Value>>(line).ok());
+        .and_then(|line| serde_json::from_slice::<Map<String, Value>>(line.as_bytes()).ok());
     let field = |key: &str| {
         payload
             .as_ref()

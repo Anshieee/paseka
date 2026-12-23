@@ -137,7 +137,9 @@ pub fn title(
     let object = text
         .find('{')
         .zip(text.rfind('}'))
-        .and_then(|(from, to)| serde_json::from_str::<Value>(text.get(from..=to)?).ok())
+        .and_then(|(from, to)| {
+            serde_json::from_slice::<Value>(text.get(from..=to)?.as_bytes()).ok()
+        })
         .ok_or("the title answer holds no JSON object")?;
     let field = |name: &str, max: usize| {
         object

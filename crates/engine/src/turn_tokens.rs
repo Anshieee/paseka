@@ -116,7 +116,8 @@ impl Input {
             .and_then(OsStr::to_str)
             .ok_or_else(|| malformed("the file name is not UTF-8".to_owned()))?;
         let text = std::fs::read_to_string(path).map_err(|e| Error::Read(path.to_owned(), e))?;
-        let value: Value = serde_json::from_str(&text).map_err(|e| malformed(e.to_string()))?;
+        let value: Value =
+            serde_json::from_slice(text.as_bytes()).map_err(|e| malformed(e.to_string()))?;
         let Value::Object(mut fields) = value else {
             return Err(malformed("not a JSON object".to_owned()));
         };

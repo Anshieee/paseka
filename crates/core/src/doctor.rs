@@ -1696,7 +1696,7 @@ pub fn newest_release(api: &str, channel: Channel) -> Result<Newest, String> {
         let url = format!("{base}/latest");
         match release_api(&url)? {
             (200, body) => {
-                return serde_json::from_str(&body)
+                return serde_json::from_slice(body.as_bytes())
                     .ok()
                     .as_ref()
                     .and_then(tag_name)
@@ -1712,7 +1712,7 @@ pub fn newest_release(api: &str, channel: Channel) -> Result<Newest, String> {
     }
     let url = format!("{base}?per_page={RELEASE_PAGE}");
     match release_api(&url)? {
-        (200, body) => match serde_json::from_str::<serde_json::Value>(&body) {
+        (200, body) => match serde_json::from_slice::<serde_json::Value>(body.as_bytes()) {
             Ok(serde_json::Value::Array(list)) if list.is_empty() => {
                 Err(format!("{RELEASE_REPO} has no release yet"))
             }

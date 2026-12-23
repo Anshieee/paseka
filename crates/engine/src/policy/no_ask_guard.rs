@@ -431,7 +431,8 @@ fn parse(answer: &str) -> Result<Ruling, String> {
         .zip(answer.rfind('}'))
         .filter(|(start, end)| start < end)
         .ok_or_else(|| "no JSON object".to_owned())?;
-    let data: Value = serde_json::from_str(&answer[span.0..=span.1]).map_err(|e| e.to_string())?;
+    let data: Value =
+        serde_json::from_slice(&answer.as_bytes()[span.0..=span.1]).map_err(|e| e.to_string())?;
     let verdict = match data.get("verdict") {
         Some(Value::String(v)) if v == "extra" => "extra",
         Some(Value::String(v)) if v == "legit" => "legit",

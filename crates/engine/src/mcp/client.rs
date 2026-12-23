@@ -849,7 +849,7 @@ fn event_stream(conn: &mut Conn<TcpStream>, head: &Head, id: u64) -> Result<Valu
             let Some(data) = data.filter(|d| !d.is_empty()) else {
                 continue;
             };
-            let message = serde_json::from_str::<Value>(&data).map_err(|e| {
+            let message = serde_json::from_slice::<Value>(data.as_bytes()).map_err(|e| {
                 Failure::rpc(PARSE_ERROR, format!("Failed to parse SSE message: {e}"))
             })?;
             if let Some(result) = response(&message, id) {

@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-11-18
-Affects: crates/engine, crates/api, crates/backup, crates/channels, crates/connector-custom, crates/connector-google, crates/connector-test, crates/core, crates/feedback, crates/garden, crates/hive-mcp, crates/intake, crates/memory, crates/plugin-activity, crates/plugin-finances, crates/plugin-garmin, crates/plugin-nutrition, crates/priv
+Affects: crates/engine, crates/api, crates/backup, crates/channels, crates/connector-custom, crates/connector-google, crates/connector-test, crates/core, crates/feedback, crates/garden, crates/hive-mcp, crates/intake, crates/memory, crates/plugin-activity, crates/plugin-finances, crates/plugin-garmin, crates/plugin-nutrition, crates/priv, crates/stash
 Takes over: ADR-0053, ADR-0132, ADR-0164 (the last section).
 
 ## Context
@@ -98,7 +98,7 @@ crate and merge, is `git show 71cfaa33:docs/dev/architecture/engine-size.md`.
 | Reduction | Saving | Risk |
 |---|---|---|
 | R1, applied by the amendment of 2026-12-21. Packed relative relocations: the build script `crates/pack_relocs.rs` of section 6, for musl (a build script survives CI's global `RUSTFLAGS`) | 98,232 B | Low: GNU ld 2.38 or later, and a musl that applies `DT_RELR` (1.2.4 or later; Rust's own is 1.2.5) |
-| R2. One JSON reader: `serde_json::from_slice(text.as_bytes())` at every `from_str` of the crate | 16,384 B | Low: the same value or error; nothing keeps a new `from_str` out |
+| R2, applied in `crates/engine`, `crates/core` and `crates/stash`. One JSON reader: `serde_json::from_slice(text.as_bytes())` in place of every `serde_json::from_str` outside tests. `clippy.toml` disallows `serde_json::from_str`, and the crate roots turn `clippy::disallowed_methods` on outside tests. `crates/core/src/connectors/mcp.rs` alone streams through `Deserializer::from_reader`, to bound memory | 16,384 B in the engine | Low: the same value or error |
 | R3. `-C relocation-model=static`, no PIE | 102,904 B, or 4,672 B after R1 | No ASLR for the engine; a rustflag in every build of the release. The owner's reserve |
 | R4. No unwind tables, by a linker script without `.eh_frame` | 213,000 B | `RUST_BACKTRACE` shows no frames; the script follows one binutils version. The owner's reserve |
 | R5. The MCP client in a helper process, as `ulei-web` is | 75,000 to 85,000 B, estimated | A second process, wire and failure mode, and a deviation from the reference. The owner's reserve |

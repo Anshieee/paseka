@@ -540,7 +540,7 @@ fn last_record(log: &Path, name: &str) -> Result<Option<RunRecord>, String> {
     let mut last = None;
     for (n, line) in BufReader::new(file).lines().enumerate() {
         let line = line.map_err(|e| format!("{}: {e}", log.display()))?;
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+        let Ok(value) = serde_json::from_slice::<Value>(line.as_bytes()) else {
             continue;
         };
         if value.get("connector").and_then(Value::as_str) != Some(name) {
