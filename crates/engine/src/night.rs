@@ -266,7 +266,7 @@ impl Settings {
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
-        let optional_path = |setting: Setting| match config.path(setting, env(setting.env)) {
+        let optional_path = |setting: Setting| match config.path(setting, env) {
             Ok(path) => Ok(Some(path)),
             Err(config::Error::Missing(_)) => Ok(None),
             Err(e) => Err(e),
@@ -277,24 +277,23 @@ impl Settings {
             fault: Fault::Invalid(rule),
         };
         let route = config
-            .text(ROUTE, env(ROUTE.env))?
+            .text(ROUTE, env)?
             .unwrap_or_else(|| DEFAULT_ROUTE.to_owned());
         if !crate::serve::is_route_alias(&route) {
             return Err(invalid(ROUTE, "must be a qb route alias"));
         }
         let usd = |setting: Setting, default: f64| {
-            let value = config.number(setting, env(setting.env), default)?;
+            let value = config.number(setting, env, default)?;
             if value < 0.0 {
                 return Err(invalid(setting, "must be 0 or more"));
             }
             Ok(value)
         };
-        let max_usd = config.optional_number(MAX_USD, env(MAX_USD.env))?;
+        let max_usd = config.optional_number(MAX_USD, env)?;
         if max_usd.is_some_and(|limit| limit < 0.0) {
             return Err(invalid(MAX_USD, "must be 0 or more"));
         }
-        let weekly_share =
-            config.number(WEEKLY_SHARE, env(WEEKLY_SHARE.env), DEFAULT_WEEKLY_SHARE)?;
+        let weekly_share = config.number(WEEKLY_SHARE, env, DEFAULT_WEEKLY_SHARE)?;
         if weekly_share <= 0.0 || weekly_share > 1.0 {
             return Err(invalid(WEEKLY_SHARE, "must be above 0 and at most 1"));
         }
@@ -304,32 +303,27 @@ impl Settings {
             cache_read: usd(PRICE_CACHE_READ, spend::Prices::DEFAULT.cache_read)?,
             cache_write: usd(PRICE_CACHE_WRITE, spend::Prices::DEFAULT.cache_write)?,
         };
-        let max_prompt_tokens = wide(config.positive(
-            MAX_PROMPT_TOKENS,
-            env(MAX_PROMPT_TOKENS.env),
-            narrow(DEFAULT_MAX_PROMPT_TOKENS),
-        )?);
+        let max_prompt_tokens =
+            wide(config.positive(MAX_PROMPT_TOKENS, env, narrow(DEFAULT_MAX_PROMPT_TOKENS))?);
         let (low, high) = PROMPT_TOKENS_RANGE;
         if !(low..=high).contains(&max_prompt_tokens) {
             return Err(invalid(MAX_PROMPT_TOKENS, "must be 1000 to 100000"));
         }
-        let max_tokens =
-            wide(config.positive(MAX_TOKENS, env(MAX_TOKENS.env), narrow(DEFAULT_MAX_TOKENS))?);
+        let max_tokens = wide(config.positive(MAX_TOKENS, env, narrow(DEFAULT_MAX_TOKENS))?);
         let timeout = config
-            .timeout(TIMEOUT, env(TIMEOUT.env), DEFAULT_TIMEOUT)?
+            .timeout(TIMEOUT, env, DEFAULT_TIMEOUT)?
             .unwrap_or(config::MAX_TIMEOUT);
-        let seed_batch = config.positive(SEED_BATCH, env(SEED_BATCH.env), DEFAULT_SEED_BATCH)?;
+        let seed_batch = config.positive(SEED_BATCH, env, DEFAULT_SEED_BATCH)?;
         if seed_batch > MAX_SEED_BATCH {
             return Err(invalid(SEED_BATCH, "must be 1 to 100"));
         }
         let judge_max_usd = usd(JUDGE_MAX_USD, DEFAULT_JUDGE_MAX_USD)?;
-        let judge_batch =
-            config.positive(JUDGE_BATCH, env(JUDGE_BATCH.env), DEFAULT_JUDGE_BATCH)?;
+        let judge_batch = config.positive(JUDGE_BATCH, env, DEFAULT_JUDGE_BATCH)?;
         if judge_batch > MAX_JUDGE_BATCH {
             return Err(invalid(JUDGE_BATCH, "must be 1 to 100"));
         }
         let mut sources: Vec<String> = Vec::new();
-        for source in config.names(SOURCES, env(SOURCES.env)) {
+        for source in config.names(SOURCES, env) {
             if !sources.contains(&source) {
                 sources.push(source);
             }
@@ -338,8 +332,7 @@ impl Settings {
         if !every && sources.iter().any(|s| !is_source(s)) {
             return Err(invalid(SOURCES, "must list archive source names"));
         }
-        let message_chars =
-            config.positive(MESSAGE_CHARS, env(MESSAGE_CHARS.env), DEFAULT_MESSAGE_CHARS)?;
+        let message_chars = config.positive(MESSAGE_CHARS, env, DEFAULT_MESSAGE_CHARS)?;
         let (low, high) = MESSAGE_CHARS_RANGE;
         if !(low..=high).contains(&message_chars) {
             return Err(invalid(MESSAGE_CHARS, "must be 200 to 16384"));
@@ -414,7 +407,7 @@ fn bounded(
     default: usize,
     most: usize,
 ) -> Result<usize, config::Error> {
-    let n = config.positive(setting, env(setting.env), default)?;
+    let n = config.positive(setting, env, default)?;
     if n > most {
         return Err(config::Error::Item {
             key: setting.key.to_owned(),

@@ -173,7 +173,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Turn { config, verb, job }) => {
             let answer = match Config::read(config.as_deref(), &env)
-                .and_then(|config| config.path(config::C6_SOCKET, env(config::C6_SOCKET.env)))
+                .and_then(|config| config.path(config::C6_SOCKET, &env))
             {
                 Ok(socket) => executor::run(&socket, &verb, &job, &mut io::stdin().lock()),
                 Err(e) => executor::Answer {
@@ -455,7 +455,7 @@ fn report(config: Option<&Path>, out: Option<PathBuf>) -> Result<String, String>
     let failed = |e: &dyn std::fmt::Display| format!("paseka-engine report export: {e}");
     let setting = config::EVENTS_FILE;
     let events = Config::read(config, &env)
-        .and_then(|config| config.path(setting, env(setting.env)))
+        .and_then(|config| config.path(setting, &env))
         .map_err(|e| failed(&e))?;
     let out = match out {
         Some(out) => out,
@@ -536,7 +536,7 @@ fn night(options: &night::Options, path: Option<&Path>) -> (u8, String) {
 /// of the previous logical day with `generate` true; the part of the night's line saying what it
 /// answered.
 fn previous_day_summary(config: &Config) -> String {
-    let socket = match config.path(config::C6_SOCKET, env(config::C6_SOCKET.env)) {
+    let socket = match config.path(config::C6_SOCKET, &env) {
         Ok(socket) => socket,
         Err(e) => return format!("day summary skipped: {e}"),
     };
@@ -556,9 +556,9 @@ fn previous_day_summary(config: &Config) -> String {
 /// The owner's zone (`engine.timezone`, else the host's) and day start in seconds
 /// (`engine.day_start`) of the day summaries.
 fn summary_clock(config: &Config) -> Result<(Zone, i64), Box<dyn std::error::Error>> {
-    let timezone = config.text(config::TIMEZONE, env(config::TIMEZONE.env))?;
+    let timezone = config.text(config::TIMEZONE, &env)?;
     let day_start = config
-        .text(day_summary::DAY_START, env(day_summary::DAY_START.env))?
+        .text(day_summary::DAY_START, &env)?
         .as_deref()
         .map_or(0, day_summary::day_start_seconds);
     Ok((zone(timezone.as_deref())?, day_start))
@@ -616,7 +616,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
     };
     let required = |config: &Config, setting: config::Setting| {
         config
-            .text(setting, env(setting.env))?
+            .text(setting, &env)?
             .ok_or(config::Error::Missing(setting))
     };
     let config = match Config::read(path, &env) {
@@ -627,7 +627,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         eprintln!("paseka-engine: {warning}");
     }
     let settings = (|| {
-        let socket = config.path(config::C6_SOCKET, env(config::C6_SOCKET.env))?;
+        let socket = config.path(config::C6_SOCKET, &env)?;
         let owner = required(&config, config::OWNER_SESSION)?;
         if journal::check_key(&owner).is_err() {
             return Err(invalid(config::OWNER_SESSION, "must have 1 to 128 chars"));
@@ -637,25 +637,18 @@ fn serve(path: Option<&Path>) -> (u8, String) {
             return Err(invalid(config::DEFAULT_ROUTE, "must be a qb route alias"));
         }
         let compression = config
-            .text(
-                config::COMPRESSION_ROUTE,
-                env(config::COMPRESSION_ROUTE.env),
-            )?
+            .text(config::COMPRESSION_ROUTE, &env)?
             .unwrap_or_else(|| compress::DEFAULT_ROUTE.to_owned());
         let night = config
-            .text(night::ROUTE, env(night::ROUTE.env))?
+            .text(night::ROUTE, &env)?
             .unwrap_or_else(|| night::DEFAULT_ROUTE.to_owned());
-        let db = config.path(config::JOURNAL, env(config::JOURNAL.env))?;
+        let db = config.path(config::JOURNAL, &env)?;
         // Each turn reads the core again; a fault found here refuses the start, not every turn.
         Core::from_settings(&config, &env)?;
-        let budget = config.timeout(
-            config::OWNER_CALL_BUDGET,
-            env(config::OWNER_CALL_BUDGET.env),
-            DEFAULT_OWNER_CALL_BUDGET,
-        )?;
-        let detaching = serve::detaching(&config, env(config::DETACH_AFTER.env))?;
+        let budget = config.timeout(config::OWNER_CALL_BUDGET, &env, DEFAULT_OWNER_CALL_BUDGET)?;
+        let detaching = serve::detaching(&config, &env)?;
         let language = config.language()?;
-        let inbox = match config.path(config::INBOX_SOCKET, env(config::INBOX_SOCKET.env)) {
+        let inbox = match config.path(config::INBOX_SOCKET, &env) {
             Ok(inbox) => Some(inbox),
             Err(config::Error::Missing(_)) => None,
             Err(e) => return Err(e),
@@ -736,7 +729,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
 /// cannot be read is UTC, with one stderr line.
 fn day_summaries(config: &Config) -> Result<day_summary::Summaries, String> {
     let timezone = config
-        .text(config::TIMEZONE, env(config::TIMEZONE.env))
+        .text(config::TIMEZONE, &env)
         .map_err(|e| e.to_string())?;
     let zone = zone(timezone.as_deref()).unwrap_or_else(|e| {
         eprintln!("paseka-engine: day summaries: time zone: {e}; using UTC");
@@ -790,7 +783,7 @@ fn stop_on_signals(stopper: Stopper, writer: Writer) -> io::Result<()> {
 /// read.
 fn windows(config: &Config, configured: &[&str]) -> Pins {
     let routes = config
-        .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
+        .path(config::QB_SOCKET, &env)
         .map_err(|e| e.to_string())
         .and_then(|socket| gateway_routes(&socket).map_err(|e| e.to_string()));
     let line = window::line(
@@ -923,14 +916,11 @@ impl Runner for Turns {
         &self,
         request: &paseka_engine::wire::c6::DraftBugReportRequest,
     ) -> paseka_engine::wire::c6::DraftBugReport {
-        let paths = self
-            .config
-            .path(config::JOURNAL, env(config::JOURNAL.env))
-            .and_then(|db| {
-                self.config
-                    .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
-                    .map(|socket| (db, socket))
-            });
+        let paths = self.config.path(config::JOURNAL, &env).and_then(|db| {
+            self.config
+                .path(config::QB_SOCKET, &env)
+                .map(|socket| (db, socket))
+        });
         match paths {
             Ok((db, socket)) => paseka_engine::feedback::draft_bug_report(&db, &socket, request),
             Err(e) => paseka_engine::wire::c6::DraftBugReport {
@@ -967,7 +957,7 @@ impl Runner for Turns {
         let internal = |e: &dyn std::fmt::Display| (ErrorCode::Internal, e.to_string());
         let db = self
             .config
-            .path(config::JOURNAL, env(config::JOURNAL.env))
+            .path(config::JOURNAL, &env)
             .map_err(|e| internal(&e))?;
         let seeds = Seed::of(Core::seeds(&self.config, &env).map_err(|e| internal(&e))?);
         let now = unix_now();
@@ -1053,7 +1043,7 @@ impl Runner for Turns {
         }
         let socket = self
             .config
-            .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
+            .path(config::QB_SOCKET, &env)
             .map_err(|e| e.to_string())?;
         hive::title(
             &Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT),
@@ -1065,7 +1055,7 @@ impl Runner for Turns {
     fn lists_route(&self, alias: &str) -> Result<bool, String> {
         let socket = self
             .config
-            .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
+            .path(config::QB_SOCKET, &env)
             .map_err(|e| e.to_string())?;
         let routes = gateway_routes(&socket).map_err(|e| e.to_string())?;
         let listed = routes.routes.iter().any(|r| r.alias == alias);
@@ -1107,31 +1097,18 @@ fn journaled(
     pins: &Pins,
 ) -> Result<Ran, (u8, String)> {
     let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("paseka-engine: {e}"));
-    let socket = config
-        .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
-        .map_err(|e| fail(&e))?;
-    let db = config
-        .path(config::JOURNAL, env(config::JOURNAL.env))
-        .map_err(|e| fail(&e))?;
-    let terminal_output = config
-        .path(config::TERMINAL_OUTPUT, env(config::TERMINAL_OUTPUT.env))
-        .map_err(|e| fail(&e))?;
-    let (batch_timeout, max_steps, empty_guard) = loop_settings(config).map_err(|e| fail(&e))?;
-    let service = service(config).map_err(|e| fail(&*e))?;
-    let (brain, timezone) = owner_turn::brain(config, &env).map_err(|e| fail(&e))?;
-    let redactor = owner_turn::redactor(config, &env);
-    let (mut tools, servers) =
-        owner_turn::tools(config, &env, &terminal_output, service, &brain, redactor)
-            .map_err(|e| fail(&*e))?;
     let progress = detach.map(|detach| Arc::clone(detach.progress()));
-    let (mut chain, origin) = policies(
-        config,
-        run,
-        (&db, &terminal_output, &socket),
-        cache,
-        progress.clone(),
-    )
-    .map_err(|e| fail(&*e))?;
+    let TurnSettings {
+        socket,
+        db,
+        limits: (batch_timeout, max_steps, empty_guard),
+        brain,
+        timezone,
+        mut tools,
+        servers,
+        mut chain,
+        origin,
+    } = turn_settings(config, run, cache, progress.clone()).map_err(|e| fail(&*e))?;
     let cwd = std::env::current_dir().map_err(|e| fail(&format!("working directory: {e}")))?;
 
     let (writer, journal, (session, base)) = open_journal(&db, run).map_err(|e| fail(&e))?;
@@ -1323,8 +1300,8 @@ fn idle_compaction(
     session: u64,
     interrupt: &Interrupt,
 ) -> Result<Option<Vec<Message>>, Box<dyn std::error::Error>> {
-    let socket = config.path(config::QB_SOCKET, env(config::QB_SOCKET.env))?;
-    let db = config.path(config::JOURNAL, env(config::JOURNAL.env))?;
+    let socket = config.path(config::QB_SOCKET, &env)?;
+    let db = config.path(config::JOURNAL, &env)?;
     let journal = Journal::open_read_only(&db)?;
     let stored = journal.session_by_id(session)?;
     let default = journal
@@ -1335,7 +1312,7 @@ fn idle_compaction(
         .route_positive(config::ROUTE_MAX_TOKENS, route, &env)?
         .unwrap_or(MAX_TOKENS);
     let context_length = context_length(config, &socket, route, pins)?;
-    let timezone = config.text(config::TIMEZONE, env(config::TIMEZONE.env))?;
+    let timezone = config.text(config::TIMEZONE, &env)?;
     let (compressor, window) = compressor(
         config,
         &socket,
@@ -1371,7 +1348,7 @@ fn plugin_host(config: &Config, servers: &[Server]) -> Option<PluginHost> {
     if !servers.iter().any(|server| server.name == plugins::SERVER) {
         return None;
     }
-    match config.path(config::PLUGINS_SOCKET, env(config::PLUGINS_SOCKET.env)) {
+    match config.path(config::PLUGINS_SOCKET, &env) {
         Ok(socket) => Some(PluginHost::new(socket)),
         Err(config::Error::Missing(_)) => None,
         Err(e) => {
@@ -1422,7 +1399,7 @@ fn goal_offer(
     if origin != Origin::TopLevelOwner {
         return (None, None);
     }
-    let socket = match config.path(config::PLUGINS_SOCKET, env(config::PLUGINS_SOCKET.env)) {
+    let socket = match config.path(config::PLUGINS_SOCKET, &env) {
         Ok(socket) => socket,
         Err(config::Error::Missing(_)) => return (None, None),
         Err(e) => {
@@ -1585,9 +1562,55 @@ fn timing(trace: Option<&Trace>, run: &Run, outcome: &Outcome, first: Option<f64
     );
 }
 
+/// What a turn reads of its settings before it opens the journal.
+struct TurnSettings {
+    socket: PathBuf,
+    db: PathBuf,
+    /// As [`loop_settings`] returns them.
+    limits: (Option<Duration>, usize, bool),
+    brain: Brain,
+    timezone: Option<String>,
+    tools: Registry,
+    servers: Vec<Server>,
+    chain: Chain,
+    origin: Origin,
+}
+
+/// The settings of the turn `run` under `config`, or the first fault in reading order; `cache`
+/// and `progress` go to [`policies`].
+fn turn_settings(
+    config: &Config,
+    run: &Run,
+    cache: Option<CacheMode>,
+    progress: Option<Arc<Progress>>,
+) -> Result<TurnSettings, Box<dyn std::error::Error>> {
+    let socket = config.path(config::QB_SOCKET, &env)?;
+    let db = config.path(config::JOURNAL, &env)?;
+    let terminal_output = config.path(config::TERMINAL_OUTPUT, &env)?;
+    let limits = loop_settings(config)?;
+    let service = service(config)?;
+    let (brain, timezone) = owner_turn::brain(config, &env)?;
+    let redactor = owner_turn::redactor(config, &env);
+    let (tools, servers) =
+        owner_turn::tools(config, &env, &terminal_output, service, &brain, redactor)?;
+    let paths = (db.as_path(), terminal_output.as_path(), socket.as_path());
+    let (chain, origin) = policies(config, run, paths, cache, progress)?;
+    Ok(TurnSettings {
+        socket,
+        db,
+        limits,
+        brain,
+        timezone,
+        tools,
+        servers,
+        chain,
+        origin,
+    })
+}
+
 /// The service unit of the engine under the settings of `config`, when it runs in one.
 fn service(config: &Config) -> Result<Option<ServiceUnit>, Box<dyn std::error::Error>> {
-    let unit = config.text(config::SERVICE_UNIT, env(config::SERVICE_UNIT.env))?;
+    let unit = config.text(config::SERVICE_UNIT, &env)?;
     let under_systemd = env("INVOCATION_ID").is_some_and(|id| !id.is_empty());
     Ok(ServiceUnit::discover(
         unit.as_deref(),
@@ -1598,7 +1621,7 @@ fn service(config: &Config) -> Result<Option<ServiceUnit>, Box<dyn std::error::E
 
 /// The prompt cache mode of every request under the settings of `config`.
 fn prompt_cache(config: &Config) -> Result<Option<CacheMode>, config::Error> {
-    config.cache_mode(config::PROMPT_CACHE, env(config::PROMPT_CACHE.env))
+    config.cache_mode(config::PROMPT_CACHE, &env)
 }
 
 /// The tool batch deadline, the step limit and the empty-reply guard under the settings of
@@ -1606,19 +1629,11 @@ fn prompt_cache(config: &Config) -> Result<Option<CacheMode>, config::Error> {
 fn loop_settings(config: &Config) -> Result<(Option<Duration>, usize, bool), config::Error> {
     let batch_timeout = config.timeout(
         config::CONCURRENT_TOOL_TIMEOUT,
-        env(config::CONCURRENT_TOOL_TIMEOUT.env),
+        &env,
         DEFAULT_CONCURRENT_TOOL_TIMEOUT,
     )?;
-    let max_steps = config.limit(
-        config::MAX_STEPS,
-        env(config::MAX_STEPS.env),
-        DEFAULT_MAX_STEPS,
-    )?;
-    let empty_guard = config.switch(
-        config::EMPTY_RESPONSE_GUARD,
-        env(config::EMPTY_RESPONSE_GUARD.env),
-        true,
-    );
+    let max_steps = config.limit(config::MAX_STEPS, &env, DEFAULT_MAX_STEPS)?;
+    let empty_guard = config.switch(config::EMPTY_RESPONSE_GUARD, &env, true);
     Ok((batch_timeout, max_steps, empty_guard))
 }
 
@@ -1686,7 +1701,7 @@ fn policies(
     let hardline = Hardline::new(
         env("HOME").map(PathBuf::from),
         terminal_output.join("blocked-scripts"),
-        config.malformed_grep(malformed, env(malformed.env))?,
+        config.malformed_grep(malformed, &env)?,
         owner_turn::redactor(config, &env),
     );
     let guard = StateDbGuard::new(db.to_path_buf())?;
@@ -1698,7 +1713,7 @@ fn policies(
     policies.push(Box::new(guard));
     policies.push(Box::new(OwnerUrgent::default()));
     let reminder = config::TURN_REMINDER_FILE;
-    if let Some(text) = config.file_text(reminder, env(reminder.env))? {
+    if let Some(text) = config.file_text(reminder, &env)? {
         policies.push(Box::new(TurnReminder::new(text)));
     }
     if let Some(guard) = no_ask_guard(config, socket, &run.session, cache)? {
@@ -1707,7 +1722,7 @@ fn policies(
     policies.push(Box::new(ToolGuardrails::new(
         GuardrailConfig::from_settings(config, &env)?,
     )));
-    let main = config.text(config::MAIN_CHANNEL, env(config::MAIN_CHANNEL.env))?;
+    let main = config.text(config::MAIN_CHANNEL, &env)?;
     let origin = Origin::of(run.sender, run.channel.as_deref(), main.as_deref());
     Ok((Chain::new(policies), origin))
 }
@@ -1720,29 +1735,21 @@ fn no_ask_guard(
     session: &str,
     cache: Option<CacheMode>,
 ) -> Result<Option<NoAskGuard>, config::Error> {
-    let Some(route) = config.text(
-        config::NO_ASK_GUARD_ROUTE,
-        env(config::NO_ASK_GUARD_ROUTE.env),
-    )?
-    else {
+    let Some(route) = config.text(config::NO_ASK_GUARD_ROUTE, &env)? else {
         return Ok(None);
     };
     let template = |setting: config::Setting, fields: &[&str]| {
         let text = config
-            .file_text(setting, env(setting.env))?
+            .file_text(setting, &env)?
             .ok_or(config::Error::Missing(setting))?;
         TextTemplate::parse(&text, fields)
             .map_err(|reason| config::Error::Template(setting, reason))
     };
     let note = template(config::NO_ASK_GUARD_NOTE_FILE, NOTE_FIELDS)?;
     let instructions = template(config::NO_ASK_GUARD_INSTRUCTIONS_FILE, INSTRUCTION_FIELDS)?;
-    let log = config.path(config::NO_ASK_GUARD_LOG, env(config::NO_ASK_GUARD_LOG.env))?;
+    let log = config.path(config::NO_ASK_GUARD_LOG, &env)?;
     let timeout = config
-        .timeout(
-            config::NO_ASK_GUARD_TIMEOUT,
-            env(config::NO_ASK_GUARD_TIMEOUT.env),
-            DEFAULT_TIMEOUT,
-        )?
+        .timeout(config::NO_ASK_GUARD_TIMEOUT, &env, DEFAULT_TIMEOUT)?
         .unwrap_or(config::MAX_TIMEOUT);
     let classifier = Classifier {
         client: Client::new(socket, CONNECT_TIMEOUT, timeout),
@@ -1917,7 +1924,7 @@ fn turn_context(
 /// The trace of turn `next` when `engine.trace_file` or `engine.events_file` is set; a setting
 /// that cannot be used is one stderr line and that file off, never a failed turn.
 fn trace_of(config: &Config, next: journal::Turn) -> Option<Trace> {
-    let file = |setting: config::Setting| match config.path(setting, env(setting.env)) {
+    let file = |setting: config::Setting| match config.path(setting, &env) {
         Ok(path) => Some(path),
         Err(config::Error::Missing(_)) => None,
         Err(e) => {
@@ -1936,14 +1943,14 @@ fn trace_of(config: &Config, next: journal::Turn) -> Option<Trace> {
 /// The core profile block of the file `garden.core_file` names, read now; empty when the key is
 /// unset or the file is absent or empty. An unreadable file is one stderr line and no block.
 fn core_block(config: &Config) -> Result<String, config::Error> {
-    let file = match config.path(config::GARDEN_CORE_FILE, env(config::GARDEN_CORE_FILE.env)) {
+    let file = match config.path(config::GARDEN_CORE_FILE, &env) {
         Ok(file) => file,
         Err(config::Error::Missing(_)) => return Ok(String::new()),
         Err(e) => return Err(e),
     };
     let char_limit = config.positive(
         config::GARDEN_CORE_CHAR_LIMIT,
-        env(config::GARDEN_CORE_CHAR_LIMIT.env),
+        &env,
         DEFAULT_CORE_CHAR_LIMIT,
     )?;
     Ok(CoreProfile { file, char_limit }

@@ -105,17 +105,13 @@ impl Offered {
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
-        let servers = config.names(config::MCP_SERVERS, env(config::MCP_SERVERS.env));
+        let servers = config.names(config::MCP_SERVERS, env);
         let named = |server: &str| servers.iter().any(|name| name == server);
         Ok(Self {
-            web: config
-                .text(config::WEB_HELPER, env(config::WEB_HELPER.env))?
-                .is_some(),
+            web: config.text(config::WEB_HELPER, env)?.is_some(),
             hive: named(crate::hive::SERVER),
             skills: named(crate::tools::plugins::SERVER)
-                && config
-                    .path(config::SKILLS_DIR, env(config::SKILLS_DIR.env))
-                    .is_ok(),
+                && config.path(config::SKILLS_DIR, env).is_ok(),
         })
     }
 }
@@ -367,12 +363,11 @@ impl Core {
     ) -> Result<Vec<(Item, bool)>, config::Error> {
         let ids = DEFAULTS.map(|(id, _, _)| id);
         config.known_items(config::CORE_FILE.section, &ids)?;
-        let task_board =
-            match config.path(config::TASK_BOARD_FILE, env(config::TASK_BOARD_FILE.env)) {
-                Ok(path) => Some(path),
-                Err(config::Error::Missing(_)) => None,
-                Err(e) => return Err(e),
-            };
+        let task_board = match config.path(config::TASK_BOARD_FILE, env) {
+            Ok(path) => Some(path),
+            Err(config::Error::Missing(_)) => None,
+            Err(e) => return Err(e),
+        };
         let offered = Offered::from_settings(config, env)?;
         let language = config.language()?;
         let mut items = Vec::new();

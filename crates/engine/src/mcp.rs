@@ -116,7 +116,7 @@ impl Server {
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Vec<Self>, config::Error> {
-        let names = config.names(config::MCP_SERVERS, env(config::MCP_SERVERS.env));
+        let names = config.names(config::MCP_SERVERS, env);
         let mut servers: Vec<Self> = Vec::with_capacity(names.len());
         for name in names {
             if servers.iter().any(|s| s.name == name) {

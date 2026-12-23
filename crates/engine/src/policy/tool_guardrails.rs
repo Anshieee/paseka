@@ -85,8 +85,8 @@ impl GuardrailConfig {
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
         let d = Self::default();
-        let switch = |s: Setting, default| config.switch(s, env(s.env), default);
-        let count = |s: Setting, default| config.positive(s, env(s.env), default);
+        let switch = |s: Setting, default| config.switch(s, env, default);
+        let count = |s: Setting, default| config.positive(s, env, default);
         Ok(Self {
             warnings_enabled: switch(config::GUARDRAIL_WARNINGS, d.warnings_enabled),
             hard_stop_enabled: switch(config::GUARDRAIL_HARD_STOP, d.hard_stop_enabled),
@@ -117,7 +117,7 @@ impl GuardrailConfig {
             stall_guards: switch(config::STALL_GUARDS, d.stall_guards),
             max_web_searches: config.count(
                 config::GUARDRAIL_MAX_WEB_SEARCHES,
-                env(config::GUARDRAIL_MAX_WEB_SEARCHES.env),
+                env,
                 d.max_web_searches,
             )?,
         })

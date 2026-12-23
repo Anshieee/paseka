@@ -31,38 +31,33 @@ pub fn brain(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<(Brain, Option<String>), config::Error> {
-    let path = |setting: config::Setting| config.path(setting, env(setting.env));
-    let count =
-        |setting: config::Setting, default| config.count(setting, env(setting.env), default);
+    let path = |setting: config::Setting| config.path(setting, env);
+    let count = |setting: config::Setting, default| config.count(setting, env, default);
     let offered = Offered::from_settings(config, env)?;
     let brain = Brain {
         soul: path(config::SOUL_FILE)?,
-        name: config.text(config::BOT_NAME, env(config::BOT_NAME.env))?,
+        name: config.text(config::BOT_NAME, env)?,
         memory: path(config::MEMORY_FILE)?,
         user: path(config::USER_FILE)?,
         memory_char_limit: count(config::MEMORY_CHAR_LIMIT, DEFAULT_MEMORY_CHAR_LIMIT)?,
         user_char_limit: count(config::USER_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT)?,
         skills: Skills {
             dir: path(config::SKILLS_DIR)?,
-            disabled: config.names(config::DISABLED_SKILLS, env(config::DISABLED_SKILLS.env)),
+            disabled: config.names(config::DISABLED_SKILLS, env),
         },
-        skills_index: config.switch(config::SKILLS_INDEX, env(config::SKILLS_INDEX.env), false),
+        skills_index: config.switch(config::SKILLS_INDEX, env, false),
         web: offered.web,
         skill_manage: offered.skills,
         core: Core::from_settings(config, env)?,
     };
-    let timezone = config.text(config::TIMEZONE, env(config::TIMEZONE.env))?;
+    let timezone = config.text(config::TIMEZONE, env)?;
     Ok((brain, timezone))
 }
 
 /// The secret redaction of tool output and compaction under the settings of `config`.
 pub fn redactor(config: &Config, env: &dyn Fn(&str) -> Option<OsString>) -> Redactor {
     Redactor {
-        enabled: config.switch(
-            config::REDACT_SECRETS,
-            env(config::REDACT_SECRETS.env),
-            true,
-        ),
+        enabled: config.switch(config::REDACT_SECRETS, env, true),
     }
 }
 
@@ -101,7 +96,7 @@ fn stash_dir(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<PathBuf>, config::Error> {
-    let dir = config.utf8_path(config::STASH_DIR, env(config::STASH_DIR.env))?;
+    let dir = config.utf8_path(config::STASH_DIR, env)?;
     Ok(dir.or_else(|| {
         paseka_stash::default_dir(env("XDG_STATE_HOME").as_deref(), env("HOME").as_deref())
     }))
@@ -114,16 +109,16 @@ fn web(
     env: &dyn Fn(&str) -> Option<OsString>,
     stash_dir: Option<&Path>,
 ) -> Result<Option<Web>, config::Error> {
-    let Some(helper) = config.utf8_path(config::WEB_HELPER, env(config::WEB_HELPER.env))? else {
+    let Some(helper) = config.utf8_path(config::WEB_HELPER, env)? else {
         return Ok(None);
     };
-    let base_url = config.https_url(config::WEB_BASE_URL, env(config::WEB_BASE_URL.env))?;
+    let base_url = config.https_url(config::WEB_BASE_URL, env)?;
     let store_dir = config
-        .utf8_path(config::WEB_STORE, env(config::WEB_STORE.env))?
+        .utf8_path(config::WEB_STORE, env)?
         .ok_or(config::Error::Missing(config::WEB_STORE))?;
     let char_limit = config.count(
         config::WEB_EXTRACT_CHAR_LIMIT,
-        env(config::WEB_EXTRACT_CHAR_LIMIT.env),
+        env,
         DEFAULT_EXTRACT_CHAR_LIMIT,
     )?;
     Ok(Some(Web {
@@ -170,18 +165,12 @@ fn connector_tools(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<connectors::Settings>, config::Error> {
-    let run_dir = match config.path(
-        config::CONNECTORS_RUN_DIR,
-        env(config::CONNECTORS_RUN_DIR.env),
-    ) {
+    let run_dir = match config.path(config::CONNECTORS_RUN_DIR, env) {
         Ok(dir) => dir,
         Err(config::Error::Missing(_)) => return Ok(None),
         Err(e) => return Err(e),
     };
-    let enabled = config.names(
-        aim_run::CONNECTORS_ENABLED,
-        env(aim_run::CONNECTORS_ENABLED.env),
-    );
+    let enabled = config.names(aim_run::CONNECTORS_ENABLED, env);
     let on = |name: &str| enabled.iter().any(|n| n == name);
     let (gmail, calendar) = (on("gmail"), on("calendar"));
     Ok((gmail || calendar).then(|| connectors::Settings {
@@ -197,10 +186,9 @@ fn garden(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<garden::Client>, config::Error> {
-    match config.path(config::GARDEN_SOCKET, env(config::GARDEN_SOCKET.env)) {
+    match config.path(config::GARDEN_SOCKET, env) {
         Ok(socket) => {
-            let deadline =
-                garden::pointers_deadline(config, env(config::GARDEN_POINTERS_DEADLINE_MS.env))?;
+            let deadline = garden::pointers_deadline(config, env)?;
             Ok(Some(garden::Client::with_pointers_deadline(
                 socket, deadline,
             )))
@@ -215,7 +203,7 @@ fn archive(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<archive::Client>, config::Error> {
-    match config.path(config::MEMORY_SOCKET, env(config::MEMORY_SOCKET.env)) {
+    match config.path(config::MEMORY_SOCKET, env) {
         Ok(socket) => Ok(Some(archive::Client::new(socket))),
         Err(config::Error::Missing(_)) => Ok(None),
         Err(e) => Err(e),
