@@ -319,6 +319,21 @@ prints one `ok` line per check and `exit 0`; a message to the bot gets its answe
 Pass: both exit 0. Fail: a `down` line of `paseka status` or a `FAIL` line of `paseka doctor`:
 roll back by step 8.
 
+A snapshot taken before an upgrade brings back that release's data and config, not one release of
+the programs: the binaries in `~/.local/bin` and the hive's release can end up on different
+releases. After restoring such a snapshot, run the install command again ([Upgrade](../install.md#upgrade)),
+with the same flags as the install: it brings every component to one release and migrates the
+restored stores forward. Then check:
+
+```sh
+~/.local/bin/paseka doctor; echo "exit $?"
+```
+
+Expected: the line `ok hive: <release>, the release of these binaries`, no `ok rollout` line naming
+a unit that still runs another release, and `exit 0`. `FAIL hive: <release>, but these binaries are
+<other>` means the hive and the binaries are on different releases: run the install command again.
+An `ok rollout` line names the unit to restart.
+
 ## 8. Confirm, or roll back
 
 When the owner confirms the restored state, remove the kept files:
