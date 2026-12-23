@@ -54,7 +54,9 @@ Garmin's path.
 - `plugin.toml`: the manifest (C12 1.0.0): `rights.network` (one host), `rights.secrets`, the
   hourly job, the settings `history_days` and `weight`, `[[writes]]` `steps_day`, `workout`,
   `weight` and `sleep`.
-- `locale.json`: the Russian of the texts the program builds that are not in the manifest.
+- `locale.json`: the Russian of the texts the program builds that are not in the manifest;
+  a file that does not parse or is not an object of `{en, ru}` texts is named on stderr, and
+  the texts stay English.
 - `schema/`: the store's migrations (a store older than v0.1.0-alpha.9's is refused) and the
   tools' schemas.
 - `views/settings.json`: Settings → Connectors → Garmin, which shows the connection, the last sync
