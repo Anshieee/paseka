@@ -59,7 +59,7 @@ talks to the new code only over the wire, never through PyO3.
    - release profile `opt-level = "s"` (`"z"` for the package `ulei-engine`, ADR-0027; `3` for
      the library `ulei-infer`, ADR-0087, and the package `ulei-garden-embed`, whose helper runs it,
      ADR-0104), fat LTO, one codegen unit, `panic = "abort"`,
-     strip; static musl binaries;
+     strip; static musl binaries, their relative relocations packed (ADR-0027 section 6);
    - C code that `cc` compiles for the musl target (bundled SQLite, `ring`) has no unwind
      tables: `CFLAGS_x86_64_unknown_linux_musl` in `.cargo/config.toml` passes
      `-fno-asynchronous-unwind-tables -fno-unwind-tables`. With `panic = "abort"` nothing

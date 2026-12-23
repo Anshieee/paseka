@@ -58,6 +58,8 @@ of the classes; `cargo xtask arch` enforces them.
 
 ## Other trees
 
+- `crates/pack_relocs.rs`: the one build script of the packages with a shipped binary; a new one
+  names it in its manifest as `build = "../pack_relocs.rs"` (ADR-0027 section 6).
 - `hive-py/`: the Python task hive (ADR-0068); its rules are in its `AGENTS.md`.
 - `plugins/<name>/`: a first-party plugin package (ADR-0126, ADR-0129): `plugin.toml`, `schema/`,
   `locale.json`, `skills/`, `views/`, `seed/` and `evals/`. Data only: the program is the crate

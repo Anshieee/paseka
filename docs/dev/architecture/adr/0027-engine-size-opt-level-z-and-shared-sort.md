@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-11-18
-Affects: crates/engine
+Affects: crates/engine, crates/api, crates/backup, crates/channels, crates/connector-custom, crates/connector-google, crates/connector-test, crates/core, crates/feedback, crates/garden, crates/hive-mcp, crates/intake, crates/memory, crates/plugin-activity, crates/plugin-finances, crates/plugin-garmin, crates/plugin-nutrition, crates/priv
 Takes over: ADR-0053, ADR-0132, ADR-0164 (the last section).
 
 ## Context
@@ -97,7 +97,7 @@ crate and merge, is `git show 71cfaa33:docs/dev/architecture/engine-size.md`.
 
 | Reduction | Saving | Risk |
 |---|---|---|
-| R1, applied by the amendment of 2026-12-21. Packed relative relocations: a build script of `crates/engine` prints `cargo::rustc-link-arg-bin=ulei-engine=-Wl,-z,pack-relative-relocs` for musl (a build script survives CI's global `RUSTFLAGS`) | 98,232 B | Low: GNU ld 2.38 or later, and a musl that applies `DT_RELR` (1.2.4 or later; Rust's own is 1.2.5) |
+| R1, applied by the amendment of 2026-12-21. Packed relative relocations: the build script `crates/pack_relocs.rs` of section 6, for musl (a build script survives CI's global `RUSTFLAGS`) | 98,232 B | Low: GNU ld 2.38 or later, and a musl that applies `DT_RELR` (1.2.4 or later; Rust's own is 1.2.5) |
 | R2. One JSON reader: `serde_json::from_slice(text.as_bytes())` at every `from_str` of the crate | 16,384 B | Low: the same value or error; nothing keeps a new `from_str` out |
 | R3. `-C relocation-model=static`, no PIE | 102,904 B, or 4,672 B after R1 | No ASLR for the engine; a rustflag in every build of the release. The owner's reserve |
 | R4. No unwind tables, by a linker script without `.eh_frame` | 213,000 B | `RUST_BACKTRACE` shows no frames; the script follows one binutils version. The owner's reserve |
@@ -111,9 +111,11 @@ File sizes move in steps of 4,096 B, so a change smaller than a page can measure
 
 ### 6. Amendment of 2026-12-21: R1 applied, for the idle RSS
 
-`crates/engine/build.rs` links every binary of the package for musl with
-`-Wl,-z,pack-relative-relocs` (`cargo::rustc-link-arg-bins`), the script `crates/garden/build.rs`
-uses for `paseka-garden`, with the same Rust version check. The reason is the RSS budget of
+`crates/pack_relocs.rs` links every binary of a package for musl with
+`-Wl,-z,pack-relative-relocs` (`cargo::rustc-link-arg-bins`) when the Rust that builds it brings a
+musl that applies `DT_RELR`. Every package with a shipped binary names it as its build script
+(`build = "../pack_relocs.rs"`), except the binary package `paseka-garden-embed`, which has none
+(ADR-0104). For the engine the reason is the RSS budget of
 ADR-0010 section 4 more than the size: the start code reads the whole `.rela.dyn` (153,048 B,
 6,377 `R_X86_64_RELATIVE` entries) before `main`, so it stayed resident for the life of the
 process; packed, it is a `.relr.dyn` of 1,928 B. Code, addresses and ASLR are unchanged.
