@@ -8,7 +8,7 @@ Read this before changing anything. `README.md` is for humans; this file is for 
 facade, CLI), hive (cards and heads), garden (facts and retrieval), memory (forest), runtime adapters,
 channels, glue to separate products and engine (own agent loop, models only through qb).
 **The code is Rust**, optimised for size, RSS, CPU, IO and cold start, except the Python task hive
-(`hive-py/`, ADR-0068), the dashboard's web client (`crates/api/src/web/`) and the scripts of `ci/`
+(`hive-py/`, ADR-0068), the dashboard's web client (`crates/dashboard/src/web/`) and the scripts of `ci/`
 and `deploy/`. Architecture: `docs/dev/architecture/adr/`, generated map:
 `docs/dev/architecture/module-map.md`, plan: `ROADMAP.md`.
 
@@ -146,7 +146,7 @@ Release builds use fat LTO, minutes of linking each. The musl build compiles bun
    enum values, database keys, manifest names, labels in code, comments, docs, ADRs, test names,
    commit messages and pull request titles are English, even when the owner or the card writes
    in Russian. A string the owner sees gets an English key and its Russian in a locale file
-   (`crates/api/src/web/i18n.js`, a `_ru`/`"ru"` key of a plugin's manifest or view); Russian
+   (`crates/dashboard/src/web/i18n.js`, a `_ru`/`"ru"` key of a plugin's manifest or view); Russian
    test input goes in a fixture or a test string; the owner's exact words go on a `> ` quote line
    with an English translation. `cargo xtask lang` fails on Cyrillic outside
    `xtask/lang-allowlist.txt`; never add a `debt` entry or raise its budget, and lower the budget

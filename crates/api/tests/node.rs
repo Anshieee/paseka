@@ -1,4 +1,4 @@
-//! The dashboard's own code from `src/web/` under Node on the stand-in DOM of `tests/dom.mjs`. Without `node` each
+//! The dashboard's own code from `crates/dashboard/src/web/` under Node on the stand-in DOM of `tests/dom.mjs`. Without `node` each
 //! test fails when `CI` is set and is skipped otherwise.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Runs `tests/<script>` on `src/web` and fails with its output unless it exits 0.
+/// Runs `tests/<script>` on the client's files and fails with its output unless it exits 0.
 fn node(script: &str) {
     let runs = Command::new("node")
         .arg("--version")
@@ -23,7 +23,7 @@ fn node(script: &str) {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let out = Command::new("node")
         .arg(manifest.join("tests").join(script))
-        .arg(manifest.join("src/web"))
+        .arg(manifest.join("../dashboard/src/web"))
         .output()
         .unwrap();
     assert!(

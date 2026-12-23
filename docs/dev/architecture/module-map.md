@@ -8,7 +8,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 
 | Crate | Path | Class | Role | Contracts | Workspace deps | External deps |
 |---|---|---|---|---|---|---|
-| `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings, the plugins through the plugin host's client socket (ADR-0130), the core's prompts through the engine's C6 socket (ADR-0138) and qb's models and subscriptions over C4G and C4 (ADR-0130). | C4, C4G, C6, C9, C12 | `paseka-civil`, `paseka-contracts` | miniz_oxide, rustix, serde_json, sha2 |
+| `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings, the plugins through the plugin host's client socket (ADR-0130), the core's prompts through the engine's C6 socket (ADR-0138) and qb's models and subscriptions over C4G and C4 (ADR-0130). | C4, C4G, C6, C9, C12 | `paseka-civil`, `paseka-contracts`, `paseka-dashboard` | miniz_oxide, rustix, serde_json, sha2 |
 | `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | C1 | `paseka-contracts`, `paseka-stash`, `paseka-toml-subset` | hmac, rusqlite, rustix, serde_json, sha2 |
 | `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-civil`, `paseka-contracts`, `paseka-stash` | rustix, rustls, serde, serde_json, signal-hook, ureq |
 | `paseka-civil` | `crates/civil` | lib (users: `paseka-api`, `paseka-channels`, `paseka-connector-google`, `paseka-core`, `paseka-engine`) | Civil calendar: proleptic Gregorian day counts and the TZif reader (RFC 8536) with its POSIX TZ rule. | — | — | — |
@@ -17,6 +17,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-connector-test` | `crates/connector-test` | 2 | Source connector: the stdio test connector of C11, the conformance subject of the runner's tests. | C11 | `paseka-contracts` | listenfd, rustix, serde_json |
 | `paseka-contracts` | `crates/contracts` | contracts | Leaf crate: generated wire types for every contract and the two decoders of C9. | — | — | serde, serde_json |
 | `paseka-core` | `crates/core` | 2 | Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11), product plugins' host `paseka-plugins` (C12). | C1, C2, C4G, C6, C7, C9, C10, C11, C12 | `paseka-civil`, `paseka-contracts`, `paseka-https`, `paseka-stash`, `paseka-toml-subset` | hmac, landlock, rusqlite, rustix, serde, serde_json, sha2, signal-hook |
+| `paseka-dashboard` | `crates/dashboard` | lib (users: `paseka-api`) | Web dashboard: the client's files, embedded as raw deflate streams made by its build script (ADR-0196). | — | — | miniz_oxide (build) |
 | `paseka-engine` | `crates/engine` | 2 | Engine: own agent loop, tools, sessions; models only through the qb gateway (ADR-0009). | C1, C2, C4, C4G, C6, C7, C8, C9, C10, C11, C12 | `paseka-civil`, `paseka-contracts`, `paseka-stash` | regex-lite, ring, rusqlite, rustix, rustls, serde_json, sha2, signal-hook, ureq |
 | `paseka-feedback` | `crates/feedback` | 2 | Feedback: signals of an unhappy owner from the engine's journal and the channel's marks, local cases, aggregates and insights, the outward projection, batches and bug reports, also of a failed paseka unit read from the owner inbox, the owner approves by their sha256 (ADR-0127, ADR-0131). | C1, C9, C13, C14 | `paseka-contracts` | regex-lite, rusqlite, rustls, serde_json, sha2, ureq |
 | `paseka-garden` | `crates/garden` | 2 | Garden: typed facts with two time axes, provenance, hybrid retrieval (C7). | C1, C7, C9 | `paseka-contracts`, `paseka-infer` | hmac, ort, rusqlite, rustix, serde_json, sha2, spm_precompiled |
@@ -50,6 +51,7 @@ graph LR
   paseka_connector_test["paseka-connector-test"]
   paseka_contracts["paseka-contracts"]
   paseka_core["paseka-core"]
+  paseka_dashboard["paseka-dashboard"]
   paseka_engine["paseka-engine"]
   paseka_feedback["paseka-feedback"]
   paseka_garden["paseka-garden"]
@@ -71,6 +73,7 @@ graph LR
   paseka_toml_subset["paseka-toml-subset"]
   paseka_api --> paseka_civil
   paseka_api --> paseka_contracts
+  paseka_api --> paseka_dashboard
   paseka_backup --> paseka_contracts
   paseka_backup --> paseka_stash
   paseka_backup --> paseka_toml_subset

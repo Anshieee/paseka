@@ -1103,13 +1103,9 @@ fn asset(request: &Request) -> Response {
     } else {
         "no-cache"
     };
-    let gzip = if gzip::accepted(request.header("accept-encoding")) {
-        served.gzip()
-    } else {
-        None
-    };
+    let zipped = gzip::accepted(request.header("accept-encoding"));
     // The compressed body is another representation: its own ETag.
-    let tag = if gzip.is_some() {
+    let tag = if zipped {
         format!("{}-gz\"", served.etag.trim_end_matches('"'))
     } else {
         served.etag.clone()
@@ -1125,9 +1121,11 @@ fn asset(request: &Request) -> Response {
     }
     .with("Cache-Control", cache);
     if !known {
-        answer.body = gzip.unwrap_or(&served.bytes).to_vec();
-        if gzip.is_some() {
+        if zipped {
+            answer.body = served.gzip();
             answer = answer.with("Content-Encoding", "gzip");
+        } else {
+            answer.body = served.plain();
         }
     }
     answer

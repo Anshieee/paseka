@@ -31,6 +31,7 @@ shells; the task hive that runs is the Python one in `hive-py/`.
 | `paseka-hive-mcp` | the task hive's tools for the engine over MCP on loopback, each call run as the hive's CLI (ADR-0071) |
 | `paseka-garden-embed` | the garden's embedder helper, a binary package of `paseka-garden` (ADR-0104) |
 | `paseka-infer` | library: the inference stack under the garden's embedder (ADR-0087) |
+| `paseka-dashboard` | library: the web dashboard's files, deflated at build time (ADR-0196) |
 | `paseka-civil` | library: calendar days and time zones (ADR-0166) |
 | `paseka-https` | library: the HTTPS client over sockets its user connects (ADR-0191) |
 | `paseka-toml-subset` | library: the strict TOML subset of manifests and policies (ADR-0119) |

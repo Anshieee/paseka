@@ -734,6 +734,7 @@ dependencies = [
  "miniz_oxide",
  "paseka-civil",
  "paseka-contracts",
+ "paseka-dashboard",
  "rustix",
  "serde_json",
  "sha2",
@@ -828,6 +829,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "signal-hook",
+]
+
+[[package]]
+name = "paseka-dashboard"
+version = "0.0.1"
+dependencies = [
+ "miniz_oxide",
 ]
 
 [[package]]
