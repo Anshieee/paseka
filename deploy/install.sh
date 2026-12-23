@@ -37,7 +37,8 @@
 # and puts them into /etc/systemd/system (under DIR with --root, which needs no root). The
 # engine's unit has no sandbox, so its tools may use sudo (ADR-0117); only with --sandbox it also fills the drop-ins of systemd/system/paseka-engine.service.d, the
 # sandbox 05-sandbox.conf and the drop-ins 10 to 40 that narrow or widen it, for ACCOUNT and the
-# KEY=VALUE lines of FILE; a drop-in with a placeholder neither fills is skipped with one line, and
+# KEY=VALUE lines of FILE; a drop-in with a placeholder neither fills is skipped with one line (kept
+# and named when it is already in place), and
 # 40-owner-full-access.conf is written only with --owner-full-access. It removes nothing, so a
 # foreign file of the drop-in directory stays, and a run without --sandbox names each drop-in of
 # the sandbox still in place.
@@ -64,8 +65,8 @@
 # disables it and kept in the manifest for the next run. Then it rewrites the manifest by a
 # rename, only when its bytes change. The first and third read the manifest before anything is
 # written and fail on a malformed line.
-# A file already in place with the same bytes is left as it is, and one with other bytes is
-# replaced and named. It never writes paseka.toml or a secret and never calls systemctl: it prints
+# A file already in place with the same bytes is left as it is, its mode set and named when it
+# differs, and one with other bytes is replaced and named. It never writes paseka.toml or a secret and never calls systemctl: it prints
 # the next steps for the operator. A failure exits 1 (2 for usage) with one line naming the step.
 # The release's hive (ADR-0158), the files hive-py/... of SHA256SUMS, among them hive-py/VERSION
 # (the build identity), hive-py/bin/paseka-hive and the wheels of hive-py/requirements.lock: the
@@ -92,16 +93,22 @@ usage() {
 }
 
 # Puts $1 at $2 with mode $3 through a rename in the target directory, so a running binary is
-# replaced rather than rewritten; a regular file with the same bytes is left in place. A write
-# sets $changed to 1. On a failure it returns 1 with the tool's message in $reason.
+# replaced rather than rewritten; a regular file with the same bytes is left in place, only its
+# mode set to $3 when it differs. A write or a mode set sets $changed to 1. On a failure it returns
+# 1 with the tool's message in $reason.
 place() {
   if [ -d "$2" ]; then
     reason="$2 is a directory"
     return 1
   fi
   if [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2"; then
+    if [ -n "$(find "$2" -prune -perm "$3" 2>/dev/null)" ]; then
+      echo "unchanged $2"
+      return 0
+    fi
     reason=$(chmod "$3" "$2" 2>&1) || return 1
-    echo "unchanged $2"
+    changed=1
+    echo "mode $3 set on $2"
     return 0
   fi
   written=installed
@@ -406,7 +413,11 @@ system_install() {
       continue
     fi
     if ! render "$template" "$work/$name"; then
-      echo "skipped $name: no $missing in the parameters"
+      if [ -e "$dropdir/$name" ]; then
+        echo "kept $dropdir/$name: no $missing in the parameters, as this script removes nothing; rm it to run the engine without it (docs/dev/runbooks/mvp-pilot-cutover.md part 6.3)"
+      else
+        echo "skipped $name: no $missing in the parameters"
+      fi
       continue
     fi
     place "$work/$name" "$dropdir/$name" 0644 || fail system "$reason"
