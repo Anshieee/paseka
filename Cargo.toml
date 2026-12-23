@@ -108,6 +108,17 @@ strip = true
 opt-level = "z"
 strip = true
 
+# The dashboard's daemon and the activity plugin's program at "z" as well (ADR-0027 section 1):
+# `paseka-api` waits on its sockets, far inside its ready budget, and `paseka-plugin-activity` runs
+# once per call and has a size budget only.
+[profile.release.package.paseka-api]
+opt-level = "z"
+strip = true
+
+[profile.release.package.paseka-plugin-activity]
+opt-level = "z"
+strip = true
+
 # The encoder engine's kernels and fp32 operations at opt-level 3 (ADR-0087 section 5.2): in a
 # binary of `paseka-garden` under fat LTO its forward pass runs 1.5 times faster than at "s",
 # for 38 KB more in `paseka-garden-embed`.

@@ -29,6 +29,9 @@ model-visible text as they are.
   keeps the symbol table: 2,868,448 B without the repeated `strip = true`.
 - `ulei-engine` has no CPU or latency budget; its work waits on the gateway, the tools and the
   journal.
+- `paseka-api` and `paseka-plugin-activity` have the same override, each for its one binary.
+  `paseka-api` waits on its sockets and keeps the ready, RSS and idle wake-up budgets of ADR-0130
+  section 7; `paseka-plugin-activity` runs once per call and has a size budget only.
 
 ### 2. Shared sort and map building
 
