@@ -30,8 +30,9 @@ GitHub-hosted runners are free, including `ubuntu-24.04-arm` and `macos-15`):
   `paseka-infer` and the garden lines changed since `GARDEN_BASE` (jobs `mutants-infer`,
   `mutants-garden`, `mutants-neon` on aarch64), survivors re-tested with the golden and parity
   tests (`mutants-survivors`); cargo-fuzz targets in `fuzz/` (its own workspace, not a member: the
-  weight file, the tokenizer, the content digest, `verify`, both sides of the helper pipe; job
-  `fuzz`, a finding opens an issue); ASan, TSan and Miri (`sanitizer`, `miri`; one pinned nightly,
+  weight file, the tokenizer, the content digest, `verify`, both sides of the helper pipe, and the
+  parsers of other untrusted input that `fuzz/Cargo.toml` names, ADR-0197; job `fuzz`, a finding
+  opens an issue); ASan, TSan and Miri (`sanitizer`, `miri`; one pinned nightly,
   used only by these jobs; everything in the workspace builds on stable and the MSRV); the
   garden's end-to-end scenarios on the static musl binaries (`e2e-build`, `e2e`,
   `ci/garden_e2e.py`); the eval profile `long` (`evals-long-prep`, `evals-long`,

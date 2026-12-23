@@ -144,9 +144,10 @@ jobs:
       # mutants-survivors 5 once the mutants are done, 3 of them only to merge. The budget goes where
       # the time is (times of run 49818133117): the 12 garden shards take 50 to 145 minutes each, a
       # day one at a time, about 5 hours 5 at a time; the 16 infer shards about 18 minutes each,
-      # under 5 hours one at a time; the 9 fuzz targets 47 minutes each, 4 hours 2 at a time; the
-      # 6 evals-long jobs 10 minutes to almost 3 hours, about 5 hours 2 at a time; miri, the
-      # sanitizers, neon and the e2e are done within about 2 hours, and their runners go idle. A
+      # under 5 hours one at a time; the 9 engine and pipe fuzz targets 47 minutes each and the 15
+      # parser targets about 17 (15 of fuzzing), under 6 hours 2 at a time; the 6 evals-long jobs
+      # 10 minutes to almost 3 hours, about 5 hours 2 at a time; miri, the sanitizers, neon and
+      # the e2e are done within about 2 hours, and their runners go idle. A
       # full run so takes about 8 hours (garden, then the garden survivors). Every job still runs.
       # A run by hand without mutants and sanitizers gives the e2e what they leave: 10, or 7
       # beside fuzz; one without mutants, sanitizers and e2e runs the 6 evals-long jobs at once; one
@@ -447,6 +448,23 @@ jobs:
           - { target: pipe_helper_side, max_len: 65536 }
           - { target: pipe_daemon_side, max_len: 65536 }
           - { target: encoder_crafted, max_len: 4096 }
+          # The parsers of other untrusted input (#895, #1008 to #1012): small and fast, 15
+          # minutes each on a release pull request; a run by hand gives each its fuzz_minutes.
+          - { target: toml_subset, max_len: 65536, minutes: 15 }
+          - { target: telegram_update, max_len: 65536, minutes: 15 }
+          - { target: telegram_command, max_len: 4096, minutes: 15 }
+          - { target: priv_decode, max_len: 4096, minutes: 15 }
+          - { target: priv_read_line, max_len: 16384, minutes: 15 }
+          - { target: intake_request, max_len: 131072, minutes: 15 }
+          - { target: intake_check, max_len: 65536, minutes: 15 }
+          - { target: https_parse, max_len: 65536, minutes: 15 }
+          - { target: https_chunked, max_len: 65536, minutes: 15 }
+          - { target: stash_form_open, max_len: 8192, minutes: 15 }
+          - { target: stash_store_records, max_len: 16384, minutes: 15 }
+          - { target: stash_b64, max_len: 8192, minutes: 15 }
+          - { target: contracts_config, max_len: 65536, minutes: 15 }
+          - { target: contracts_env_file, max_len: 16384, minutes: 15 }
+          - { target: civil_tzif, max_len: 65536, minutes: 15 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -481,7 +499,7 @@ jobs:
         env:
           PASEKA_FUZZ_TOKENIZER_FILE: ${{ runner.temp }}/seeds/tokenizer-only.uiw
           PASEKA_FUZZ_REPLAY_HELPER: ${{ github.workspace }}/fuzz/replay/target/release/replay_helper
-          MINUTES: ${{ inputs.fuzz_minutes || 45 }}
+          MINUTES: ${{ inputs.fuzz_minutes || matrix.minutes || 45 }}
           RUST_BACKTRACE: "1" # a panic's symbolised backtrace for the finding's issue
         # The log is also kept for the issue of a finding (its panic or sanitizer report).
         run: |
