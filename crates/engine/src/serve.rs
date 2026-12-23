@@ -180,15 +180,14 @@ pub fn hand_off(language: Language) -> &'static str {
     }
 }
 
-/// When `serve` detaches a top-level owner turn under the settings of `config`, `env` being the
-/// value of `engine.detach_after`'s variable, with the hand-off in the install language; none
-/// when the setting turns it off.
+/// When `serve` detaches a top-level owner turn under the settings of `config`, with the
+/// hand-off in the install language; none when the setting turns it off.
 ///
 /// # Errors
 /// [`config::Error`] of `engine.detach_after` or of the install language.
 pub fn detaching(
     config: &Config,
-    env: Option<OsString>,
+    env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<Detaching>, config::Error> {
     let Some(after) = config.timeout(config::DETACH_AFTER, env, DEFAULT_DETACH_AFTER)? else {
         return Ok(None);

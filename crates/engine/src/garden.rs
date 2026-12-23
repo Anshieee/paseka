@@ -40,7 +40,7 @@ const MAX_BODY: usize = 1024 * 1024;
 /// [`config::Error::NotPositive`] for a value that is not a positive decimal integer.
 pub fn pointers_deadline(
     config: &Config,
-    env: Option<OsString>,
+    env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Duration, config::Error> {
     let default = usize::try_from(DEFAULT_POINTERS_DEADLINE.as_millis()).unwrap_or(usize::MAX);
     let ms = config.positive(config::GARDEN_POINTERS_DEADLINE_MS, env, default)?;

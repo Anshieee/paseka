@@ -225,15 +225,15 @@ impl Settings {
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
-        let path = |setting: Setting| config.path(setting, env(setting.env));
+        let path = |setting: Setting| config.path(setting, env);
         let owner = config
-            .text(config::OWNER_SESSION, env(config::OWNER_SESSION.env))?
+            .text(config::OWNER_SESSION, env)?
             .ok_or(config::Error::Missing(config::OWNER_SESSION))?;
         let route = config
-            .text(night::ROUTE, env(night::ROUTE.env))?
+            .text(night::ROUTE, env)?
             .unwrap_or_else(|| night::DEFAULT_ROUTE.to_owned());
-        let mut names = config.names(CONNECTORS_ENABLED, env(CONNECTORS_ENABLED.env));
-        let dir = match config.path(CONNECTORS_DIR, env(CONNECTORS_DIR.env)) {
+        let mut names = config.names(CONNECTORS_ENABLED, env);
+        let dir = match config.path(CONNECTORS_DIR, env) {
             Ok(dir) => Some(dir),
             Err(config::Error::Missing(_)) => None,
             Err(e) => return Err(e),
@@ -258,7 +258,7 @@ impl Settings {
             })
         };
         let usd = |setting: Setting, default: f64| {
-            let value = config.number(setting, env(setting.env), default)?;
+            let value = config.number(setting, env, default)?;
             if value < 0.0 {
                 return Err(config::Error::Item {
                     key: setting.key.to_owned(),
@@ -283,7 +283,7 @@ impl Settings {
             route,
             language: config.language()?,
             connectors,
-            max_calls: config.positive(MAX_CALLS, env(MAX_CALLS.env), DEFAULT_MAX_CALLS)?,
+            max_calls: config.positive(MAX_CALLS, env, DEFAULT_MAX_CALLS)?,
             max_usd: usd(MAX_USD, DEFAULT_MAX_USD)?,
             prices,
         })
@@ -313,7 +313,7 @@ impl HiveCli {
     /// Either setting is unset or invalid, or the command does not start with an absolute path.
     pub fn read(config: &Config, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let command = config
-            .text(HIVE_COMMAND, env(HIVE_COMMAND.env))
+            .text(HIVE_COMMAND, env)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| {
                 format!(
@@ -328,9 +328,7 @@ impl HiveCli {
                 HIVE_COMMAND.key
             ));
         }
-        let config = config
-            .path(HIVE_CONFIG, env(HIVE_CONFIG.env))
-            .map_err(|e| e.to_string())?;
+        let config = config.path(HIVE_CONFIG, env).map_err(|e| e.to_string())?;
         Ok(Self { argv, config })
     }
 }

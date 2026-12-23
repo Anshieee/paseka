@@ -26,7 +26,7 @@ use paseka_contracts::routes;
 use serde_json::{Map, Value};
 
 use crate::agent::{self, Ended, block, text_message};
-use crate::config::{self, Config, Setting};
+use crate::config::{self, Config};
 use crate::gateway::{self, Client};
 use crate::journal::search::MessageRole;
 use crate::journal::{self, Home, Journal};
@@ -188,37 +188,28 @@ impl Settings {
         max_tokens: u64,
         cache: Option<CacheMode>,
     ) -> Result<Self, config::Error> {
-        let value = |s: Setting| env(s.env);
         Ok(Self {
             route: config
-                .text(config::COMPRESSION_ROUTE, value(config::COMPRESSION_ROUTE))?
+                .text(config::COMPRESSION_ROUTE, env)?
                 .unwrap_or_else(|| DEFAULT_ROUTE.to_owned()),
-            timeout: config.timeout(
-                config::COMPRESSION_TIMEOUT,
-                value(config::COMPRESSION_TIMEOUT),
-                DEFAULT_TIMEOUT,
-            )?,
+            timeout: config.timeout(config::COMPRESSION_TIMEOUT, env, DEFAULT_TIMEOUT)?,
             max_tokens,
             cache,
             protect_first_n: PROTECT_FIRST_N,
             protect_last_n: config.count(
                 config::COMPRESSION_PROTECT_LAST_N,
-                value(config::COMPRESSION_PROTECT_LAST_N),
+                env,
                 DEFAULT_PROTECT_LAST_N,
             )?,
             target_ratio: config.number(
                 config::COMPRESSION_TARGET_RATIO,
-                value(config::COMPRESSION_TARGET_RATIO),
+                env,
                 DEFAULT_TARGET_RATIO,
             )?,
-            threshold: config.number(
-                config::COMPRESSION_THRESHOLD,
-                value(config::COMPRESSION_THRESHOLD),
-                DEFAULT_THRESHOLD,
-            )?,
+            threshold: config.number(config::COMPRESSION_THRESHOLD, env, DEFAULT_THRESHOLD)?,
             threshold_tokens: u64::try_from(config.count(
                 config::COMPRESSION_THRESHOLD_TOKENS,
-                value(config::COMPRESSION_THRESHOLD_TOKENS),
+                env,
                 DEFAULT_THRESHOLD_TOKENS,
             )?)
             .ok()
@@ -226,13 +217,13 @@ impl Settings {
             prune: Prune {
                 tokens: u64::try_from(config.count(
                     config::COMPRESSION_PROACTIVE_PRUNE_TOKENS,
-                    value(config::COMPRESSION_PROACTIVE_PRUNE_TOKENS),
+                    env,
                     DEFAULT_PROACTIVE_PRUNE_TOKENS,
                 )?)
                 .unwrap_or(u64::MAX),
                 min_result_chars: match config.count(
                     config::COMPRESSION_PROACTIVE_PRUNE_MIN_RESULT_CHARS,
-                    value(config::COMPRESSION_PROACTIVE_PRUNE_MIN_RESULT_CHARS),
+                    env,
                     DEFAULT_PROACTIVE_PRUNE_MIN_RESULT_CHARS,
                 )? {
                     0 => DEFAULT_PROACTIVE_PRUNE_MIN_RESULT_CHARS,
@@ -240,7 +231,7 @@ impl Settings {
                 },
                 min_reclaim_tokens: config.count(
                     config::COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS,
-                    value(config::COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS),
+                    env,
                     DEFAULT_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS,
                 )?,
             },

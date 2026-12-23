@@ -25,7 +25,7 @@ const DEFAULT: Duration = Duration::from_secs(420);
 fn from_env(value: &str) -> Result<Option<Duration>, Error> {
     empty().timeout(
         CONCURRENT_TOOL_TIMEOUT,
-        Some(OsString::from(value)),
+        &|_| Some(OsString::from(value)),
         DEFAULT,
     )
 }
@@ -65,18 +65,22 @@ fn refused(line: &str) -> String {
 }
 
 fn from_file(line: &str, env: Option<&str>) -> Result<Option<Duration>, Error> {
-    file(line).timeout(CONCURRENT_TOOL_TIMEOUT, env.map(OsString::from), DEFAULT)
+    file(line).timeout(
+        CONCURRENT_TOOL_TIMEOUT,
+        &|_| env.map(OsString::from),
+        DEFAULT,
+    )
 }
 
 fn steps(config: &Config, env: Option<&str>) -> Result<usize, Error> {
-    config.limit(MAX_STEPS, env.map(OsString::from), 7)
+    config.limit(MAX_STEPS, &|_| env.map(OsString::from), 7)
 }
 
 #[test]
 fn the_deadline_is_seconds_from_the_environment_with_zero_and_nan_for_none() {
     assert_eq!(
         empty()
-            .timeout(CONCURRENT_TOOL_TIMEOUT, None, DEFAULT)
+            .timeout(CONCURRENT_TOOL_TIMEOUT, &|_| None, DEFAULT)
             .unwrap(),
         Some(DEFAULT)
     );
@@ -182,7 +186,7 @@ fn the_config_file_sets_the_step_limit_when_the_environment_does_not() {
 #[test]
 fn the_exa_base_url_is_required_and_https_only() {
     let url = |config: &Config, env: Option<&str>| {
-        config.https_url(WEB_BASE_URL, env.map(OsString::from))
+        config.https_url(WEB_BASE_URL, &|_| env.map(OsString::from))
     };
     let config = file("web_base_url = \"HTTPS://exa.example\"");
     assert_eq!(url(&config, None).unwrap(), "HTTPS://exa.example");
@@ -207,7 +211,7 @@ fn the_exa_base_url_is_required_and_https_only() {
 #[test]
 fn the_test_switch_also_takes_a_loopback_http_exa_base_url() {
     let config = empty();
-    let url = |env: &str| config.https_url(WEB_BASE_URL, Some(OsString::from(env)));
+    let url = |env: &str| config.https_url(WEB_BASE_URL, &|_| Some(OsString::from(env)));
     for taken in [
         "http://127.0.0.1:8080",
         "http://[::1]:9/x",
@@ -661,31 +665,31 @@ fn the_garden_pointers_deadline_comes_from_the_environment_then_the_file_and_ref
     let garden_file =
         |line: &str| read(&write(&dir, &format!("[garden]\n{line}\n")), &|_| None).unwrap();
     assert_eq!(
-        garden::pointers_deadline(&empty(), None).unwrap(),
+        garden::pointers_deadline(&empty(), &|_| None).unwrap(),
         Duration::from_millis(750)
     );
     let config = garden_file("pointers_deadline_ms = 250");
     assert_eq!(
-        garden::pointers_deadline(&config, None).unwrap(),
+        garden::pointers_deadline(&config, &|_| None).unwrap(),
         Duration::from_millis(250)
     );
     assert_eq!(
-        garden::pointers_deadline(&config, Some(OsString::from("120"))).unwrap(),
+        garden::pointers_deadline(&config, &|_| Some(OsString::from("120"))).unwrap(),
         Duration::from_millis(120)
     );
     // Past the 5 s of every C7 read and write, the deadline is cut to it.
     assert_eq!(
-        garden::pointers_deadline(&garden_file("pointers_deadline_ms = 60000"), None).unwrap(),
+        garden::pointers_deadline(&garden_file("pointers_deadline_ms = 60000"), &|_| None).unwrap(),
         Duration::from_secs(5)
     );
     assert_eq!(
-        garden::pointers_deadline(&garden_file("pointers_deadline_ms = 0"), None)
+        garden::pointers_deadline(&garden_file("pointers_deadline_ms = 0"), &|_| None)
             .unwrap_err()
             .to_string(),
         "garden.pointers_deadline_ms (PASEKA_GARDEN_POINTERS_DEADLINE_MS) must be a positive integer"
     );
     for env in ["0", "-5", "fast", "0.3"] {
-        let error = garden::pointers_deadline(&config, Some(OsString::from(env))).unwrap_err();
+        let error = garden::pointers_deadline(&config, &|_| Some(OsString::from(env))).unwrap_err();
         assert!(matches!(error, Error::NotPositive(_)), "{env}: {error}");
     }
 }

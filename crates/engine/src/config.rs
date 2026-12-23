@@ -841,7 +841,8 @@ impl Fault {
 }
 
 /// The decoded config file. The decoder has checked every key against C9, so each value has the
-/// kind the catalogue gives its key.
+/// kind the catalogue gives its key. A reader looks the variable of its setting up with `env`; its
+/// contract calls the value found `env` too.
 #[derive(Debug, Clone)]
 pub struct Config(file::Config);
 
@@ -857,7 +858,7 @@ impl Config {
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, Error> {
         let config = Self(file::Config::read(flag).map_err(Error::File)?);
-        let listed = config.names(MCP_SERVERS, env(MCP_SERVERS.env));
+        let listed = config.names(MCP_SERVERS, env);
         let prefix = format!("{}.", MCP_URL.section);
         let unlisted = config.0.sections.iter().find_map(|section| {
             let rest = section.name.strip_prefix(&prefix)?;
@@ -928,8 +929,12 @@ impl Config {
     ///
     /// # Errors
     /// [`Error::Missing`] or [`Error::Empty`].
-    pub fn path(&self, setting: Setting, env: Option<OsString>) -> Result<PathBuf, Error> {
-        let value = match env {
+    pub fn path(
+        &self,
+        setting: Setting,
+        env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<PathBuf, Error> {
+        let value = match env(setting.env) {
             Some(value) => value,
             None => self
                 .string(setting.key, None)
@@ -950,7 +955,7 @@ impl Config {
     pub fn utf8_path(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Option<PathBuf>, Error> {
         match self.path(setting, env) {
             Err(Error::Missing(_)) => Ok(None),
@@ -970,7 +975,7 @@ impl Config {
     pub fn file_text(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Option<String>, Error> {
         let path = match self.path(setting, env) {
             Ok(path) => path,
@@ -986,8 +991,13 @@ impl Config {
     ///
     /// # Errors
     /// [`Error::Empty`].
-    pub fn text(&self, setting: Setting, env: Option<OsString>) -> Result<Option<String>, Error> {
-        self.text_at(setting.key, env).map_err(|f| f.of(setting))
+    pub fn text(
+        &self,
+        setting: Setting,
+        env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<Option<String>, Error> {
+        self.text_at(setting.key, env(setting.env))
+            .map_err(|f| f.of(setting))
     }
 
     /// The text `setting` names for item `name`, as [`Config::text`] reads it.
@@ -1042,7 +1052,7 @@ impl Config {
     pub fn cache_mode(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Option<CacheMode>, Error> {
         match self.text(setting, env)?.as_deref() {
             None | Some("auto_1h") => Ok(Some(CacheMode::Auto1h)),
@@ -1060,7 +1070,7 @@ impl Config {
     pub fn malformed_grep(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<MalformedGrep, Error> {
         match self.text(setting, env)?.as_deref() {
             None | Some("warn") => Ok(MalformedGrep::Warn),
@@ -1074,7 +1084,11 @@ impl Config {
     ///
     /// # Errors
     /// [`Error::Missing`], [`Error::Empty`] or [`Error::NotHttps`].
-    pub fn https_url(&self, setting: Setting, env: Option<OsString>) -> Result<String, Error> {
+    pub fn https_url(
+        &self,
+        setting: Setting,
+        env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<String, Error> {
         let url = self.text(setting, env)?.ok_or(Error::Missing(setting))?;
         let https = url
             .get(..8)
@@ -1090,8 +1104,8 @@ impl Config {
 
     /// The names `setting` lists: `env` when set, else the file's string value, split at
     /// commas, each stripped, blank ones dropped; none when unset.
-    pub fn names(&self, setting: Setting, env: Option<OsString>) -> Vec<String> {
-        self.names_at(setting.key, env)
+    pub fn names(&self, setting: Setting, env: &dyn Fn(&str) -> Option<OsString>) -> Vec<String> {
+        self.names_at(setting.key, env(setting.env))
     }
 
     /// The names `setting` lists for item `name`, as [`Config::names`] reads them.
@@ -1123,10 +1137,10 @@ impl Config {
     pub fn timeout(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
         default: Duration,
     ) -> Result<Option<Duration>, Error> {
-        self.timeout_at(setting.key, env, default)
+        self.timeout_at(setting.key, env(setting.env), default)
             .map_err(|f| f.of(setting))
     }
 
@@ -1173,10 +1187,10 @@ impl Config {
     pub fn limit(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
         default: usize,
     ) -> Result<usize, Error> {
-        let env = env.filter(|value| !value.to_string_lossy().trim().is_empty());
+        let env = env(setting.env).filter(|value| !value.to_string_lossy().trim().is_empty());
         let count = match (env, self.get(setting.key)) {
             (Some(value), _) => limit_text(&value.to_string_lossy()),
             (None, Some(Value::String(value))) if value.trim().is_empty() => return Ok(default),
@@ -1199,10 +1213,10 @@ impl Config {
     pub fn count(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
         default: usize,
     ) -> Result<usize, Error> {
-        let count = match (env, self.get(setting.key)) {
+        let count = match (env(setting.env), self.get(setting.key)) {
             (Some(value), _) => value.to_string_lossy().trim().parse().ok(),
             (None, Some(Value::Integer(value))) => usize::try_from(*value).ok(),
             (None, _) => Some(default),
@@ -1217,7 +1231,7 @@ impl Config {
     pub fn positive(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
         default: usize,
     ) -> Result<usize, Error> {
         match self.count(setting, env, default) {
@@ -1234,10 +1248,10 @@ impl Config {
     pub fn number(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
         default: f64,
     ) -> Result<f64, Error> {
-        self.decimal(setting.key, env, default)
+        self.decimal(setting.key, env(setting.env), default)
             .filter(|n| n.is_finite())
             .ok_or(Error::NotNumber(setting))
     }
@@ -1249,9 +1263,9 @@ impl Config {
     pub fn optional_number(
         &self,
         setting: Setting,
-        env: Option<OsString>,
+        env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Option<f64>, Error> {
-        if env.is_none() && self.get(setting.key).is_none() {
+        if env(setting.env).is_none() && self.get(setting.key).is_none() {
             return Ok(None);
         }
         self.number(setting, env, 0.0).map(Some)
@@ -1299,8 +1313,13 @@ impl Config {
 
     /// The switch `setting` names: `env` when set, else the file's value, else `default`. A
     /// value is on when its lowercase text is `1`, `true`, `yes` or `on`.
-    pub fn switch(&self, setting: Setting, env: Option<OsString>, default: bool) -> bool {
-        self.switch_at(setting.key, env, default)
+    pub fn switch(
+        &self,
+        setting: Setting,
+        env: &dyn Fn(&str) -> Option<OsString>,
+        default: bool,
+    ) -> bool {
+        self.switch_at(setting.key, env(setting.env), default)
     }
 
     /// The switch `setting` names for item `name`, as [`Config::switch`] reads it.

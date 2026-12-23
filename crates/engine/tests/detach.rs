@@ -555,7 +555,7 @@ fn with_the_detach_unset_turns_detach_after_ninety_seconds_and_a_shorter_owner_t
     let path = settings(&dir, &fake, Some(&hive), "");
     let file = Config::read(Some(path.as_path()), &|_| None).unwrap();
     assert_eq!(
-        detaching(&file, None).unwrap(),
+        detaching(&file, &|_| None).unwrap(),
         Some(Detaching {
             after: Duration::from_secs(90),
             hand_off: HAND_OFF_EN.to_owned(),

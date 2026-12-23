@@ -131,14 +131,14 @@ impl Settings {
         env: &dyn Fn(&str) -> Option<OsString>,
         zone: Zone,
     ) -> Result<Self, config::Error> {
-        let optional = |setting: Setting| match config.path(setting, env(setting.env)) {
+        let optional = |setting: Setting| match config.path(setting, env) {
             Ok(path) => Ok(Some(path)),
             Err(config::Error::Missing(_)) => Ok(None),
             Err(e) => Err(e),
         };
-        let journal = config.path(config::JOURNAL, env(config::JOURNAL.env))?;
+        let journal = config.path(config::JOURNAL, env)?;
         let route = config
-            .text(night::ROUTE, env(night::ROUTE.env))?
+            .text(night::ROUTE, env)?
             .unwrap_or_else(|| night::DEFAULT_ROUTE.to_owned());
         if !crate::serve::is_route_alias(&route) {
             return Err(config::Error::Item {
@@ -148,7 +148,7 @@ impl Settings {
             });
         }
         let day_start = config
-            .text(DAY_START, env(DAY_START.env))?
+            .text(DAY_START, env)?
             .as_deref()
             .map_or(0, day_start_seconds);
         Ok(Self {
@@ -157,7 +157,7 @@ impl Settings {
             gateway: optional(config::QB_SOCKET)?,
             archive: optional(config::MEMORY_SOCKET)?,
             plugins: optional(config::PLUGINS_SOCKET)?,
-            owner: config.text(config::OWNER_SESSION, env(config::OWNER_SESSION.env))?,
+            owner: config.text(config::OWNER_SESSION, env)?,
             route,
             language: config.language()?,
             day_start,

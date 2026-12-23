@@ -84,8 +84,7 @@ impl Budget {
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
-        let positive =
-            |setting: Setting, default| config.positive(setting, env(setting.env), default);
+        let positive = |setting: Setting, default| config.positive(setting, env, default);
         Ok(Self {
             result_size: positive(config::SPILL_RESULT_CHARS, DEFAULT_RESULT_SIZE_CHARS)?,
             turn_budget: positive(config::SPILL_STEP_CHARS, DEFAULT_TURN_BUDGET_CHARS)?,
