@@ -150,7 +150,10 @@ fn render_index(adrs: &Adrs) -> String {
         for a in rows {
             out.push_str(&format!(
                 "| [{:04}]({}) | {} | {} |\n",
-                a.num, a.file, a.title, a.status
+                a.num,
+                a.file,
+                cell(&a.title),
+                cell(&a.status)
             ));
         }
     }
@@ -160,10 +163,21 @@ fn render_index(adrs: &Adrs) -> String {
              | ADR | Title | Its rule now |\n|---|---|---|\n",
         );
         for r in &adrs.retired {
-            out.push_str(&format!("| {:04} | {} | {} |\n", r.num, r.title, r.rule));
+            out.push_str(&format!(
+                "| {:04} | {} | {} |\n",
+                r.num,
+                cell(&r.title),
+                cell(&r.rule)
+            ));
         }
     }
     out
+}
+
+/// `text` as a cell of a Markdown table: each `|` escaped as `\|`, once, as `RETIRED.md` may hold
+/// it escaped already.
+fn cell(text: &str) -> String {
+    text.replace("\\|", "|").replace('|', "\\|")
 }
 
 /// The rows `| NNNN | title | its rule now | last text |` of `RETIRED.md`; a tree without the file
@@ -528,6 +542,33 @@ mod tests {
             )
         );
         assert_eq!(gate, Ok(()));
+    }
+
+    #[test]
+    fn a_bar_in_a_title_status_or_rule_is_escaped_in_the_index() {
+        let root = adr_tree("bar", &[]);
+        std::fs::write(
+            root.join(ADR_DIR).join("0001-bar.md"),
+            "# ADR-0001: a | b\n\nStatus: superseded by 0002 | 0003\nDate: 2000-01-01\nAffects: none\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(RETIRED),
+            "# Retired\n\n| ADR | Title | Its rule now | Last text |\n|---|---|---|---|\n\
+             | 0004 | c \\| d | ADR-0001 | `abc:0004-four.md` |\n",
+        )
+        .unwrap();
+        write_index(&root).unwrap();
+        let index = std::fs::read_to_string(root.join(INDEX)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(
+            index.contains("| [0001](0001-bar.md) | a \\| b | superseded by 0002 \\| 0003 |\n"),
+            "{index}"
+        );
+        assert!(
+            index.ends_with("| 0004 | c \\| d | ADR-0001 |\n"),
+            "{index}"
+        );
     }
 
     #[test]
