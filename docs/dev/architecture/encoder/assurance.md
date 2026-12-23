@@ -24,12 +24,20 @@ GitHub-hosted runners are free, including `ubuntu-24.04-arm` and `macos-15`):
   texts) committed in `ci/encoder-ref/`. On x86_64, Linux aarch64 and Apple M1: the golden int8
   test, tokenizer parity, every kernel's probe vectors byte for byte, and on Linux the static
   helper's vectors of the 664 synthetic texts.
-- `assurance.yml` (manual, weekly, never required): cargo-mutants over `ulei-infer` and the garden
-  lines changed since `dc33d0d`, survivors re-tested with the golden and parity tests; cargo-fuzz
-  targets in `fuzz/` (its own workspace, not a member: the weight file, the tokenizer, the content
-  digest, `verify`, both sides of the helper pipe); ASan, TSan and Miri (one pinned nightly, used
-  only by these jobs; everything in the workspace builds on stable and the MSRV); the garden's
-  end-to-end scenarios on the static musl binaries (`ci/garden_e2e.py`); bge-m3 on request.
+- `assurance.yml` (never on a push to main or a pull request into it, never required; current as
+  of 2026-12-24, as in AGENTS.md): on demand, each part an input, and on each pull request into a
+  release branch `release/*` (ADR-0153, amendment of 2026-12-08), cargo-mutants over
+  `paseka-infer` and the garden lines changed since `GARDEN_BASE` (jobs `mutants-infer`,
+  `mutants-garden`, `mutants-neon` on aarch64), survivors re-tested with the golden and parity
+  tests (`mutants-survivors`); cargo-fuzz targets in `fuzz/` (its own workspace, not a member: the
+  weight file, the tokenizer, the content digest, `verify`, both sides of the helper pipe; job
+  `fuzz`, a finding opens an issue); ASan, TSan and Miri (`sanitizer`, `miri`; one pinned nightly,
+  used only by these jobs; everything in the workspace builds on stable and the MSRV); the
+  garden's end-to-end scenarios on the static musl binaries (`e2e-build`, `e2e`,
+  `ci/garden_e2e.py`); the eval profile `long` (`evals-long-prep`, `evals-long`,
+  `evals-long-report`; ADR-0125); the snapshot evals of ADR-0180 (`evals-snapshot-bin`,
+  `evals-snapshot`, `night-replay`); bge-m3 (`bge`) only on request. The weekly schedule (Sunday
+  03:17 UTC, on main) runs only the three snapshot-eval jobs.
 - Outside CI: a 24 h soak and the timing and memory run on a rented 1 GB / 1 vCPU machine.
 
 **What ran (2026-11-26).** Details, run ids and raw numbers: the work directory's
