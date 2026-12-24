@@ -68,27 +68,7 @@ impl Request {
     /// The value of the query parameter `name` percent-decoded, `+` as a space; none when it is
     /// absent or does not decode to UTF-8.
     pub fn param_decoded(&self, name: &str) -> Option<String> {
-        let raw = self.param(name)?.as_bytes();
-        let mut bytes = Vec::with_capacity(raw.len());
-        let mut at = 0;
-        while at < raw.len() {
-            match raw[at] {
-                b'%' => {
-                    let hex = std::str::from_utf8(raw.get(at + 1..at + 3)?).ok()?;
-                    bytes.push(u8::from_str_radix(hex, 16).ok()?);
-                    at += 3;
-                }
-                b'+' => {
-                    bytes.push(b' ');
-                    at += 1;
-                }
-                byte => {
-                    bytes.push(byte);
-                    at += 1;
-                }
-            }
-        }
-        String::from_utf8(bytes).ok()
+        percent_decoded(&self.param(name)?.replace('+', " "))
     }
 
     /// The value of the first header `name` (lowercase).
@@ -98,6 +78,22 @@ impl Request {
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
     }
+}
+
+/// `text` percent-decoded, `+` kept; none when it does not decode to UTF-8.
+pub fn percent_decoded(text: &str) -> Option<String> {
+    let mut rest = text.bytes();
+    let mut bytes = Vec::with_capacity(text.len());
+    while let Some(byte) = rest.next() {
+        if byte == b'%' {
+            let mut digit = || char::from(rest.next()?).to_digit(16);
+            let (high, low) = (digit()?, digit()?);
+            bytes.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// An answer.

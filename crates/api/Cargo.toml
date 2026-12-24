@@ -28,5 +28,5 @@ workspace = true
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
 [package.metadata.paseka]
 class = 2
-role = "Clients' API: the web dashboard and its sessions; core settings, the plugins through the plugin host's client socket (ADR-0130), the core's prompts through the engine's C6 socket (ADR-0138) and qb's models and subscriptions over C4G and C4 (ADR-0130)."
-contracts = ["C4", "C4G", "C6", "C9", "C12"]
+role = "Clients' API: the web dashboard and its sessions; core settings, the plugins through the plugin host's client socket (ADR-0130), the core's prompts through the engine's C6 socket (ADR-0138), the people through the garden's C7 socket and qb's models and subscriptions over C4G and C4 (ADR-0130)."
+contracts = ["C4", "C4G", "C6", "C7", "C9", "C12"]

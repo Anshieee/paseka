@@ -65,6 +65,7 @@ fn server(dir: &Scratch, engine: Option<Box<dyn Engine>>) -> Server {
         day_start: None,
         hive: None,
         engine: None,
+        garden: None,
         qb: None,
         aims_run: None,
     };

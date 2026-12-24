@@ -6,8 +6,7 @@
 
 mod common;
 
-use common::bed::{Bed, bed_of, body, request, sign_in};
-use paseka_api::http::Response;
+use common::bed::{asked, bed_of, body, request, send, sign_in};
 use serde_json::{Value, json};
 
 /// The routes of one goal: method, path after the id, and a body the host is asked for.
@@ -79,23 +78,13 @@ fn refuses(asked: &Value) -> Value {
     json!({"ok": false, "refusal": {"code": code, "message": message}})
 }
 
-fn send(bed: &Bed, cookie: &str, method: &str, target: &str, text: &str) -> Response {
-    let headers = [("cookie", cookie)];
-    bed.server.handle(&request(method, target, &headers, text))
-}
-
-/// The requests the host received since the last call.
-fn asked(bed: &Bed) -> Vec<Value> {
-    std::mem::take(&mut *bed.seen.lock().unwrap())
-}
-
 #[test]
 fn the_list_passes_through_with_its_cut_and_tells_each_step_owner_apart() {
     let bed = bed_of(Some(answers), None);
     let cookie = sign_in(&bed);
     let all = send(&bed, &cookie, "GET", "/api/goals", "");
     assert_eq!((all.status, body(&all)), (200, heads()));
-    assert_eq!(asked(&bed), [json!({"op": "aims_heads"})]);
+    assert_eq!(asked(&bed.seen), [json!({"op": "aims_heads"})]);
 
     let answer = body(&all);
     let owners: Vec<(&Value, &Value)> = answer["aims"]
@@ -111,7 +100,10 @@ fn the_list_passes_through_with_its_cut_and_tells_each_step_owner_apart() {
 
     let open = send(&bed, &cookie, "GET", "/api/goals?state=open", "");
     assert_eq!((open.status, body(&open)), (200, heads()));
-    assert_eq!(asked(&bed), [json!({"op": "aims_heads", "state": "open"})]);
+    assert_eq!(
+        asked(&bed.seen),
+        [json!({"op": "aims_heads", "state": "open"})]
+    );
 }
 
 #[test]
@@ -120,7 +112,7 @@ fn one_goal_passes_through_with_its_journal_and_source_links() {
     let cookie = sign_in(&bed);
     let goal = send(&bed, &cookie, "GET", "/api/goals/7", "");
     assert_eq!((goal.status, body(&goal)), (200, whole()));
-    assert_eq!(asked(&bed), [json!({"op": "aim_get", "aim": 7})]);
+    assert_eq!(asked(&bed.seen), [json!({"op": "aim_get", "aim": 7})]);
 }
 
 #[test]
@@ -140,7 +132,7 @@ fn the_owner_closes_a_goal_with_a_reason_or_the_fixed_one() {
         assert_eq!((closed.status, body(&closed)), (200, written()), "{sent}");
         let cause = json!({"actor": "owner", "reason": reason});
         assert_eq!(
-            asked(&bed),
+            asked(&bed.seen),
             [json!({"op": "aim_state", "aim": 7, "state": state, "cause": cause})]
         );
     }
@@ -178,7 +170,7 @@ fn the_owner_changes_one_field_of_a_goal() {
             assert_eq!((changed.status, body(&changed)), (200, written()), "{sent}");
             let cause = json!({"actor": "owner", "reason": reason});
             assert_eq!(
-                asked(&bed),
+                asked(&bed.seen),
                 [json!({"op": "aim_edit", "aim": 7, "edit": edit, "cause": cause})]
             );
         }
@@ -248,7 +240,7 @@ fn an_id_that_is_no_positive_whole_number_is_404_without_the_host() {
             assert_eq!(body(&answer)["refusal"]["code"], "not_found", "{target}");
         }
     }
-    assert_eq!(asked(&bed), Vec::<Value>::new());
+    assert_eq!(asked(&bed.seen), Vec::<Value>::new());
 }
 
 #[test]
@@ -295,7 +287,7 @@ fn a_body_outside_the_owners_changes_is_400_without_the_host() {
             assert_eq!(body(&answer)["refusal"]["code"], "invalid", "{text}");
         }
     }
-    assert_eq!(asked(&bed), Vec::<Value>::new());
+    assert_eq!(asked(&bed.seen), Vec::<Value>::new());
 }
 
 #[test]
@@ -314,5 +306,5 @@ fn a_write_needs_a_session_this_origin_and_a_json_body() {
             assert_eq!(answer.status, status, "{target} {status}");
         }
     }
-    assert_eq!(asked(&bed), Vec::<Value>::new());
+    assert_eq!(asked(&bed.seen), Vec::<Value>::new());
 }
