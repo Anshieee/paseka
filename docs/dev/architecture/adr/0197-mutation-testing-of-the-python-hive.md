@@ -50,7 +50,9 @@ cargo-mutants does not read Python.
    shards, each a job, and turns mutmut's results into the files of cargo-mutants, which
    `ci/mutants_summary.py` merges into one summary. No mutant is reported without its file and line.
 4. **What fails it.** A missed mutant does not. A shard whose unmutated suite fails, or that tests no
-   mutant, does, and the summary names a shard without results as a gap.
+   mutant, does, and so does a gap in the summary, a shard without results, which the summary names.
+   Under a mutant a failed test runs again in the same process, and only a second failure catches the
+   mutant, while one that does not repeat stops nothing and is counted in the summary by its test.
 5. **What counts as missed.** A mutant that the tests ran and did not catch, and one that no test
    covers; the summary marks the second kind. mutmut sees only the calls made in the test process, so
    a function that the tests reach only in a child process counts as not covered.
