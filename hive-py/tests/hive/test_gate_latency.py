@@ -3,11 +3,13 @@
 Admitted as a non-urgent launch, the check of an owner card waits out the resource gate's PSI cooldown, and its
 result then waits for the next tick to be published.
 """
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
 from test_hive import env, mk, run_until, REAL_SCHEDULE_GATE  # noqa: F401
+from test_judge import in_check as after_worker
 from test_resources import healthy
 from hive import api, dispatcher, gate, heads, resources, store
 
@@ -109,6 +111,65 @@ def test_gate_worker_publishes_the_result_without_waiting_for_a_tick(env, monkey
     assert kinds[-4:] == ['gate', 'judge', 'done', 'secretary_event']
     assert not gated(conn)
     assert conn.execute('SELECT count(*) FROM outbox WHERE card_id=? AND published_at IS NULL', (owner,)).fetchone()[0] == 0
+
+
+def work(monkeypatch, cfg, db, conn, cid):
+    """The detached gate worker of the card's current version on the store `db`, run in this process."""
+    version = api.card_row(conn, cid)['version']
+    monkeypatch.setattr(sys, 'argv', ['hive.gate', cfg['_path'], str(db), cid, str(version), 'gate'])
+    gate.main()
+
+
+def unpublished(conn):
+    return [r[0] for r in conn.execute('SELECT card_id FROM outbox WHERE published_at IS NULL')]
+
+
+def test_gate_worker_uses_the_config_and_the_store_its_arguments_name(env, tmp_path, monkeypatch):
+    cfg, _, _ = env
+    monkeypatch.delenv('HIVE_CONFIG')
+    db = tmp_path / 'named.db'
+    conn = store.connect(db)
+    cid = after_worker(conn)
+    work(monkeypatch, cfg, db, conn, cid)
+    assert api.card_row(conn, cid)['state'] == 'done'
+    assert not gated(conn) and unpublished(conn) == []
+    conn.close()
+
+
+def test_gate_worker_leaves_the_judge_to_the_process_that_claimed_it(env, gateway, monkeypatch):
+    cfg, conn, d = env
+    cid = after_worker(conn)
+    claim = (cid, api.card_row(conn, cid)['version'], 'judge', d.clock())
+    conn.execute('INSERT INTO gate_jobs VALUES(?,?,?,?)', claim)
+    work(monkeypatch, cfg, cfg['db'], conn, cid)
+    assert gateway.requests == []
+    card = api.get(conn, cid)
+    assert card['state'] == 'check' and [g['passed'] for g in card['gates']] == [1]
+    assert [tuple(r) for r in conn.execute('SELECT * FROM gate_jobs')] == [claim]
+
+
+def test_gate_worker_publishes_only_the_results_of_its_card(env, monkeypatch):
+    cfg, conn, d = env
+    other, cid = mk(conn, 'other'), after_worker(conn)
+    d.finish(api.card_row(conn, other), 'done', 'gate passed')
+    work(monkeypatch, cfg, cfg['db'], conn, cid)
+    assert api.card_row(conn, cid)['state'] == 'done'
+    assert unpublished(conn) == [other]
+
+
+def test_a_failed_publish_leaves_the_gates_result_to_the_tick_and_is_named_on_stderr(env, monkeypatch, capsys):
+    cfg, conn, d = env
+    cid = after_worker(conn)
+
+    def locked(self, event_id=None):
+        raise sqlite3.OperationalError('database is locked')
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatcher.Dispatcher, 'publish', locked)
+        work(patch, cfg, cfg['db'], conn, cid)
+    out, err = capsys.readouterr()
+    assert (out, err) == ('', f'hive.gate: publish {cid}: OperationalError: database is locked\n')
+    assert api.card_row(conn, cid)['state'] == 'done' and unpublished(conn) == [cid]
+    assert d.publish() == 1 and unpublished(conn) == []
 
 
 def test_racing_publishers_emit_one_secretary_event(env, monkeypatch):

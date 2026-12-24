@@ -2,6 +2,10 @@
 socket, and the dispatcher and the steward handing events to the adapter config `delivery` names."""
 import importlib.util
 import json
+import re
+import socket
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -32,6 +36,33 @@ def test_drop_adapter_stores_the_recorded_library_packet(tmp_path, case):
     assert adapter.inbox.packets == {event.id: case['packet']}
     assert adapter.inbox.get(event.id) == {'id': event.id, 'packet': case['stored']['packet'].encode(),
                                            'digest': case['stored']['digest']}
+
+
+def test_drop_takes_the_library_config_names_before_another_inbox_module_on_the_path(tmp_path, monkeypatch):
+    drop(tmp_path)  # the module it imports is the one the test puts back
+    for name in ('other', 'library'):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / 'inbox.py').write_text(f'def Inbox(root):\n    return {name!r}, root\n')
+    monkeypatch.delitem(sys.modules, 'inbox')
+    monkeypatch.setattr(sys, 'path', [str(tmp_path / 'other'), *sys.path])
+    adapter = delivery.Drop({'inbox_library': str(tmp_path / 'library'), 'inbox': str(tmp_path / 'inbox')})
+    assert adapter.inbox == ('library', tmp_path / 'inbox')
+
+
+class Claimed(FakeInbox):
+    """Returns each stored row as the library does once a consumer finished its event."""
+
+    def get(self, event_id):
+        row = super().get(event_id)
+        return row and dict(row, status='done', attempts=2, lease='token', available=5.0, session_id='s', outcome='success')
+
+
+def test_drop_status_is_the_row_without_its_packet_and_none_for_an_unknown_event(tmp_path):
+    adapter = drop(tmp_path)
+    adapter.inbox = Claimed(KEY)
+    adapter.deliver(delivery.Event('task_result', 'hive:c1:done', 'text', 1.0))
+    assert adapter.status('hive:c1:done') == {'status': 'done', 'attempts': 2, 'available': 5.0, 'outcome': 'success'}
+    assert adapter.status('hive:c2:done') is None
 
 
 class Forgetful(FakeInbox):
@@ -139,6 +170,59 @@ def test_paseka_publishes_the_packet_bytes_and_digest_of_drop(tmp_path, c1, case
     assert [r for r in c1.requests if r[0] == '/v1/publish'] == [('/v1/publish', b'{"packet":' + stored + b'}')]
     assert c1.inbox.get(event.id) == dropped.inbox.get(event.id) == {
         'id': event.id, 'packet': stored, 'digest': case['stored']['digest']}
+
+
+def test_paseka_status_is_the_row_without_its_packet_and_none_for_an_unknown_event(tmp_path, c1):
+    paseka = delivery.Paseka(paseka_keys(tmp_path, c1.path))
+    paseka.deliver(delivery.Event('task_result', 'hive:c1:done', 'text', 1.0))
+    assert paseka.status('hive:c1:done') == {'status': 'pending', 'attempts': 0, 'available': 0, 'created': 0}
+    assert paseka.status('hive:c2:done') is None
+
+
+def test_paseka_labels_its_request_body_as_json(tmp_path, c1):
+    assert not delivery.Paseka(paseka_keys(tmp_path, c1.path)).delivered('hive:c1:done')
+    assert [h.get('content-type') for h in c1.headers] == ['application/json']
+
+
+@pytest.mark.parametrize('method', ['delivered', 'status'])
+@pytest.mark.parametrize('status,body,error', [
+    (200, b'not json', 'get: answer 200 is not a JSON object'),
+    (200, ['row'], 'get: answer 200 is not a JSON object'),
+    (200, {'row': 5}, 'get: answer is not a GetResponse'),
+    (200, {'other': 1}, 'get: answer is not a GetResponse'),
+    (300, {}, 'get: answer 300 is not a C1 Error'),
+    (500, {'code': 'internal', 'message': 5}, 'get: answer 500 is not a C1 Error'),
+    (500, {'code': 'internal', 'detail': 'disk'}, 'get: answer 500 is not a C1 Error'),
+    (500, {'code': 'internal', 'message': 'disk'}, 'get: 500 internal: disk'),
+])
+def test_paseka_refuses_a_get_answer_that_is_no_get_response_naming_why(tmp_path, c1, method, status, body, error):
+    c1.script = [(status, body)]
+    paseka = delivery.Paseka(paseka_keys(tmp_path, c1.path))
+    with pytest.raises(delivery.C1Error, match=f'^{re.escape(error)}$'):
+        getattr(paseka, method)('hive:c1:done')
+
+
+def test_paseka_refuses_a_publish_answer_for_another_event(tmp_path, c1):
+    c1.script = [(200, {'id': 'hive:c2:done'})]
+    paseka = delivery.Paseka(paseka_keys(tmp_path, c1.path))
+    with pytest.raises(delivery.C1Error, match='^publish: answer is not the PublishResponse of hive:c1:done$'):
+        paseka.deliver(delivery.Event('task_result', 'hive:c1:done', 'text', 1.0))
+
+
+def test_paseka_gives_up_on_an_inbox_that_never_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(delivery, 'TIMEOUT_S', 0.1)
+    path = tmp_path / 'silent.sock'
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        listener.listen(1)
+        # A client without a timeout ends here with a reset connection, not a hang.
+        hang_up = threading.Timer(2, listener.close)
+        hang_up.start()
+        try:
+            with pytest.raises(TimeoutError):
+                delivery.Paseka(paseka_keys(tmp_path, path)).delivered('hive:c1:done')
+        finally:
+            hang_up.cancel()
 
 
 def test_paseka_conflict_stays_on_the_outbox_row_until_a_later_publish(env, tmp_path, c1):

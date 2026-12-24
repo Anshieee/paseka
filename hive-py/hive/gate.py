@@ -7,10 +7,8 @@ from .dispatcher import Dispatcher
 def main():
     config, db, card_id, version, mode = sys.argv[1:]
     cfg = store.load_config(config)
-    cfg['db'] = db
     conn = store.connect(db)
     try:
-        card = None
         try:
             card = conn.execute('SELECT * FROM cards WHERE id=? AND version=?', (card_id, int(version))).fetchone()
             if card is not None:
