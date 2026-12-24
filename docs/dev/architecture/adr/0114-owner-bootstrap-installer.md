@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-29
 Affects: deploy/bootstrap.sh, deploy/bootstrap.ru.txt, deploy/paseka.toml.in, deploy/hive.toml.in, deploy/claude-hive.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
-Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release); the amendment of 2026-12-17 below (the sign-in's lines in Russian, `--qb-code-file` warns and exits 0).
+Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release); the amendment of 2026-12-17 below (the sign-in's lines in Russian, `--qb-code-file` warns and exits 0); the amendment of 2026-12-24 below (the steps run the latest version of a model family, a model id is a pin).
 Amended by: ADR-0171 (sections 1 and 2: profile full installs the garden's model and turns the
 embedder on), ADR-0117 (`--profile system` installs no sandbox without `--sandbox`), ADR-0153 (the
 release channels), ADR-0173 (the compatibility baseline and no downgrades).
@@ -163,8 +163,8 @@ nothing installs into root's home.
     `try-restart qbd.service` on a change. Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
     difficulty 0 and `claude-opus-5-5` at difficulty 1, and no route runs below Sonnet (owner
     decision 2026-12-06); a step whose model is unavailable on the login falls to the other.
-    Amended 2026-12-24: the two steps run `claude-sonnet-5-6` and `claude-opus-5-6`, and the
-    front keeps the 5.5 names of its clients as names of the same routes.
+    Amended 2026-12-24: the two steps run the latest Sonnet and Opus (the amendment of that date
+    below), and the front keeps the 5.5 names of its clients as names of the same routes.
   - As NAME, so root writes through no link in the home: `~/.config/qb`, its `credentials/` and its
     `usage/` (0700), the qbd bearer `credentials/qbd-bearer` (32 random bytes in hex, 0600) made once,
     and `~/.config/qb/gateway.toml` (0600) from `deploy/qb/gateway.toml.in` when there is none
@@ -523,3 +523,38 @@ newest release with the stderr line while `releases/latest` answers 404, the sta
 it answers, nightly by `--channel nightly` and by a recorded `nightly`, `--print-tag` of both, the
 refusal over an install of a newer release and no refusal over one a few commits past the stable
 tag.
+
+## Amendment 2026-12-24: the steps run the latest version of a model family, a model id is a pin
+
+The owner's order: a step's default model is the latest of its family, and new and running installs
+move to a new version by themselves. Until now `qb/qbd.toml.in` named two ids, so every new version
+needed a release of paseka, and an install whose owner had edited `qbd.toml` got it only by a merge
+by hand.
+
+- The template's steps are `family = "sonnet"` and `family = "opus"` with `version = "latest"`. qb
+  0.6.0 resolves them per login in its gateway: it reads the vendor's models list, tries a newer
+  version before it switches, and rolls back (qb's ADR 0003). Its ladder answer names the id that
+  runs, which is what the engine takes the window of a route from. `gateway.toml` gets
+  `[families]`, the file that keeps the versions over a restart, in the usage ledger's directory.
+- A pin is an option. `--claude-opus ID` and `--claude-sonnet ID` (root mode, provider claude)
+  write `model = "ID"` on the step, `latest` undoes that. The two models are host values as the
+  login's `token_url` is: a run without the flags fills the template with what `qbd.toml` has, so a
+  pin survives every upgrade, and a file in which only a model was pinned still counts as written
+  by the script. An id below Sonnet is refused by the flags.
+- The ids earlier releases wrote, `claude-opus-5-5` and `claude-sonnet-5-5`, are defaults and no
+  pins: a run moves them to the latest. It does so once, in a file without the template's line that
+  a model id there is a pin; that line comes with the move. `claude-opus-5-6` and
+  `claude-sonnet-5-6` were a default for a short time too, after owners had set them by hand, so
+  they move only in a file with the sha256 the script recorded for it. Any other id counts as the
+  owner's.
+- A `qbd.toml` that stays, edited or held back by an edited `gateway.toml`, gets the move or a flag
+  in place: only the first model of the role's steps 0 and 1 and the two comment lines change, and
+  an edited file is kept first as `qbd.toml.bak.<UTC time>`. The `FILE.new` of section 2 of the
+  amendment of 2026-12-07 is still offered for the rest.
+- The hive's client names (`claude-opus-5-6` and the others in `[fronts]`) are names of routes; the
+  model behind them is the step's. `claude-hive` and `hive.toml` need no change for a new version.
+- Provider chatgpt keeps its ids: qb resolves families of Anthropic logins only.
+
+Tests: `ci/bootstrap_run.py root` moves the defaults of an edited alpha.9 `qbd.toml` in place, keeps
+5.6 in an edited file and moves it in one the script recorded, pins a model in it, reruns over the pin, asks the gateway's ladder for it, and sets and undoes a pin in
+an untouched file; job `upgrade` checks that an untouched older install gets the new template.

@@ -1066,8 +1066,9 @@ def fill(template: str, keep: tuple[str, ...], **values: str) -> str:
 
 def qb_files(template: Callable[[str], str], login: dict, bearer: str) -> dict[str, str]:
     """gateway.toml and qbd.toml as bootstrap.sh fills ``template(name)`` for this host: the
-    account's paths, the login, ``bearer``, the sha256 of the gateway's bearer, and the token_url
-    and base_url (bootstrap.sh's ``with_base``) of ``login``."""
+    account's paths, the login, ``bearer``, the sha256 of the gateway's bearer, the token_url and
+    base_url (bootstrap.sh's ``with_base``) of ``login``, and the latest models, which a template
+    of a release that names its models has no place for."""
     where = paths()
     keep = ("token_url",) if login.get("token_url") else ()
     gateway = fill(template("gateway.toml.in"), keep, RUNTIME_DIR=where["runtime"], CREDENTIALS=where["creds"],
@@ -1076,7 +1077,9 @@ def qb_files(template: Callable[[str], str], login: dict, bearer: str) -> dict[s
         kind = 'kind = "oauth_anthropic"\n'
         gateway = gateway.replace(kind, f'{kind}base_url = "{login["base_url"]}"\n')
     return {where["gateway"]: gateway,
-            QBD_TOML: fill(template("qbd.toml.in"), (), LOGIN=QB_LOGIN, BEARER_SHA256=bearer)}
+            QBD_TOML: fill(template("qbd.toml.in"), (), LOGIN=QB_LOGIN, BEARER_SHA256=bearer,
+                           SMALL_MODEL='family = "sonnet", version = "latest"',
+                           MAIN_MODEL='family = "opus", version = "latest"')}
 
 
 def gateway_client(qbd: str) -> list[str]:

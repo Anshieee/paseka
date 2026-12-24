@@ -89,7 +89,8 @@ release artifact after its sha256 check (a qb of that version or higher is kept 
 mismatched download is refused before any write), the group `qb-clients` with the account in it,
 qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin with a minimal
 `/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role `paseka` with a ladder of
-two steps, `claude-sonnet-5-6` and `claude-opus-5-6`, the gateway as a client by
+two steps, the latest Sonnet and the latest Opus the login serves, today `claude-sonnet-5-6` and
+`claude-opus-5-6` ([models](#claude-models)), the gateway as a client by
 `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
 names, `main` on the Opus step and `compact` and `small` on the Sonnet one, and with the usage
 ledger, one line per model call in `~/.config/qb/usage` (0700); the qbd bearer and the credential
@@ -439,6 +440,27 @@ have the bytes alpha.9's script wrote. When qbd, the gateway or the account's us
 restart, the upgrade first waits for the owner's running turn as before, then stops the engine,
 which finishes or hands back its turns (ADR-0170), restarts qb, and starts the engine again,
 also when the run fails after the stop.
+
+### Claude models
+
+The two steps of `/etc/qb/qbd.toml` name a family and not a version:
+`family = "opus", version = "latest"` and `family = "sonnet", version = "latest"`. qb's gateway runs
+the newest version of the family the login serves. When a new one comes out, it tries it with one
+small request, switches when that answers, and goes back to the version before when the new one
+refuses turns; each of these is a line of `journalctl --user -u qb-gateway`. Neither a new release
+of paseka nor an edit is needed.
+
+To stay on one version, pin it: run the install again as root with
+`--claude-opus claude-opus-5-5` (or `--claude-sonnet <id>`), or write `model = "<id>"` on the step in
+`/etc/qb/qbd.toml` yourself and restart `qbd`. Every later run keeps the pin and says so, and
+`--claude-opus latest` undoes it.
+
+An install of a release before this one gets the latest models with its next upgrade. In a
+`qbd.toml` you edited, the upgrade changes only the two model ids that release wrote by default,
+`claude-opus-5-5` and `claude-sonnet-5-5`, right in the file, and keeps the file before as
+`qbd.toml.bak.<time>`; `FILE.new` need not be merged for that. Any other model id there counts as
+your pin and stays, also `claude-opus-5-6` in a file you edited; an install that has 5.6 because a
+release wrote it, in a file nobody edited, moves to the latest too.
 
 ### Channels
 
