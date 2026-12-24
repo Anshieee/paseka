@@ -3,7 +3,7 @@
 Memory below the garden: the archive of raw items (immutable, compressed, FTS5) and the forest of
 session summaries the night makes from it (ADR-0051 section 1, ADR-0079), served as C10 by
 `paseka-memory serve`. The garden and its seedbed live in `crates/garden` (ADR-0043, ADR-0055). The
-crate holds the archive store, `src/archive.rs`, the forest in the same file,
+crate holds the archive store, `src/archive.rs`, the stored bodies, `src/archive/body.rs`, the forest in the same file,
 `src/archive/forest.rs`, the dialogue pull, `src/pull.rs`, the daemon's transport, `src/serve.rs`, the
 import client, `src/import.rs`, and the binary `paseka-memory` with `serve`, `delete` and
 `import`, `src/main.rs`; [`README.md`](README.md)
@@ -24,6 +24,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The socket never serves `delete`; only the owner's command `paseka-memory delete` removes an item.
 - `paseka-memory import` puts through the daemon's socket only; it never opens the archive file
   (ADR-0070).
+- A stored body over 64 KiB goes to and from SQLite a block at a time (`src/archive/body.rs`), and the
+  daemon decodes and encodes `bytes_b64` without a second copy: a bound or fetched value of that size is
+  copied by SQLite twice, which passes the RSS budget.
 - An original over one request body goes in parts (ADR-0076): no code path of the daemon or of
   `paseka-memory import` may hold a whole original or a whole import line in memory, nor store an
   original as one SQLite value; the daemon never opens a path a client names.

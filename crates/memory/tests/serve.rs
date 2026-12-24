@@ -1003,6 +1003,72 @@ fn an_original_over_the_body_cap_goes_in_parts_and_reads_back_by_ranges() {
 }
 
 #[test]
+fn a_long_original_goes_through_one_put_and_one_read_in_the_same_bytes() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    for len in [0, 1, 6_143, 6_144, 6_145, 700_000] {
+        let original = noise(len, 13);
+        let name = format!("long-{len}");
+        let stored = put(&socket, &name, "a \"quoted\" text", &b64(&original));
+        assert_eq!(stored.id, sha(&original));
+        let answer = ok(&socket, "read", &json!({"id": stored.id}));
+        let read: c10::ReadResponse = serde_json::from_slice(&answer).unwrap();
+        assert!(unb64(&read.bytes_b64) == original, "{name}");
+        assert!(serde_json::to_vec(&read).unwrap() == answer, "{name}");
+    }
+}
+
+#[test]
+fn a_put_is_read_as_json_whatever_the_place_and_the_spelling_of_its_bytes() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    let send = |body: &str| exchange(&socket, &request("/v1/put", body.as_bytes()));
+    // The bytes 0xff 0xff 0xff are "////" in base64; an encoder may write "/" as "\/".
+    for (name, member) in [
+        ("plain", r#""bytes_b64":"////""#),
+        ("spaced", "\"bytes_b64\" \t: \r\n \"////\""),
+        ("slashes", r#""bytes_b64":"\/\/\/\/""#),
+        ("key", r#""bytes\u005fb64":"////""#),
+    ] {
+        for body in [
+            format!(
+                r#"{{{member},"source":"notes","external_id":"{name}-1","kind":"a/b","text":"t"}}"#
+            ),
+            format!(
+                r#"{{"source":"notes","external_id":"{name}-2","kind":"a/b","text":"\\\"bytes_b64\":\"QQ==\"",{member}}}"#
+            ),
+        ] {
+            let (status, answer) = send(&body);
+            assert_eq!(status, 200, "{body}: {}", String::from_utf8_lossy(&answer));
+            let stored: c10::PutResponse = serde_json::from_slice(&answer).unwrap();
+            assert_eq!(stored.id, sha(&[0xff; 3]), "{body}");
+        }
+    }
+    let fields = r#""source":"notes","external_id":"x","kind":"a/b","text":"t""#;
+    for body in [
+        format!("{{{fields}}}"),
+        format!(r#"{{{fields},"bytes_b64":7}}"#),
+        format!(r#"{{{fields},"bytes_b64":"QQ==","bytes_b64":"QQ=="}}"#),
+        format!(r#"{{{fields},"bytes_b64":"QQ=="}}}}"#),
+        format!(r#"{{{fields},"bytes_b64":"QQ==""#),
+        format!(r#"{{{fields},"bytes_b64":"QQ"#),
+        format!(r#"{{{fields},"bytes_b64":"QQ=\n"}}"#),
+        format!(r#"[{{{fields},"bytes_b64":"QQ=="}}]"#),
+        format!(r#"{{{fields},"bytes_b64":["QQ=="]}}"#),
+        format!(r#"{{{fields},"other":{{"bytes_b64":"QQ=="}}}}"#),
+    ] {
+        assert_eq!(
+            refused(send(&body)),
+            (400, c10::ErrorCode::InvalidRequest),
+            "{body}"
+        );
+    }
+    assert_eq!(health(&socket).items, 1);
+}
+
+#[test]
 fn parts_of_another_sha256_or_missing_bytes_are_refused_and_store_nothing() {
     let scratch = Scratch::new();
     let _daemon = start(&scratch);

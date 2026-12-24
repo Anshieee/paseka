@@ -8,6 +8,7 @@
 //! `list` walks a source by it (ADR-0078). The forest's records live in the same file
 //! ([`forest`], ADR-0079).
 
+mod body;
 pub mod forest;
 mod query;
 
@@ -18,8 +19,6 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use miniz_oxide::deflate::compress_to_vec;
-use miniz_oxide::inflate::decompress_to_vec_with_limit;
 use paseka_contracts::generated::c10::{
     Deletion, Entry, ErrorCode, Hit, ListRequest, ListResponse, Listed, PutResponse, PutStatus,
     SearchRequest, Skipped, SourceStats,
@@ -28,6 +27,8 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 use sha2::{Digest, Sha256};
+
+use body::Stored;
 
 /// `PRAGMA user_version` of the schema this code creates and reads, `SCHEMA` with the forest's
 /// tables: the one v0.1.0-alpha.9 writes (`tests/fixtures/archive-v0.1.0-alpha.9.schema`, which a
@@ -78,7 +79,6 @@ pub const MAX_UPLOAD_TEXT: usize = 256 * 1024;
 /// An upload expires this long after its last `begin` or `part`.
 pub const UPLOAD_TTL: Duration = Duration::from_secs(3_600);
 
-const DEFLATE_LEVEL: u8 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const PRAGMAS: &str = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; \
@@ -782,13 +782,13 @@ impl Archive {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The length of the original of the item `id`, and its codec and body as stored.
-    fn blob(&self, id: &str) -> Result<(u64, String, Vec<u8>), Error> {
+    /// The row of the item `id`, the length of its original and its codec.
+    fn blob(&self, id: &str) -> Result<(i64, u64, String), Error> {
         self.conn
             .query_row(
-                "SELECT len, codec, body FROM blobs WHERE id = ?1",
+                "SELECT row, len, codec FROM blobs WHERE id = ?1",
                 [id],
-                |r| Ok((get_u64(r, 0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, get_u64(r, 1)?, r.get(2)?)),
             )
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("item {id}")))
@@ -801,13 +801,13 @@ impl Archive {
     /// stored body does not give back bytes of that id, or [`Error::Sqlite`].
     pub fn read(&self, id: &str) -> Result<Original, Error> {
         check_id(id)?;
-        let (len, codec, body) = self.blob(id)?;
+        let (row, len, codec) = self.blob(id)?;
         if self.owner_of(id)?.is_some() {
             return Err(Error::TooLarge(format!(
                 "item {id} of {len} bytes was put in parts: read it by range"
             )));
         }
-        let bytes = original(id, len, &codec, body)?;
+        let bytes = self.window(&whole(id, row, len, &codec), 0, len)?;
         self.answer(id, bytes, None, len)
     }
 
@@ -823,7 +823,7 @@ impl Archive {
         if !(1..=MAX_RANGE).contains(&length) {
             return Err(Error::Invalid(format!("length must be 1 to {MAX_RANGE}")));
         }
-        let (len, codec, body) = self.blob(id)?;
+        let (row, len, codec) = self.blob(id)?;
         if offset > len {
             return Err(Error::Invalid(format!(
                 "offset {offset} is past the end of the {len} bytes"
@@ -831,13 +831,34 @@ impl Archive {
         }
         let end = offset.saturating_add(length).min(len);
         let bytes = match self.owner_of(id)? {
-            None => {
-                let whole = original(id, len, &codec, body)?;
-                whole[to_usize(offset)?..to_usize(end)?].to_vec()
-            }
+            None => self.window(&whole(id, row, len, &codec), offset, end)?,
             Some(owner) => self.range_of_parts(id, owner, offset, end)?,
         };
         self.answer(id, bytes, Some(offset), len)
+    }
+
+    /// The bytes `offset..end` of the body `stored`, which is checked whole.
+    fn window(&self, stored: &Stored<'_>, offset: u64, end: u64) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        self.append(stored, offset, end, &mut out)?;
+        Ok(out)
+    }
+
+    /// Appends the bytes `offset..end` of the body `stored`, which is checked whole, to `out`.
+    fn append(
+        &self,
+        stored: &Stored<'_>,
+        offset: u64,
+        end: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        let (from, to) = (to_usize(offset)?, to_usize(end)?);
+        let mut at = 0;
+        stored.read(&self.conn, |block| {
+            let within = |edge: usize| edge.clamp(at, at + block.len()) - at;
+            out.extend_from_slice(&block[within(from)..within(to)]);
+            at += block.len();
+        })
     }
 
     /// The bytes `offset..end` of the parts of `owner`, each part checked against its SHA-256.
@@ -853,28 +874,26 @@ impl Archive {
             return Ok(out);
         }
         let mut st = self.conn.prepare(
-            "SELECT start, len, sha256, codec, body FROM parts \
+            "SELECT start, len, sha256, codec, rowid FROM parts \
              WHERE owner = ?1 AND start < ?3 AND start + len > ?2 ORDER BY start",
         )?;
         let mut rows = st.query(params![owner, int(offset)?, int(end)?])?;
         let mut next = offset;
         while let Some(r) = rows.next()? {
-            let (start, plen, sha, codec, body): (u64, u64, String, String, Vec<u8>) = (
-                get_u64(r, 0)?,
-                get_u64(r, 1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-            );
-            let part = original(&sha, plen, &codec, body)
-                .map_err(|e| Error::Corrupt(format!("item {id}: part at {start}: {e}")))?;
+            let (start, plen) = (get_u64(r, 0)?, get_u64(r, 1)?);
             if start > next {
                 break;
             }
-            let from = to_usize(next - start)?;
-            let to = to_usize(end.min(start + plen) - start)?;
-            out.extend_from_slice(&part[from..to]);
-            next = start + to as u64;
+            let to = end.min(start + plen);
+            let (sha, codec): (String, String) = (r.get(2)?, r.get(3)?);
+            self.append(
+                &part(&sha, r.get(4)?, plen, &codec),
+                next - start,
+                to - start,
+                &mut out,
+            )
+            .map_err(|e| Error::Corrupt(format!("item {id}: part at {start}: {e}")))?;
+            next = to;
         }
         if next != end {
             return Err(Error::Corrupt(format!(
@@ -998,20 +1017,22 @@ impl Archive {
                 "upload {upload} of {len} bytes holds {received}; a part of {bytes_len} passes its end"
             )));
         }
-        let (codec, body) = deflated(bytes);
-        tx.execute(
-            "INSERT INTO parts (owner, seq, start, len, sha256, codec, body) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                int(upload)?,
-                int(index)?,
-                int(received)?,
-                int(bytes_len)?,
-                hex(&Sha256::digest(bytes)),
-                codec,
-                body.as_ref()
-            ],
-        )?;
+        body::store(&tx, "parts", bytes, |codec, body| {
+            tx.execute(
+                "INSERT INTO parts (owner, seq, start, len, sha256, codec, body) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    int(upload)?,
+                    int(index)?,
+                    int(received)?,
+                    int(bytes_len)?,
+                    hex(&Sha256::digest(bytes)),
+                    codec,
+                    body
+                ],
+            )?;
+            Ok(())
+        })?;
         tx.execute(
             "UPDATE uploads SET parts = parts + 1, received = received + ?2, touched_at = ?3 \
              WHERE row = ?1",
@@ -1144,29 +1165,23 @@ impl Archive {
         })
     }
 
-    /// The bytes the parts of `owner` hold and their SHA-256, inflating one part at a time.
+    /// The bytes the parts of `owner` hold and their SHA-256, read a block at a time.
     fn hash_parts(&self, owner: u64) -> Result<(u64, String), Error> {
         let mut st = self.conn.prepare(
-            "SELECT start, len, sha256, codec, body FROM parts WHERE owner = ?1 ORDER BY seq",
+            "SELECT start, len, sha256, codec, rowid FROM parts WHERE owner = ?1 ORDER BY seq",
         )?;
         let mut rows = st.query([int(owner)?])?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
         while let Some(r) = rows.next()? {
-            let (start, plen, sha, codec, body): (u64, u64, String, String, Vec<u8>) = (
-                get_u64(r, 0)?,
-                get_u64(r, 1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-            );
+            let (start, plen) = (get_u64(r, 0)?, get_u64(r, 1)?);
+            let (sha, codec): (String, String) = (r.get(2)?, r.get(3)?);
             if start != total {
                 return Err(Error::Corrupt(format!(
                     "upload {owner}: a part starts at {start}, not {total}"
                 )));
             }
-            let part = original(&sha, plen, &codec, body)?;
-            hasher.update(&part);
+            part(&sha, r.get(4)?, plen, &codec).read(&self.conn, |block| hasher.update(block))?;
             total += plen;
         }
         Ok((total, hex(&hasher.finalize())))
@@ -1413,16 +1428,6 @@ fn open_upload(conn: &Connection, upload: u64, horizon: f64) -> Result<(u64, u64
     .ok_or_else(gone)
 }
 
-/// The deflated `bytes` with codec `deflate` when that is shorter, else `bytes` with `none`.
-fn deflated(bytes: &[u8]) -> (&'static str, std::borrow::Cow<'_, [u8]>) {
-    let deflated = compress_to_vec(bytes, DEFLATE_LEVEL);
-    if deflated.len() < bytes.len() {
-        ("deflate", std::borrow::Cow::Owned(deflated))
-    } else {
-        ("none", std::borrow::Cow::Borrowed(bytes))
-    }
-}
-
 /// The longest head of `text` of at most `max` bytes that ends at a character boundary.
 pub(crate) fn head(text: &str, max: usize) -> &str {
     if text.len() <= max {
@@ -1437,40 +1442,40 @@ pub(crate) fn head(text: &str, max: usize) -> &str {
 
 /// Writes the blob of `item` under `id`, deflated when that is shorter, and its FTS5 row.
 fn insert_blob(tx: &Transaction<'_>, id: &str, item: &Item<'_>) -> Result<(), Error> {
-    let (codec, body) = deflated(item.bytes);
-    tx.execute(
-        "INSERT INTO blobs (id, len, codec, body) VALUES (?1, ?2, ?3, ?4)",
-        params![id, int(item.bytes.len() as u64)?, codec, body.as_ref()],
-    )?;
+    let row = body::store(tx, "blobs", item.bytes, |codec, body| {
+        tx.execute(
+            "INSERT INTO blobs (id, len, codec, body) VALUES (?1, ?2, ?3, ?4)",
+            params![id, int(item.bytes.len() as u64)?, codec, body],
+        )?;
+        Ok(())
+    })?;
     tx.execute(
         "INSERT INTO item_fts (rowid, text) VALUES (?1, ?2)",
-        params![tx.last_insert_rowid(), item.text],
+        params![row, item.text],
     )?;
     Ok(())
 }
 
-/// The bytes a stored body gives back, refused unless they are `len` bytes hashing to `id`.
-fn original(id: &str, len: u64, codec: &str, body: Vec<u8>) -> Result<Vec<u8>, Error> {
-    let corrupt = |why: String| Error::Corrupt(format!("item {id}: {why}"));
-    let bytes = match codec {
-        "none" => body,
-        "deflate" => {
-            let limit = usize::try_from(len).map_err(|e| corrupt(e.to_string()))?;
-            decompress_to_vec_with_limit(&body, limit)
-                .map_err(|e| corrupt(format!("inflate: {e}")))?
-        }
-        other => return Err(corrupt(format!("unknown codec {other}"))),
-    };
-    if bytes.len() as u64 != len {
-        return Err(corrupt(format!(
-            "{} bytes, stored length {len}",
-            bytes.len()
-        )));
+/// The body of the item `id`, stored whole in `row`.
+const fn whole<'a>(id: &'a str, row: i64, len: u64, codec: &'a str) -> Stored<'a> {
+    Stored {
+        table: "blobs",
+        row,
+        codec,
+        len,
+        sha: id,
     }
-    if hex(&Sha256::digest(&bytes)) != id {
-        return Err(corrupt("SHA-256 does not match".to_owned()));
+}
+
+/// The body of the part of `sha` in `row`.
+const fn part<'a>(sha: &'a str, row: i64, len: u64, codec: &'a str) -> Stored<'a> {
+    Stored {
+        table: "parts",
+        row,
+        codec,
+        len,
+        sha,
     }
-    Ok(bytes)
 }
 
 /// Every entry of the item `id`, oldest first.
