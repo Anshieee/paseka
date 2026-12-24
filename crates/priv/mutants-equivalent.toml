@@ -1,0 +1,12 @@
+# The mutants of this crate that change no observable behaviour; the format is in the header of
+# `ci/mutants_summary.py`.
+
+[[equivalent]]
+file = "src/child.rs"
+change = "replace * with + in Stream<R>::pump"
+code = "let mut chunk = [0u8; 16 * 1024];"
+at = "* 1024];"
+reason = """
+The buffer holds 1040 bytes instead of 16384, so one `read` takes less and the poll loop calls `pump`
+more often. `pump` appends every read in order, and it cuts and reports the cut by the bytes read in all
+against the cap, so the captured bytes, `truncated` and the close of the pipe are the same."""

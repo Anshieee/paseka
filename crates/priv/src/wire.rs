@@ -225,6 +225,7 @@ mod tests {
     use std::os::fd::AsFd;
 
     use super::*;
+    use crate::test_reads::Reads;
 
     #[test]
     fn round_trip() {
@@ -317,5 +318,26 @@ mod tests {
             read_line(&mut just.as_slice()).map(|l| l.len()),
             Ok(MAX_REQUEST - 1)
         );
+    }
+
+    #[test]
+    fn an_interrupted_read_is_repeated_and_a_failed_one_refused() {
+        let line =
+            |kind: io::ErrorKind| read_line(&mut Reads(vec![Err(kind.into()), Ok(&b"line\n"[..])]));
+        assert_eq!(line(io::ErrorKind::Interrupted), Ok(b"line".to_vec()));
+        assert_eq!(line(io::ErrorKind::WouldBlock), Err(Fault::Malformed));
+    }
+
+    #[test]
+    fn the_newline_counts_toward_the_largest_request() {
+        // The first read ends off a chunk's border, so the newline comes with the line's last bytes.
+        let counted = |len: usize| {
+            let mut line = vec![b' '; len];
+            line.push(b'\n');
+            let (head, tail) = line.split_at(1000);
+            read_line(&mut Read::chain(head, tail)).map(|l| l.len())
+        };
+        assert_eq!(counted(MAX_REQUEST - 1), Ok(MAX_REQUEST - 1));
+        assert_eq!(counted(MAX_REQUEST), Err(Fault::TooLarge));
     }
 }

@@ -1,11 +1,12 @@
 //! `paseka-priv serve` as the test's own user on a temp policy, socket and audit file, driven by
 //! the `paseka-priv` client and by raw requests (ADR-0073).
 
+use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufRead, BufReader, IoSlice, Read, Write};
+use std::io::{self, BufRead, BufReader, IoSlice, Read, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::AsFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -13,6 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use paseka_priv::policy;
+use rustix::io::Errno;
+use rustix::process::{Pid, Resource, Rlimit, prlimit};
 use serde_json::Value;
 
 const BIN: &str = env!("CARGO_BIN_EXE_paseka-priv");
@@ -103,6 +107,14 @@ argv = ["/usr/bin/touch", "{touched}"]
     )
 }
 
+/// Writes `text` as the policy file of `dir`, mode 0644.
+fn write_policy(dir: &Path, text: &str) -> PathBuf {
+    let policy = dir.join("priv.toml");
+    fs::write(&policy, text).expect("policy");
+    fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
+    policy
+}
+
 struct Daemon {
     dir: Dir,
     child: Child,
@@ -125,11 +137,13 @@ impl Daemon {
     /// Starts on the base policy followed by `extra`'s commands for the daemon's directory.
     fn start_with(allowed: u32, extra: impl Fn(&Path) -> String) -> Self {
         let dir = Dir::new();
-        let policy = dir.0.join("priv.toml");
-        let text = policy_text(&dir.0, allowed) + &extra(&dir.0);
-        fs::write(&policy, text).expect("policy");
-        fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
-        let mut child = serve(&dir.0, &policy).spawn().expect("spawn serve");
+        let policy = write_policy(&dir.0, &(policy_text(&dir.0, allowed) + &extra(&dir.0)));
+        Self::start_in(dir, &policy)
+    }
+
+    /// Starts on `policy` with the socket and the audit file in `dir`.
+    fn start_in(dir: Dir, policy: &Path) -> Self {
+        let mut child = serve(&dir.0, policy).spawn().expect("spawn serve");
         let log = Arc::new(Mutex::new(Vec::new()));
         let stderr = child.stderr.take().expect("stderr");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -190,13 +204,13 @@ impl Daemon {
     }
 }
 
-/// Sends `bytes` with `fd` as one `SCM_RIGHTS` descriptor; the reply header and what follows it.
-fn raw_with(socket: &Path, bytes: &[u8], fd: &impl AsFd) -> (Value, Vec<u8>) {
+/// Sends `bytes` with `fds`, at most two, as `SCM_RIGHTS` descriptors; the reply header and what
+/// follows it.
+fn raw_with(socket: &Path, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> (Value, Vec<u8>) {
     let mut s = UnixStream::connect(socket).expect("connect");
-    let fds = [fd.as_fd()];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut control = rustix::net::SendAncillaryBuffer::new(&mut space);
-    assert!(control.push(rustix::net::SendAncillaryMessage::ScmRights(&fds)));
+    assert!(control.push(rustix::net::SendAncillaryMessage::ScmRights(fds)));
     let sent = rustix::net::sendmsg(
         &s,
         &[IoSlice::new(bytes)],
@@ -700,7 +714,7 @@ fn streams_a_caller_command_into_the_clients_stdout() {
     let (header, rest) = raw_with(
         &d.socket(),
         b"{\"op\":\"run\",\"id\":\"caller-echo\"}\n",
-        &file,
+        &[file.as_fd()],
     );
     drop(file);
     assert_eq!(header["decision"], "ok", "{header}");
@@ -806,4 +820,156 @@ fn a_reader_that_hangs_up_ends_a_caller_command() {
         ),
         (Some(13), Some(false), Some("caller"))
     );
+}
+
+#[test]
+fn lists_a_policy_of_many_commands_whole() {
+    let d = Daemon::start_with(uid(), |_| {
+        (0..100).fold(String::new(), |mut text, n| {
+            write!(
+                text,
+                "\n[[command]]\nid = \"many-{n}\"\nargv = [\"/bin/true\"]\n"
+            )
+            .expect("write");
+            text
+        })
+    });
+    let out = d.client(&["list"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    let many = text
+        .lines()
+        .filter(|l| l.starts_with("paseka-priv run many-"))
+        .count();
+    assert_eq!(many, 100, "{text}");
+}
+
+#[test]
+fn keeps_256_kib_of_output_without_max_output_bytes() {
+    let d = Daemon::start_with(uid(), |_| {
+        "\n[[command]]\nid = \"flood\"\nargv = [\"/usr/bin/yes\"]\n".to_owned()
+    });
+    let out = d.client(&["run", "flood"]);
+    assert_eq!(out.stdout.len(), 262_144);
+    assert_eq!(stderr(&out), "paseka-priv: output truncated\n");
+}
+
+#[test]
+fn the_client_answers_help_and_version_only_before_a_command() {
+    let version = Command::new(BIN).arg("--version").output().expect("client");
+    assert_eq!(version.status.code(), Some(0), "{}", stderr(&version));
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout),
+        format!("paseka-priv {}\n", paseka_contracts::BUILD_VERSION)
+    );
+    let d = Daemon::start(uid());
+    for option in ["--help", "--version"] {
+        assert_refused(&d.client(&["run", "echo", option]), "bad_argument");
+        assert_eq!(d.last_audit()["args"], serde_json::json!([option]));
+    }
+}
+
+#[test]
+fn a_connection_lost_before_the_reply_is_reported_with_its_cause() {
+    let dir = Dir::new();
+    let socket = dir.0.join("priv.sock");
+    let listener = UnixListener::bind(&socket).expect("bind");
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        // Closing it with the rest of the request unread resets the connection.
+        stream.read_exact(&mut [0u8; 1]).expect("the request");
+    });
+    let out = Command::new(BIN)
+        .arg("--socket")
+        .arg(&socket)
+        .arg("list")
+        .output()
+        .expect("client");
+    peer.join().expect("peer");
+    assert_eq!(out.status.code(), Some(69));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "paseka-priv: daemon unavailable at {}: {}\n",
+            socket.display(),
+            io::Error::from(Errno::CONNRESET)
+        )
+    );
+}
+
+#[test]
+fn the_policy_is_a_regular_file_in_a_directory_only_its_owner_writes() {
+    let dir = Dir::new();
+    let good = write_policy(&dir.0, &policy_text(&dir.0, uid()));
+    assert!(policy::load(&good, uid()).is_ok());
+    let refused = |path: &Path, why: &str| {
+        let error = policy::load(path, uid()).expect_err("refused");
+        assert_eq!(error.0, format!("policy {}: {why}", path.display()));
+    };
+    let link = dir.0.join("link.toml");
+    symlink(&good, &link).expect("symlink");
+    refused(&link, "not a regular file");
+    let nested = dir.0.join("nested.toml");
+    fs::create_dir(&nested).expect("directory");
+    refused(&nested, "not a regular file");
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o770)).expect("chmod");
+    refused(
+        &good,
+        "its directory is writable by group or others (mode 0770)",
+    );
+}
+
+#[test]
+fn serve_takes_over_the_socket_a_stopped_daemon_left() {
+    let dir = Dir::new();
+    let policy = write_policy(&dir.0, &policy_text(&dir.0, uid()));
+    drop(UnixListener::bind(dir.0.join("priv.sock")).expect("bind"));
+    let d = Daemon::start_in(dir, &policy);
+    assert_eq!(d.client(&["run", "echo"]).stdout, b"hello\n");
+}
+
+#[test]
+fn serve_names_the_cause_of_a_socket_path_it_cannot_look_up() {
+    let dir = Dir::new();
+    let policy = write_policy(&dir.0, &policy_text(&dir.0, uid()));
+    let socket = dir.0.join("s".repeat(256));
+    let out = serve(&dir.0, &policy)
+        .arg("--socket")
+        .arg(&socket)
+        .output()
+        .expect("serve");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "paseka-priv: socket {}: {}\n",
+            socket.display(),
+            io::Error::from(Errno::NAMETOOLONG)
+        )
+    );
+}
+
+#[test]
+fn a_second_descriptor_the_daemon_has_no_room_for_is_malformed() {
+    let d = Daemon::start(uid());
+    let open: Vec<u64> = fs::read_dir(format!("/proc/{}/fd", d.child.id()))
+        .expect("daemon descriptors")
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .collect();
+    // The connection takes the first free number and one descriptor the second.
+    let limit = (0..).filter(|n| !open.contains(n)).nth(2);
+    let new = Rlimit {
+        current: limit,
+        maximum: limit,
+    };
+    prlimit(Some(Pid::from_child(&d.child)), Resource::Nofile, new).expect("prlimit");
+    let (reader, writer) = io::pipe().expect("pipe");
+    let (header, _) = raw_with(
+        &d.socket(),
+        b"{\"op\":\"list\"}\n",
+        &[reader.as_fd(), writer.as_fd()],
+    );
+    assert_eq!(header["reason"], "malformed", "{header}");
+    assert_eq!(d.last_audit()["decision"], "refused:malformed");
 }

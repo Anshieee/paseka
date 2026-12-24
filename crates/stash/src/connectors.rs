@@ -664,4 +664,57 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_service_title_is_russian_only_for_ru_and_english_without_a_translation() {
+        let service = |name, title_en| Service {
+            name,
+            title_en,
+            scope: "https://example.invalid/scope",
+            operations: &[],
+        };
+        let oauth = OAuth {
+            what: "the token refresh",
+            authorize: "https://example.invalid/auth",
+            token_path: "/token",
+            grant: "EXAMPLE_TOKEN",
+            services: &[],
+            titles_ru: "mailbox = Yaschik\nmail = Pochta\n",
+            credential: "a client",
+        };
+        let (mail, mailbox) = (service("mail", "Mail"), service("mailbox", "Mailbox"));
+        assert_eq!(oauth.title(&mail, "ru"), "Pochta");
+        assert_eq!(oauth.title(&mailbox, "ru"), "Yaschik");
+        assert_eq!(oauth.title(&mail, "en"), "Mail");
+        assert_eq!(oauth.title(&service("maps", "Maps"), "ru"), "Maps");
+    }
+
+    #[test]
+    fn a_guide_gives_the_steps_of_the_asked_language_and_english_for_any_other() {
+        let guide = Guide {
+            en: "open\nsave",
+            ru: "otkryt\nsohranit",
+            links: &[&["https://example.invalid/"], &[]],
+        };
+        let texts = |lang| guide.steps(lang).map(|s| s.text).collect::<Vec<_>>();
+        assert_eq!(texts("ru"), ["otkryt", "sohranit"]);
+        assert_eq!(texts("en"), ["open", "save"]);
+        assert_eq!(texts("de"), ["open", "save"]);
+    }
+
+    #[test]
+    fn a_connector_checks_its_first_secret_at_its_first_host_without_the_https_port() {
+        let connector = Connector {
+            secrets: &["FIRST_KEY", "SECOND_KEY"],
+            hosts: &["api.example.invalid:443", "other.example.invalid:443"],
+            ..*find("github").unwrap()
+        };
+        assert_eq!(connector.secret(), "FIRST_KEY");
+        assert_eq!(connector.host(), "api.example.invalid");
+        let other_port = Connector {
+            hosts: &["api.example.invalid:8443"],
+            ..connector
+        };
+        assert_eq!(other_port.host(), "api.example.invalid:8443");
+    }
 }

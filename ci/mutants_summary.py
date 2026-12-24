@@ -8,6 +8,20 @@ missed and timed-out mutants), prints the summary into ``$GITHUB_STEP_SUMMARY`` 
 ``::notice`` line. A shard whose ``outcomes.json`` is missing (cut by the job's time limit) is
 named in the summary as not tested: a coverage gap, never a pass.
 
+A crate may list its equivalent mutants in ``mutants-equivalent.toml`` beside its ``src/``; ``merge``
+then shows the missed mutants without an entry first and apart from the explained ones, and names
+each entry that matches no missed mutant as stale. A survivor or a stale entry never changes the exit
+status; a list that cannot be read or an entry without a reason is exit 1. One entry per mutant:
+
+    [[equivalent]]
+    file = "src/a.rs"                  # relative to the crate
+    change = "replace | with ^ in f"   # the mutant's name after its location
+    code = "let n = a | b | c;"        # its source line; indentation is ignored
+    at = "| c;"                        # that line from the mutated place on; left out: all of it
+    reason = "Why no observable behaviour differs."
+
+``code`` must occur once in the file: put the lines before the mutant's own into it until it does.
+
 ``python3 ci/mutants_summary.py survivors MISSED OUTCOMES_DIR OUT`` compares the second pass
 (the strong tests) with the first: the mutants still missed are the survivors to triage by hand,
 written to ``OUT/survivors.txt`` and the summary. A mutant of the first pass whose second-pass outcome
@@ -21,8 +35,17 @@ import json
 import os
 import re
 import sys
+import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LIST_NAME = "mutants-equivalent.toml"
+LIST_KEYS = {"file", "change", "code", "at", "reason"}
+
+
+class ListError(Exception):
+    pass
 
 
 def outcomes(path: Path) -> list[tuple[str, str]]:
@@ -49,12 +72,69 @@ def names_from_txt(path: Path) -> list[str]:
     return [l.strip() for l in path.read_text(encoding="utf-8").splitlines() if l.strip()] if path.exists() else []
 
 
-def merge(src: Path, out: Path) -> int:
+def read_list(path: Path) -> list[dict[str, str]]:
+    """The checked entries of one list of equivalent mutants, ``at`` filled in."""
+    try:
+        doc = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise ListError(f"{path}: {e}") from e
+    entries = doc.get("equivalent")
+    if set(doc) != {"equivalent"} or not isinstance(entries, list):
+        raise ListError(f"{path}: not a list of [[equivalent]] tables")
+    checked = []
+    for number, entry in enumerate(entries, 1):
+        where = f"{path}: entry {number}"
+        if not isinstance(entry, dict) or not set(entry) <= LIST_KEYS:
+            raise ListError(f"{where}: not a table of the keys {', '.join(sorted(LIST_KEYS))}")
+        for key in sorted(LIST_KEYS - {"at"} | set(entry)):
+            if not isinstance(entry.get(key), str) or not entry[key].strip():
+                raise ListError(f"{where} has no {key}")
+        line = entry["code"].strip().splitlines()[-1].strip()
+        at = entry.get("at", line).strip()
+        if not line.endswith(at):
+            raise ListError(f"{where}: at is not the end of the last line of code")
+        checked.append(entry | {"at": at})
+    return checked
+
+
+def places(source: str, entry: dict[str, str]) -> list[str]:
+    """``line:column`` of the entry's mutated place for every occurrence of its code in `source`."""
+    code = [l.strip() for l in entry["code"].strip().splitlines()]
+    lines = [l.rstrip() for l in source.splitlines()]
+    bare = [l.strip() for l in lines]
+    ends = [i + len(code) for i in range(len(bare) - len(code) + 1) if bare[i:i + len(code)] == code]
+    return [f"{end}:{len(lines[end - 1]) - len(entry['at']) + 1}" for end in ends]
+
+
+def explain(crate: str, root: Path, missed: set[str], tested: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """(reason per explained missed mutant, one line per stale entry) of the list of `crate`."""
+    explained: dict[str, str] = {}
+    stale = []
+    path = root / crate / LIST_NAME
+    for entry in read_list(path):
+        file = f"{crate}/{entry['file']}"
+        source = root / file
+        found = places(source.read_text(encoding="utf-8"), entry) if source.is_file() else []
+        if len(found) != 1:
+            stale.append(f"`{file}: {entry['change']}`: its code occurs {len(found)} times in the file, not once")
+            continue
+        name = f"{file}:{found[0]}: {entry['change']}"
+        if name in explained:
+            raise ListError(f"{path}: two entries for {name}")
+        if name in missed:
+            explained[name] = " ".join(entry["reason"].split())
+        else:
+            stale.append(f"`{name}`: {tested.get(name, 'not among the tested mutants')}")
+    return explained, stale
+
+
+def merge(src: Path, out: Path, root: Path) -> int:
     out.mkdir(parents=True, exist_ok=True)
     shards = sorted(p for p in src.iterdir() if p.is_dir()) if src.is_dir() else []
     totals: Counter = Counter()
     per_file: dict[str, Counter] = defaultdict(Counter)
     missed, timeouts, gaps = set(), set(), []
+    tested: dict[str, str] = {}
     for shard in shards:
         found = list(shard.rglob("outcomes.json"))
         if not found:
@@ -66,7 +146,16 @@ def merge(src: Path, out: Path) -> int:
         timeouts.update(names_from_txt(base / "timeout.txt"))
         for name, summary in outcomes(found[0]):
             totals[summary] += 1
+            tested[name] = summary
             per_file[name.split(":", 1)[0]][summary] += 1
+    crates = sorted({f.split("/src/", 1)[0] for f in per_file if "/src/" in f})
+    listed = [c for c in crates if (root / c / LIST_NAME).exists()]
+    explained: dict[str, str] = {}
+    stale: list[str] = []
+    for crate in listed:
+        reasons, unmatched = explain(crate, root, missed, tested)
+        explained |= reasons
+        stale += unmatched
     (out / "missed.txt").write_text("".join(f"{n}\n" for n in sorted(missed)), encoding="utf-8")
     (out / "missed.re").write_text("".join(f"^{re.escape(n)}$\n" for n in sorted(missed)), encoding="utf-8")
     lines = ["# Mutation testing", "", f"Shards: {len(shards)}, without results: {len(gaps)} {gaps}", "",
@@ -75,14 +164,23 @@ def merge(src: Path, out: Path) -> int:
     lines += ["", "| File | caught | missed | timeout | unviable |", "|---|---|---|---|---|"]
     for f, c in sorted(per_file.items()):
         lines.append(f"| `{f}` | {c['CaughtMutant']} | {c['MissedMutant']} | {c['Timeout']} | {c['Unviable']} |")
-    lines += ["", f"## Missed ({len(missed)})", ""] + [f"- `{n}`" for n in sorted(missed)]
+    count = f"{len(missed)} missed"
+    if listed:
+        unexplained = sorted(missed - set(explained))
+        count += f" ({len(unexplained)} unexplained, {len(explained)} explained), {len(stale)} stale entries"
+        lines += ["", f"## Missed, unexplained ({len(unexplained)})", ""] + [f"- `{n}`" for n in unexplained]
+        lines += ["", f"## Missed, explained ({len(explained)})", ""]
+        lines += [f"- `{n}`: {reason}" for n, reason in sorted(explained.items())]
+        lines += ["", f"## Stale entries of the lists ({len(stale)})", ""] + [f"- {s}" for s in stale]
+    else:
+        lines += ["", f"## Missed ({len(missed)})", ""] + [f"- `{n}`" for n in sorted(missed)]
     lines += ["", f"## Timed out ({len(timeouts)})", ""] + [f"- `{n}`" for n in sorted(timeouts)]
     text = "\n".join(lines) + "\n"
     (out / "summary.md").write_text(text, encoding="utf-8")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(text)
-    print(f"::notice title=mutants::{sum(totals.values())} mutants, {len(missed)} missed, "
+    print(f"::notice title=mutants::{sum(totals.values())} mutants, {count}, "
           f"{len(timeouts)} timed out, {len(gaps)} shards without results")
     return 0
 
@@ -115,9 +213,13 @@ def survivors(missed_file: Path, second: Path, out: Path) -> int:
     return 0
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], root: Path = ROOT) -> int:
     if len(argv) == 3 and argv[0] == "merge":
-        return merge(Path(argv[1]), Path(argv[2]))
+        try:
+            return merge(Path(argv[1]), Path(argv[2]), root)
+        except ListError as e:
+            print(f"::error title=mutants::{e}")
+            return 1
     if len(argv) == 4 and argv[0] == "survivors":
         return survivors(Path(argv[1]), Path(argv[2]), Path(argv[3]))
     print("usage: mutants_summary.py merge DIR OUT | survivors MISSED OUTCOMES_DIR OUT", file=sys.stderr)

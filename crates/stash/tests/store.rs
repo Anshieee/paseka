@@ -3,12 +3,14 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use paseka_stash::{Entry, Secret, Store};
+use paseka_stash::{Entry, Secret, Store, StoreError};
 
 /// A fresh directory under the system temp directory, removed when dropped.
 struct Scratch(PathBuf);
@@ -158,4 +160,144 @@ fn a_value_under_another_key_or_a_lost_key_is_an_error_naming_no_value() {
     // A lost key is never replaced while sealed values remain.
     assert!(store.put(&secret("m", "", "v"), 2).is_err());
     assert!(!dir.join("key").exists());
+}
+
+#[test]
+fn a_value_moved_under_another_name_does_not_open() {
+    let scratch = Scratch::new("moved");
+    let dir = scratch.0.join("stash");
+    let store = Store::new(&dir);
+    store.put(&secret("first", "", "value-1"), 1).unwrap();
+    store.put(&secret("second", "", "value-2"), 2).unwrap();
+    let path = dir.join("secrets.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    doc["secrets"][0]["name"] = "second".into();
+    doc["secrets"][1]["name"] = "first".into();
+    fs::write(&path, doc.to_string()).unwrap();
+    for name in ["first", "second"] {
+        let error = store.get(name).unwrap_err().to_string();
+        assert!(error.contains("does not open"), "{error}");
+    }
+}
+
+#[test]
+fn an_unreadable_file_is_an_error_with_its_cause_and_not_an_absent_one() {
+    let scratch = Scratch::new("unreadable");
+    let dir = scratch.0.join("stash");
+    let store = Store::new(&dir);
+    store.put(&secret("n", "", "v"), 1).unwrap();
+    // A directory in the place of a file fails to read for every user, root included.
+    for file in ["key", "secrets.json"] {
+        let path = dir.join(file);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let cause = fs::read(&path).unwrap_err();
+        assert_eq!(
+            store.get("n").unwrap_err().to_string(),
+            format!("{}: {cause}", path.display())
+        );
+    }
+}
+
+/// The store key a rival writer links.
+const RIVAL_KEY: [u8; 32] = [9; 32];
+
+/// The temporary key file in `dir`, once a first write made it.
+fn temp_key(dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .as_encoded_bytes()
+                .starts_with(b".key.")
+        })
+}
+
+/// First writes into fresh stores under `scratch`, each beside a thread that calls `rival` with
+/// the store's directory and its temporary key file as soon as that is there. Returns the first
+/// write that `rival` was in time for, one that failed or found [`RIVAL_KEY`] linked, and its
+/// directory.
+fn put_against(
+    scratch: &Scratch,
+    rival: impl Fn(&Path, &Path) + Sync,
+) -> (PathBuf, Result<bool, StoreError>) {
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut round = 0;
+    while Instant::now() < until {
+        let dir = scratch.0.join(format!("stash-{round}"));
+        round += 1;
+        fs::create_dir(&dir).unwrap();
+        let done = AtomicBool::new(false);
+        let put = thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    if let Some(temp) = temp_key(&dir) {
+                        rival(&dir, &temp);
+                        break;
+                    }
+                }
+            });
+            let put = Store::new(&dir).put(&secret("n", "", "v"), 1);
+            done.store(true, Ordering::SeqCst);
+            put
+        });
+        if put.is_err() || fs::read(dir.join("key")).unwrap() == RIVAL_KEY {
+            return (dir, put);
+        }
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    panic!("the rival was late for all {round} writes");
+}
+
+#[test]
+fn a_first_write_keeps_the_key_another_writer_linked_first() {
+    let scratch = Scratch::new("rival-key");
+    let ready = scratch.0.join("rival-key");
+    fs::write(&ready, RIVAL_KEY).unwrap();
+    let (dir, put) = put_against(&scratch, |dir, _| {
+        let _ = fs::hard_link(&ready, dir.join("key"));
+    });
+    assert_eq!(put, Ok(false));
+    assert_eq!(fs::read(dir.join("key")).unwrap(), RIVAL_KEY);
+    assert_eq!(Store::new(&dir).get("n").unwrap().as_deref(), Some("v"));
+}
+
+#[test]
+fn a_key_that_cannot_be_linked_fails_the_write_with_its_cause() {
+    let scratch = Scratch::new("lost-key");
+    let (dir, put) = put_against(&scratch, |_, temp| {
+        let _ = fs::remove_file(temp);
+    });
+    let key = dir.join("key");
+    let cause = fs::read(&key).unwrap_err();
+    assert_eq!(
+        put.unwrap_err().to_string(),
+        format!("{}: {cause}", key.display())
+    );
+}
+
+#[test]
+fn a_directory_that_cannot_be_flushed_fails_the_write_with_its_cause() {
+    let scratch = Scratch::new("unflushed");
+    let unreadable = || Permissions::from_mode(0o300);
+    let probe = scratch.0.join("probe");
+    fs::create_dir(&probe).unwrap();
+    fs::set_permissions(&probe, unreadable()).unwrap();
+    if fs::read_dir(&probe).is_ok() {
+        return; // root opens every directory.
+    }
+    // Files are still made and linked there, but it cannot be opened for its flush.
+    let (dir, put) = put_against(&scratch, |dir, _| {
+        fs::set_permissions(dir, unreadable()).unwrap();
+    });
+    let cause = fs::read_dir(&dir).unwrap_err();
+    fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        put.unwrap_err().to_string(),
+        format!("{}: {cause}", dir.display())
+    );
 }

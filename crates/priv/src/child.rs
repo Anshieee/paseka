@@ -179,10 +179,36 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+
     use super::*;
+    use crate::test_reads::Reads;
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// Runs `command`, which prints `ready` once it is set up and outlives its timeout, with a
+    /// timeout doubled until `ready` came before it.
+    fn run_ready(command: &[&str]) -> Outcome {
+        let mut timeout = Duration::from_millis(200);
+        loop {
+            let o = run(&argv(command), timeout, 100, None).expect("runs");
+            if o.stdout.starts_with(b"ready\n") {
+                return o;
+            }
+            timeout *= 2;
+        }
+    }
+
+    /// The CPU time of this thread in clock ticks, 100 a second.
+    fn cpu_ticks() -> u64 {
+        let stat = std::fs::read_to_string("/proc/thread-self/stat").expect("stat");
+        // Fields 14 and 15 are the user and system time; the parenthesised name is field 2.
+        let (_, fields) = stat.rsplit_once(')').expect("a command name");
+        let times = fields.split_whitespace().skip(11).take(2);
+        times.map(|t| t.parse::<u64>().expect("ticks")).sum()
     }
 
     #[test]
@@ -252,5 +278,75 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn an_interrupted_read_keeps_the_pipe_and_a_failed_one_closes_it() {
+        let captured = |kind: io::ErrorKind| {
+            let mut stream = Stream {
+                pipe: Some(Reads(vec![Err(kind.into()), Ok(&b"after"[..])])),
+                buf: Vec::new(),
+            };
+            let cut = [stream.pump(100), stream.pump(100)];
+            assert_eq!(cut, [false, false]);
+            String::from_utf8(stream.buf).expect("utf-8")
+        };
+        assert_eq!(captured(io::ErrorKind::Interrupted), "after");
+        assert_eq!(captured(io::ErrorKind::BrokenPipe), "");
+    }
+
+    #[test]
+    fn output_as_long_as_the_cap_is_whole_and_longer_output_is_cut_to_it() {
+        let timeout = Duration::from_secs(30);
+        let o = run(&argv(&["/bin/echo", "hi"]), timeout, 3, None).expect("runs");
+        assert_eq!((o.stdout.as_slice(), o.truncated), (&b"hi\n"[..], false));
+        // More than one read takes, so the room left counts what earlier reads took.
+        let zeros = argv(&["/usr/bin/head", "-c", "100000", "/dev/zero"]);
+        let o = run(&zeros, timeout, 40_000, None).expect("runs");
+        assert_eq!((o.stdout.len(), o.truncated), (40_000, true));
+    }
+
+    #[test]
+    fn output_a_descendant_writes_after_the_exit_is_kept() {
+        // The subshell writes once the command itself is a zombie, its stdout closed before.
+        let script = "exec >/dev/null
+            (while grep -q '^State:.[^Z]' /proc/$$/status; do :; done; echo late >&2) &";
+        let timeout = Duration::from_secs(30);
+        let o = run(&argv(&["/bin/sh", "-c", script]), timeout, 100, None).expect("runs");
+        assert_eq!((o.exit, o.timed_out), (Some(0), false));
+        assert_eq!(String::from_utf8_lossy(&o.stderr), "late\n");
+    }
+
+    #[test]
+    fn a_descendant_that_keeps_the_pipe_open_is_waited_for_asleep_and_then_cut_off() {
+        let script = "(sleep 20; echo late) & echo early";
+        let before = cpu_ticks();
+        let timeout = Duration::from_secs(30);
+        let o = run(&argv(&["/bin/sh", "-c", script]), timeout, 100, None).expect("runs");
+        let used = cpu_ticks() - before;
+        assert_eq!((o.exit, o.timed_out), (Some(0), false));
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "early\n");
+        assert!(used < 30, "{used} ticks of CPU over a wait of 100");
+    }
+
+    #[test]
+    fn a_command_may_end_by_itself_after_sigterm() {
+        let script = "trap 'echo bye; exit 3' TERM; echo ready; while :; do sleep 1; done";
+        let o = run_ready(&["/bin/sh", "-c", script]);
+        assert_eq!((o.exit, o.signal, o.timed_out), (Some(3), None, true));
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "ready\nbye\n");
+    }
+
+    #[test]
+    fn a_command_that_no_signal_reaches_is_waited_for() {
+        // It joins the group of its parent, so the signals to its own group find nobody, and it
+        // ends by itself later than the timeout and two graces.
+        let script = "setpgrp(0, getpgrp(getppid())); $| = 1; print \"ready\\n\"; sleep 6";
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(run_ready(&["/usr/bin/perl", "-e", script])));
+        let o = rx
+            .recv_timeout(Duration::from_secs(40))
+            .expect("the run ends with the command");
+        assert_eq!((o.exit, o.signal, o.timed_out), (Some(0), None, true));
     }
 }
