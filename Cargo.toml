@@ -120,12 +120,6 @@ strip = true
 opt-level = "z"
 strip = true
 
-# The garden's daemon at "z" as well, for its size budget (ADR-0047 section 7, ADR-0027 section 1);
-# `ci/budgets.sh` holds it to its ready and latency budgets.
-[profile.release.package.paseka-garden]
-opt-level = "z"
-strip = true
-
 # The encoder engine's kernels and fp32 operations at opt-level 3 (ADR-0087 section 5.2): in a
 # binary of `paseka-garden` under fat LTO its forward pass runs 1.5 times faster than at "s",
 # for 38 KB more in `paseka-garden-embed`.

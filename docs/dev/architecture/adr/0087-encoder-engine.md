@@ -360,7 +360,7 @@ A backlog for after the release (owner's statement of 2026-11-26, section 1), as
 The static musl `ulei-garden` daemon is held to its row in `ci/budgets.sh`
 (`ULEI_GARDEN_MAX_BINARY_BYTES`): ADR-0001's 2,621,440 B until ADR-0178 raised it to 2,883,584 B.
 The helper builds at opt-level 3 in its own package `ulei-garden-embed` (open question 19,
-ADR-0104), so the package `ulei-garden` and its daemon build at `"z"` (ADR-0027 section 1); the 3
+ADR-0104), so the package `ulei-garden` and its daemon build at the release profile's `"s"`; the 3
 MiB exception the daemon had while it shared the helper's package at opt-level 3 is withdrawn.
 
 ### 7. Not decided here
@@ -682,7 +682,7 @@ open and the owner's choice.
     the daemon kills the helper, answers lexical-only and restarts it. Options: a query deadline by
     model or input length, or a cut of the query. The ONNX backend (one lane) keeps 5 s.
 19. Resolved (ADR-0104): `ulei-garden-embed` is the binary package `crates/garden-embed` (class
-    `"bin"`) at opt-level 3; `ulei-garden` and its daemon build at `"z"` (section 6.1).
+    `"bin"`) at opt-level 3; `ulei-garden` and its daemon build at `"s"` (section 6.1).
 
 ## Cards
 

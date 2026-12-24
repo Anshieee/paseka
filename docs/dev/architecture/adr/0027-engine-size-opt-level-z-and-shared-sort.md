@@ -32,9 +32,6 @@ model-visible text as they are.
 - `paseka-api` and `paseka-plugin-activity` have the same override, each for its one binary.
   `paseka-api` waits on its sockets and keeps the ready, RSS and idle wake-up budgets of ADR-0130
   section 7; `paseka-plugin-activity` runs once per call and has a size budget only.
-- `paseka-garden` has it too, the lever ADR-0047 section 7 names for its size budget. It governs
-  the daemon and `garden-eval`; the daemon keeps the ready, RSS, write and latency budgets of that
-  section, which `ci/budgets.sh` measures without an embedder.
 
 ### 2. Shared sort and map building
 

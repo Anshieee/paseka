@@ -249,8 +249,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   failure of class `sqlite_busy` answers `503 busy`, any other failure of the garden
   `500 store_failed`. Its settings come from the `[garden]` keys of `paseka.toml` through
   `paseka_contracts::config`; a new key is a C9 change.
-- The daemon is a static musl binary and links no ONNX Runtime, built without `onnx` at
-  opt-level `"z"` (ADR-0027 section 1) by `cargo build --release --locked -p paseka-garden --bin paseka-garden
+- The daemon is a static musl binary and links no ONNX Runtime, built without `onnx` at the
+  release profile's `"s"` by `cargo build --release --locked -p paseka-garden --bin paseka-garden
   --target x86_64-unknown-linux-musl` and held to the `paseka-garden` section of `ci/budgets.sh`;
   the model runs only in the helper `paseka-garden-embed`, whose `main.rs` is in its own package
   `crates/garden-embed` (ADR-0104) and whose backends are this crate's `embed` modules. Its
