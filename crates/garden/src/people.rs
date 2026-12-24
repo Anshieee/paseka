@@ -7,11 +7,12 @@
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
-use crate::api::{as_f64, json_len};
+use crate::api::{ApiError, as_f64, json_len};
 use crate::dated::clip;
 use crate::decisions::{self, DecisionKind, important_payload};
 use crate::model::{Entity, EntityId, EntityKind, UnixTime};
 use crate::store::{self, HOLDS, JUDGED, Store, StoreError, norm};
+use crate::summary;
 use crate::wire::c7;
 
 /// Entries of a page without `limit`.
@@ -26,7 +27,7 @@ pub(crate) const MAX_BARE_BYTES: usize = MAX_PAGE_BYTES / 2;
 pub(crate) const ENVELOPE: usize = 64;
 
 /// The live entities that carry a mark, their own or one of an entity merged into them.
-const IMPORTANT: &str = "SELECT coalesce(g.merged_into, g.id) FROM important_people m
+pub(crate) const IMPORTANT: &str = "SELECT coalesce(g.merged_into, g.id) FROM important_people m
     JOIN entities g ON g.id = m.entity";
 
 /// The order of the people: SQLite sorts the missing `last_at` of a person without facts last.
@@ -39,18 +40,18 @@ pub(crate) fn page_bounds(limit: Option<u64>, offset: Option<u64>) -> (i64, i64)
     (limit.clamp(1, MAX_PAGE), offset)
 }
 
-/// The page of people `req` asks for at `now`, in the order its schema states, by one query. It
-/// ends before the person that would take the answer over [`MAX_PAGE_BYTES`]; a person who would
-/// alone keeps the aliases that fit.
+/// The page of people `req` asks for at `now`, in the order its schema states, each with the
+/// summary that stands. It ends before the person that would take the answer over
+/// [`MAX_PAGE_BYTES`]; a person who would alone keeps the aliases that fit.
 ///
 /// # Errors
 ///
-/// SQLite errors.
+/// Failures of the store or the edge table.
 pub fn people(
     store: &Store,
     req: &c7::PeopleRequest,
     now: UnixTime,
-) -> Result<c7::PeopleResponse, StoreError> {
+) -> Result<c7::PeopleResponse, ApiError> {
     let q = req.q.as_deref().map_or_else(String::new, norm);
     let (limit, offset) = page_bounds(req.limit, req.offset);
     let mut st = store.conn().prepare(&format!(
@@ -78,14 +79,16 @@ pub fn people(
             break;
         };
         if people.last().is_none_or(|p| p.entity != entity) {
+            let id = EntityId(entity);
             let mut person = c7::Person {
-                owner: entity == store::OWNER,
-                entity,
+                owner: id.0 == store::OWNER,
                 name: r.get(2)?,
                 aliases: Vec::new(),
                 important: r.get(3)?,
                 facts: r.get::<_, i64>(4)?.unsigned_abs(),
                 last_fact_at: r.get::<_, Option<UnixTime>>(5)?.map(as_f64),
+                summary: summary::shown(store, &id, now)?,
+                entity: id.0,
             };
             if json_len(serde_json::to_vec(&person))? > MAX_BARE_BYTES {
                 person.name = clip(&person.name);

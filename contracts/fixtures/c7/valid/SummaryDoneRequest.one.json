@@ -1,0 +1,25 @@
+{
+  "model": "sample-model",
+  "prompt_version": "summary-v1",
+  "items": [
+    {
+      "entity": "bob-sample",
+      "basis": "5f0c",
+      "statements": [
+        {
+          "text": "Bob is a weekend sailor who lives by the harbour.",
+          "facts": [
+            "f7",
+            "f9"
+          ]
+        },
+        {
+          "text": "He repairs his own boat.",
+          "facts": [
+            "f12"
+          ]
+        }
+      ]
+    }
+  ]
+}

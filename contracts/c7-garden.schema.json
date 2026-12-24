@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c7-garden.schema.json",
   "title": "Garden",
-  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `split` moves chosen facts of an entity that mixes two to a new or an existing entity, and `split_undo` reverses one split (ADR-0178 section 10). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `people` lists the people of the garden in pages, `person` answers one person's card with the value each attribute has now and `person_facts` their facts in pages (ADR-0199), and `person_important` sets or clears the owner's mark on one (ADR-0178 section 10). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
+  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `split` moves chosen facts of an entity that mixes two to a new or an existing entity, and `split_undo` reverses one split (ADR-0178 section 10). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `people` lists the people of the garden in pages, `person` answers one person's card with the value each attribute has now and `person_facts` their facts in pages (ADR-0199), and `person_important` sets or clears the owner's mark on one (ADR-0178 section 10). The night stage takes the people whose summary is due with `summary_take`, has a model write a few sentences from their facts and hands them to `summary_done`, which stores a summary only when each statement cites facts it may rest on; `people` and `person` show it only while every cited fact still stands (ADR-0199 section 7). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
   "x-methods": [
     {
       "name": "search",
@@ -153,6 +153,16 @@
       "name": "person_important",
       "input": "#/$defs/PersonImportantRequest",
       "output": "#/$defs/PersonImportantResponse"
+    },
+    {
+      "name": "summary_take",
+      "input": "#/$defs/SummaryTakeRequest",
+      "output": "#/$defs/SummaryTakeResponse"
+    },
+    {
+      "name": "summary_done",
+      "input": "#/$defs/SummaryDoneRequest",
+      "output": "#/$defs/SummaryDoneResponse"
     }
   ],
   "x-transport": {
@@ -2845,7 +2855,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `split` with both or neither of `entity` and `name` in `into` or refused by a rule of `SplitRequest`, a `split_undo` of a split already undone or with a side merged away since, a `person_important` of an entity that is not a person), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `split` of an unknown entity or fact, a `split_undo` of an unknown split, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
+      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `split` with both or neither of `entity` and `name` in `into` or refused by a rule of `SplitRequest`, a `split_undo` of a split already undone or with a side merged away since, a `person_important` of an entity that is not a person, a `summary_done` without items or with a blank or over-long `model` or `prompt_version`), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `split` of an unknown entity or fact, a `split_undo` of an unknown split, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
       "enum": [
         "invalid_request",
         "forbidden",
@@ -3366,6 +3376,9 @@
         "owner": {
           "type": "boolean",
           "description": "Whether this is the owner's own entity."
+        },
+        "summary": {
+          "$ref": "#/$defs/PersonSummary"
         }
       },
       "required": [
@@ -3573,6 +3586,9 @@
         "contradictions_cut": {
           "type": "boolean",
           "description": "Whether some contradictions are left out."
+        },
+        "summary": {
+          "$ref": "#/$defs/PersonSummary"
         }
       },
       "required": [
@@ -3657,6 +3673,299 @@
         "facts",
         "total",
         "more"
+      ],
+      "additionalProperties": false
+    },
+    "PersonSummary": {
+      "type": "object",
+      "description": "What the night wrote about a person in a few sentences (ADR-0199 section 7). `people` and `person` answer it only while every fact it cites is one the person's summary may rest on (`SummaryPerson`), and leave the whole of it out otherwise.",
+      "properties": {
+        "statements": {
+          "type": "array",
+          "description": "The statements, in order.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/SummaryStatement"
+          }
+        },
+        "written_at": {
+          "type": "number",
+          "description": "When the garden stored it (Unix time).",
+          "minimum": 0
+        },
+        "model": {
+          "type": "string",
+          "description": "The model that wrote it.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "prompt_version": {
+          "type": "string",
+          "description": "The version of the prompt it was written with.",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "statements",
+        "written_at",
+        "model",
+        "prompt_version"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryStatement": {
+      "type": "object",
+      "description": "One statement of a summary. The type sets no bounds: `summary_done` answers a statement without text or without a fact with a `SummaryRefusal`.",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Its words."
+        },
+        "facts": {
+          "type": "array",
+          "description": "The ids of the facts it rests on.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "text",
+        "facts"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryTakeRequest": {
+      "type": "object",
+      "description": "Night stage: the people whose summary is due, with the facts it may rest on (ADR-0199 section 7). Offered are the people not merged away who are the owner, are important or have at least `min_facts` such facts, and whose stored summary is missing or was written from another set of facts; a person without any such fact is not offered. Order: the owner, then important people, then more such facts, then `entity` by code point. Reads only.",
+      "properties": {
+        "min_facts": {
+          "type": "integer",
+          "description": "How many facts a person who is neither the owner nor important needs to be offered.",
+          "minimum": 1
+        },
+        "limit": {
+          "type": "integer",
+          "description": "At most this many people; default 20.",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "skip": {
+          "type": "array",
+          "description": "Ids of entities to leave out, as this method gave them: the people the caller failed on. A person whose summary was stored is not due any more, so a caller that skips the others walks everyone due.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "min_facts"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryPerson": {
+      "type": "object",
+      "description": "One person whose summary is due and the facts it may rest on: the person's current facts the owner's readers see (past the night's judge, not expired and not secret), without those that wait in the forget queue and those of an attribute `person` labels `unconfirmed`.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's name; one that takes over half of the page's bytes is cut to 240 characters with an ellipsis.",
+          "minLength": 1
+        },
+        "aliases": {
+          "type": "array",
+          "description": "The entity's other names.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "aliases_cut": {
+          "type": "boolean",
+          "description": "Whether some aliases are left out."
+        },
+        "owner": {
+          "type": "boolean",
+          "description": "Whether this is the owner's own entity."
+        },
+        "facts": {
+          "type": "array",
+          "description": "The facts, newest first as `person_facts` orders `current`, with `score` 0; one of more than 64 KiB of JSON has its `fact`, `quote` and `source_ref` cut to 240 characters with an ellipsis.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Fact"
+          }
+        },
+        "facts_cut": {
+          "type": "boolean",
+          "description": "Whether older facts did not fit and are left out; `basis` covers them too."
+        },
+        "basis": {
+          "type": "string",
+          "description": "An opaque mark of the whole set of facts, for `summary_done`.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "entity",
+        "name",
+        "aliases",
+        "aliases_cut",
+        "owner",
+        "facts",
+        "facts_cut",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryTakeResponse": {
+      "type": "object",
+      "description": "A page of people, at most 512 KiB of JSON: it ends before the person who would take it over, with `more` true. Only a person who does not fit into a page of their own is cut, under `aliases_cut` and `facts_cut`.",
+      "properties": {
+        "people": {
+          "type": "array",
+          "description": "The people, each due.",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/SummaryPerson"
+          }
+        },
+        "more": {
+          "type": "boolean",
+          "description": "Whether more people are due."
+        }
+      },
+      "required": [
+        "people",
+        "more"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryDoneRequest": {
+      "type": "object",
+      "description": "Night stage: store the summaries a model wrote, each in its own unit of work (ADR-0199 section 7). A summary is stored, in place of the person's previous one, when its `basis` is still that of the person and every statement cites at least one fact and only facts of that set; any other is refused and the previous one stays. No fact, record or search result comes from a summary.",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "The model that wrote them.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "prompt_version": {
+          "type": "string",
+          "description": "The version of its prompt.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "items": {
+          "type": "array",
+          "description": "The summaries.",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/SummaryWritten"
+          }
+        }
+      },
+      "required": [
+        "model",
+        "prompt_version",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryWritten": {
+      "type": "object",
+      "description": "The summary of one person: at most 10 statements of 2000 characters and 100 citations together. The type does not set these bounds: a summary outside them is refused by itself.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The person's id, as `summary_take` gave it.",
+          "minLength": 1
+        },
+        "basis": {
+          "type": "string",
+          "description": "The `basis` `summary_take` gave with the facts."
+        },
+        "statements": {
+          "type": "array",
+          "description": "The statements, in order.",
+          "items": {
+            "$ref": "#/$defs/SummaryStatement"
+          }
+        }
+      },
+      "required": [
+        "entity",
+        "basis",
+        "statements"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryOutcome": {
+      "type": "string",
+      "description": "What `summary_done` did with a summary: `stored`, or `refused` for its `reason`.",
+      "enum": [
+        "stored",
+        "refused"
+      ]
+    },
+    "SummaryRefusal": {
+      "type": "string",
+      "description": "Why a summary was refused, the first that applies: `empty` (no statement, or one without text), `too_long` (over a bound of `SummaryWritten`), `uncited` (a statement without a fact), `unknown_person` (no such entity, or not a person), `outdated_basis` (the facts the summary may rest on are others now), `unknown_fact` (a cited id the garden does not hold), `other_person` (a cited fact about another entity), `excluded_fact` (a cited fact of the person outside the set).",
+      "enum": [
+        "empty",
+        "too_long",
+        "uncited",
+        "unknown_person",
+        "outdated_basis",
+        "unknown_fact",
+        "other_person",
+        "excluded_fact"
+      ]
+    },
+    "SummaryDoneItem": {
+      "type": "object",
+      "description": "What `summary_done` did with one summary.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The person's id, as given."
+        },
+        "outcome": {
+          "$ref": "#/$defs/SummaryOutcome"
+        },
+        "reason": {
+          "$ref": "#/$defs/SummaryRefusal"
+        }
+      },
+      "required": [
+        "entity",
+        "outcome"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryDoneResponse": {
+      "type": "object",
+      "description": "The outcomes, one item per summary in the order given.",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "Items.",
+          "items": {
+            "$ref": "#/$defs/SummaryDoneItem"
+          }
+        }
+      },
+      "required": [
+        "items"
       ],
       "additionalProperties": false
     }

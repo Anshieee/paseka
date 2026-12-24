@@ -1047,8 +1047,8 @@ def upgrade(ctx: Ctx) -> C.Result:
     copy = C.store_copy(d.root, d.root / "after.sqlite3")
     after = C.integrity(copy)
     kept = {k: v[:2] for k, v in C.store_vectors(copy).items()}
-    res.check("schema 17 upgraded to 24", before["user_version"] == 17 and after["user_version"] == 24,
-              [before["user_version"], after["user_version"]], "17 -> 24")
+    res.check("schema 17 upgraded to 25", before["user_version"] == 17 and after["user_version"] == 25,
+              [before["user_version"], after["user_version"]], "17 -> 25")
     res.check("dense side ready on the release's model", up is not None, up, 300)
     res.check("every query answered from the start", bool(load.rows) and not errors,
               {"queries": len(load.rows), "errors": len(errors), "first": errors[:3]}, 0)

@@ -13,8 +13,9 @@ use paseka_garden::store::{OWNER, Store};
 use paseka_garden::wire::c7;
 use paseka_lasting::STALE_SECONDS;
 use support::{
-    T0, accept, attributed, bulk_import, cand, card, done, entity, entity_id, fact, facts_page,
-    hint, lexical, lexical_garden, merge, observed, owner_garden, repeat, settle, verdict,
+    T0, accept, ask_forget, attributed, bulk_import, cand, card, clear_forgotten, done, entity,
+    entity_id, fact, facts_page, hint, lexical, lexical_garden, merge, observed, owner_garden,
+    repeat, settle, verdict,
 };
 
 const DAY: i64 = 86_400;
@@ -250,28 +251,6 @@ fn only_a_value_stated_over_two_years_ago_of_an_attribute_that_may_change_is_unc
     assert_eq!(labelled(edge + 1), ["city", "employer_name", "partner"]);
 }
 
-/// Forgets the record `source` through the queue the night takes at `now`.
-fn forget(g: &mut Garden, source: String, now: i64) {
-    let asked = c7::ForgetRequest {
-        refs: vec![source],
-        reason: Some("Not true.".into()),
-        provenance: "s1-t1".into(),
-        undo: None,
-    };
-    g.garden_forget(&asked, now).unwrap();
-    let take = c7::ForgetTakeRequest {
-        limit: None,
-        after: None,
-    };
-    let rows = g.garden_forget_take(&take).unwrap().rows;
-    assert_eq!(rows.len(), 1);
-    let ids = rows.iter().map(|r| r.id).collect();
-    let closed = g
-        .garden_forget_done(&c7::ForgetDoneRequest { ids }, now)
-        .unwrap();
-    assert!(closed.closed());
-}
-
 #[test]
 fn each_part_holds_the_facts_the_owners_readers_may_see_in_its_order() {
     let said = |id: &str, from: i64| fact(id, "p-ada", &format!("Said in {id}."), from, T0);
@@ -337,7 +316,8 @@ fn each_part_holds_the_facts_the_owners_readers_may_see_in_its_order() {
     let mut judged = vec!["Ada keeps bees.".to_owned()];
     judged.extend(seen.clone());
     check(&g, judged, T0 + 5);
-    forget(&mut g, seeded, T0 + 6);
+    ask_forget(&mut g, &seeded, false, T0 + 6);
+    clear_forgotten(&mut g, T0 + 6);
     check(&g, seen, T0 + 7);
 }
 

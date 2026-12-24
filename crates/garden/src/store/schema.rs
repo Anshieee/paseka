@@ -12,11 +12,11 @@ pub(super) const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -128; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
-/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, `SCHEMA_23`, then `SCHEMA_24`. A store of
-/// [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
-/// `LINKS_VERSION`, `MARKS_VERSION` or `SAID_AT_VERSION` is upgraded to it at open; an older one
-/// is refused.
-pub const SCHEMA_VERSION: i64 = 24;
+/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, `SCHEMA_23`, `SCHEMA_24`, then `SCHEMA_25`.
+/// A store of [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
+/// `LINKS_VERSION`, `MARKS_VERSION`, `SAID_AT_VERSION` or `SPLITS_VERSION` is upgraded to it at
+/// open; an older one is refused.
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -44,6 +44,10 @@ const MARKS_VERSION: i64 = 22;
 /// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_23`, which added the times
 /// of the statements.
 const SAID_AT_VERSION: i64 = 23;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_24`, which added the
+/// journal of the splits.
+const SPLITS_VERSION: i64 = 24;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -566,12 +570,27 @@ CREATE TABLE IF NOT EXISTS split_journal (
 ) STRICT;
 ";
 
+/// What schema 25 adds: the summaries of people the night wrote, empty after an upgrade.
+const SCHEMA_25: &str = r"
+-- One row per person; `basis` marks the set of facts the summary was written from and
+-- `statements` is the JSON array of its C7 `SummaryStatement`s. Derived data: a move of facts off
+-- or onto the entity deletes the row.
+CREATE TABLE IF NOT EXISTS person_summaries (
+    entity TEXT PRIMARY KEY REFERENCES entities(id),
+    basis TEXT NOT NULL,
+    statements TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    written_at INTEGER NOT NULL
+) STRICT;
+";
+
 /// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`], [`SCHEMA_22`],
-/// [`SCHEMA_23`] and [`SCHEMA_24`] in an empty database (`user_version` 0) and adds the later ones
-/// to a store of [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`],
-/// [`JOURNAL_VERSION`], [`LINKS_VERSION`], [`MARKS_VERSION`] or [`SAID_AT_VERSION`], each in one
-/// immediate transaction, so a failed change leaves the store as it was; opens a store of
-/// [`SCHEMA_VERSION`] as it is and refuses any other.
+/// [`SCHEMA_23`], [`SCHEMA_24`] and [`SCHEMA_25`] in an empty database (`user_version` 0) and adds
+/// the later ones to a store of [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`],
+/// [`JOURNAL_VERSION`], [`LINKS_VERSION`], [`MARKS_VERSION`], [`SAID_AT_VERSION`] or
+/// [`SPLITS_VERSION`], each in one immediate transaction, so a failed change leaves the store as it
+/// was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
 pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
@@ -596,6 +615,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
         LINKS_VERSION,
         MARKS_VERSION,
         SAID_AT_VERSION,
+        SPLITS_VERSION,
     ]
     .contains(&have)
     {
@@ -616,6 +636,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
         tx.execute_batch(SCHEMA_23)?;
     }
     tx.execute_batch(SCHEMA_24)?;
+    tx.execute_batch(SCHEMA_25)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())

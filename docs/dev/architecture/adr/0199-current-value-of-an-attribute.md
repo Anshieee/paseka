@@ -47,6 +47,28 @@ were private to the night, which the garden may not link.
    `_cut` flag; the contradictions get their share before the attributes, since only the card
    shows them by person. A page of `person_facts` holds at least one fact until the end, because a
    fact of more than 64 KiB is answered with its texts cut, so a walk always moves on.
+7. **The summary of a person** (C7 0.28.0, additive; `person_summaries`, schema 25) is a few
+   statements a model wrote from the person's facts, each citing the ids it rests on. It is derived
+   data: no fact, record, index row, vector, journal entry or profile line comes from it, and
+   `search` and `pointers` never return it.
+   - *What it may rest on*: the person's current facts the owner's readers see, not secret, without
+     those that wait in the forget queue (also as the copy a move of facts made since) and without
+     every candidate of an attribute the card labels `unconfirmed`. The `basis` is an opaque mark of
+     that whole set.
+   - *Offered* by `summary_take`: live people who are the owner, are important or have at least
+     `min_facts` such facts, and whose summary is missing or has another `basis`; nobody without
+     such a fact. The owner comes first, then important people, then those with more such facts. A
+     page holds at most 100 people and 512 KiB; a person who alone takes more is cut under
+     `facts_cut`, newest facts kept. The caller names the people it failed on in `skip`.
+   - *Refused* by `summary_done`, each summary by itself and the previous one kept: one without a
+     statement or with a blank one, one over 10 statements, 2000 characters or 100 citations, a
+     statement without a citation, an unknown person, a `basis` that is no longer the person's, and
+     a citation of an unknown fact, of another entity's or of one outside the set.
+   - *Hidden* from `people` and `person`, whole and with no write, while a fact it cites is outside
+     the set at the read: a forget from the moment it is asked, a closed, ended, expired or secret
+     fact, a value that became `unconfirmed`. A new fact it does not cite leaves it shown and due.
+   - *Dropped* in the same unit of work by every move of facts between entities, for both of them: a
+     merge, a merge of two kinds, a split and the undo of each.
 
 ## Consequences
 
