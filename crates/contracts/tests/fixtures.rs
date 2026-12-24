@@ -453,8 +453,15 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::PeopleRequest>("c7/valid/PeopleRequest.page.json");
     roundtrip::<c::PeopleResponse>("c7/valid/PeopleResponse.empty.json");
     roundtrip::<c::PeopleResponse>("c7/valid/PeopleResponse.two.json");
+    roundtrip::<c::PersonFactsRequest>("c7/valid/PersonFactsRequest.page.json");
+    roundtrip::<c::PersonFactsRequest>("c7/valid/PersonFactsRequest.part.json");
+    roundtrip::<c::PersonFactsResponse>("c7/valid/PersonFactsResponse.empty.json");
+    roundtrip::<c::PersonFactsResponse>("c7/valid/PersonFactsResponse.one.json");
     roundtrip::<c::PersonImportantRequest>("c7/valid/PersonImportantRequest.set.json");
     roundtrip::<c::PersonImportantResponse>("c7/valid/PersonImportantResponse.cleared.json");
+    roundtrip::<c::PersonRequest>("c7/valid/PersonRequest.one.json");
+    roundtrip::<c::PersonResponse>("c7/valid/PersonResponse.bare.json");
+    roundtrip::<c::PersonResponse>("c7/valid/PersonResponse.owner.json");
     roundtrip::<c::PlaceHit>("c7/valid/PlaceHit.without_open.json");
     roundtrip::<c::PlaceVerdict>("c7/valid/PlaceVerdict.not_again.json");
     roundtrip::<c::PlacesProfileRequest>("c7/valid/PlacesProfileRequest.ban.json");
@@ -524,6 +531,8 @@ fn c7_fixtures_match_the_types() {
     refused::<c::DatedRequest>("c7/invalid/DatedRequest.extra_view.json");
     refused::<c::DigestRequest>("c7/invalid/DigestRequest.extra_view.json");
     refused::<c::PeopleRequest>("c7/invalid/PeopleRequest.extra_view.json");
+    refused::<c::PersonFactsRequest>("c7/invalid/PersonFactsRequest.extra_view.json");
+    refused::<c::PersonRequest>("c7/invalid/PersonRequest.extra_view.json");
 }
 
 #[test]
