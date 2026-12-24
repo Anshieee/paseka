@@ -127,12 +127,17 @@ def test_a_run_whose_runner_records_its_exit_while_the_tick_probes_it_keeps_that
     assert (runs.run(rid)['status'], events_of(conn, cid, 'run_reaped')) == ('exited', [])
 
 
-def test_kill_stops_the_unit_of_the_run_and_prints_nothing_of_systemctl(env, tmp_path, monkeypatch, capfd):  # noqa: F811
-    _, _, d = env
+def fake_systemctl(tmp_path, monkeypatch, body):
+    """The `systemctl` on PATH writes its arguments to `argv` in `tmp_path`, then runs the shell lines `body`."""
     systemctl = tmp_path / 'bin' / 'systemctl'
-    systemctl.write_text(f'#!/bin/sh\necho "$@" > {tmp_path}/argv\necho to stdout\necho to stderr >&2\n')
+    systemctl.write_text(f'#!/bin/sh\necho "$@" > {tmp_path}/argv\n{body}\n')
     systemctl.chmod(0o755)
     monkeypatch.setenv('PATH', f"{systemctl.parent}:{os.environ['PATH']}")
+
+
+def test_kill_stops_the_unit_of_the_run_and_prints_nothing_of_systemctl(env, tmp_path, monkeypatch, capfd):  # noqa: F811
+    _, _, d = env
+    fake_systemctl(tmp_path, monkeypatch, 'echo to stdout\necho to stderr >&2')
     d.kill({'unit': 'hive-run-7', 'pid': None})
     out, err = capfd.readouterr()
     assert ((tmp_path / 'argv').read_text(), out, err) == ('--user stop hive-run-7\n', '', '')

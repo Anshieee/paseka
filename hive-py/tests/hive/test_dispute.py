@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 
 import pytest
-from fake_gateway import answer
-from test_hive import env, record_spawns  # noqa: F401
+from fake_gateway import answer, rejected
+from test_hive import env, events_of, record_spawns  # noqa: F401
 from test_judge import in_check, settle, waiting
 from hive import api, judge
 
@@ -81,6 +81,82 @@ def test_failed_gate_of_a_disputing_worker_goes_to_the_author_without_a_turn(env
     assert (card['state'], card['wait_reason']) == ('blocked', 'disputed')
     assert card['block_reason'].startswith('disputed by the worker: RESULT: disputed: the order is already right')
     assert 'no PR found' in card['feedback'] and gateway.requests == []
+
+
+@pytest.mark.parametrize('status,state', [('**disputed**', 'blocked'), ('X disputed', 'queued')])
+def test_only_the_status_itself_bold_or_not_disputes_the_card(env, status, state):
+    _, conn, d = env
+    cid = in_check(conn, acceptance='false')
+    worker_says(conn, cid, f'RESULT: {status} the premise is wrong')
+    d.gate(api.card_row(conn, cid))
+    assert api.card_row(conn, cid)['state'] == state
+
+
+def test_a_block_reason_holds_the_first_200_characters_of_a_dispute(env, gateway):
+    _, conn, d = env
+    gateway.script = [answer('VERDICT: disputed\n' + 'x' * 250)]
+    cid = in_check(conn)
+    settle(d)
+    card = api.card_row(conn, cid)
+    assert (card['block_reason'], card['feedback']) == ('disputed by the judge: ' + 'x' * 200, 'x' * 250)
+
+
+def test_the_secretary_decides_a_dispute_of_another_authors_card(env, gateway):
+    _, conn, d = env
+    gateway.script = [answer('VERDICT: disputed\nartifact not needed')]
+    cid = in_check(conn)
+    conn.execute("UPDATE cards SET created_by='planner' WHERE id=?", (cid,))
+    settle(d)
+    assert d.resolve(cid, 'accept') == 'done'
+    assert api.card_row(conn, cid)['result'] == 'dispute resolved by secretary: accepted'
+
+
+def test_an_acceptance_is_journaled_under_its_actor_and_publishes_only_its_result(env, gateway):
+    _, conn, d = env
+    gateway.script = [answer('VERDICT: disputed\nartifact not needed')]
+    cid = in_check(conn)
+    settle(d)
+    assert d.resolve(cid, 'accept', 'x' * 250, actor='owner') == 'done'
+    reason = 'dispute resolved by owner: accepted: ' + 'x' * 200
+    assert [(e['actor'], e['data']) for kind in ('dispute_resolved', 'done') for e in events_of(conn, cid, kind)] == [
+        ('owner', {'round': 1, 'decision': 'accept', 'text': 'x' * 250, 'by': 'owner'}),
+        ('owner', {'reason': reason, 'round': 1})]
+    assert [r['event_id'] for r in conn.execute('SELECT event_id FROM outbox WHERE published_at IS NOT NULL')] == [
+        f'hive:{cid}:done']
+
+
+def test_a_rework_leaves_nothing_of_the_disputed_round_but_the_instructions(env, gateway):
+    _, conn, d = env
+    now = [1000.0]
+    d.clock = lambda: now[0]
+    gateway.script = [rejected(429, {'class': 'overloaded', 'retryable': True, 'retry_after': 30, 'message': 'busy'}),
+                      answer('VERDICT: disputed\nartifact not needed')]
+    cid = in_check(conn)
+    settle(d)
+    now[0] = 1030.0
+    settle(d)
+    fields = ('state', 'wait_reason', 'block_reason', 'result', 'retry_at', 'finished_at')
+    reason = 'disputed by the judge: artifact not needed'
+    assert [api.card_row(conn, cid)[f] for f in fields] == ['blocked', 'disputed', reason, reason, 1030.0, 1030.0]
+    assert d.resolve(cid, 'rework', 'Reproduce it on the page.') == 'queued'
+    card = api.card_row(conn, cid)
+    assert [card[f] for f in fields] == ['queued', None, None, None, None, None]
+    assert card['feedback'] == ("The card's author decided the dispute of round 1: rework. Follow these instructions:\n"
+                                'Reproduce it on the page.')
+
+
+@pytest.mark.parametrize('decision,why', [
+    ('drop', 'decision must be one of accept, rework'),
+    ('rework', 'rework needs the instructions for the next round')])
+def test_a_decision_that_is_unknown_or_lacks_its_instructions_is_refused_naming_why(env, gateway, decision, why):
+    _, conn, d = env
+    gateway.script = [answer('VERDICT: disputed\nartifact not needed')]
+    cid = in_check(conn)
+    settle(d)
+    with pytest.raises(api.CardError) as refused:
+        d.resolve(cid, decision)
+    assert str(refused.value) == why
+    assert api.card_row(conn, cid)['wait_reason'] == 'disputed'
 
 
 def test_author_accepts_the_worker_result(env, gateway):
