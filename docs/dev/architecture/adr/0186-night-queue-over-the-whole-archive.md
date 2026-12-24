@@ -189,12 +189,22 @@ bounds what a night reads and changes nothing else. The template of a new instal
    - *A fact-level screen in the same call.* `QUEUE_SYSTEM` asks each candidate's `type`
      (milestone, work, relation, preference, state, event, place, decision, contact, other),
      `mine` (it concerns the owner or a close person) and `matters` (0 to 3, how much it will
-     still matter in a month), and a new `about: code` for what code, a script or a config does.
+     still matter a year after its line; a month before 2026-12-25), and a new `about: code` for what code, a script or a config does.
      A candidate with `mine` false, `matters` under 1 (under 2 for a retold one, proposed as
      `agent`) or `about` code never reaches the garden. A first variant with 2 and 3 cut 562 of
      1,300 candidates of one archive and its gold score with them (the card's report). The prompt names what not to write
      (announcements, lectures, other people's biographies from channels, one-off logistics) and
      asks first for the owner's preferences, decisions and relations to people.
+     Amended 2026-12-25: old chats still left one-off trifles in the garden (a taxi offered in a
+     flat chat, what someone fancied one evening), rated 1 or 2. The prompt now says that a unit
+     may be years old and its plans, errands and choices of the day long past, asks for a
+     preference only when the unit shows it lasts and for a tie only when the unit says what
+     the person is to the owner, and that an important thing is often said in passing. Measured
+     on paseka-evals `gardener-trivia` (70 synthetic chats, two nights an arm), the share of
+     trivial facts fell from 22 to 23% to 3 to 4% on the tuning set and from 17 to 20% to 8 to 10%
+     on the held-out one, with none of the 74 important things lost before or after. The floor
+     of `matters` stays 1: with this prompt a floor of 2 dropped at most two more facts a night
+     there, and on MemoryBench it would drop events the benchmark asks about.
    - *People.* For another person the prompt asks only significant facts, with a `valid_from`
      for a preference or state; and `close` when the unit shows the person matters to the
      owner. A person's preference or state older than the two years of ADR-0199 with no end given ends two years
