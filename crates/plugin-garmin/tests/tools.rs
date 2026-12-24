@@ -1031,13 +1031,14 @@ fn a_type_subscribed_again_reads_the_days_it_missed() {
         5,
     ));
     requests(&g);
-    // Workouts were last fetched on 2026-11-20, steps on 2026-11-25.
+    // Workouts were last fetched on 2026-11-20, steps on 2026-11-25: each from that day itself
+    // (the activities' request starts a day earlier).
     let again = call_on(&g, &s, "garmin_sync", json!({}), both, 0);
     assert_eq!(
         requests(&g),
         [
-            steps("2026-11-26", "2026-11-30"),
-            activities("2026-11-20", "2026-11-30")
+            steps("2026-11-25", "2026-11-30"),
+            activities("2026-11-19", "2026-11-30")
         ]
     );
     // The workouts of the missed days are stored and sent.
@@ -1282,9 +1283,9 @@ fn sleep_subscribed_again_reads_the_dates_it_missed_within_the_history_days() {
     ok(&call_on(&g, &s, "garmin_sync", json!({}), only, 10));
     ok(&call_on(&g, &s, "garmin_sync", json!({}), Some(&[][..]), 5));
     requests(&g);
-    // Last fetched on 2026-11-20: the dates after it to today.
+    // Last fetched on 2026-11-20: that date again, to today.
     let again = call_on(&g, &s, "garmin_sync", json!({}), only, 0);
-    assert_eq!(requests(&g), sleep_requests("2026-11-21", "2026-11-30"));
+    assert_eq!(requests(&g), sleep_requests("2026-11-20", "2026-11-30"));
     assert_eq!(records(&again, "sleep"), nights());
     // A gap longer than `history_days` (30) reaches back 30 days.
     let long = store("sleep-gap-long");

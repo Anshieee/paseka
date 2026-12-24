@@ -149,7 +149,8 @@ fn wanted(ctx: &Ctx) -> Result<Vec<DataType>, Fail> {
 
 /// The first day a sync reads of a type and whether that read is its history: the history
 /// (`history_days` back) once the owner imported theirs, else the span from `span_from`, widened
-/// back to the day after the last fetched one but no further than `history_days`.
+/// back to the last fetched day but no further than `history_days`. That day is read again: Garmin
+/// may have added to it after its last sync, and the stores upsert by day.
 fn reach(
     state: Fetched,
     imported: bool,
@@ -163,7 +164,7 @@ fn reach(
     }
     let from = state
         .last_day
-        .map_or(span_from, |last| span_from.min((last + 1).max(oldest)));
+        .map_or(span_from, |last| span_from.min(last.max(oldest)));
     (from, false)
 }
 
@@ -916,4 +917,44 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
         "host": garmin::HOST,
         "items": items,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TODAY: i64 = 20_787;
+    const HISTORY_DAYS: i64 = 30;
+
+    /// The first day of a sync of the last three days, for a type last fetched on `last_day`.
+    fn first_day(last_day: Option<i64>) -> i64 {
+        let state = Fetched {
+            last_day,
+            history_read: true,
+        };
+        let (from, history) = reach(state, true, TODAY - 2, TODAY, HISTORY_DAYS);
+        assert!(!history);
+        from
+    }
+
+    #[test]
+    fn a_gap_is_read_from_the_last_fetched_day_itself() {
+        assert_eq!(first_day(Some(TODAY - 10)), TODAY - 10);
+        assert_eq!(first_day(Some(TODAY - 3)), TODAY - 3);
+    }
+
+    #[test]
+    fn a_gap_reaches_no_further_than_the_history_days() {
+        let oldest = TODAY - HISTORY_DAYS + 1;
+        assert_eq!(first_day(Some(oldest)), oldest);
+        assert_eq!(first_day(Some(oldest - 1)), oldest);
+        assert_eq!(first_day(Some(TODAY - 400)), oldest);
+    }
+
+    #[test]
+    fn a_type_fetched_within_the_span_or_never_reads_the_span() {
+        for last_day in [None, Some(TODAY - 2), Some(TODAY - 1), Some(TODAY)] {
+            assert_eq!(first_day(last_day), TODAY - 2, "{last_day:?}");
+        }
+    }
 }
