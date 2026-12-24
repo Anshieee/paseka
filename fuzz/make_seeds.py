@@ -10,7 +10,10 @@ usage: make_seeds.py --repo ROOT --e5 E5_FILE [--bge BGE_FILE] --texts SYNTHETIC
   valid weight file (format of crates/infer/src/weights/file.rs), sealed;
 - texts of the kit (synthetic) and edge cases for the tokenizer;
 - request and answer streams of the pipe, both protocols;
-- config and blob bytes of the crafted small model of encoder_crafted.
+- config and blob bytes of the crafted small model of encoder_crafted;
+- the parsers of other untrusted input (parser_seeds below): the repository's example TOML files,
+  the Telegram ingress fixtures, the C13 and C14 valid fixtures, and small hand-made requests,
+  responses, payloads and store files.
 """
 
 from __future__ import annotations
@@ -80,6 +83,82 @@ def structured(header: bytes, data: bytes, flags: int) -> bytes:
     return bytes([flags]) + struct.pack(">H", min(len(header), 0xFFFF)) + header[:0xFFFF] + data
 
 
+PARSER_TARGETS = ("toml_subset", "telegram_update", "telegram_command", "priv_decode",
+                  "priv_read_line", "intake_request", "intake_check", "https_parse", "https_chunked",
+                  "stash_form_open", "stash_store_records", "stash_b64", "contracts_config",
+                  "contracts_env_file", "civil_tzif")
+
+
+def parser_seeds(repo: Path, out: Path) -> None:
+    """Seeds of the parser targets; they need no model, only the repository."""
+    def put(target: str, name: str, data: bytes) -> None:
+        (out / target).mkdir(parents=True, exist_ok=True)
+        (out / target / name).write_bytes(data)
+
+    for path in ("docs/paseka.example.toml", "deploy/priv/priv.example.toml",
+                 "deploy/canary/canary.example.toml", "deploy/litestream.toml"):
+        put("toml_subset", Path(path).stem, (repo / path).read_bytes())
+    put("toml_subset", "lenient", b'[prices."model-a"]\nin = 1.5\nd = 1979-05-27\nt = { a = 1 }\n'
+        b"s = '''multi\nline'''\n")
+
+    for path in sorted((repo / "crates/channels/tests/fixtures/ingress").glob("*.json")):
+        put("telegram_update", path.stem, path.read_bytes())
+    for i, text in enumerate(["/new", "/reset@paseka_bot", "/model --global fast", "/model —provider x y",
+                              "/status", "/secret", "/secrets", "/secret_delete api_key",
+                              "/feedback send 0123abcd", "/feedback no DEADBEEF00", "/insights 7",
+                              "/bug the reply was cut", "  /stop now", "plain text"]):
+        put("telegram_command", f"c{i}", text.encode())
+
+    for i, line in enumerate(['{"op":"list"}', '{"op":"run","id":"status","args":["a.service"]}',
+                              '{"op":"run","id":"echo"}', '{"op":"run","id":"echo","args":[]}']):
+        put("priv_decode", f"d{i}", line.encode())
+        put("priv_read_line", f"l{i}", b"\x00" + line.encode() + b"\n")
+    put("priv_read_line", "split", b"\x02\x00\x06" + b'{"op":"list"}\nrest')
+    put("priv_read_line", "long", b"\x00" + b"x" * 4095 + b"\n")
+
+    body = b'{"a":1}'
+    post = b"POST /v1/reports?x=1 HTTP/1.1\r\nHost: intake\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+    put("intake_request", "post", b"\x00" + post)
+    put("intake_request", "post-split", b"\x01\x03" + post)
+    put("intake_request", "get", b"\x00GET /health HTTP/1.1\r\nHost: intake\r\n\r\n")
+    for kind, contract in ((0, "c14"), (1, "c13")):
+        for path in sorted((repo / "contracts/fixtures" / contract / "valid").glob("*.json")):
+            if path.name.startswith(("Report.", "Batch.")):
+                put("intake_check", f"{contract}-{path.stem}", bytes([kind]) + path.read_bytes())
+
+    for i, raw in enumerate([b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX: y\r\n\r\nhelloEXTRA",
+                             b"HTTP/1.1 401 Unauthorized\r\ntransfer-encoding: chunked\r\n\r\n"
+                             b"4\r\nWiki\r\n5;x=1\r\npedia\r\n0\r\n\r\n",
+                             b"HTTP/1.1 204 No Content\r\n\r\n", b"HTTP/1.0 200 OK\r\n\r\nto the close"]):
+        put("https_parse", f"r{i}", raw)
+    # k size bytes, flags, then chunks of (kind, length, data) (fuzz_targets/https_chunked.rs).
+    put("https_chunked", "two", b"\x00\x00" + b"\x00\x05hello" + b"\x01\x03abc")
+    put("https_chunked", "cut-split", b"\x01\x02\x03" + b"\x00\x05hello")
+    put("https_chunked", "trailer", b"\x00\x01" + b"\x00\x02ab" + b"\x07\x04X: y")
+
+    # Odd first byte: the real sealed payload (stash_form_open) or store file
+    # (stash_store_records), patched by triples of a little-endian offset and a byte to xor in;
+    # even: the rest is the text.
+    put("stash_form_open", "sealed", b"\x01")
+    put("stash_form_open", "sealed-patched", b"\x01\x30\x00\x01")
+    put("stash_form_open", "text", b'\x00{"v":1,"t":"@T","k":"@K","n":"AAAAAAAAAAAAAAAA","c":"AAAAAAAAAAAAAAAAAAAAAA"}')
+    put("stash_store_records", "real", b"\x01")
+    put("stash_store_records", "real-patched", b"\x01\x40\x00\x01")
+    put("stash_store_records", "text", b'\x00{"v":1,"secrets":[{"name":"fuzz_key","comment":"","updated":1,'
+        b'"nonce":"AAAAAAAAAAAAAAAA","ct":"AAAAAAAAAAAAAAAAAAAAAA"}]}')
+    for i, text in enumerate([b"", b"QUJD", b"AQID_-8", b"A", b"AA==", bytes(range(256))]):
+        put("stash_b64", f"b{i}", text)
+
+    put("contracts_config", "example", (repo / "docs/paseka.example.toml").read_bytes())
+    put("contracts_config", "small", b'[engine]\nlanguage = "ru"\n\n[inbox]\ndeliver = true\n')
+    put("contracts_env_file", "env", b'\xef\xbb\xbf# comment\nexport A=1\nB = "x \\" y"\nC=\'z\'\r\n\nD\n=E\n')
+    # The runner's tzdata: fixed and DST zones, a 30-minute DST shift, a 45-minute offset.
+    for name in ("UTC", "Europe/Kyiv", "America/New_York", "Australia/Lord_Howe", "Asia/Kathmandu"):
+        zone = Path("/usr/share/zoneinfo") / name
+        if zone.is_file():
+            put("civil_tzif", name.replace("/", "-"), zone.read_bytes())
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", type=Path, required=True)
@@ -96,8 +175,9 @@ def main() -> int:
     out = a.out
     for t in ("weight_file_raw", "weight_file_structured", "verify_file", "tokenizer_encode",
               "tokenizer_section", "canonical_seal", "pipe_helper_side", "pipe_daemon_side",
-              "encoder_crafted"):
+              "encoder_crafted") + PARSER_TARGETS:
         (out / t).mkdir(parents=True, exist_ok=True)
+    parser_seeds(a.repo, out)
 
     # The tiny model of the garden-encoder CI job, converted and verified by the real helper.
     tiny_dir = out / "tiny"

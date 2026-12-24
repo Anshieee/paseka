@@ -1,4 +1,7 @@
-# Fuzz targets of the encoder engine and the garden's helper pipe (ADR-0087 E12a): built only by
+# Fuzz targets of the encoder engine, the garden's helper pipe and the parsers of other untrusted
+# input (the config subset and the C9 decoders, Telegram ingress, the privileged helper's wire,
+# intake's HTTP and bodies, the HTTPS client's responses, the stash, TZif files; ADR-0087 E12a):
+# built only by
 # nightly cargo-fuzz in the `assurance` workflow, never by the workspace (its own [workspace],
 # not a member, not under crates/). A finding becomes a stable regression test in the crate it
 # concerns (a plain #[test] over the minimised input); nothing in the workspace depends on this.
@@ -21,6 +24,14 @@ serde_json = "1"
 sha2 = "0.11"
 paseka-infer = { path = "../crates/infer", features = ["bert"] }
 paseka-garden = { path = "../crates/garden", features = ["native"] }
+paseka-contracts = { path = "../crates/contracts" }
+paseka-toml-subset = { path = "../crates/toml-subset" }
+paseka-channels = { path = "../crates/channels" }
+paseka-priv = { path = "../crates/priv" }
+paseka-intake = { path = "../crates/intake" }
+paseka-https = { path = "../crates/https" }
+paseka-stash = { path = "../crates/stash" }
+paseka-civil = { path = "../crates/civil" }
 
 [profile.release]
 debug = 1
@@ -84,6 +95,111 @@ bench = false
 [[bin]]
 name = "encoder_crafted"
 path = "fuzz_targets/encoder_crafted.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "toml_subset"
+path = "fuzz_targets/toml_subset.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "telegram_update"
+path = "fuzz_targets/telegram_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "telegram_command"
+path = "fuzz_targets/telegram_command.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "priv_decode"
+path = "fuzz_targets/priv_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "priv_read_line"
+path = "fuzz_targets/priv_read_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "intake_request"
+path = "fuzz_targets/intake_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "intake_check"
+path = "fuzz_targets/intake_check.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "https_parse"
+path = "fuzz_targets/https_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "https_chunked"
+path = "fuzz_targets/https_chunked.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stash_form_open"
+path = "fuzz_targets/stash_form_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stash_store_records"
+path = "fuzz_targets/stash_store_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stash_b64"
+path = "fuzz_targets/stash_b64.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contracts_config"
+path = "fuzz_targets/contracts_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contracts_env_file"
+path = "fuzz_targets/contracts_env_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "civil_tzif"
+path = "fuzz_targets/civil_tzif.rs"
 test = false
 doc = false
 bench = false
