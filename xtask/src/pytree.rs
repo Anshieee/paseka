@@ -11,9 +11,33 @@ pub const DIR: &str = "hive-py";
 /// Packages admitted to `requirements.lock` by an ADR naming `hive-py` and `dep:py:<name>`.
 pub const ADMITTED: &[&str] = &["cronsim"];
 
-/// Packages admitted to `requirements-test.lock` by ADR-0068 section 3.5: `pytest` and the
-/// packages it requires.
-pub const TEST_ADMITTED: &[&str] = &["pytest", "iniconfig", "packaging", "pluggy", "pygments"];
+/// Packages admitted to `requirements-test.lock`: `pytest` (ADR-0068 section 3.5) and `mutmut`
+/// (ADR-0197), each with the packages it requires.
+pub const TEST_ADMITTED: &[&str] = &[
+    "pytest",
+    "iniconfig",
+    "packaging",
+    "pluggy",
+    "pygments",
+    "mutmut",
+    "click",
+    "coverage",
+    "libcst",
+    "linkify-it-py",
+    "markdown-it-py",
+    "mdit-py-plugins",
+    "mdurl",
+    "platformdirs",
+    "pyyaml",
+    "rich",
+    "setproctitle",
+    "textual",
+    "typing-extensions",
+];
+
+/// License ids a pin of `requirements-test.lock` may carry beside `[licenses] allow` of
+/// `deny.toml` (ADR-0197).
+pub const TEST_LICENSES: &[&str] = &["PSF-2.0"];
 
 /// One pin of a lock.
 pub struct Pin {
@@ -184,7 +208,7 @@ pub fn license_allow(root: &Path) -> Result<Vec<String>, String> {
 }
 
 /// One line for each pin of the lock `rel` without a license id or with an id, of any of an
-/// `A OR B` expression, outside `allow` (ADR-0068 section 3.5).
+/// `A OR B` or `A AND B` expression, outside `allow` (ADR-0068 section 3.5).
 pub fn license_violations(rel: &str, pins: &[Pin], allow: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for p in pins {
