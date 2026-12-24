@@ -68,11 +68,6 @@ impl Error {
             || text.contains("another bot instance is running")
     }
 
-    /// A credential failure that reconnecting can never fix.
-    pub fn is_auth_error(&self) -> bool {
-        matches!(self.kind, ErrorKind::Unauthorized | ErrorKind::Forbidden)
-    }
-
     /// A transient transport failure that warrants a reconnect.
     pub fn is_network_error(&self) -> bool {
         matches!(
@@ -93,11 +88,6 @@ impl Error {
     /// Telegram refused the request (HTTP 400).
     pub fn is_bad_request(&self) -> bool {
         self.kind == ErrorKind::BadRequest
-    }
-
-    /// A transient network failure that never reached Telegram.
-    pub fn is_retryable(&self) -> bool {
-        matches!(self.kind, ErrorKind::Network | ErrorKind::ConnectTimeout)
     }
 
     /// A response timeout: not safe to resend, the message may have been delivered.

@@ -11,29 +11,21 @@ use paseka_garden::edge::{Edge, EdgeConfig, Hinted, proof_count};
 use paseka_garden::model::FactId;
 use paseka_garden::wire::c7;
 use support::{
-    JUDGE, accept, current, done, hint, lexical_garden, searched, settle, taken, verdict,
+    JUDGE, accept, cand, current, done, entity_id, hint, lexical_garden, searched, settle, taken,
+    verdict,
 };
 
 const DAY: i64 = 86_400;
 const T0: i64 = 1_800_000_000;
 
+/// [`cand`] about Ada Example from `msg:<from>`, valid from `from` to `to`, as `source` said it.
 fn candidate(fact: &str, source: c7::SourceKind, from: i64, to: Option<i64>) -> c7::ProposeRequest {
     c7::ProposeRequest {
-        fact: fact.into(),
-        entity: Some("Ada Example".into()),
         source_ref: format!("msg:{from}"),
         valid_from: Some(from as f64),
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
-        attribute: None,
         valid_to: to.map(|t| t as f64),
         source_kind: Some(source),
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: None,
-        pin: None,
+        ..cand("Ada Example", fact)
     }
 }
 
@@ -45,7 +37,7 @@ fn write(g: &mut Garden, fact: &str, source: c7::SourceKind, now: i64) -> String
 fn texts_at(g: &Garden, known_at: i64) -> Vec<String> {
     let mut t: Vec<String> = g
         .store()
-        .facts_of(&"ada-example".into_id(), known_at, known_at)
+        .facts_of(&entity_id("ada-example"), known_at, known_at)
         .unwrap()
         .into_iter()
         .map(|f| f.text)
@@ -54,20 +46,10 @@ fn texts_at(g: &Garden, known_at: i64) -> Vec<String> {
     t
 }
 
-trait IntoId {
-    fn into_id(self) -> paseka_garden::model::EntityId;
-}
-
-impl IntoId for &str {
-    fn into_id(self) -> paseka_garden::model::EntityId {
-        paseka_garden::model::EntityId(self.into())
-    }
-}
-
 /// The texts of the facts of Ada valid at `valid_at` as known at `known_at`.
 fn held(g: &Garden, valid_at: i64, known_at: i64) -> Vec<String> {
     g.store()
-        .facts_of(&"ada-example".into_id(), valid_at, known_at)
+        .facts_of(&entity_id("ada-example"), valid_at, known_at)
         .unwrap()
         .into_iter()
         .map(|f| f.text)

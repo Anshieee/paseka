@@ -260,10 +260,14 @@ line says; for nightly the newest release, pre-releases included): `ok update: v
 channel stable, newer than the installed v0.1.0; rerun the install command to upgrade
 (docs/install.md, Upgrade)`, else `ok update: v0.1.0 on channel stable, the newest release`; this
 line is always `ok`, also as `ok update: not checked: <why>` when the API cannot be reached, so
-neither an available release nor an offline host fails doctor, a warning when `paseka.toml` has
-no `engine.web_helper`, without which the agent has no web tools (`ok web: engine.web_helper is
-unset, so the agent has no web_search and web_extract; run deploy/bootstrap.sh again, which sets
-it, or set engine.web_helper to the installed paseka-web`; none while it is set), and, one line per connector of the registry named by the connector (ADR-0159 section 6),
+neither an available release nor an offline host fails doctor, a warning when neither
+`paseka.toml`'s `engine.web_helper` nor the variable `PASEKA_ENGINE_WEB_HELPER` names the web
+helper, without which the agent has no web tools (`ok web: engine.web_helper is unset, so the agent
+has no web_search and web_extract; run deploy/bootstrap.sh again, which sets it, or set
+engine.web_helper to the installed paseka-web`), and while it is set a warning naming a helper that
+is not an executable file and an unset `engine.web_base_url` or `engine.web_store`, on which the
+engine fails (`ok web: engine.web_store is unset, so the engine fails at start or at the first web
+call; ...`; none when all three are in order), and, one line per connector of the registry named by the connector (ADR-0159 section 6),
 the connector's key in the stash passes its live check (through `paseka-tg connector <name>`
 beside it, which sends the key only in the check's request), `garmin`, `exa`, `groq`, `github`,
 `cloudflare` and `google` in that order ([connectors](connectors.md#the-connector-registry)): `ok garmin: not connected: no

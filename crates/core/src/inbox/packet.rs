@@ -30,8 +30,6 @@ const FIXED_END: f64 = 1e16;
 /// Why `publish` refused a packet with `invalid_packet`; variants follow the check order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Invalid {
-    /// The packet text is not JSON `serde_json` can hold (`NaN`, `Infinity`, `1e999`).
-    Json,
     /// Not an object of exactly the seven C1 fields.
     Fields,
     /// A float Python prints with an exponent, so its canonical bytes differ (rule 4).

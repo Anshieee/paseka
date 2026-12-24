@@ -13,8 +13,13 @@ const RENAME_ADR: &str = "docs/dev/architecture/adr/archive/0113-rename-ulei-to-
 /// The ADR index and the list of retired ADRs, which hold those ADRs' titles and file names.
 const ADR_INDEX: &str = "docs/dev/architecture/adr/INDEX.md";
 const ADR_RETIRED: &str = "docs/dev/architecture/adr/RETIRED.md";
-/// The logs of ADR-0087, a history ADR, kept byte for byte beside it.
-const ENCODER_LOGS: &str = "docs/dev/architecture/encoder/";
+/// The logs of ADR-0087, a history ADR, kept byte for byte beside it; another file of their
+/// directory is guarded as any other.
+const ENCODER_LOGS: &[&str] = &[
+    "docs/dev/architecture/encoder/milestones.md",
+    "docs/dev/architecture/encoder/perf.md",
+    "docs/dev/architecture/encoder/assurance.md",
+];
 /// This file, which holds the allowlist and its test cases.
 const GUARD: &str = "xtask/src/names.rs";
 
@@ -74,7 +79,7 @@ pub fn run(root: &Path) -> Res {
 }
 
 fn allowed_file(rel: &str) -> bool {
-    if [RENAME_ADR, GUARD, ADR_INDEX, ADR_RETIRED].contains(&rel) || rel.starts_with(ENCODER_LOGS) {
+    if [RENAME_ADR, GUARD, ADR_INDEX, ADR_RETIRED].contains(&rel) || ENCODER_LOGS.contains(&rel) {
         return true;
     }
     rel.strip_prefix("docs/dev/architecture/adr/")
@@ -181,5 +186,28 @@ mod tests {
         let result = run(&root);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn a_new_file_beside_the_encoder_logs_is_guarded() {
+        let root = tree(
+            "encoder",
+            &[
+                (
+                    "docs/dev/architecture/encoder/perf.md",
+                    "- the helper `ulei-garden-embed`\n",
+                ),
+                (
+                    "docs/dev/architecture/encoder/notes.md",
+                    "- the helper `ulei-garden-embed`\n",
+                ),
+            ],
+        );
+        let errors = run(&root).unwrap_err();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            errors,
+            vec!["docs/dev/architecture/encoder/notes.md:1: the old name `ulei`".to_string()]
+        );
     }
 }

@@ -1755,6 +1755,31 @@ fn a_global_route_is_the_default_of_new_sessions_and_other_keys_across_a_restart
 }
 
 #[test]
+fn a_turn_on_an_unreachable_gateway_fails_with_one_stderr_line_naming_the_socket() {
+    let dir = Scratch::new();
+    let gone = dir.path("gone.sock");
+    let path = config(&dir.0, &gone, &dir.path("c6.sock"));
+    let mut engine = start(&dir.0, &path);
+    let s = engine.socket.clone();
+    let turn = prompt(&s, "chat", "a prompt the log never shows");
+    let report = ended(&s, "chat", &turn);
+    assert_eq!(report.outcome, Some(TurnOutcome::Failed));
+    let line = report.line.unwrap();
+    let named = format!("paseka-engine: gateway socket {}: ", gone.display());
+    assert!(line.starts_with(&named), "{line}");
+
+    let logged = engine.stderr_starting(&format!("paseka-engine: turn {turn} "));
+    assert_eq!(
+        logged,
+        format!(
+            "paseka-engine: turn {turn} of session chat ended failed: {}\n",
+            line.strip_prefix("paseka-engine: ").unwrap()
+        )
+    );
+    assert!(!logged.contains("never shows"), "{logged}");
+}
+
+#[test]
 fn an_alias_the_gateway_refuses_fails_the_turn_and_stays_stored() {
     let mut unknown = gateway_error(ErrorClass::BadRequest);
     unknown.message = Some("unknown route alias".to_owned());

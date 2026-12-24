@@ -17,8 +17,11 @@
 //! recorded beside the config (ADR-0153, amended 2026-12-08) and says when it is newer than these
 //! binaries; it is always `ok`, so neither an update nor an offline host fails doctor. Each
 //! package of `plugins.dir` that fails to load gets an `ok plugins` line with its refusal: the
-//! plugin host keeps it off and runs the others. A config without `engine.web_helper` gets an
-//! `ok web` line naming the setting: the engine then offers no web tools.
+//! plugin host keeps it off and runs the others. Without the web helper, in `engine.web_helper` or
+//! the environment variable `PASEKA_ENGINE_WEB_HELPER` that wins over it in the engine, an `ok web`
+//! line names the setting: the engine then offers no web tools. With it, an `ok web` line names a
+//! helper that is not an executable file and an unset `engine.web_base_url` or `engine.web_store`,
+//! on which the engine fails.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -141,7 +144,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
             Ok(dir) => lines.extend(plugins(&dir)),
             Err(reason) => lines.push(Line::fail("plugins", &reason, "fix paseka.toml")),
         }
-        lines.extend(web(config));
+        lines.extend(web(config, &|name| std::env::var_os(name)));
     }
     lines.extend(
         CONNECTORS
@@ -162,18 +165,80 @@ pub fn plugins(dir: &Path) -> Vec<Line> {
         .collect()
 }
 
-/// An `ok web` warning when `config` has no `engine.web_helper`, without which the engine offers
-/// no `web_search` and `web_extract`; none when it is set.
+/// The engine's web helper: the key of `paseka.toml` and the environment variable that wins
+/// over it in the engine (`WEB_HELPER` of `paseka-engine`'s config).
+const WEB_HELPER: (&str, &str) = ("engine.web_helper", "PASEKA_ENGINE_WEB_HELPER");
+/// The settings the engine requires together with the web helper, as [`WEB_HELPER`].
+const WEB_REQUIRED: [(&str, &str); 2] = [
+    ("engine.web_base_url", "PASEKA_ENGINE_WEB_BASE_URL"),
+    ("engine.web_store", "PASEKA_ENGINE_WEB_STORE"),
+];
+
+/// An `ok web` warning when neither `config` nor `env` sets the web helper, without which the
+/// engine offers no `web_search` and `web_extract`. When it is set, a warning naming each fault the
+/// engine fails on at start or at its first web call: a helper that is not an executable file, and
+/// an unset or empty `engine.web_base_url` or `engine.web_store`; none without a fault. The
+/// environment variable of a setting wins over its key, as in the engine.
 #[must_use]
-pub fn web(config: &Config) -> Option<Line> {
-    config.get("engine.web_helper").is_none().then(|| {
-        Line::ok(
+pub fn web(config: &Config, env: &dyn Fn(&str) -> Option<OsString>) -> Option<Line> {
+    let Some(helper) = setting(config, WEB_HELPER, env) else {
+        return Some(Line::ok(
             "web",
             "engine.web_helper is unset, so the agent has no web_search and web_extract; run \
              deploy/bootstrap.sh again, which sets it, or set engine.web_helper to the installed \
              paseka-web",
+        ));
+    };
+    let mut faults = Vec::new();
+    if helper.is_empty() {
+        faults.push(format!("{} is empty", WEB_HELPER.0));
+    } else if let Err(reason) = executable(Path::new(&helper)) {
+        faults.push(format!(
+            "the web helper {} {reason}",
+            Path::new(&helper).display()
+        ));
+    }
+    for required in WEB_REQUIRED {
+        match setting(config, required, env) {
+            None => faults.push(format!("{} is unset", required.0)),
+            Some(value) if value.is_empty() => faults.push(format!("{} is empty", required.0)),
+            Some(_) => {}
+        }
+    }
+    (!faults.is_empty()).then(|| {
+        Line::ok(
+            "web",
+            &format!(
+                "{}, so the engine fails at start or at the first web call; run \
+                 deploy/bootstrap.sh again, which sets them, or fix them in paseka.toml",
+                faults.join(", ")
+            ),
         )
     })
+}
+
+/// The value of `(key, var)`: the environment variable when set, else the key's string, else none.
+fn setting(
+    config: &Config,
+    (key, var): (&str, &str),
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<OsString> {
+    env(var).or_else(|| match config.get(key).map(|e| &e.value) {
+        Some(paseka_contracts::config::Value::String(text)) => Some(OsString::from(text)),
+        _ => None,
+    })
+}
+
+/// Whether `path` is a file with an execute bit; the reason when it is not.
+fn executable(path: &Path) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| format!("cannot be read: {}", io_text(&e)))?;
+    if !meta.is_file() {
+        return Err("is not a file".to_owned());
+    }
+    if meta.mode() & 0o111 == 0 {
+        return Err("is not executable".to_owned());
+    }
+    Ok(())
 }
 
 /// Where `deploy/install.sh` keeps the hive's releases under the data directory (ADR-0158).
