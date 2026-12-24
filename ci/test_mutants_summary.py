@@ -7,9 +7,11 @@ already carries "file:line:col: ", exactly as its missed.txt lines do.
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from ci.mutants_summary import main, outcomes, survivors
 
@@ -100,31 +102,48 @@ PLUS_1 = "crates/x/src/a.rs:7:11: replace + with - in g"
 PLUS_2 = "crates/x/src/a.rs:9:11: replace + with - in g"
 
 
-def entry(change: str, code: str, at: str, reason: str = "the bits are disjoint") -> str:
-    return "".join(["[[equivalent]]\n", 'file = "src/a.rs"\n', f"change = {json.dumps(change)}\n",
-                    f"code = {json.dumps(code)}\n", f"at = {json.dumps(at)}\n",
-                    f"reason = {json.dumps(reason)}\n"])
+def entry(change: str, code: str, at: str | None, reason: str = "the bits are disjoint", file: str = "src/a.rs") -> str:
+    """One entry in TOML; without `at` for None."""
+    fields = {"file": file, "change": change, "code": code, "at": at, "reason": reason}
+    return "[[equivalent]]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in fields.items() if v is not None)
+
+
+def write_tree(root: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+
+
+def run_main(argv: list[str], root: Path) -> tuple[int, str]:
+    """(exit status, printed text)."""
+    printed = io.StringIO()
+    # An empty value keeps the synthetic summary off the page of the job that runs this test.
+    with contextlib.redirect_stdout(printed), mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
+        status = main(argv, root)
+    return status, printed.getvalue()
 
 
 OR_1_ENTRY = entry("replace | with ^ in f", "a | b | c", "| b | c")
 OR_2_ENTRY = entry("replace | with ^ in f", "a | b | c", "| c")
 
 
+def merge_tree(root: Path, files: dict[str, str], results: dict[str, str]) -> tuple[int, str, str]:
+    """(exit status, summary.md, printed line) of a merge of `results` over a tree of `files`."""
+    write_tree(root, files)
+    write_pass(root / "shards", results)
+    status, printed = run_main(["merge", str(root / "shards"), str(root / "out")], root)
+    summary = root / "out" / "summary.md"
+    return status, summary.read_text(encoding="utf-8") if summary.exists() else "", printed
+
+
 class Merge(unittest.TestCase):
     def merge(self, results: dict[str, str], listed: str | None, source: str = SOURCE) -> tuple[int, str, str]:
         """(exit status, summary.md, printed line) of a merge over crate `x` with the list `listed`."""
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "crates/x/src").mkdir(parents=True)
-            (root / "crates/x/src/a.rs").write_text(source, encoding="utf-8")
+            files = {"crates/x/src/a.rs": source}
             if listed is not None:
-                (root / "crates/x/mutants-equivalent.toml").write_text(listed, encoding="utf-8")
-            write_pass(root / "shards", results)
-            printed = io.StringIO()
-            with contextlib.redirect_stdout(printed):
-                status = main(["merge", str(root / "shards"), str(root / "out")], root)
-            summary = root / "out" / "summary.md"
-            return status, summary.read_text(encoding="utf-8") if summary.exists() else "", printed.getvalue()
+                files["crates/x/mutants-equivalent.toml"] = listed
+            return merge_tree(Path(tmp), files, results)
 
     def test_explained_mutants_stand_apart_with_their_reason(self):
         status, md, printed = self.merge(
@@ -213,6 +232,113 @@ Shards: 1, without results: 0 []
 """)
         self.assertEqual(printed, "::notice title=mutants::2 mutants, 2 missed, 0 timed out, "
                                   "0 shards without results\n")
+
+
+HIVE_SOURCE = """\
+def pick(a, b):
+    return a or b
+
+
+def last(a, b):
+    a = None
+    return a or b
+"""
+PICK = "hive.card.x_pick: return a or b -> return a and b"
+LAST = "hive.card.x_last: return a or b -> return a and b"
+PICK_ENTRY = entry(PICK, "def pick(a, b):\nreturn a or b", None, "both are flags", "hive/card.py")
+OTHER_ENTRY = entry("hive.other.x_f: a = 1 -> a = None", "a = 1", None, "never read", "hive/other.py")
+
+
+def hive_name(line: int, change: str, number: int, covered: bool = True) -> str:
+    """The name ci/hive_mutants.py gives mutant `number` of a function in card.py."""
+    function, text = change.split(": ", 1)
+    return f"hive-py/hive/card.py:{line}: {'' if covered else 'no covering test: '}{function}__mutmut_{number}: {text}"
+
+
+class HiveMerge(unittest.TestCase):
+    def merge(self, results: dict[str, str], listed: str, source: str = HIVE_SOURCE) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            return merge_tree(Path(tmp), {"hive-py/hive/card.py": source, "hive-py/hive/other.py": "a = 1\n",
+                                          "hive-py/mutants-equivalent.toml": listed}, results)
+
+    def test_explained_unexplained_and_stale_stand_apart_and_in_the_notice(self):
+        pick, last = hive_name(2, PICK, 1), hive_name(7, LAST, 2)
+        gone = entry(PICK, "return a xor b", None, file="hive/card.py")
+        status, md, printed = self.merge({pick: "MissedMutant", last: "MissedMutant"}, PICK_ENTRY + gone)
+        self.assertEqual(status, 0)
+        self.assertIn(f"## Missed, unexplained (1)\n\n- `{last}`\n\n"
+                      f"## Missed, explained (1)\n\n- `{pick}`: both are flags\n\n"
+                      "## Stale entries of the lists (1)\n\n"
+                      f"- `hive-py/hive/card.py: {PICK}`: its code occurs 0 times in the file, not once\n", md)
+        # The last step of hive-mutants.yml reads the notice's first count and its end.
+        self.assertEqual(printed, "::notice title=mutants::2 mutants, 2 missed (1 unexplained, 1 explained), "
+                                  "1 stale entries, 0 timed out, 0 shards without results\n")
+
+    def test_an_entry_holds_for_another_line_number_and_coverage_of_its_mutant(self):
+        moved = hive_name(4, PICK, 9, covered=False)
+        _, md, _ = self.merge({moved: "MissedMutant"}, PICK_ENTRY, "# one\n# two\n" + HIVE_SOURCE)
+        self.assertIn("## Missed, unexplained (0)\n", md)
+        self.assertIn(f"- `{moved}`: both are flags\n", md)
+
+    def test_an_entry_explains_no_other_change_or_function_with_its_code(self):
+        others = [hive_name(2, "hive.card.x_pick: return a or b -> return None", 1), hive_name(7, LAST, 1)]
+        _, md, _ = self.merge(dict.fromkeys(others, "MissedMutant"), PICK_ENTRY)
+        self.assertIn("## Missed, unexplained (2)\n", md)
+        self.assertIn(f"- `hive-py/hive/card.py:2: {PICK}`: not among the tested mutants\n", md)
+
+    def test_a_caught_mutant_makes_its_entry_stale(self):
+        _, md, _ = self.merge({hive_name(2, PICK, 1): "CaughtMutant"}, PICK_ENTRY)
+        self.assertIn(f"## Stale entries of the lists (1)\n\n- `hive-py/hive/card.py:2: {PICK}`: CaughtMutant\n", md)
+
+    def test_an_entry_of_a_module_outside_the_run_is_not_stale(self):
+        _, md, printed = self.merge({hive_name(2, PICK, 1): "MissedMutant"}, PICK_ENTRY + OTHER_ENTRY)
+        self.assertIn("## Stale entries of the lists (0)\n", md)
+        self.assertIn("(0 unexplained, 1 explained), 0 stale entries", printed)
+
+    def test_each_suspicious_mutant_is_named(self):
+        pick, last = hive_name(2, PICK, 1), hive_name(7, LAST, 2)
+        _, md, _ = self.merge({last: "Suspicious", pick: "Suspicious"}, PICK_ENTRY)
+        self.assertTrue(md.endswith(f"\n## Suspicious (2)\n\n- `{pick}`\n- `{last}`\n"), md)
+
+
+class Lists(unittest.TestCase):
+    def check(self, crate: str, hive: str = PICK_ENTRY) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            write_tree(Path(tmp), {"crates/x/src/a.rs": SOURCE, "crates/x/mutants-equivalent.toml": crate,
+                                   "hive-py/hive/card.py": HIVE_SOURCE, "hive-py/mutants-equivalent.toml": hive})
+            return run_main(["lists"], Path(tmp))
+
+    def test_good_lists_of_the_crates_and_the_hive_pass(self):
+        self.assertEqual(self.check(OR_1_ENTRY + OR_2_ENTRY),
+                         (0, "2 lists of equivalent mutants, 3 entries, 0 faults\n"))
+
+    def test_every_fault_is_named_with_its_list(self):
+        no_reason = PICK_ENTRY.replace("reason", "# reason")
+        twice = entry(PICK, "return a or b", None, file="hive/card.py")
+        no_file = entry(PICK, "return a or b", None, file="hive/gone.py")
+        with_at = entry(PICK, "def pick(a, b):\nreturn a or b", "a or b", file="hive/card.py")
+        for hive, faults in [
+            ("[[equivalent]\n", ["mutants-equivalent.toml: "]),
+            (no_reason, ["entry 1 has no reason"]),
+            (PICK_ENTRY + PICK_ENTRY, ["two entries for"]),
+            (with_at, ["entry 1: a name of mutmut has no column"]),
+            (twice + no_file, ["its code occurs 2 times in the file", "its code occurs 0 times in the file"]),
+        ]:
+            with self.subTest(faults=faults):
+                status, printed = self.check(OR_1_ENTRY, hive)
+                self.assertEqual(status, 1)
+                errors = [l for l in printed.splitlines() if l.startswith("::error title=mutants::")]
+                self.assertEqual(len(errors), len(faults), printed)
+                for error, fault in zip(errors, faults):
+                    self.assertIn("hive-py/mutants-equivalent.toml", error)
+                    self.assertIn(fault, error)
+
+    def test_a_fault_in_one_list_does_not_hide_that_of_another(self):
+        status, printed = self.check(entry("replace | with ^ in f", "a | d", "| d"), "[[equivalent]\n")
+        self.assertEqual(status, 1)
+        self.assertIn("crates/x/mutants-equivalent.toml: ", printed)
+        self.assertIn("hive-py/mutants-equivalent.toml: ", printed)
+        self.assertIn("2 faults\n", printed)
 
 
 if __name__ == "__main__":

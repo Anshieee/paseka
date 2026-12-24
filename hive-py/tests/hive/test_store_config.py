@@ -267,12 +267,21 @@ def test_config_without_a_key_of_the_selected_adapter_is_refused_naming_it(tmp_p
     (None, 0o600, 'No such file or directory'),
     (bytes(31), 0o600, 'must hold 32 bytes, got 31'),
     (bytes(33), 0o600, 'must hold 32 bytes, got 33'),
+    (bytes(40), 0o600, 'must hold 32 bytes, got 33'),  # a longer file is read no further than its 33rd byte
     (bytes(32), 0o640, r'open to group or others \(mode 640\)'),
     (bytes(32), 0o604, r'open to group or others \(mode 604\)'),
 ])
 def test_bad_producer_key_file_is_refused_at_load_naming_the_key(tmp_path, key, mode, error):
     with pytest.raises(ValueError, match=f'^config: inbox_producer_key_file {re.escape(str(tmp_path))}/producer.key: {error}$'):
         store.load_config(example_with(tmp_path, 'paseka', key=key, mode=mode))
+
+
+@pytest.mark.parametrize('value,got', [('""', "''"), ('5', '5')])
+def test_an_inbox_socket_that_is_no_path_is_refused_at_load_naming_the_key(tmp_path, value, got):
+    config = example_with(tmp_path, 'paseka', ['inbox_socket'])
+    config.write_text(f'inbox_socket = {value}\n' + config.read_text())
+    with pytest.raises(ValueError, match=f'^config: inbox_socket must be a path, got {got}$'):
+        store.load_config(config)
 
 
 @pytest.mark.parametrize('table,error', [

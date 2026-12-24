@@ -163,6 +163,21 @@ class Convert(unittest.TestCase):
         self.assertIn("## Failed by chance (2)\n", section)
         self.assertTrue(section.endswith(f"\n- `{UNSTABLE}`: 2\n- `{KILLER}`: 1\n"), section)
 
+    def test_an_entry_of_the_hives_list_explains_the_converted_mutant(self) -> None:
+        self.results({LIMIT: 33, MINUS: 1})
+        hive = self.root / "hive-py"
+        (hive / "hive").mkdir(parents=True)
+        (hive / "hive" / "card.py").write_text(SOURCE, encoding="utf-8")
+        change = LIMIT_CHANGE.replace("__mutmut_1", "")
+        (hive / "mutants-equivalent.toml").write_text(
+            f'[[equivalent]]\nfile = "hive/card.py"\nchange = "{change}"\ncode = "if value > top:"\n'
+            'reason = "equal values are the same"\n', encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
+            merge(self.root / "shards", self.root / "out", self.root)
+        summary = (self.root / "out" / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("## Missed, unexplained (0)\n", summary)
+        self.assertIn(f"- `hive-py/hive/card.py:7: no covering test: {LIMIT_CHANGE}`: equal values are the same\n", summary)
+
     def test_merged_summary_names_the_missed_mutant_and_the_lost_shard(self) -> None:
         self.results({LIMIT: 33, MINUS: 1})
         (self.root / "shards" / "hive-mutants-02").mkdir()
@@ -173,6 +188,22 @@ class Convert(unittest.TestCase):
         self.assertIn("without results: 1 ['hive-mutants-02']", summary)
         self.assertIn("| `hive-py/hive/card.py` | 1 | 1 | 0 | 0 |", summary)
         self.assertIn(f"- `hive-py/hive/card.py:7: no covering test: {LIMIT_CHANGE}`", summary)
+
+
+class Change(unittest.TestCase):
+    CALL = "total = add(" + ", ".join(f"value_{i}" for i in range(12)) + ")"
+
+    def test_cut_changes_that_differ_past_the_cut_have_different_names(self) -> None:
+        near = self.CALL.replace("add", "sub")
+        far = near.replace("value_11", "None")
+        names = [hive_mutants.change([self.CALL], [mutated])[1] for mutated in (near, far)]
+        self.assertEqual(*(name.rpartition(" (")[0] for name in names))
+        self.assertNotEqual(*names)
+
+    def test_a_cut_change_keeps_its_name_at_another_indentation(self) -> None:
+        mutated = self.CALL.replace("value_11", "None")
+        self.assertEqual(hive_mutants.change([self.CALL], [mutated]),
+                         hive_mutants.change(["    " + self.CALL], ["    " + mutated]))
 
 
 class Shards(unittest.TestCase):

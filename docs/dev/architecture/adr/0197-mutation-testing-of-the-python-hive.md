@@ -61,6 +61,13 @@ cargo-mutants does not read Python.
    account's runners. It has a workflow of its own because `release.yml` refuses a release when a job
    of `assurance.yml` other than `bge` failed or was skipped, and a job that runs only weekly is
    skipped on a release's pull request.
+7. **Equivalent mutants.** `hive-py/mutants-equivalent.toml` lists the missed mutants that change no
+   observable behaviour, each with its reason, in the format of the crates' lists (header of
+   `ci/mutants_summary.py`). An entry names its mutant by function, change and source code, not by
+   line or by mutmut's number, and the name of a change too long to show carries a digest of all of
+   it, so an entry explains that mutant only. The summary shows the unexplained mutants, the
+   explained ones with their reasons and the stale entries apart. `ci.yml` checks on every pull
+   request that each list, the crates' too, can be read and names code that is once in its file.
 
 ## Consequences
 

@@ -335,6 +335,10 @@ jobs:
       - name: Unit tests of the mutation survivors summary
         timeout-minutes: 2
         run: python3 -m unittest ci.test_mutants_summary
+      # A fault of a list otherwise first shows in a mutation run, on which a release depends.
+      - name: Every list of equivalent mutants is readable and names code of its file
+        timeout-minutes: 2
+        run: python3 ci/mutants_summary.py lists
       - name: Unit tests of the hive's mutation shards and results
         timeout-minutes: 2
         run: python3 -m unittest ci.test_hive_mutants
