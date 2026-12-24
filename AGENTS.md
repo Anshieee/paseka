@@ -72,7 +72,7 @@ and, on demand and on each pull request into a release branch `release/*` only, 
 ASan, TSan, Miri and the garden's end-to-end scenarios (workflow `assurance.yml`, nightly Rust only
 there; ADR-0087 E12a, `docs/dev/architecture/encoder/assurance.md`; ADR-0153, amendment of
 2026-12-08). Workflow `hive-mutants.yml` runs mutation testing of `hive-py/hive/` weekly (ADR-0197),
-`crate-mutants.yml` that of `paseka-backup` and a share of `paseka-engine`.
+`engine-mutants.yml` that of a share of `paseka-engine`.
 Two eval profiles without a model run in CI, both informational (ADR-0125, amendment
 of 2026-12-11): `fast` in `ci.yml` (job `evals-fast`, artifact `evals-fast`) and `long` in
 `assurance.yml` (job `evals-long`). The snapshot evals of ADR-0180 (jobs `evals-snapshot` and
