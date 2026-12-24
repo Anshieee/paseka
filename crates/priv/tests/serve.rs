@@ -194,6 +194,14 @@ impl Daemon {
         self.audit_lines().pop().expect("an audit line")
     }
 
+    /// The audit lines the daemon has written to its stderr so far.
+    fn logged_audits(&self) -> Vec<Value> {
+        let log = self.log.lock().expect("log");
+        log.iter()
+            .filter_map(|l| serde_json::from_str(l.strip_prefix("paseka-priv: audit ")?).ok())
+            .collect()
+    }
+
     /// Sends raw bytes and returns the reply header.
     fn raw(&self, bytes: &[u8]) -> Value {
         let mut s = UnixStream::connect(self.socket()).expect("connect");
@@ -317,13 +325,7 @@ fn runs_a_listed_command_and_audits_it() {
         & 0o777;
     assert_eq!(sock, 0o666);
     // The same line on stderr, for the journal; the log thread may not have read it yet.
-    let in_log = || {
-        d.log.lock().expect("log").iter().any(|l| {
-            l.strip_prefix("paseka-priv: audit ")
-                .and_then(|j| serde_json::from_str::<Value>(j).ok())
-                == Some(a.clone())
-        })
-    };
+    let in_log = || d.logged_audits().contains(&a);
     wait_until(&format!("{a} in the daemon's stderr"), in_log);
 
     let out = d.client(&["run", "echo-arg", "b"]);
@@ -957,7 +959,8 @@ fn a_second_descriptor_the_daemon_has_no_room_for_is_malformed() {
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.parse().ok())
         .collect();
-    // The connection takes the first free number and one descriptor the second.
+    // The connection takes the first free number; the next `accept` and the descriptors compete for
+    // the second, so at most one descriptor arrives.
     let limit = (0..).filter(|n| !open.contains(n)).nth(2);
     let new = Rlimit {
         current: limit,
@@ -970,6 +973,10 @@ fn a_second_descriptor_the_daemon_has_no_room_for_is_malformed() {
         b"{\"op\":\"list\"}\n",
         &[reader.as_fd(), writer.as_fd()],
     );
-    assert_eq!(header["reason"], "malformed", "{header}");
-    assert_eq!(d.last_audit()["decision"], "refused:malformed");
+    assert_eq!(header["decision"], "refused", "{header}");
+    // The audit file may find no free number either, so the reason is read from the stderr line.
+    wait_until("the audit line in the daemon's stderr", || {
+        !d.logged_audits().is_empty()
+    });
+    assert_eq!(d.logged_audits()[0]["decision"], "refused:malformed");
 }
