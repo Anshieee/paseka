@@ -132,20 +132,20 @@ The 14-day count below reads the user journal. Check that it keeps at least 14 d
 | 0 | stdout `paseka-inbox shadow: N rows, M divergences` | The pass completed; `N` live rows read, `M` lines appended. | None when `M` is 0. When `M` is above 0, read the new lines (next section). |
 | 75 | stderr `paseka-inbox shadow: live database cannot be read consistently now, retry later: ...` | The live database was locked by a writer, or holds a hot journal a read-only reader may not roll back. State and output are untouched. | None; the next tick retries. If every pass for an hour exits 75, check that the Python inbox is running: its next access rolls a hot journal back. Never delete or edit the journal by hand. |
 | 1 | stderr `paseka-inbox: shadow: ...` | The shadow itself failed: a path inside the live root, a key, state or output path refused (symlink, foreign owner, group or other mode bits, key length), an I/O or SQLite error. | Read the message, fix the cause, start a manual pass and confirm exit 0. An exit 1 restarts the 14-day count. |
-| 2 | stderr starting `usage: paseka-inbox serve ...` | The command line is wrong. | Fix `ExecStart` against the usage line below, `daemon-reload`, start a manual pass. |
+| 2 | stderr starting `usage: paseka-inbox --version` | The command line is wrong. | Fix `ExecStart` against the usage line below, `daemon-reload`, start a manual pass. |
 
-The usage line, also printed by `paseka-inbox --help`:
+The `serve` and `shadow` lines of the usage, also printed by `paseka-inbox --help`:
 
 ```text
-usage: paseka-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] [--retry-delay-ms N] [--uncertain-handoff on|off]
+       paseka-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] [--retry-delay-ms N] [--uncertain-handoff on|off]
        paseka-inbox shadow --live-root DIR --state DIR --out FILE.jsonl
 ```
 
 Each flag is given once, in any order. Every `shadow` flag is required. `serve` reads its root,
 socket and delivery switch from `paseka.toml` (`--config PATH`, else the ADR-0040 section 2
-order); its three test-only flags come only with `inbox.deliver = true` there:
-`--deliver-tick-ms` takes 10 to 2000, `--lease-ttl-ms` 4000 to 120000 and `--retry-delay-ms`
-100 to 15000.
+order); its four test-only flags come only with `inbox.deliver = true` there:
+`--deliver-tick-ms` takes 10 to 2000, `--lease-ttl-ms` 4000 to 120000, `--retry-delay-ms`
+100 to 15000 and `--uncertain-handoff` `on` or `off`.
 
 ## Reading the JSONL
 

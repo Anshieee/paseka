@@ -97,8 +97,8 @@ Every CI fake is synthetic and on loopback or a Unix socket in a temporary direc
 steps with network are package and toolchain installs, the pinned downloads (qb at the pin,
 gitleaks, ONNX Runtime, OpenSSH for `hardening.yml`, the Hugging Face models of `encoder.yml`,
 `assurance.yml` and `release.yml`, the snapshot set and the e5-small release asset of the snapshot
-evals, the earlier releases that `upgrade`, `release-gate.yml` and `canary.yml` install), the calls
-of GitHub's own API and `judge-eval.yml`.
+evals, the earlier releases that `upgrade`, `release-gate.yml`, `canary.yml` and `assurance.yml`
+use), the calls of GitHub's own API and `judge-eval.yml`.
 
 ## Fixtures and fakes
 
@@ -154,13 +154,13 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 | `crates/channels/tests/support/` | Fake Bot API on `127.0.0.1:0`, fake C6 engine and fake C4G gateway on Unix sockets, fake clock, scratch directories, the real engine and `paseka-tg` on the fakes (`stack.rs`) | the `paseka-channels` tests, each naming the modules it uses in a `mod support { ... }` block |
 | `crates/core/tests/common/` | Owner-only scratch roots, packet signing, the C1 golden paths, `paseka-inbox serve` as a child, HTTP framing of fake daemons | the `paseka-core` tests |
 | `crates/engine/tests/fake_gateway/` | Scripted C4G gateway (the model) on a Unix socket | most engine tests |
-| `crates/engine/tests/fake_exa/`, `fake_mcp/` | Scripted web search API and MCP server on loopback | `web.rs`, `mcp.rs`, `serve.rs`, `budget.rs`, `e2e.rs`, `cli.rs` |
+| `crates/engine/tests/fake_exa/`, `fake_mcp/` | Scripted web search API and MCP server on loopback | `web.rs`, `mcp.rs`, `serve.rs`, `budget.rs`, `e2e.rs`, `cli.rs`, `detach.rs`, `plugins.rs`, `core_prompts.rs` |
 | `crates/engine/tests/c6_wire/` | `paseka-engine serve` from the built binary, raw C6 calls | the engine's wire tests |
 | `crates/engine/tests/turn_inputs/` | The builders of the turn-context counter's inputs: copies of `fixtures/turn-context/` and input files written into one | `turn_tokens.rs` |
 | `crates/engine/tests/qb_contract.rs` | A fake model vendor on `127.0.0.1:443` behind the real qb | job `qb-contract` only (ignored by default) |
 | `crates/garden/tests/{support,bed,helper_bin,scripted,tiny_bert}/` | Fake clock, scratch directory and fact builders (`support`), in-process garden for the places importer, the built embedder helper, a scripted sh helper, a tiny BERT checkpoint | the garden's tests |
 | `crates/memory/tests/fake_engine/` | Fake engine serving C6 `raw_sessions` | `serve.rs` |
-| `crates/memory/tests/support/` | Byte helpers (`codec.rs`) and the archive scratch directory (`scratch.rs`) | `import.rs`, `serve.rs`; `archive.rs`, `forest.rs` |
+| `crates/memory/tests/support/` | Byte helpers (`codec.rs`), the archive scratch directory (`scratch.rs`), and the daemon's scratch directory and guard (`daemon.rs`) | `import.rs`, `serve.rs`, `archive.rs`; `archive.rs`, `forest.rs`; `import.rs`, `serve.rs` |
 | `crates/hive-mcp/tests/common/` | `paseka-hive-mcp serve` on a synthetic config, raw HTTP client | the hive-mcp tests |
 | `crates/hive-mcp/src/bin/fake_hive.rs` | `paseka-hive-mcp-fake-hive`, a stand-in for the hive CLI that logs its argv | the hive-mcp tests (`tests/common/`), `ci/units_run.py` (`ci/hive_mcp_budget.py` writes a stdlib fake of its own) |
 | `crates/runtime-adapters/tests/common/` | Scratch socket directory, JSON answer framing | the tests of the C6 client |
@@ -216,7 +216,7 @@ with `cargo test ... -- --ignored` or `cargo nextest run ... --run-ignored only`
 | `crates/garden/tests/reconcile_eval.rs` (e5 part) | the e5-small weight file | `PASEKA_GARDEN_EVAL_MODEL` | `encoder.yml` |
 | `crates/garden/tests/tokenizer_golden.rs` | bge-m3's `tokenizer.json` | `PASEKA_GARDEN_MODEL_DIR` | manual |
 | `crates/garden-embed/tests/embed_backends.rs` | one e5 model in both forms, ONNX Runtime | `PASEKA_GARDEN_ENGINE_DIR`, `PASEKA_GARDEN_ONNX_DIR`, `PASEKA_GARDEN_ORT_LIB` | manual |
-| `crates/infer/tests/golden.rs`, `golden_int8.rs` | PyTorch golden dumps and a checkpoint (`ci/encoder_golden.py`) | `PASEKA_INFER_GOLDEN_DIR`, `PASEKA_INFER_MODEL_DIR`, optional `PASEKA_INFER_GOLDEN_CASES`, `PASEKA_INFER_SIM_DIR`, `PASEKA_INFER_SIM_LINEAR_DIR` | `encoder.yml` |
+| `crates/infer/tests/golden.rs`, `golden_int8.rs` | PyTorch golden dumps and a checkpoint (`ci/encoder_golden.py`), for `golden_int8.rs` the converted weight file | `PASEKA_INFER_GOLDEN_DIR`, `PASEKA_INFER_MODEL_DIR` (`golden.rs`), `PASEKA_INFER_INT8_FILE` (`golden_int8.rs`), optional `PASEKA_INFER_GOLDEN_CASES`, `PASEKA_INFER_SIM_DIR`, `PASEKA_INFER_SIM_LINEAR_DIR` | `encoder.yml` |
 | `crates/infer/tests/tokenizer_parity.rs` | a real `tokenizer.json` and its parity cases | `PASEKA_INFER_TOKENIZER_FILE`, `PASEKA_INFER_TOKENIZER_CASES`, optional `PASEKA_INFER_FUZZ_ROUNDS` | `encoder.yml` |
 | long `paseka-infer` kernel tests (`src/ops.rs`, `src/kernels/fuzz.rs`) | time; run at opt-level 3 | none | `assurance.yml` |
 | `ci/judge_eval.py` (without `--self-test`) | a model: the qb gateway, an OpenAI-compatible endpoint or the Claude Code CLI | see the script's help | `judge-eval.yml` |
@@ -244,6 +244,3 @@ Larger cleanups left for later, too big for a small change:
   archive (C10) daemons on top of `fake_gateway`, with different state and answers; a shared
   fake beside `fake_gateway`, `fake_exa`, `fake_mcp` and `c6_wire` would need a common shape
   first.
-- `crates/memory/tests/import.rs` and `serve.rs` still each hold an almost identical scratch
-  directory with its `paseka.toml` and a daemon guard (they differ in the engine socket and the
-  start-up wait).

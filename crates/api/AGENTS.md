@@ -34,14 +34,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   without today" and "Average without today", and the averages, of finished days, are red when `under`.
   An average's title names its days (`averages_days`) and the goal it was judged against
   (`averages_goals`); the client computes no total and judges no goal itself. A day of the table is
-  a button that makes it the page's day. Three themes are three CSS files over the same DOM; a theme
+  a button that makes it the page's day. Four themes are four CSS files over the same DOM; a theme
   never needs a change of `app.js` or `views.js`. Strings are in `i18n.js`, Russian and English.
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.
 - **Today and the calendar** (ADR-0187): `GET /api/days?from=&to=` asks the host's `days` (every enabled plugin's
   `[days]` tool, C12 `Days`) and passes its answer unchanged. Today's tiles, the week matrix, the month grid and the
   day page (`calendar.js`) read only that answer: a cell is coloured only by the plugin's `DayState` (`met`
-  green, `missed` amber, `no_data` grey, `open` plain), today and later days never; the totals are the plugin's
+  green, `missed` amber, `no_data` grey, `open` plain), in the matrix and the grid today and later days never, in
+  Today's tiles and today's records `met` and `missed` too; the totals are the plugin's
   `DayTotal`. The client computes dates only: the week is the 7 days ending on its day by default, or the calendar
   week from Monday or Sunday by the browser's setting `paseka.week`; a month grid is whole weeks, at most 42 days.
   The agents' board is the section Agents (`#/agents`), not Today.
@@ -87,9 +88,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - **The engine's and the garden's sockets** share one transport, `src/unix_http.rs`: one request per connection, sent
   after the daemon's `SO_PEERCRED` uid is checked against this process's own, with a deadline and a bound of bytes.
 - Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`, `rustix`
-  (`net`, for `SO_PEERCRED`, ADR-0138), `miniz_oxide` (deflate for gzip, ADR-0146) and
-  `paseka-dashboard` (the client's files, ADR-0196). No HTTP framework, async runtime or TLS
-  crate; a new one needs an ADR.
+  (`net`, for `SO_PEERCRED`, ADR-0138), `miniz_oxide` (deflate for gzip, ADR-0146),
+  `paseka-dashboard` (the client's files, ADR-0196) and `paseka-civil` (wall times, ADR-0166). No HTTP
+  framework, async runtime or TLS crate; a new one needs an ADR.
 - **Round trips and transport** (ADR-0146): `GET /api/bootstrap` gives the session, settings and
   plugins at once, and the client asks a page's data beside it; `POST /api/plugins/<p>/calls`
   passes 1 to 32 calls to the host one by one, unchanged, and the client merges a view's

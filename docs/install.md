@@ -3,15 +3,15 @@
 Paseka is published as GitHub releases of `pasekahq/paseka`. A plain `v0.M.P`, the weekly Saturday
 release, is a stable one, which GitHub marks latest; a tag with a `-` (a nightly
 `v0.1.1-nightly.20261210`, a candidate `v0.1.1-rc.1`) is a pre-release (ADR-0153). A release has
-four assets: `paseka-x86_64-unknown-linux-musl.tar.gz`, which holds every static binary, the plugin
-packages, the connectors Gmail and Calendar, the hive ([Hive](#hive)) and `SHA256SUMS` listing every
-file; its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`; the garden's embedder
-model `paseka-garden-e5-small.paseka-infer`; and its sha256 line
+four assets to install from: `paseka-x86_64-unknown-linux-musl.tar.gz`, which holds every static
+binary, the plugin packages, the connectors Gmail and Calendar, the hive ([Hive](#hive)) and
+`SHA256SUMS` listing every file; its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`;
+the garden's embedder model `paseka-garden-e5-small.paseka-infer`; and its sha256 line
 `paseka-garden-e5-small.paseka-infer.sha256`. The release notes hold the build identity,
 `SHA256SUMS`, the model's line and the eval metrics table. How a release is built and published:
 [docs/dev/release.md](dev/release.md).
 
-Every asset has keyless sigstore build provenance, in one bundle
+Each of the four has keyless sigstore build provenance, in one bundle
 `paseka-x86_64-unknown-linux-musl.intoto.jsonl` (ADR-0120). From the directory of the downloaded
 assets, for each `<asset>`:
 
@@ -232,8 +232,8 @@ whose engine names this `paseka.toml`, and the root helper `paseka-priv` (a dead
 names exists and takes a connection (a socket file left by a dead daemon is `connect: Connection
 refused`), the qb gateway answers C4G `health` and the routes the turns run on
 (`engine.default_route`, and `engine.compression.route` and `engine.no_ask_guard.route` when set)
-are `ready` in its `GET /v1/model/routes` (an unknown or `unavailable` route names the login command
-below), and
+are `ready` or `degraded` in its `GET /v1/model/routes` (an unknown or `unavailable` route names the
+login command below), and
 a login of the account's gateway config `~/.config/qb/gateway.toml` (the one `deploy/bootstrap.sh`
 writes) that can serve them has its credential file: qb reads a login that was never signed in
 `ready` until the first turn, so on a fresh install before `qb login` the line is `FAIL qb: ...,

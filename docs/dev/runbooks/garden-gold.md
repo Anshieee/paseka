@@ -148,8 +148,8 @@ package `time`).
 Replace a model file in `<MODEL_DIR>` only by renaming a complete new file into place, never by
 copying over it (`cp` onto it, an editor saving in place): the helper maps the file, and a
 write into it changes the model under the running helper or kills it. The daemon's content check
-finds a broken file within minutes and holds dense search down until the file verifies again
-(ADR-0087 section 8).
+(ADR-0087 section 8) covers only the encoder engine's weight file: this ONNX model is hashed only
+when the helper starts.
 
 A scratch store under `<WORK>/garden` with fictional facts only, never the corpus:
 

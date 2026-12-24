@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-11-19
 Affects: crates/channels, dep:signal-hook
 Amended by: ADR-0040 (the config path order and the shared decoder of `ulei.toml`), ADR-0097
-(the one-shot `ulei-tg notify`).
+(the one-shot `ulei-tg notify`), ADR-0088 (`SentTexts` keeps the owner's messages too).
 Amended by: ADR-0159 and ADR-0172 (section 5: the speech key is the stash's `GROQ_API_KEY`;
 `telegram.stt_env_file` is no key of C9).
 

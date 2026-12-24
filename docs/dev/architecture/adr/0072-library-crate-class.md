@@ -4,7 +4,8 @@ Status: accepted
 Date: 2026-11-24
 Affects: xtask, AGENTS.md, crates/infer, crates/garden, dep:ulei-infer, dep:serde_json, dep:rustix
 Takes over: ADR-0166 (the last section).
-Amended by: ADR-0196 (section 4: a library may have a build script).
+Amended by: ADR-0196 (section 4: a library may have a build script), ADR-0192
+(`paseka-connector-google` is a user of `paseka-civil`).
 
 Amends ADR-0001 section 3 (and the class list of ADR-0001 section 2 and ADR-0002).
 

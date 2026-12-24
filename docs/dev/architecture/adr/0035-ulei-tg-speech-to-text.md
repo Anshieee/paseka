@@ -51,7 +51,7 @@ output, log line or error: an error body that echoes it shows `***` in its place
 
 ### 4. Limits
 
-- Size: a file over 25 MiB (`MAX_FILE_SIZE`) fails before the key is read and nothing is sent.
+- Size: a file over 25 MiB (`MAX_FILE_SIZE`) fails and nothing is sent.
 - Time: 30 s bound each resolve, connect, read and write of the call, as the reference client's
   `timeout=30` bounds each phase.
 - Formats: the reference's `SUPPORTED_FORMATS`, matched on the lower-cased extension.
@@ -72,7 +72,6 @@ note in the turn, keeping the cause out of the prompt as the reference does.
 | Over 25 MiB | `File too large: <size>MB (max 25MB)` |
 | `.caf` | `CAF audio could not be converted to WAV.` |
 | Unreadable stash | `cannot read GROQ_API_KEY from the stash: <reason>` |
-| Key missing or blank | `GROQ_API_KEY not set` |
 | File cannot be opened | `Permission denied: <path>`, else `Transcription failed: <reason>` |
 | Timeout | `Connection error: Request timed out.` |
 | Any other transport failure | `Connection error: Connection error.` |

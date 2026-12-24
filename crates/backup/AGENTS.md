@@ -15,11 +15,11 @@ reading stopped and the group sent SIGINT, then SIGKILL 10 s later, at its timeo
 `src/command.rs` streams a command state's stdout into the spool;
 `src/run.rs` is `paseka-backup backup`: the spool, restic and the password file, the `[[pre]]`
 commands, the plan, the copies and the command states, `manifest.json` and the stale spool files,
-the two lists, then per repository in order its init when it is a new local one, `unlock` of its
-stale locks, a `restic copy` of the snapshot its `copy_from` source got this run, or a direct
-`restic backup` when it names no source, the source got none, its init with the source's chunker
-parameters or the copy fails, and after its snapshot `forget` and `check`, then the night against
-`[budget]` (ADR-0176):
+the two lists, then per repository in order its init when it is a new local one or an `s3:` one its
+probe does not find, `unlock` of its stale locks, a `restic copy` of the snapshot its
+`copy_from` source got this run, or a direct `restic backup` when it names no source, the source got
+none, its init with the source's chunker parameters or the copy fails, and after its
+snapshot `forget` and `check`, then the night against `[budget]` (ADR-0176):
 `src/budget.rs` turns what each direct backup added (with `--verbose=2`, `restic.rs` sums each
 `verbose_status` message's bytes under the deepest path of the run's list) and the run's duration
 into the warning lines and the C1 `backup_warning`, which `src/inbox.rs` signs with the producer key

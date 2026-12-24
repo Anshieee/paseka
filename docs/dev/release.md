@@ -25,8 +25,8 @@ ADR-0070, ADR-0075, ADR-0104).
 
 A release is a tag `v*` on `main` or on a release branch `release/*`. Its push starts the workflow
 `Release` (ADR-0112), which builds the same way, refuses a tag whose commit is on neither or whose
-build identity is not
-`<tag>-0-g<sha>`, and publishes the GitHub release `<tag>` with four assets:
+build identity is not `<tag>-0-g<sha>`, and a stable tag or a candidate whose tree has no full green
+run of `assurance.yml` (job `assurance`), and publishes the GitHub release `<tag>` with four assets:
 `paseka-x86_64-unknown-linux-musl.tar.gz` (`SHA256SUMS` and every file it lists, by relative path
 with its mode), its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`, the garden's
 embedder model `paseka-garden-e5-small.paseka-infer` and its sha256 line

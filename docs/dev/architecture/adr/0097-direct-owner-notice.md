@@ -70,9 +70,9 @@ the chats after it get nothing.
 
 Amended by ADR-0135 section 4: the alerter is the last resort. It names a handoff that is itself
 `uncertain` at once, and any other event only when it is still `uncertain` 6 hours after it was
-stored; before that the agent has it. The first line of the events notice is now `paseka inbox:
-<count>, <k> new. The agent did not settle them.`, in `engine.language`. The place, the state file,
-the repeat rules and the exit codes below are unchanged.
+stored; before that the agent has it. The events notice is the one sentence given below, in
+`engine.language`. The place, the state file, the repeat rules and the exit codes below are
+unchanged.
 
 The alert on `uncertain > 0` runs as a one-shot subcommand of `ulei-tg` started by a user timer
 of its own, not as a thread of the daemon (which would wake an idle daemon) and not inside

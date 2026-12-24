@@ -11,9 +11,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   it, checks it against `c9::KEYS`, gives the install language of `engine.language`) and `env_file` (reads an env-file the config names),
   and `BUILD_VERSION`, the build identity `PASEKA_BUILD_VERSION` at compile time (ADR-0109). These
   two decoders are the only code in the crate that reads a file or the environment at run time;
-  nothing else in it holds logic. The one other hand-written module allowed is
+  nothing else in it holds logic. The other hand-written modules allowed are
   `src/plugin_client.rs`, the wire types of the plugin host's client socket, which are outside C12
-  (ADR-0177 section 1); it holds types only.
+  (ADR-0177 section 1); it holds types only; and `src/routes.rs`, the qb route aliases paseka's own
+  code names, constants only, checked by `cargo xtask routes`.
 - This crate depends on no workspace crate.
 - Change a contract in `contracts/` (version, CHANGELOG, fixtures), then regenerate.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.

@@ -178,8 +178,8 @@ done
 grep -c '<FOREVER_TAG>' <WORK_DIR>/snapshots-before-*.txt
 ```
 
-Expected: one line `init <name>: <url> exists` per repository; `ssh-keygen -F` prints the host's
-key; each `snapshots` exits 0 and lists the old series under Host `<SERIES_HOST>` with tag
+Expected: `age key <file>: written` on the first `init` (ADR-0118 section 16) and one line `init
+<name>: <url> exists` per repository; `ssh-keygen -F` prints the host's key; each `snapshots` exits 0 and lists the old series under Host `<SERIES_HOST>` with tag
 `nightly`, and the forever-tagged snapshots, counted by `grep -c`.
 
 Pass: every repository `exists`. Fail: `created` means the url names no existing repository: a
@@ -283,8 +283,9 @@ A path holding a blank breaks the `awk` fields: compare such a line by eye.
 
 Expected: both exit 0. Each line of either `diff` is explained by the table of step 3 or fixed in
 the manifest and step 7.1 run again. The explained differences are only these: the core's paths
-that the old manifest did not name (`~/.local/share/paseka`, qb's directories) and the databases
-found in them with their `-wal`, `-shm` and `-journal` excludes; the old manifest's own patterns
+that the old manifest did not name (`~/.local/share/paseka`, qb's directories, the store and the
+directories `<CONFIG_HOME>/paseka/hive.toml` names, ADR-0118 section 4.4) and the databases found in
+them with their `-wal`, `-shm` and `-journal` excludes; the old manifest's own patterns
 for the live files of the databases in paseka's directories, replaced by those per-database
 excludes; and, with `core = true`, any other exclude the old manifest had in those directories.
 Every command and `pre` of the old dry run has its line in `plan`, with the same program, the

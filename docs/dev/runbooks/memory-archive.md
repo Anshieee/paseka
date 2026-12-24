@@ -231,5 +231,6 @@ Fail: the reply says the archive is not configured: `memory.socket` is unset in 
 engine reads, or the engine was not restarted; it says the archive did not answer: the engine's
 unit cannot reach `<RUNTIME_DIR>/paseka/memory.sock` (case (b) without the drop-in of step 3).
 
-Roll back: remove `[memory]` from `paseka.toml` and restart the engine; its archive tools then answer
-that the archive is not configured.
+Roll back: remove `[memory]` from `paseka.toml` and restart the engine; it then offers no
+`archive_read`, and `archive_search` only while the garden is configured, answering that the
+archive is not configured.
