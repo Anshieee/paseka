@@ -315,6 +315,16 @@ curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"merge_id": 7}' \
   http://localhost/v1/merge_undo
 ```
 
+Stage e never offers a pair of two kinds, such as a flat stored as a place and as an item. Merge
+one by hand with the kind that stays in `into_kind`; the answer's `outcome` is `merged` with its
+`merge_id`, or `refused` with `why`:
+
+```sh
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"judge": "owner", "items": [{"a": "<ITEM_ID>",
+  "b": "<PLACE_ID>", "decision": "same", "reason": "<WHY>", "into_kind": "place"}]}' \
+  http://localhost/v1/merge_done
+```
+
 An undo writes the retracted fact back as current and keeps the pair from the judge for good;
 a merge undone brings the merged-away entity back with its names and facts, and its pair is not
 offered again. An agent reads both lists with its tool `garden_review`, the merges with `list:

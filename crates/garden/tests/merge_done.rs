@@ -1,7 +1,8 @@
 //! The night's entity merges through the C7 API: `merge_take` offers candidate pairs with both
 //! sides, `merge_done` merges, records, settles clashing facts by the supersede rule, refuses and
-//! answers stale pairs; a page of pairs with long facts stays under the night client's body
-//! limit. All people and facts are fictional.
+//! answers stale pairs; a pair of two kinds merges into the kind the judge names, is undone and
+//! taken by a rebuilt garden, or is refused; a page of pairs with long facts stays under the night
+//! client's body limit. All people and facts are fictional.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -10,18 +11,23 @@ mod support;
 use std::collections::HashSet;
 
 use paseka_garden::api::{ApiError, Garden, MAX_MERGE_ITEM_BYTES};
+use paseka_garden::decisions::DecisionKind;
 use paseka_garden::merge::{CandidateOptions, candidates};
-use paseka_garden::model::{EntityId, EntityKind, Fact, FactId, Sensitivity, SourceKind};
+use paseka_garden::model::{
+    Entity, EntityId, EntityKind, Fact, FactId, Sensitivity, Source, SourceKind,
+};
 use paseka_garden::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness};
 use paseka_garden::wire::c7;
 use support::{
-    OWNER_ALIASES, OWNER_NAME, attributed, entity, entity_id, fact, lexical_garden, owner_garden,
-    unresolved_garden,
+    OWNER_ALIASES, OWNER_NAME, all_rows, apply, attributed, entity, entity_id, fact,
+    lexical_garden, owner_garden, place, preference, searched, unresolved_garden, visit_with,
 };
 
 const T: i64 = 1_800_000_000;
 const NOW: i64 = T + 1_000;
 const UNDO: i64 = NOW + 100;
+/// When a rebuilt garden takes the old journal.
+const APPLIED: i64 = UNDO + 100;
 const JUDGE: &str = "scripted merge-v1";
 /// Facts of each person of [`crowd`].
 const CROWD_FACTS: usize = 200;
@@ -45,6 +51,15 @@ fn judged(a: &str, b: &str, decision: c7::MergeDecision) -> c7::MergeJudged {
         b: b.into(),
         decision,
         reason: "scripted reason".into(),
+        into_kind: None,
+    }
+}
+
+/// The verdict that `a` and `b` are one entity of the kind `into_kind`.
+fn same_into(a: &str, b: &str, into_kind: c7::EntityKind) -> c7::MergeJudged {
+    c7::MergeJudged {
+        into_kind: Some(into_kind),
+        ..judged(a, b, c7::MergeDecision::Same)
     }
 }
 
@@ -421,6 +436,324 @@ fn an_unknown_entity_or_a_pair_of_two_kinds_refuses_the_whole_request() {
         Vec::<MergeRecord>::new()
     );
     assert_eq!(g.store().judged_pairs().unwrap(), before);
+}
+
+/// The entities of [`two_kinds`].
+const TWO_KINDS: [&str; 4] = ["i-flat", "pl-house", "p-mira", "pr-1"];
+
+/// The item Linden Flat (`i-flat`) with an alias and three facts, one with a vector; the place
+/// Linden House (`pl-house`) with one; Mira (`p-mira`) with one, and her preference `pr-1` for
+/// the item with one.
+fn two_kinds() -> Garden {
+    let mut g = lexical_garden(&[("p-mira", "Mira")], &[]);
+    let mut s = g.store_mut();
+    for e in [
+        entity("i-flat", EntityKind::Item, "Linden Flat", &["The loft"]),
+        entity("pl-house", EntityKind::Place, "Linden House", &[]),
+        preference("p-mira", "i-flat", 0.5),
+    ] {
+        s.upsert_entity(&e).unwrap();
+    }
+    s.insert_facts(&[
+        fact("f-boiler", "i-flat", "The boiler was replaced.", T, T),
+        fact("f-keys", "i-flat", "Oskar holds the spare keys.", T, T),
+        fact("f-lease", "i-flat", "The lease ends in spring.", T, T),
+        fact("f-yard", "pl-house", "Has a shared yard.", T, T),
+        fact("f-rain", "p-mira", "Likes rain.", T, T),
+        fact("f-cake", "pr-1", "Orders the lemon cake there.", T, T),
+    ])
+    .unwrap();
+    s.put_vector(&FactId("f-boiler".into()), "m", &[1.0, 0.0], T)
+        .unwrap();
+    drop(s);
+    g
+}
+
+/// A current fact as compared across an undo and a rebuild: its text, its sources and whether it
+/// has a vector.
+type Held = (String, Vec<Source>, bool);
+
+/// The entity `key` stands for and its current facts at `now` by text.
+fn standing(g: &Garden, key: &str, now: i64) -> (Entity, Vec<Held>) {
+    let store = g.store();
+    let e = store.survivor(&entity_id(key)).unwrap().unwrap();
+    let vectors: Vec<FactId> = store
+        .vectors_of(&e.id, "m", now, now)
+        .unwrap()
+        .into_iter()
+        .map(|(f, _)| f)
+        .collect();
+    let mut facts: Vec<Held> = store
+        .facts_of(&e.id, now, now)
+        .unwrap()
+        .into_iter()
+        .map(|f| {
+            let sources = store.sources(&f.id).unwrap();
+            (f.text, sources, vectors.contains(&f.id))
+        })
+        .collect();
+    facts.sort_by_key(|f| f.0.clone());
+    (e, facts)
+}
+
+/// The entity, its kind and the text of each fact C7 `search` finds for `q` at `now`.
+fn hits(g: &mut Garden, q: &str, now: i64) -> Vec<(String, Option<c7::EntityKind>, String)> {
+    searched(g, None, q, None, None, None, now)
+        .into_iter()
+        .map(|f| (f.entity, f.kind, f.fact))
+        .collect()
+}
+
+/// Merges `from` of [`two_kinds`] into `into` of `into_kind`, finds the one fact of `from` that
+/// `q` names under `into`, then undoes the merge and finds everything as before.
+fn merges_and_comes_back(from: &str, into: &str, into_kind: c7::EntityKind, q: &str) {
+    let mut g = two_kinds();
+    let before = TWO_KINDS.map(|e| standing(&g, e, NOW));
+    let hit = hits(&mut g, q, NOW);
+    let [(entity, Some(kind), text)] = hit.as_slice() else {
+        panic!("{hit:?}");
+    };
+    assert_eq!(entity, from);
+
+    let item = done(&mut g, vec![same_into(from, into, into_kind)]).remove(0);
+    assert_eq!(item.outcome, c7::MergeOutcome::Merged, "{:?}", item.why);
+    assert_eq!(item.into.as_deref(), Some(into));
+    assert!(!live(&g, from));
+    assert_eq!(
+        hits(&mut g, q, NOW),
+        [(into.to_owned(), Some(into_kind), text.clone())]
+    );
+    let listed = g
+        .garden_merge_review(&c7::MergeReviewRequest {
+            limit: None,
+            before: None,
+        })
+        .unwrap()
+        .merges;
+    assert_eq!(
+        (listed[0].kind, listed[0].into_kind),
+        (*kind, Some(into_kind))
+    );
+
+    let undo = c7::MergeUndoRequest {
+        merge_id: item.merge_id.unwrap(),
+    };
+    let change = g.garden_merge_undo(&undo, UNDO).unwrap().change;
+    assert_eq!(change.state, c7::MergeState::Undone);
+    assert_eq!(TWO_KINDS.map(|e| standing(&g, e, UNDO)), before);
+    assert_eq!(hits(&mut g, q, UNDO), hit);
+}
+
+#[test]
+fn an_item_with_more_facts_merges_into_the_place_of_into_kind_and_comes_back_on_undo() {
+    merges_and_comes_back("i-flat", "pl-house", c7::EntityKind::Place, "boiler");
+}
+
+#[test]
+fn a_preference_merges_into_the_person_of_into_kind_and_comes_back_on_undo() {
+    merges_and_comes_back("pr-1", "p-mira", c7::EntityKind::Person, "lemon");
+}
+
+#[test]
+fn an_into_kind_of_neither_entity_or_that_ends_the_owner_refuses_the_whole_request() {
+    let mut g = owner_garden();
+    let mut s = g.store_mut();
+    for e in [
+        entity("p-bob", EntityKind::Person, "Bob", &[]),
+        entity("p-carl", EntityKind::Person, "Carl", &[]),
+        entity("i-boat", EntityKind::Item, "Boat", &[]),
+        entity("pl-mill", EntityKind::Place, "Mill", &[]),
+    ] {
+        s.upsert_entity(&e).unwrap();
+    }
+    drop(s);
+    let rows = all_rows(g.store());
+    for refused in [
+        same_into("i-boat", "pl-mill", c7::EntityKind::Person),
+        same_into("p-bob", "p-carl", c7::EntityKind::Item),
+        same_into("i-boat", "owner", c7::EntityKind::Item),
+        same_into("owner", "i-boat", c7::EntityKind::Item),
+    ] {
+        let valid = same_into("i-boat", "pl-mill", c7::EntityKind::Place);
+        let answer = g.garden_merge_done(&request(vec![valid, refused]), NOW);
+        assert!(matches!(answer, Err(ApiError::Invalid(_))), "{answer:?}");
+        assert_eq!(all_rows(g.store()), rows);
+    }
+}
+
+#[test]
+fn the_into_kind_of_a_pair_of_one_kind_leaves_the_survivor_to_the_fact_counts() {
+    let mut g = people();
+    let answer = done(
+        &mut g,
+        vec![same_into("p-sasha", "p-alex", c7::EntityKind::Person)],
+    );
+    assert_eq!(answer[0].outcome, c7::MergeOutcome::Merged);
+    assert_eq!(answer[0].into.as_deref(), Some("p-alex"));
+}
+
+/// The rows of the store of `g` but the verdicts on pairs.
+fn rows_but_verdicts(g: &Garden) -> Vec<String> {
+    let mut rows = all_rows(g.store());
+    rows.retain(|r| !r.starts_with("merge_verdicts:"));
+    rows
+}
+
+#[test]
+fn a_merge_that_breaks_a_reference_or_the_bed_is_refused_and_settles_no_clash() {
+    let mut g = two_kinds();
+    let mut s = g.store_mut();
+    for e in [
+        entity("p-oskar", EntityKind::Person, "Oskar", &[]),
+        entity("pl-cafe", EntityKind::Place, "Cafe Lumen", &[]),
+        entity("pl-pier", EntityKind::Place, "Old Pier", &[]),
+        entity("i-tent", EntityKind::Item, "Tent", &[]),
+        visit_with("pl-cafe", &["p-oskar"]),
+    ] {
+        s.upsert_entity(&e).unwrap();
+    }
+    let bakery = place(&mut s, "Sample Bakery", T);
+    let kiosk = place(&mut s, "Sample Kiosk", T);
+    s.merge_entities(
+        &kiosk,
+        &entity_id("pl-pier"),
+        &MergeOrigin::new("owner"),
+        T + 1,
+    )
+    .unwrap();
+    let refusals = [
+        ("p-mira", "holder p-mira"),
+        ("p-oskar", "with p-oskar"),
+        ("pl-cafe", "place pl-cafe"),
+        (bakery.0.as_str(), "a place of the bed"),
+        ("pl-pier", "a place of the bed"),
+    ];
+    for key in refusals.iter().map(|r| r.0).chain(["i-tent"]) {
+        let home = fact(&format!("f-{key}"), key, "Is on Birch Road.", T, T);
+        s.insert_fact(&attributed("address", home)).unwrap();
+    }
+    drop(s);
+
+    let rows = rows_but_verdicts(&g);
+    for (from, why) in refusals {
+        let item = done(
+            &mut g,
+            vec![same_into(from, "i-tent", c7::EntityKind::Item)],
+        )
+        .remove(0);
+        assert_eq!(item.outcome, c7::MergeOutcome::Refused, "{from}");
+        assert!(item.why.as_deref().unwrap().contains(why), "{:?}", item.why);
+        assert_eq!(item.superseded, Vec::<String>::new());
+        assert_eq!(rows_but_verdicts(&g), rows, "{from}");
+    }
+}
+
+/// [`two_kinds`] with an address of the item later than that of the place.
+fn two_kinds_with_addresses() -> Garden {
+    let mut g = two_kinds();
+    let set =
+        |id: &str, e: &str, text: &str, at: i64| attributed("address", fact(id, e, text, at, at));
+    g.store_mut()
+        .insert_facts(&[
+            set("f-old", "pl-house", "Is on Mill Road.", T),
+            set("f-new", "i-flat", "Is on Birch Road.", T + 50),
+        ])
+        .unwrap();
+    g
+}
+
+#[test]
+fn a_rebuilt_garden_takes_the_judges_merges_of_two_kinds_and_an_undo_once() {
+    let (mut old, mut new) = (two_kinds_with_addresses(), two_kinds_with_addresses());
+    let answer = done(
+        &mut old,
+        vec![
+            same_into("i-flat", "pl-house", c7::EntityKind::Place),
+            same_into("pr-1", "p-mira", c7::EntityKind::Person),
+        ],
+    );
+    assert_eq!(answer[0].superseded, ["f-old"]);
+    let undo = c7::MergeUndoRequest {
+        merge_id: answer[1].merge_id.unwrap(),
+    };
+    old.garden_merge_undo(&undo, UNDO).unwrap();
+    let kinds: Vec<DecisionKind> = old
+        .store()
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            DecisionKind::Merge,
+            DecisionKind::Merge,
+            DecisionKind::Unmerge
+        ]
+    );
+
+    assert_eq!(
+        apply(&mut new, &mut old, APPLIED),
+        ["applied 3 present 0 pending 0 refused 0"]
+    );
+    assert!(!live(&new, "i-flat") && live(&new, "pr-1"));
+    let read = APPLIED + 10;
+    for key in TWO_KINDS {
+        assert_eq!(standing(&new, key, read), standing(&old, key, read));
+    }
+    let merges = |g: &Garden| -> Vec<(EntityId, EntityId, MergeOrigin, bool)> {
+        g.store()
+            .merges(None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.from, r.into, r.origin, r.undone_at.is_some()))
+            .collect()
+    };
+    assert_eq!(merges(&new), merges(&old));
+
+    let rows = all_rows(new.store());
+    assert_eq!(
+        apply(&mut new, &mut old, read),
+        ["applied 0 present 3 pending 0 refused 0"]
+    );
+    assert_eq!(all_rows(new.store()), rows);
+}
+
+/// The night of the new garden merged the two items before the old decisions are applied.
+#[test]
+fn a_merge_of_an_item_that_already_stands_for_the_place_is_present() {
+    let two_items = || {
+        let mut g = two_kinds();
+        g.store_mut()
+            .upsert_entity(&entity("i-attic", EntityKind::Item, "Garret", &[]))
+            .unwrap();
+        g
+    };
+    let (mut old, mut new) = (two_items(), two_items());
+    done(
+        &mut old,
+        vec![
+            same_into("i-flat", "pl-house", c7::EntityKind::Place),
+            same_into("i-attic", "pl-house", c7::EntityKind::Place),
+        ],
+    );
+    new.store_mut()
+        .merge_entities(
+            &entity_id("i-attic"),
+            &entity_id("i-flat"),
+            &MergeOrigin::new("night"),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(
+        apply(&mut new, &mut old, APPLIED),
+        ["applied 1 present 1 pending 0 refused 0"]
+    );
+    assert_eq!(
+        apply(&mut new, &mut old, APPLIED + 1),
+        ["applied 0 present 2 pending 0 refused 0"]
+    );
 }
 
 /// Fifteen people of one name, every two of them a pair (105 in all), each with

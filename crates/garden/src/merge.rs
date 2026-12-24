@@ -6,12 +6,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::decisions::OWNER;
-use crate::edge::{Edge, EdgeConfig, EdgeError, MIN_FUZZY_CHARS, one_edit_alike, wire_kind};
+use crate::edge::{
+    Edge, EdgeConfig, EdgeError, MIN_FUZZY_CHARS, entity_kind, one_edit_alike, wire_kind,
+};
 use crate::embed::{dot, l2_normalize};
 use crate::judge::{self, Refused};
-use crate::model::{EntityId, EntityKind, Fact, FactId, Sensitivity, UnixTime};
+use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, Sensitivity, UnixTime};
 use crate::morph;
-use crate::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness, Store, StoreError};
+use crate::store::{
+    self, MergeOrigin, MergeRecord, MergeVerdict, Merged, Sameness, Store, StoreError,
+};
 use crate::translit;
 use crate::wire::c7;
 
@@ -512,7 +516,8 @@ pub fn side_facts(store: &Store, e: &EntityId, now: UnixTime) -> Result<Vec<Fact
 }
 
 /// Checks a `merge_done` request before any pair is applied: both entities of every pair are
-/// stored, they are two, of one kind, and the reason is not empty.
+/// stored, they are two, of one kind unless `into_kind` names the one that stays, that kind is
+/// one of theirs and keeps the owner's entity, and the reason is not empty.
 ///
 /// # Errors
 ///
@@ -533,11 +538,29 @@ pub fn check(store: &Store, items: &[c7::MergeJudged]) -> Result<(), Refused> {
                 item.a
             )));
         }
-        if first != second {
-            return Err(Refused::Invalid(format!(
-                "entities {:?} and {:?} are of two kinds",
-                item.a, item.b
-            )));
+        match item.into_kind.map(entity_kind) {
+            None if first != second => {
+                return Err(Refused::Invalid(format!(
+                    "entities {:?} and {:?} are of two kinds, and no `into_kind` says which stays",
+                    item.a, item.b
+                )));
+            }
+            Some(stays) if stays != first && stays != second => {
+                return Err(Refused::Invalid(format!(
+                    "neither {:?} nor {:?} is a {stays}",
+                    item.a, item.b
+                )));
+            }
+            Some(stays)
+                if [(&item.a, first), (&item.b, second)]
+                    .iter()
+                    .any(|(id, kind)| *id == store::OWNER && *kind != stays) =>
+            {
+                return Err(Refused::Invalid(format!(
+                    "`into_kind` {stays} would merge the owner's entity away"
+                )));
+            }
+            _ => {}
         }
         if item.reason.trim().is_empty() {
             return Err(Refused::Invalid(format!(
@@ -551,12 +574,13 @@ pub fn check(store: &Store, items: &[c7::MergeJudged]) -> Result<(), Refused> {
 
 /// Applies the judge `judge`'s verdict on one pair at `now` in one unit of work, after
 /// [`check`] (ADR-0178 section 3). A pair with an entity merged away is `stale` and records
-/// nothing; every other verdict is a row of `merge_verdicts`. `same` merges into the owner's
-/// entity when one side is it, else into the entity with more current facts, on a tie the
-/// smaller id; a refused merge first settles each clash of current facts of the same
-/// visibility by the supersede rule of stage d, the survivor's fact winning a full tie, then is
-/// tried once more, and a second refusal is `refused` with the retractions kept. A clashing
-/// pair of different visibility is no clash: both facts stay, linked by the merge.
+/// nothing; every other verdict is a row of `merge_verdicts`. `same` merges a pair of two kinds
+/// into the entity of `into_kind`; one of one kind into the owner's entity when one side is it,
+/// else into the entity with more current facts, on a tie the smaller id. The merge settles
+/// clashes ([`Store::merge_clashes`]) by the supersede rule of stage d, the survivor's fact
+/// winning a full tie; one the store refuses even so is `refused` with the retractions kept.
+/// Nothing is settled for a pair whose kinds keep it apart. A clashing pair of different
+/// visibility is no clash: both facts stay, linked by the merge.
 ///
 /// # Errors
 ///
@@ -579,9 +603,11 @@ pub fn apply(
             superseded: Vec::new(),
             why: None,
         };
-        if !live(store, &first)? || !live(store, &second)? {
+        let (Some(first_kind), Some(second_kind)) =
+            (live_kind(store, &first)?, live_kind(store, &second)?)
+        else {
             return Ok(done);
-        }
+        };
         let verdict = |answer: Sameness, merge: Option<i64>| MergeVerdict {
             a: first.clone(),
             b: second.clone(),
@@ -606,19 +632,23 @@ pub fn apply(
             done.outcome = c7::MergeOutcome::Recorded;
             return Ok(done);
         }
-        let (from, into) = survivor_last(store, first.clone(), second.clone(), now)?;
+        let (from, into) = match item.into_kind.map(entity_kind) {
+            Some(stays) if first_kind != second_kind => {
+                if stays == first_kind {
+                    (second.clone(), first.clone())
+                } else {
+                    (first.clone(), second.clone())
+                }
+            }
+            _ => survivor_last(store, first.clone(), second.clone(), now)?,
+        };
         let origin = MergeOrigin {
             by: BY.to_owned(),
             judge: Some(judge.to_owned()),
             reason: Some(item.reason.clone()),
         };
-        let merged = match store.merge_entities(&from, &into, &origin, now) {
-            Err(StoreError::Invalid(_)) => {
-                done.superseded = settle(store, config, &from, &into, judge, now)?;
-                store.merge_entities(&from, &into, &origin, now)
-            }
-            other => other,
-        };
+        let (merged, superseded) = merge_settled(store, config, &from, &into, &origin, now)?;
+        done.superseded = superseded;
         match merged {
             Ok(journal) => {
                 store.record_merge_verdict(&verdict(sameness, Some(journal.id)))?;
@@ -635,6 +665,39 @@ pub fn apply(
         }
         Ok(done)
     })
+}
+
+/// Merges `from` into `into` at `now` ([`Store::merge_across_kinds`]). For an `origin` with a
+/// judge a refused merge is tried once more after [`settle`], unless the kinds of the two keep
+/// them apart. Returns the store's last answer and the ids of the facts retracted, which stay
+/// retracted when that answer is a refusal.
+///
+/// # Errors
+///
+/// Failures of the store or the edge tables while settling.
+pub(crate) fn merge_settled(
+    store: &mut Store,
+    config: EdgeConfig,
+    from: &EntityId,
+    into: &EntityId,
+    origin: &MergeOrigin,
+    now: UnixTime,
+) -> Result<(Result<Merged, StoreError>, Vec<String>), EdgeError> {
+    let merged = store.merge_across_kinds(from, into, origin, now);
+    if !matches!(merged, Err(StoreError::Invalid(_))) {
+        return Ok((merged, Vec::new()));
+    }
+    let Some(judge) = origin.judge.as_deref() else {
+        return Ok((merged, Vec::new()));
+    };
+    if let Err(refused) = store.check_kinds(from, into) {
+        return Ok((Err(refused), Vec::new()));
+    }
+    let superseded = settle(store, config, from, into, judge, now)?;
+    Ok((
+        store.merge_across_kinds(from, into, origin, now),
+        superseded,
+    ))
 }
 
 /// Default merges of one `merge_review` page.
@@ -692,25 +755,28 @@ pub fn undo(store: &mut Store, merge_id: u64, now: UnixTime) -> Result<c7::Merge
     Ok(change(store, record)?)
 }
 
-/// The journal row `r` on the wire, both entities with their stored names.
+/// The journal row `r` on the wire, both entities with their stored names and the survivor's
+/// kind when it is another than that of the entity merged away.
 fn change(store: &Store, r: MergeRecord) -> Result<c7::MergeChange, StoreError> {
     #[allow(clippy::cast_precision_loss)]
     let time = |t: UnixTime| t as f64;
-    let party = |id: EntityId| -> Result<c7::MergeParty, StoreError> {
-        let e = store
-            .entity(&id)?
-            .ok_or_else(|| StoreError::Corrupt(format!("merge {}: entity {}", r.id, id.0)))?;
-        Ok(c7::MergeParty {
-            entity: id.0,
-            name: e.name,
-        })
+    let stored = |id: &EntityId| -> Result<Entity, StoreError> {
+        store
+            .entity(id)?
+            .ok_or_else(|| StoreError::Corrupt(format!("merge {}: entity {}", r.id, id.0)))
     };
+    let party = |e: Entity| c7::MergeParty {
+        entity: e.id.0,
+        name: e.name,
+    };
+    let (from, into) = (stored(&r.from)?, stored(&r.into)?);
     Ok(c7::MergeChange {
         merge_id: r.id.unsigned_abs(),
         at: time(r.at),
         kind: wire_kind(r.kind),
-        from: party(r.from)?,
-        into: party(r.into)?,
+        into_kind: (into.kind != r.kind).then_some(wire_kind(into.kind)),
+        from: party(from),
+        into: party(into),
         by: r.origin.by,
         judge: r.origin.judge,
         reason: r.origin.reason,
@@ -723,12 +789,12 @@ fn change(store: &Store, r: MergeRecord) -> Result<c7::MergeChange, StoreError> 
     })
 }
 
-/// Whether `id` is a stored entity not merged away.
-fn live(store: &Store, id: &EntityId) -> Result<bool, StoreError> {
-    Ok(store.survivor(id)?.is_some_and(|e| e.id == *id))
+/// The kind of the stored entity `id`, none for one merged away.
+fn live_kind(store: &Store, id: &EntityId) -> Result<Option<EntityKind>, StoreError> {
+    Ok(store.survivor(id)?.filter(|e| e.id == *id).map(|e| e.kind))
 }
 
-/// The pair as `(from, into)`: `into` is the owner's entity ([`crate::store::OWNER`]) when
+/// The pair of one kind as `(from, into)`: `into` is the owner's entity ([`store::OWNER`]) when
 /// either is, else the one with more current facts at `now`, on a tie the smaller id.
 fn survivor_last(
     store: &Store,
@@ -736,10 +802,10 @@ fn survivor_last(
     b: EntityId,
     now: UnixTime,
 ) -> Result<(EntityId, EntityId), StoreError> {
-    if a.0 == crate::store::OWNER {
+    if a.0 == store::OWNER {
         return Ok((b, a));
     }
-    if b.0 == crate::store::OWNER {
+    if b.0 == store::OWNER {
         return Ok((a, b));
     }
     let left = store.count_of(&a, now, now)?;

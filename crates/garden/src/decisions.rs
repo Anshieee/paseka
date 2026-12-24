@@ -1,22 +1,21 @@
 //! The owner's decision journal (ADR-0178 section 10): one append-only row of
 //! `decision_journal` per merge, unmerge, place verdict, forget and change of a person's
-//! `important` mark the owner made, written in the unit of work of the decision. Its payload
-//! names entities, places and seedbed records by stable keys that survive a rebuild of the garden
-//! from the archive, never by row or entity ids. A rebuilt garden takes the journal of the old
-//! one through [`Store::apply_decisions`].
+//! `important` mark the owner made, and per merge of two kinds whoever judged it, written in the
+//! unit of work of the decision. Its payload names entities, places and seedbed records by stable
+//! keys that survive a rebuild of the garden from the archive, never by row or entity ids. A
+//! rebuilt garden takes the journal of the old one through [`Store::apply_decisions`].
 
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::edge::seed_ref;
+use crate::edge::{EdgeConfig, EdgeError, seed_ref};
+use crate::merge;
 use crate::model::{Entity, EntityId, EntityKind, UnixTime};
 use crate::people;
 use crate::places::{self, Bed, BedError, Said, VerdictWrite};
-use crate::store::{
-    self, ForgetRef, MergeOrigin, Store, StoreError, load_entity, merge_keys, norm,
-};
+use crate::store::{ForgetRef, MergeOrigin, Store, StoreError, load_entity, merge_keys, norm};
 use crate::wire::c7;
 
 /// The owner as a merge's `asked_by` or `judge` names them, and the `by` of the decisions that
@@ -210,7 +209,7 @@ pub(crate) fn record(
 }
 
 /// Whether the owner asked for the merge of `origin` or judged it; a rebuild derives every other
-/// merge again.
+/// merge of one kind again.
 pub(crate) fn owner_asked(origin: &MergeOrigin) -> bool {
     origin.by == OWNER || origin.judge.as_deref() == Some(OWNER)
 }
@@ -364,9 +363,9 @@ impl Store {
     /// Writes a journal entry, in one unit of work and in the order decided, for each owner
     /// decision the store holds: the owner's merges, the unmerges, the live marks of seedbed
     /// records, the other refs of the forget queue and the verdicts of the places bed. The mark
-    /// of a person is always journaled with it. A decision an entry of the journal already covers
-    /// is counted as present, so a second export writes nothing; one without a stable key is
-    /// listed and written nowhere.
+    /// of a person and a merge of two kinds always come with their entry. A decision an entry of
+    /// the journal already covers is counted as present, so a second export writes nothing; one
+    /// without a stable key is listed and written nowhere.
     ///
     /// # Errors
     ///
@@ -482,9 +481,10 @@ fn replay(s: &mut Store, d: &Decision, nth: usize, at: UnixTime) -> Result<Outco
     }
 }
 
-/// A merge of the key `from` into `into`: present when the store already holds `nth` owner
-/// merges of their names, or when both name one entity; else [`Store::merge_owner_namesake`] when
-/// the keys differ in kind and `into` names [`store::OWNER`], [`Store::merge_entities`] otherwise.
+/// A merge of the key `from` into `into`: present when the store already holds `nth` merges of
+/// their names that a journal keeps (the owner's, and every one of two kinds), or when both name
+/// one entity; else [`Store::merge_entities`], or for keys of two kinds [`merge::merge_settled`]
+/// with the judge of the payload.
 fn replay_merge(
     s: &mut Store,
     d: &Decision,
@@ -492,17 +492,22 @@ fn replay_merge(
     at: UnixTime,
 ) -> Result<Outcome, StoreError> {
     let (from_key, into_key) = (&d.payload["from"], &d.payload["into"]);
-    let owners = merges_between(s.conn(), from_key, into_key)?
+    let two_kinds = kind_and_name(from_key)?.0 != kind_and_name(into_key)?.0;
+    let kept = merges_between(s.conn(), from_key, into_key)?
         .iter()
-        .filter(|m| m.owner)
+        .filter(|m| m.owner || two_kinds)
         .count();
-    // A namesake merged into the owner across kinds is no longer found by its key.
-    if owners >= nth {
+    if kept >= nth {
         return Ok(Outcome::Present);
     }
-    let from = match entity_of_key(s, from_key)?.one("from") {
-        Ok(id) => id,
-        Err(left) => return Ok(left),
+    let from = match entity_of_key(s, from_key)? {
+        Lookup::Missing if two_kinds && merged_away(s.conn(), from_key, into_key)? => {
+            return Ok(Outcome::Present);
+        }
+        found => match found.one("from") {
+            Ok(id) => id,
+            Err(left) => return Ok(left),
+        },
     };
     let into = match entity_of_key(s, into_key)?.one("into") {
         Ok(id) => id,
@@ -510,6 +515,17 @@ fn replay_merge(
     };
     if from == into {
         return Ok(Outcome::Present);
+    }
+    if two_kinds {
+        let origin = MergeOrigin {
+            by: d.by.clone(),
+            judge: d.payload["judge"].as_str().map(str::to_owned),
+            reason: d.payload["reason"].as_str().map(str::to_owned),
+        };
+        let (merged, _) = merge::merge_settled(s, EdgeConfig::default(), &from, &into, &origin, at)
+            .map_err(edge_error)?;
+        merged?;
+        return Ok(Outcome::Applied);
     }
     let origin = if d.by == OWNER {
         MergeOrigin::new(OWNER)
@@ -520,13 +536,28 @@ fn replay_merge(
             reason: None,
         }
     };
-    let ((from_kind, _), (into_kind, _)) = (kind_and_name(from_key)?, kind_and_name(into_key)?);
-    if from_kind != into_kind && into.0 == store::OWNER {
-        s.merge_owner_namesake(&from, &origin, at)?;
-    } else {
-        s.merge_entities(&from, &into, &origin, at)?;
-    }
+    s.merge_entities(&from, &into, &origin, at)?;
     Ok(Outcome::Applied)
+}
+
+/// Whether an entity of the kind and name of the key `from` was merged away into the live entity
+/// the key `into` names. A survivor of another kind bears that name, but the key does not find it.
+fn merged_away(c: &Connection, from: &Value, into: &Value) -> Result<bool, StoreError> {
+    let ((from_kind, from), (into_kind, into)) = (kind_and_name(from)?, kind_and_name(into)?);
+    Ok(c.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM entities f JOIN entities t ON t.id = f.merged_into
+             WHERE f.kind = ?1 AND f.name_norm = ?2 AND t.kind = ?3
+                 AND (t.name_norm = ?4 OR EXISTS (SELECT 1 FROM entity_aliases a
+                     WHERE a.entity = t.id AND a.alias_norm = ?4)))",
+        params![
+            from_kind.as_str(),
+            norm(from),
+            into_kind.as_str(),
+            norm(into)
+        ],
+        |r| r.get(0),
+    )?)
 }
 
 /// An unmerge of the key `from` from `into`: present when the store already holds `nth`
@@ -688,29 +719,31 @@ struct Between {
     owner: bool,
 }
 
-/// The merges of the merge journal, by id, between an entity of the stored name of the key `a`
-/// and one of that of `b`, either way round, of the kind of `a`, the kind the journal keeps for
-/// the entity merged away: whether each was undone and whether the owner asked for it or judged
-/// it.
+/// The merges of the merge journal, by id, between an entity of the kind and stored name of the
+/// key `a` and one of those of `b`, either way round: whether each was undone and whether the
+/// owner asked for it or judged it.
 fn merges_between(c: &Connection, a: &Value, b: &Value) -> Result<Vec<Between>, StoreError> {
-    let (kind, a) = kind_and_name(a)?;
-    let (_, b) = kind_and_name(b)?;
+    let (a_kind, a) = kind_and_name(a)?;
+    let (b_kind, b) = kind_and_name(b)?;
     let merges: Vec<Between> = c
         .prepare(
-            "SELECT j.id, j.undone_at IS NOT NULL, coalesce(j.asked_by = ?4 OR j.judge = ?4, 0)
+            "SELECT j.id, j.undone_at IS NOT NULL, coalesce(j.asked_by = ?5 OR j.judge = ?5, 0)
              FROM merge_journal j
              JOIN entities f ON f.id = j.from_entity JOIN entities t ON t.id = j.into_entity
-             WHERE j.kind = ?1 AND ((f.name_norm = ?2 AND t.name_norm = ?3)
-                 OR (f.name_norm = ?3 AND t.name_norm = ?2))
+             WHERE (j.kind = ?1 AND f.name_norm = ?2 AND t.kind = ?3 AND t.name_norm = ?4)
+                 OR (j.kind = ?3 AND f.name_norm = ?4 AND t.kind = ?1 AND t.name_norm = ?2)
              ORDER BY j.id",
         )?
-        .query_map(params![kind.as_str(), norm(a), norm(b), OWNER], |r| {
-            Ok(Between {
-                id: r.get(0)?,
-                undone: r.get(1)?,
-                owner: r.get(2)?,
-            })
-        })?
+        .query_map(
+            params![a_kind.as_str(), norm(a), b_kind.as_str(), norm(b), OWNER],
+            |r| {
+                Ok(Between {
+                    id: r.get(0)?,
+                    undone: r.get(1)?,
+                    owner: r.get(2)?,
+                })
+            },
+        )?
         .collect::<Result<_, _>>()?;
     Ok(merges)
 }
@@ -789,6 +822,15 @@ fn bed_error(e: BedError) -> StoreError {
     }
 }
 
+/// A failure of the edge as the store's.
+fn edge_error(e: EdgeError) -> StoreError {
+    match e {
+        EdgeError::Store(e) => e,
+        EdgeError::Sqlite(e) => StoreError::Sqlite(e),
+        e => StoreError::Corrupt(e.to_string()),
+    }
+}
+
 /// The payloads of the journal's entries of `kind`, in the order written.
 fn payloads(c: &Connection, kind: DecisionKind) -> Result<Vec<Value>, StoreError> {
     let rows: Vec<(i64, String)> = c
@@ -812,9 +854,9 @@ fn journaled(c: &Connection, kind: DecisionKind, wanted: &Value) -> Result<usize
 }
 
 /// Whether the journaled payload `entry` of `kind` holds the decision `wanted`: a merge or an
-/// unmerge of the same two keys, either way round; a verdict of the same `source_ref`,
-/// `said_at` and `verdict` about a place of the same kind and name, whatever its `osm_id`,
-/// `location` and aliases; a forget, or an undo, of the same reason with every ref of `wanted`
+/// unmerge of the same two keys, either way round, whoever judged it; a verdict of the same
+/// `source_ref`, `said_at` and `verdict` about a place of the same kind and name, whatever its
+/// `osm_id`, `location` and aliases; a forget, or an undo, of the same reason with every ref of `wanted`
 /// among its refs ([`ref_ids`]); an answer with the same payload; a set or a clear of the mark of
 /// a person of the same name, whatever the aliases.
 fn covers(kind: DecisionKind, entry: &Value, wanted: &Value) -> bool {
@@ -825,7 +867,9 @@ fn covers(kind: DecisionKind, entry: &Value, wanted: &Value) -> bool {
     };
     match kind {
         DecisionKind::Merge | DecisionKind::Unmerge => {
-            entry == wanted || (entry["from"] == wanted["into"] && entry["into"] == wanted["from"])
+            let same = |a: &str, b: &str| entry[a] == wanted[b];
+            (same("from", "from") && same("into", "into"))
+                || (same("from", "into") && same("into", "from"))
         }
         DecisionKind::PlaceVerdict => {
             ["source_ref", "said_at", "verdict"]

@@ -50,7 +50,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   same way. Secret facts never reach `fact_fts` or `fact_vectors`.
 - `decision_journal` (`decisions`, ADR-0178 section 10) is append-only: one row per owner
   decision, written in the decision's unit of work by `Store::merge_entities` (owner-asked or
-  owner-judged only), `Store::unmerge`, `places::Bed::verdict` (a new verdict only),
+  owner-judged only), `Store::merge_across_kinds` (every merge of two kinds, with its judge and
+  reason, since no rebuild derives one again), `Store::unmerge`, `places::Bed::verdict` (a new
+  verdict only),
   `Store::forget`, `Store::unforget` (`undo`) and `people::set_important` (a change of the mark
   only). Its payload names entities by kind, name and
   normalised aliases, places by that key with `osm_id` and `location`, and a `seed:` ref by its
@@ -67,6 +69,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   touch the table. A clear removes the rows of the person and of everything merged into them.
 - `Store::merge_entities` never merges the owner's entity (`store::OWNER`) away: asked as
   `from`, the other entity merges into it, and the night's survivor choice keeps it too.
+- `Store::merge_across_kinds` is the one way to merge two entities of two kinds, used by
+  `merge_done`, the owner's namesakes and `decisions apply`; `Store::merge_entities` refuses them.
+  The survivor keeps its kind and the entity merged away its own. It is refused, before any
+  write, when it would end the owner's entity, when the entity merged away is a place of the bed or
+  has one merged into it, or when an attribute (`store::entities::refs`) names it that takes its
+  kind and not the survivor's.
 - Every fact version has at least one row of `fact_sources`, its own `source_ref` among them,
   written in the unit of work that writes the fact; a copy (a slice, a merge, a restore) takes
   the sources of its original. A source has a space (channel, chat, posted time) only when its
@@ -409,14 +417,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   before it applies any (`merge::check`), then runs `merge::apply` per pair, one unit of work
   each: a pair with an entity merged away is `stale` and records nothing; every other verdict is
   a `merge_verdicts` row; `same` merges into the entity with more current facts, on a tie the
-  smaller id. A merge refused for clashing current facts first retracts each loser by
+  smaller id, and a pair of two kinds into the entity of `into_kind`, without which it is
+  `invalid_request`. A merge the kinds of the two refuse is `refused` with nothing retracted; one
+  refused for clashing current facts (`merge::merge_settled`) first retracts each loser by
   `judge::outranks`, the rank order of stage d's rule, through `judge::supersede_for_merge` (a
   `reconcile_judgement` row that `reconcile_review` lists and `reconcile_undo` reverses), then
   is tried once more; a second refusal is `refused` and keeps the retractions. A call that
   merged or retracted renders the core profile and wakes the worker.
 - `merge_review` and `merge_undo` (ADR-0178 section 5) are the owner's view of the merge
-  journal: `merge::review` pages `Store::merges` newest first with both entities' stored names
-  and only reads; `merge::undo` runs `Store::unmerge` with `by` `owner`, maps the store's refusal
+  journal: `merge::review` pages `Store::merges` newest first with both entities' stored names,
+  and the survivor's kind when it differs, and only reads; `merge::undo` runs `Store::unmerge`
+  with `by` `owner`, maps the store's refusal
   to `invalid_request` and an unknown merge to `not_found`, and, like `reconcile_undo`, renders
   the core profile and wakes the worker.
 - The outermost unit of work of the store starts with `BEGIN IMMEDIATE`: a new writing store

@@ -14,8 +14,8 @@ use paseka_garden::store::{MergeOrigin, OWNER, Store, StoreError};
 use paseka_garden::wire::c7;
 use serde_json::json;
 use support::{
-    DECIDED, accept, archive_decisions, archive_records, attributed, bulk_import, cand, entity,
-    entity_id, entity_named, fact, fed, lexical, lexical_garden, settle, unresolved_garden,
+    DECIDED, accept, apply, archive_decisions, archive_records, attributed, bulk_import, cand,
+    entity, entity_id, entity_named, fact, fed, lexical, lexical_garden, settle, unresolved_garden,
 };
 
 /// When the tests read and mark, after every fact but those a test writes later.
@@ -84,14 +84,6 @@ fn merge(g: &mut Garden, from: &str, into: &str, at: i64) -> i64 {
         .merge_entities(&entity_id(from), &entity_id(into), &night, at)
         .unwrap()
         .id
-}
-
-/// Performs the decisions of `old` in `new` at `at`; the report's lines.
-fn apply(new: &mut Garden, old: &mut Garden, at: i64) -> Vec<String> {
-    new.store_mut()
-        .apply_decisions(&mut old.store_mut(), at)
-        .unwrap()
-        .lines()
 }
 
 /// Ada, Bob and Cy, without facts.

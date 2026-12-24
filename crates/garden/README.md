@@ -185,8 +185,8 @@ paseka-garden decisions apply --from OLD_STORE NEW_STORE
 ```
 
 The garden keeps the owner's merges, unmerges, place verdicts, forgets and marks of important
-people in an append-only journal named by stable keys, written with each decision (ADR-0178
-section 10). `export`
+people, and every merge of two kinds whoever judged it, in an append-only journal named by stable
+keys, written with each decision (ADR-0178 section 10). `export`
 opens the store file `STORE`, upgrading it as the daemon does, and writes the entries of the
 owner's decisions it already holds: the owner's merges, the unmerges, the live forget marks and
 forgotten refs, and the place verdicts. It prints one JSON object on stdout, exit 0: `written`
@@ -221,8 +221,11 @@ namesake may be another person and is left. Each merge is also an entry of the o
 journal, which `decisions apply` performs again on a rebuilt garden. A merge the store refuses,
 such as one that would clash on a single-valued attribute, is reported and skipped. Stop the
 daemon before `--apply`. It prints
-`namesakes <n> mergeable <n> merged <n> refused <n> over_bound <n>` and one line per namesake,
-`<id> facts <n>` with `mergeable`, `over_bound`, `merged <merge id>` or `refused <reason>`, exit 0.
+`namesakes <n> mergeable <n> merged <n> refused <n> over_bound <n>`, then per namesake the line
+`<id> facts <n> clashes <n>` with `mergeable` (within the bound, in a dry run), `over_bound`,
+`merged <merge id>` or `refused <reason>`, and after it one line per clash,
+`<id> clash <its fact id> <the owner's fact id> <attribute>`: two current facts of one attribute
+over overlapping validity, which keep the namesake from merging until one is superseded. Exit 0.
 A store failure exits 1, a store without `owner` included, and so does an `owner` of a kind other
 than person, whose one line names `[garden.owner]` as the fix, with or without `--apply` and
 before any merge. Bad arguments or a missing store exit 2.
@@ -268,8 +271,8 @@ ADR-0047 section 2.
 | `reconcile_review` | the judge's changes, newest first, by entity, relation and open contradictions only |
 | `reconcile_undo` | reverses one change and keeps its pair from the judge |
 | `merge_take` | the night's batch of entity pairs that may be one: up to `limit` pairs without a verdict, each side with its newest current non-secret facts; reads only |
-| `merge_done` | applies the judge's verdict per pair: merges a pair judged `same` into the entity with more current facts, first retracting clashing facts by the rank order of the judge's supersede rule, and records every verdict; an unknown entity is `404 not_found` and a pair of one entity or two kinds `400 invalid_request` before any pair |
-| `merge_review` | the entity merges, newest first, up to `limit` (at most 50) before `before`, each with both entities' names, who asked, the judge, the reason and whether it is undone; reads only |
+| `merge_done` | applies the judge's verdict per pair: merges a pair of one kind judged `same` into the entity with more current facts and one of two kinds into the entity of its `into_kind`, first retracting clashing facts by the rank order of the judge's supersede rule, and records every verdict; an unknown entity is `404 not_found` and a pair of one entity, of two kinds without `into_kind`, or with an `into_kind` neither has or that would merge the owner's entity away `400 invalid_request` before any pair; a pair of two kinds is `refused`, with nothing retracted, while an attribute of another entity takes only the kind of the entity merged away or that entity is a place of the bed |
+| `merge_review` | the entity merges, newest first, up to `limit` (at most 50) before `before`, each with both entities' names, the kind merged away and the survivor's when it is another, who asked, the judge, the reason and whether it is undone; reads only |
 | `merge_undo` | reverses one merge as the owner and keeps its pair from the judge; an unknown merge is `404 not_found`, one already undone or whose surviving entity was merged away since `400 invalid_request` |
 | `people` | a page of the live person entities, up to `limit` (at most 200) after `offset`, all or those whose name or an alias holds `q`: names, the count and last time of the facts the owner's readers see, `important` and `owner`; important first, then by facts, last fact, name and id; at most 512 KiB; reads only |
 | `person_important` | sets or clears the owner's mark on a person, kept over merges and their undo; answers the live entity; an unknown entity is `404 not_found`, one that is not a person `400 invalid_request` |
