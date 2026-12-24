@@ -1,7 +1,7 @@
 # Product plugins and the nutrition plugin
 
 A product plugin is a part of the assistant that has its own store, its own tools for the agent
-and its own tab in the [web dashboard](dashboard.md). The plugin host, `paseka-plugins.service`,
+and its own page in the [web dashboard](dashboard.md). The plugin host, `paseka-plugins.service`,
 runs on the default install: `deploy/bootstrap.sh` enables it beside the engine, and the bot
 reaches the tools of the plugins that are on. Plugins themselves are off until you turn them on.
 

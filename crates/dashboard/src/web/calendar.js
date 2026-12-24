@@ -15,7 +15,7 @@ window.PasekaCalendar = (function () {
   // The week setting (`paseka.week`): the 7 days ending on the anchor (default), or the calendar week from Monday or
   // from Sunday (the owner's decision of 2026-12-17).
   const WEEK_MODES = ['rolling', 'monday', 'sunday'];
-  // The layers the dashboard knows, in the mockup's order; any other id comes after all of them in the plugins' order.
+  // The layers the dashboard knows, in the calendar's order; any other id comes after all of them in the plugins' order.
   const ORDER = ['food', 'steps', 'sleep', 'weight', 'money', 'goals', 'important'];
   // Rows shown even before anything answers them: the places of the goals (#668) and the timeline's important days.
   const PLACES = ['goals', 'important'];
@@ -213,7 +213,7 @@ window.PasekaCalendar = (function () {
       return h('tr.cal-row.cal-row-' + row.id + (row.place ? '.is-place' : ''), null, name, cells, totals(row));
     });
     return h('div.cal-week', null,
-      h('table.cal-matrix', null, h('thead', null, head), h('tbody', null, body)),
+      h('div.cal-scroll', null, h('table.cal-matrix', null, h('thead', null, head), h('tbody', null, body))),
       legend(t('cal_hint_day')));
   }
 

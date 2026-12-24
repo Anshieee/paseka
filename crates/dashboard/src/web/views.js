@@ -1,5 +1,5 @@
 // The C12 view components (ADR-0126 section 7, ADR-0130 section 5): one renderer per component
-// type, the same DOM under every theme. A plugin tab is drawn only from its view spec; the
+// type. A plugin tab is drawn only from its view spec; the
 // numbers are the plugin's, the client adds no sum and no average of its own.
 'use strict';
 
