@@ -26,10 +26,8 @@ GitHub-hosted runners are free, including `ubuntu-24.04-arm` and `macos-15`):
   helper's vectors of the 664 synthetic texts.
 - `assurance.yml` (never on a push to main or a pull request into it, never required; current as
   of 2026-12-24, as in AGENTS.md): on demand, each part an input, and on each pull request into a
-  release branch `release/*` (ADR-0153, amendment of 2026-12-08), cargo-mutants over
-  `paseka-infer` and the garden lines changed since `GARDEN_BASE` (jobs `mutants-infer`,
-  `mutants-garden`, `mutants-neon` on aarch64), survivors re-tested with the golden and parity
-  tests (`mutants-survivors`); cargo-fuzz targets in `fuzz/` (its own workspace, not a member: the
+  release branch `release/*` (ADR-0153, amendment of 2026-12-08), cargo-mutants (its jobs and
+  their crates: [testing.md](../../testing.md#what-ci-runs)); cargo-fuzz targets in `fuzz/` (its own workspace, not a member: the
   weight file, the tokenizer, the content digest, `verify`, both sides of the helper pipe, and the
   parsers of other untrusted input that `fuzz/Cargo.toml` names, ADR-0198; job `fuzz`, a finding
   opens an issue); ASan, TSan and Miri (`sanitizer`, `miri`; one pinned nightly,

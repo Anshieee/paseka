@@ -1,13 +1,14 @@
 name: Assurance
 
 # ADR-0087 E12a: the heavy checks of the encoder engine and the garden's embedder path, and mutation
-# testing of the small crates paseka-stash, paseka-priv and paseka-intake, on demand and on each pull
-# request into a release branch release/* (the Thursday cut and each backport;
+# testing of the small crates paseka-stash, paseka-priv, paseka-intake and paseka-feedback, on demand
+# and on each pull request into a release branch release/* (the Thursday cut and each backport;
 # ADR-0153, amendment of 2026-12-08: fuzzing, mutants and sanitizers run in CI only there); never
 # on a push to main or a pull request into it, and never a required check. A pull request, not the push
 # to the branch, so the caches below are never restored by a run of a release branch. Mutation testing
 # (cargo-mutants, sharded) of all of `paseka-infer` and the small crates and of the garden lines the
-# encoder work changed (the input `mutants_crates` = small limits a run by hand to the small crates);
+# encoder work changed (the input `mutants_crates` = small limits a run by hand to the small crates;
+# paseka-backup and paseka-engine are too large for a run a release waits for, crate-mutants.yml);
 # coverage-guided fuzzing of the parsers that read untrusted bytes (fuzz/, cargo-fuzz; a finding
 # opens an issue with its minimised input, ci/fuzz_finding.py); AddressSanitizer,
 # ThreadSanitizer and Miri; the garden's end-to-end scenarios on the static musl binaries (kills,
@@ -30,7 +31,7 @@ on:
         type: boolean
         default: true
       mutants_crates:
-        description: Crates to mutate (small is stash, priv and intake only)
+        description: Crates to mutate (small is stash, priv, intake and feedback only)
         type: choice
         options: [all, small]
         default: all
@@ -141,18 +142,21 @@ jobs:
       # to 14 (mutants-garden 5, mutants-infer 1, mutants-small 1, fuzz 2, sanitizer 1, miri 1,
       # e2e 1, evals-long 2), so CI keeps 6 runners; mutants-neon, a single job, runs before
       # mutants-small on its runner; evals-snapshot and night-replay add 2 for about a minute,
-      # mutants-survivors 5 once the mutants are done, 3 of them only to merge. The budget goes where
-      # the time is (times of run 49818133117): the 12 garden shards take 50 to 145 minutes each, a
-      # day one at a time, about 5 hours 5 at a time; the 16 infer shards about 18 minutes each,
-      # under 5 hours one at a time; the 9 engine and pipe fuzz targets 47 minutes each and the 15
+      # mutants-survivors 6 once the mutants are done, 4 of them only to merge. The budget goes where
+      # the time is (times of run 50540392120): the 12 garden shards take 92 to 207 minutes each,
+      # over 31 hours one at a time, 8.3 hours 5 at a time; the 16 infer shards 7 to 25 minutes each,
+      # 5.2 hours one at a time; the 9 engine and pipe fuzz targets 47 minutes each and the 15
       # parser targets about 17 (15 of fuzzing), under 6 hours 2 at a time; the 6 evals-long jobs
-      # 10 minutes to almost 3 hours, about 5 hours 2 at a time; miri, the sanitizers, neon and
-      # the e2e are done within about 2 hours, and their runners go idle. A
-      # full run so takes about 8 hours (garden, then the garden survivors). Every job still runs.
-      # A run by hand without mutants and sanitizers gives the e2e what they leave: 10, or 7
-      # beside fuzz; one without mutants, sanitizers and e2e runs the 6 evals-long jobs at once; one
-      # with `mutants_crates` small runs the 6 mutants-small jobs at once on what infer, garden and
-      # neon leave.
+      # 14 minutes to 2 hours, 4.3 hours 2 at a time; miri, the sanitizers and the e2e are done
+      # within 2.6 hours, and their runners go idle. The runner of neon (16 minutes) then has the
+      # small crates: stash, priv and intake took 39 and 78 minutes one at a time (runs 51462150972
+      # and 51484625816), and feedback is estimated, not measured, at 1,100 to 1,700 mutants of up
+      # to 10 seconds, 5 hours, so all of it ends before the garden. A full run takes about 11
+      # hours: the garden, then the garden survivors up to their limit of 160 minutes. Every job
+      # still runs. A run by hand without mutants and sanitizers gives the e2e what they leave: 10,
+      # or 7 beside fuzz; one without mutants, sanitizers and e2e runs the 6 evals-long jobs at once;
+      # one with `mutants_crates` small runs 7 of the 8 mutants-small jobs at once on what infer,
+      # garden and neon leave.
       max-parallel: 1
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
@@ -302,9 +306,9 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.mutants_crates == 'small' && 6 || 1 }}  # runner budget, see mutants-infer
+      max-parallel: ${{ inputs.mutants_crates == 'small' && 7 || 1 }}  # runner budget, see mutants-infer
       matrix:
-        crate: [stash, priv, intake]
+        crate: [feedback, stash, priv, intake]
         shard: [0, 1]
     env:
       # The address-space cap of mutants-infer, for the same reason.
@@ -319,16 +323,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: mutants
+      # The version ci.yml tests with.
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest
       - run: cargo install --locked "cargo-mutants@$CARGO_MUTANTS_VERSION"
-      # One mutant at a time: a test of paseka-priv finds its child by a scan of /proc, so the suite
-      # of another mutant beside it would answer for it. Exit codes as in mutants-infer.
+      # nextest repeats a failed test once, and only a second failure catches the mutant. One mutant
+      # at a time: nextest fills the cores with one suite, and a second one beside it would push
+      # tests with a deadline past it. Exit codes as in mutants-infer.
       - name: Shard ${{ matrix.shard }} of 2 of paseka-${{ matrix.crate }}
         env:
           CRATE: paseka-${{ matrix.crate }}
         run: |
           rc=0
           timeout 315m cargo mutants -p "$CRATE" --all-features --shard "${{ matrix.shard }}/2" \
-            --jobs 1 --timeout-multiplier 4 --minimum-test-timeout 60 --output mutants-out || rc=$?
+            --jobs 1 --test-tool nextest --timeout-multiplier 4 --minimum-test-timeout 60 \
+            --output mutants-out -- --retries 1 || rc=$?
           echo "cargo mutants exit $rc"
           case "$rc" in 0 | 2 | 3) ;; *) exit "$rc" ;; esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -351,7 +361,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.mutants_crates == 'small' && '["stash", "priv", "intake"]' || '["infer", "garden", "stash", "priv", "intake"]') }}
+        part: ${{ fromJSON(inputs.mutants_crates == 'small' && '["stash", "priv", "intake", "feedback"]' || '["infer", "garden", "stash", "priv", "intake", "feedback"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
