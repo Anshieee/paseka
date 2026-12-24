@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-11-30
-Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, contract:C12, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
+Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, contract:C7, contract:C12, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
 Amended by: ADR-0196 (section 5: the client's files live in `crates/dashboard`, deflated at build time); ADR-0177 (section 1: the plugin prompt ops are removed, so `/api/prompts` and the plugin prompt list and editor of Settings > Advanced are gone; the core prompts' routes `/api/core-prompts` of ADR-0138 stay).
 Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0129 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
 
@@ -91,6 +91,10 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `GET /api/goals`, `GET /api/goals/<id>` | `aims_heads` with the query's `state` when given, `aim_get` (ADR-0189 section 3); an `<id>` that is not a positive whole number is `404` `not_found` without asking the host |
 | `POST /api/goals/<id>/state` | `aim_state`, the body `{"state": "done" \| "rejected", "reason"?}` |
 | `POST /api/goals/<id>/edit` | `aim_edit`, the body exactly one of `gist`, `due` and `next_step` (`{text, owner}`), and `reason`?; `due` and `next_step` may be `null` for none. The cause of both changes is the actor `owner`, with a fixed reason when the body gives none; any other body is `400` `invalid` without asking the host |
+| `GET /api/people` | the garden's C7 `people` with the query's `q`, `limit` and `offset` when given |
+| `GET /api/people/<id>` | C7 `person`, the owner's own card included |
+| `GET /api/people/<id>/facts` | C7 `person_facts` with the query's `part` (`current`, `past` or `upcoming`), and `limit` and `offset` when given |
+| `POST /api/people/<id>/important` | C7 `person_important`, the body exactly `{"important": true \| false}` |
 | `GET /api/plugins` | `plugins` |
 | `POST /api/plugins/<name>/toggle` | `toggle` |
 | `GET /api/plugins/<name>/view/<web\|card>` | `view` |
@@ -105,6 +109,15 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   `403` (`face`), `400` (`invalid`), `503` (`unavailable`), `502` (`internal`). The host not
   answering is `503` `unavailable`. The client shows each refusal as such: `off` is the
   "turned off, data kept" screen, not an error page.
+- The people are asked at the garden's C7 socket `garden.socket`, one request per connection as at
+  the engine's C6 socket, the garden's uid checked against the daemon's own. `<id>` is the entity's
+  id, percent-encoded. An answer is checked against C7 and passed on unchanged. A refusal keeps the
+  garden's code and message: `not_found` is `404`, `invalid_request` `400`, `busy` `503`, any other
+  code `502`. Without `garden.socket` every route is `404` `not_configured`; a garden that does not
+  answer or runs as another uid is `503` `unavailable`, an answer that is not C7 `502` `internal`.
+  Without asking the garden, a `limit` or `offset` that is no whole number, a `q` that does not
+  decode to UTF-8, a missing or unknown `part` and any other body are `400` `invalid`, an `<id>`
+  that is empty or does not decode `404` `not_found`.
 - "Done today" and "next" come from the hive's board when `[hive_mcp]` names the hive (section
   8). Without a hive `GET /api/home` says so (`"done": null, "done_reason": "not_available"`)
   and the page leaves the block out instead of an empty list that would read as "nothing done";

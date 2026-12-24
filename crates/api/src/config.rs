@@ -39,6 +39,8 @@ pub struct Settings {
     /// The engine's C6 socket of `engine.c6_socket`, when it is set: the core's prompts
     /// (ADR-0138).
     pub engine: Option<PathBuf>,
+    /// The garden's C7 socket of `garden.socket`, when it is set: the people (ADR-0130 section 4).
+    pub garden: Option<PathBuf>,
     /// qb, when `qb.socket` is set: the page "Models and subscriptions" (ADR-0130 section 9).
     pub qb: Option<Qb>,
     /// The goals' run's state file `aims_run.json` beside `engine.journal`, when that is set:
@@ -84,6 +86,7 @@ impl Settings {
             timezone: string("engine.timezone")?,
             day_start: string("engine.day_start")?,
             engine: string("engine.c6_socket")?.map(PathBuf::from),
+            garden: string("garden.socket")?.map(PathBuf::from),
             hive: hive_cli(
                 string("hive_mcp.hive_command")?.as_deref(),
                 string("hive_mcp.hive_config")?.as_deref(),
@@ -356,6 +359,22 @@ mod tests {
         let relative = load("[qb]\nsocket = \"/run/g.sock\"\n[api]\nqbd_bearer_file = \"b\"\n");
         assert!(qb(&relative).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_gardens_socket_is_the_configs_or_none() {
+        let path = std::env::temp_dir().join(format!("paseka-api-garden-{}", std::process::id()));
+        let garden = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            let config = Config::load(&path).unwrap();
+            let env = |name: &str| (name != STATE_ENV).then(|| "/synthetic".to_owned());
+            Settings::from_config(&config, &env).map(|settings| settings.garden)
+        };
+        let set = "[garden]\nsocket = \"/run/synthetic/garden.sock\"\n";
+        let socket = PathBuf::from("/run/synthetic/garden.sock");
+        assert_eq!(garden(set), Ok(Some(socket)));
+        assert_eq!(garden("[engine]\ntimezone = \"UTC\"\n"), Ok(None));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

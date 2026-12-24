@@ -1,7 +1,7 @@
 //! The routes of `paseka-api` (ADR-0130 sections 3 and 4): the embedded client, the login and
 //! the session, the core settings, the plugins and the goals (ADR-0189) passed through the plugin
-//! host unchanged, and the core's prompts (ADR-0138) and the day summaries (ADR-0188) through the
-//! engine's C6 socket.
+//! host unchanged, the core's prompts (ADR-0138) and the day summaries (ADR-0188) through the
+//! engine's C6 socket, and the people through the garden's C7 socket.
 
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -26,6 +26,7 @@ use crate::gzip;
 use crate::host::{self, Host, Refusal};
 use crate::http::{self, Request, Response};
 use crate::models;
+use crate::people;
 use crate::session::{self, Refused, Store};
 use paseka_civil::Zone;
 
@@ -298,6 +299,7 @@ impl Server {
             ("POST", ["core-settings"]) => self.core_setting_set(body().as_ref(), lang),
             (_, ["connectors", ..]) => self.connectors(request, parts, token, lang),
             (_, ["goals", ..]) => self.goals(request, parts),
+            (_, ["people", ..]) => self.people(request, parts),
             ("GET", ["plugins"]) => self.ask("plugins", &[("lang", json!(lang))]),
             ("POST", ["plugins", name, "toggle"]) if plugin_name(name) => {
                 match body()
@@ -391,6 +393,22 @@ impl Server {
         match goal_call(request, parts) {
             Ok((op, fields)) => self.ask(op, &fields),
             Err(refused) => refused,
+        }
+    }
+
+    /// The people through the garden (ADR-0130 section 4): the list, one card, its facts and the
+    /// owner's important mark.
+    fn people(&self, request: &Request, parts: &[&str]) -> Response {
+        let Some(garden) = self.settings.garden.as_deref() else {
+            return refusal(
+                404,
+                "not_configured",
+                "the garden is not configured: set garden.socket",
+            );
+        };
+        match people::asked(request, parts).and_then(|ask| people::answer(garden, &ask)) {
+            Ok(answer) => Response::json(200, &answer),
+            Err(refused) => Response::json(refused.status(), &refused.body()),
         }
     }
 
