@@ -280,8 +280,8 @@ Expected: the open items with their reasons. The owner settles each with C7 `res
 night never decides them.
 
 A new fact without an attribute is not in the garden until stage d judged it or the garden found
-nothing to compare it with: `search`, `pointers`, `dated` and the core profile leave it out, also
-for an `as_of` in the past (ADR-0096 section 1). Until then the record of what was said in the day
+nothing to compare it with: `search`, `pointers`, `dated`, `people` and the core profile leave it
+out, also for an `as_of` in the past (ADR-0096 section 1). Until then the record of what was said in the day
 answers for it, marked `unprocessed`; a fact from the imported history has no such stand-in. When
 a fact the night accepted is not found, look at `health.reconcile` first: `waiting` counts the
 facts without hints yet, `hinted` those the judge has left. Run stage d alone to let them in:

@@ -45,8 +45,8 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   row before the verdict, because the facts queued after it need it as a hint, and every reader
   adds one predicate (`store::rows::JUDGED`: no row in `reconcile_queue`) to its query: C7
   `search` and `pointers` over the lexical index, the stored vectors and the resident matrix,
-  for the owner and for a `view`; `dated`; the pinned core profile; `Store::visible` and
-  `Store::visible_facts`. Only the judge's verdict, or the finding that there is nothing to
+  for the owner and for a `view`; `dated`; `people`; the pinned core profile;
+  `Store::visible` and `Store::visible_facts`. Only the judge's verdict, or the finding that there is nothing to
   compare it with, lets a fact in. What works on the queue still sees it: the edge's own
   decisions, the hints, `reconcile_take`, `reconcile_done` and `reconcile_review`, the embedding
   of passages, `forget`, entity merges and expiry. A copy that an entity merge or its undo writes

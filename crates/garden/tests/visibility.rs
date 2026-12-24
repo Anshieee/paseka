@@ -322,7 +322,7 @@ fn a_person_dense_search_over_the_resident_matrix_scores_only_the_facts_they_see
 }
 
 /// Every C7 method but `search` and `pointers`, each with an input it decodes.
-fn owner_only_methods() -> [(&'static str, Value); 21] {
+fn owner_only_methods() -> [(&'static str, Value); 23] {
     [
         (
             "propose",
@@ -357,6 +357,11 @@ fn owner_only_methods() -> [(&'static str, Value); 21] {
         ("merge_done", json!({"judge": "judge-model", "items": []})),
         ("merge_review", json!({})),
         ("merge_undo", json!({"merge_id": 1})),
+        ("people", json!({})),
+        (
+            "person_important",
+            json!({"entity": "p-bob", "important": true}),
+        ),
     ]
 }
 

@@ -1017,7 +1017,7 @@ def start_states(ctx: Ctx) -> C.Result:
 
 def upgrade(ctx: Ctx) -> C.Result:
     """The store of v0.1.0-alpha.9 (`fixture`) opened by this daemon and helper on that release's
-    e5-small asset, as an owner's upgrade keeps both (ADR-0173): schema 17 upgraded in place to 21,
+    e5-small asset, as an owner's upgrade keeps both (ADR-0173): schema 17 upgraded in place to 22,
     the dense side ready, every query answered from the start, every fact and vector kept without an embedding
     again, and every vector equal to this helper's bytes."""
     res = C.Result("upgrade")
@@ -1047,8 +1047,8 @@ def upgrade(ctx: Ctx) -> C.Result:
     copy = C.store_copy(d.root, d.root / "after.sqlite3")
     after = C.integrity(copy)
     kept = {k: v[:2] for k, v in C.store_vectors(copy).items()}
-    res.check("schema 17 upgraded to 21", before["user_version"] == 17 and after["user_version"] == 21,
-              [before["user_version"], after["user_version"]], "17 -> 21")
+    res.check("schema 17 upgraded to 22", before["user_version"] == 17 and after["user_version"] == 22,
+              [before["user_version"], after["user_version"]], "17 -> 22")
     res.check("dense side ready on the release's model", up is not None, up, 300)
     res.check("every query answered from the start", bool(load.rows) and not errors,
               {"queries": len(load.rows), "errors": len(errors), "first": errors[:3]}, 0)

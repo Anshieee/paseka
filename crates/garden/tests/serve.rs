@@ -367,6 +367,37 @@ fn queue_weak_address(socket: &Path) -> String {
     queued.proposal_id
 }
 
+/// The first person C7 `people` lists over `socket`.
+fn first_person(socket: &Path) -> c7::Person {
+    let page: c7::PeopleResponse =
+        serde_json::from_slice(&ok(socket, "people", &json!({"limit": 1}))).unwrap();
+    assert_eq!((page.total, page.more), (2, true));
+    page.people.into_iter().next().unwrap()
+}
+
+/// Marks Ada Example, one of the two people of the garden behind `socket`, and is refused for an
+/// entity the garden does not hold.
+fn mark_ada(socket: &Path) {
+    let ada = json!({"q": "ada example"});
+    let found: c7::PeopleResponse = serde_json::from_slice(&ok(socket, "people", &ada)).unwrap();
+    let id = found.people[0].entity.clone();
+    let marked: c7::PersonImportantResponse = serde_json::from_slice(&ok(
+        socket,
+        "person_important",
+        &json!({"entity": id, "important": true}),
+    ))
+    .unwrap();
+    assert_eq!((marked.entity, marked.important), (id, true));
+    assert_eq!(
+        refused(post(
+            socket,
+            "person_important",
+            &json!({"entity": "p-nobody", "important": true})
+        )),
+        (404, c7::ErrorCode::NotFound)
+    );
+}
+
 #[test]
 fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
     let scratch = Scratch::new();
@@ -460,9 +491,16 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
         (400, c7::ErrorCode::InvalidRequest)
     );
 
+    mark_ada(&socket);
+
     // The killed daemon leaves a stale socket, which the next start replaces.
     drop(daemon);
     let _daemon = start_with(&scratch, open_gate);
+    let first = first_person(&socket);
+    assert_eq!(
+        (first.name.as_str(), first.important),
+        ("Ada Example", true)
+    );
     let digest: c7::DigestResponse =
         serde_json::from_slice(&ok(&socket, "digest", &json!({"limit": 5}))).unwrap();
     assert_eq!(digest.items.len(), 0);
