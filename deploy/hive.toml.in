@@ -101,15 +101,15 @@ max_s = 3600
 # The models are the client names the gateway's front maps to its routes claude-large and
 # claude-small.
 [ladder.5]
-claude = { model = "claude-opus-5-5", effort = "high" }
+claude = { model = "claude-opus-5-6", effort = "high" }
 [ladder.4]
-claude = { model = "claude-opus-5-5", effort = "high" }
+claude = { model = "claude-opus-5-6", effort = "high" }
 [ladder.3]
-claude = { model = "claude-opus-5-5", effort = "medium" }
+claude = { model = "claude-opus-5-6", effort = "medium" }
 [ladder.2]
-claude = { model = "claude-sonnet-5-5", effort = "high" }
+claude = { model = "claude-sonnet-5-6", effort = "high" }
 [ladder.1]
-claude = { model = "claude-sonnet-5-5", effort = "medium" }
+claude = { model = "claude-sonnet-5-6", effort = "medium" }
 
 [vendors.claude]
 disabled = false

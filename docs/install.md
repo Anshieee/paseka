@@ -89,7 +89,7 @@ release artifact after its sha256 check (a qb of that version or higher is kept 
 mismatched download is refused before any write), the group `qb-clients` with the account in it,
 qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin with a minimal
 `/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role `paseka` with a ladder of
-two steps, `claude-sonnet-5-5` and `claude-opus-5-5`, the gateway as a client by
+two steps, `claude-sonnet-5-6` and `claude-opus-5-6`, the gateway as a client by
 `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
 names, `main` on the Opus step and `compact` and `small` on the Sonnet one, and with the usage
 ledger, one line per model call in `~/.config/qb/usage` (0700); the qbd bearer and the credential

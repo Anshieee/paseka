@@ -52,8 +52,8 @@ route = "compact"
 
 # The context window of each route alias, of which compaction's threshold is a share: the
 # gateway's routes name a step of a role, not a model, so the engine cannot take the window from
-#claude # the gateway. 1000000 is the window of claude-opus-5-5, which the role of /etc/qb/qbd.toml runs
-#claude # on route main, and of claude-sonnet-5-5, which it runs on routes compact and small.
+#claude # the gateway. 1000000 is the window of claude-opus-5-6, which the role of /etc/qb/qbd.toml runs
+#claude # on route main, and of claude-sonnet-5-6, which it runs on routes compact and small.
 #chatgpt # the gateway. 128000 is the window it takes for gpt-6-sol, which the role of /etc/qb/qbd.toml
 #chatgpt # runs on route main, and for gpt-6-luna, which it runs on routes compact and small.
 [engine.routes.main]
