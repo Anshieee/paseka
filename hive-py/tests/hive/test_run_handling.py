@@ -11,8 +11,9 @@ from test_audit345 import report_run
 from test_hive import (EXECUTORS, Clock, InProcessRunners, dots_card, env, events_of, mk, panel_card)  # noqa: F401
 from test_judge import in_check
 from test_script_executor import create as script_card
+from test_turn_card import register, reply, turns  # noqa: F401
 from test_via import VIA, install_via
-from hive import api, heads, liveness, store
+from hive import api, dispatcher, heads, liveness, store
 
 BACKOFF = {'base_s': 600, 'max_s': 3600}
 DELAY = {'delay_s': 600, 'retry_at': 1600.0, 'retry_streak': 1}  # BACKOFF's first delay on a clock that reads 1000
@@ -142,6 +143,28 @@ def test_an_external_run_left_without_a_job_id_blocks_its_card(world):
     assert handled(conn, d, cid) == (2, [('blocked', {'reason': reason, 'round': 1})])  # its poll and its handling
 
 
+def test_a_turn_that_ended_without_an_answer_blocks_its_card_and_counts_once(turns, monkeypatch, capsys):  # noqa: F811
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    reply(cfg, 'turn-7', 'gateway error', failed=True)
+    clock.offset = 61
+    d.poll_external(d.clock())
+    reason = f'{dispatcher.UNANSWERED_REASON}gateway error'
+    assert handled(conn, d, cid) == (1, [('blocked', {'reason': reason, 'round': 1})])
+    assert api.card_row(conn, cid)['state'] == 'blocked'
+
+
+def test_a_head_stopped_for_a_steer_hands_its_round_off_and_counts_once(world):
+    _, conn, d, _ = world
+    cid = mk(conn, '[ok] stopped for a steer')
+    rid = started(world, cid)
+    sid = api.steer(conn, cid, 'use metres', actor='owner')
+    d.stop_for_steers()
+    assert handled(conn, d, cid) == (1, [
+        ('steer_handoff', {'run': rid, 'round': 1, 'run_status': 'exited', 'steers': [sid]})])
+    assert api.card_row(conn, cid)['state'] == 'queued'
+
+
 def test_a_steer_a_broken_live_channel_missed_restarts_the_round_with_its_feedback(world):
     _, conn, d, _ = world
     cid = mk(conn, '[ok] live channel')
@@ -201,6 +224,22 @@ def test_a_repeated_report_stops_the_loop_naming_why(world):
     assert api.card_row(conn, cid)['block_reason'] == reason
 
 
+def test_an_identical_report_goes_on_when_the_owner_steered_since_the_earlier_run_started(world):
+    _, conn, d, _ = world
+    cid = mk(conn, '[ok] steered loop')
+    report = 'RESULT: partial, no access\nuse metres'
+    repeated = {'report': report, 'report_sha256': hashlib.sha256(report.encode()).hexdigest()}
+    first = started(world, cid)
+    sid = api.steer(conn, cid, 'use metres', actor='owner')
+    store.event(conn, cid, 'steer_live', {'run': first, 'steer': sid}, actor='runner')
+    ended(world, first, **repeated)
+    d.advance()
+    conn.execute("UPDATE cards SET state='queued', version=version+1 WHERE id=?", (cid,))
+    ended(world, started(world, cid), **repeated)
+    assert handled(conn, d, cid) == (1, [])
+    assert api.card_row(conn, cid)['state'] == 'check'
+
+
 # ── a worker run its provider failed ─────────────────────────────────────
 
 def test_a_successful_via_run_ends_only_the_cooldown_of_its_via(world, tmp_path):
@@ -213,6 +252,17 @@ def test_a_successful_via_run_ends_only_the_cooldown_of_its_via(world, tmp_path)
     ended(world, rid)
     assert handled(conn, d, cid) == (1, [])
     assert cooling(conn) == {plain}
+
+
+def test_a_failed_run_leaves_its_vendors_cooldown_in_place(world):
+    _, conn, d, runs = world
+    cid = mk(conn, '[ok] own failure')
+    rid = started(world, cid)
+    key = heads.cooldown_key(runs.run(rid)['vendor'])
+    cool_down(conn, d, key)
+    ended(world, rid, 1)
+    assert handled(conn, d, cid) == (1, [('retry', {'round': 1, 'reason': 'worker exited: exit 1'})])
+    assert cooling(conn) == {key}
 
 
 @pytest.mark.parametrize('failures,record', [(0, {'failures': 1, 'until': 1060.0}),
@@ -354,9 +404,10 @@ def test_a_crashed_reviewer_starts_a_round_with_its_break_context(world, tmp_pat
     ('FAIL', 'The totals are wrong.\nNotes:\nrename the column', 'exited', 'review FAIL by fake', 'The totals are wrong.'),
     (None, 'I could not decide.', 'exited', 'review no verdict by fake', 'I could not decide.'),
     (None, 'Notes: rename the column', 'exited', 'review no verdict by fake', 'Notes: rename the column'),
+    (None, 'x' * 4000 + 'y', 'exited', 'review no verdict by fake', 'x' * 4000),
     (None, None, 'exited', 'review no verdict by fake', 'review no verdict by fake'),
     (None, None, 'failed_launch', 'reviewer failed_launch', 'reviewer failed_launch'),
-], ids=['fail', 'no-verdict', 'only-notes', 'no-report', 'not-launched'])
+], ids=['fail', 'no-verdict', 'only-notes', 'long', 'no-report', 'not-launched'])
 def test_a_review_that_does_not_pass_names_why_and_hands_its_text_to_the_next_round(world, verdict, report, status,
                                                                                     reason, feedback):
     _, conn, d, _ = world
