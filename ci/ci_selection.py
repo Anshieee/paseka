@@ -21,7 +21,7 @@ import sys
 # `contracts` job reads them), `crates/**/tests/**` (fixtures such as render goldens),
 # `docs/*.toml`, `ci/**`, `.github/**` and every other path.
 DOCS = re.compile(
-    r"docs/(?:[^/]+/)*[^/]+\.md|[^/]+\.md|crates/[^/]+/(?:AGENTS|README)\.md|LICENSE"
+    r"(?:docs|deploy)/(?:[^/]+/)*[^/]+\.md|[^/]+\.md|crates/[^/]+/(?:AGENTS|README)\.md|LICENSE"
 )
 EVALS = re.compile(r"crates/(?:garden|memory)/.+|ci/paseka-evals(?:-snapshots)?\.pin")
 DIFFED = ("pull_request", "push")

@@ -17,6 +17,7 @@ on:
     branches: [main]
     paths:
       - "deploy/ansible/**"
+      - "!deploy/ansible/**/*.md"
       - "ci/ansible_run.py"
       - "deploy/ansible/requirements.lock"
       - ".github/workflows/hardening.yml"
@@ -24,6 +25,7 @@ on:
     branches: [main]
     paths:
       - "deploy/ansible/**"
+      - "!deploy/ansible/**/*.md"
       - "ci/ansible_run.py"
       - "deploy/ansible/requirements.lock"
       - ".github/workflows/hardening.yml"
