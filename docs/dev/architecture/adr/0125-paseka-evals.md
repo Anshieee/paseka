@@ -615,7 +615,7 @@ them; the rest stands.
    | Profile | Model | Where it runs |
    |---|---|---|
    | `fast` | no LLM | every pull request, in `ci.yml` |
-   | `long` | no LLM | weekly, on each pull request into `release/*` and on demand, in `assurance.yml` |
+   | `long` | no LLM | on each pull request into `release/*` and on demand, in `assurance.yml` |
    | `cheap` | an LLM | not in CI; no producer yet |
    | `full` | an LLM | not in CI; no producer yet |
 

@@ -17,11 +17,11 @@ login` beside it; the model takes no part. The session cookie lasts 30 days.
 The link uses `api.url`, the loopback address by default. To open the dashboard from a phone or
 another computer, give it a public HTTPS address and set `api.url` to it; the link from
 `/dashboard` then uses that address. Restart `paseka-api.service` after changing `api.url`: it
-accepts requests only for that address. Without a session the public address shows only the
-sign-in page and the API refuses every request. A link works once, within ten minutes, and the
-bot gives it only in the owner's private chat; its token (32 random bytes) is after the `#`,
-which the browser never sends to a server. The session cookie is HttpOnly, Secure and
-SameSite=Strict.
+accepts requests only for that address and its own loopback one. Without a session the public
+address shows only the sign-in page and the API refuses every request. A link works once, within
+ten minutes, and the bot gives it only in the owner's private chat; its token (32 random bytes)
+is after the `#`, which the browser never sends to a server. The session cookie is HttpOnly,
+Secure and SameSite=Strict.
 
 ### Caddy (the hardening playbook's option)
 
@@ -73,9 +73,9 @@ Functions, a tab per plugin that is on, and Settings.
 
 Today is your day: the date and one line (what is due today and tomorrow, the questions waiting),
 the tiles of today's food, steps, sleep and weight coloured against their goals, your goals,
-"Waiting for you" and today's meetings. The numbers come from the plugins: each plugin that keeps
-days answers, per day and per layer, met, missed or no data and two or three lines (the "plugin's
-days", ADR-0187).
+"Waiting for you" and a place for today's meetings (nothing fills it yet). The numbers come from
+the plugins: each plugin that keeps days answers, per day and per layer, met, missed or no data and
+two or three lines (the "plugin's days", ADR-0187).
 
 The goals on Today are the assistant's record of your goals (ADR-0189 section 12): each live goal
 whose next step is yours or that is due today or tomorrow, at most 20, those due first, then the
@@ -89,10 +89,10 @@ important days) as a week matrix, green for met, amber for missed, grey for no d
 and the average without today on the right, or as a month of coloured dots; a filter hides a layer,
 the arrows and "Today" move. The week is the last 7 days by default; Settings → General → "Calendar
 week" switches it to a week from Monday or from Sunday (kept in this browser). A past day opens its
-page: each layer's record of the day with a link into its plugin on that day. The layer of goals
-and deadlines holds your goals on their due days and your next steps on the day they remind you,
-at most three lines a day, the third "+N more" when there are more; a day is green once all its
-goals are done and amber once it passed with one not done.
+page: each layer's record of the day, except the important days, with a link into its plugin on that
+day. The layer of goals and deadlines holds your goals on their due days and your next steps on the
+day they remind you, at most three lines a day, the third "+N more" when there are more; a day is
+green once all its goals are done and amber once it passed with one not done.
 
 Agents (ADR-0130 section 8) shows what the assistant is doing from the hive: the agents' board,
 which opens from a cache at once and refreshes behind; a card's title opens the card, read only:

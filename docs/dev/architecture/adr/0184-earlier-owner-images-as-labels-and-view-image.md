@@ -65,8 +65,8 @@ The sections named below are those of the retired record, so an old reference st
   so tools that take a path still reach the file. The note is not the reference's question "What do
   you see in this image?": that made the model describe the image unasked instead of reading it in
   the conversation's context.
-- Decision 3: the engine reads each file, at most 5 MiB raw, so that its base64 stays within the
-  vendors' limit per image, names its media type by signature (PNG, JPEG, GIF, WebP) and appends an
+- Decision 3: the engine reads each file, at most 3.75 MiB raw, so that its base64 stays within the
+  5 MiB a vendor takes per image, names its media type by signature (PNG, JPEG, GIF, WebP) and appends an
   `image` block after the turn's input in the copy each request of the turn sends. The journal
   keeps the prompt without the blocks: history does not grow by image bytes, and later turns are
   not billed for them again. An image it cannot attach becomes a text line in that copy that says

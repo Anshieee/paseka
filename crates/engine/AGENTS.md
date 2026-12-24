@@ -156,11 +156,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   section 12) is an owner-designed addition, not a port. `paseka-engine` never links it, so it
   stays out of `serve`'s size and RSS. One run pulls the dialogue and collects every source from
   its cursor (a source met for the first time starts at the archive's end and reads no history),
-  waits while the conversation is active unless the hour since the last reading run is up, cleans
-  the goals' journals, proposes the recipes of at most 3 explored custom connectors (one request
-  each with no tools, the listing as data, the proposal checked against it and written only
-  through `connector_custom_recipe`), then reads the new items batch by batch forward in time,
-  one request with no tools per batch whose answer only the schema of `aim_run::SYSTEM` admits,
+  waits while the conversation is active unless the hour since the last reading run is up or the
+  last run ended `partial`, cleans the goals' journals, proposes the recipes of at most 3 explored
+  custom connectors (one request each with no tools, the listing as data, the proposal checked
+  against it and written only through `connector_custom_recipe`), then reads the new items batch by
+  batch forward in time, one request with no tools per batch whose answer only the schema of
+  `aim_run::SYSTEM` admits,
   writes what passes the checks through the host's `aim_*` ops and commits the cursors after each
   batch, until it has read everything (`ok`) or meets `night.aims_max_calls`,
   `night.aims_max_usd` or its time (`partial`); `register` and `unregister` make and stop its
@@ -221,7 +222,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call,
   compaction and `prefix_break` (a request whose messages before the turn context's tail do not
   start with the session's previous request's, with its `cause` and `expected`, ADR-0022), never
-  a message or tool text; unset, nothing is written and no prefix is hashed. A trace failure is one
+  a message or tool text but the masked command of a `terminal` call with its class (amendment of
+  2026-12-15); unset, nothing is written and no prefix is hashed. A trace failure is one
   stderr line per process and never fails a turn; the model never sees the file.
 - The event journal (`src/events.rs`, ADR-0116) is an owner-designed addition, not a port: with
   `engine.events_file` set, each trace line projected through the one allowlist in

@@ -129,7 +129,8 @@ c7 search '{"q":"<a word of a stored fact>","no_miss":true}'
 ```
 
 Expected: `active`; the journal line `paseka-garden ready <RUNTIME_DIR>/paseka/garden.sock`; `health`
-answers `{"version":"paseka-garden ...","dense":"off","failed_proposes":0,"unpublished_misses":N}`;
+answers `{"version":"paseka-garden ...","dense":"off","failed_proposes":0,"unpublished_misses":N,
+"reconcile":{...}}`;
 `search` answers `facts`, the stored fact among them after step 3, without `lexical_only`: the
 dense side is off, not down, so every answer is lexical by the config. A fact with an
 `archive:` `source_ref` (lifted by the night from the history) ranks as a fact of other evidence
@@ -334,17 +335,16 @@ no block). The checks read; the two owner messages are ordinary turns of the own
 
 ```sh
 cat <STATE_HOME>/paseka/garden/core.md
-c7 pointers '{"q":"What do you know about <ENTITY>?","private":true}'
+c7 search '{"q":"What do you know about <ENTITY>?","k":8,"private":true,"no_miss":true}'
 ```
 
 Expected: the core profile lists `<entity>: <fact>` entries joined by `§` lines, `<PINNED>` among
-them; `pointers` answers at least one pointer whose `hint` names `<ENTITY>` and holds no fact
-text. No pointer: the gate of `garden.api.pointer_min_cosine` and `pointer_min_lexical` is above
-this store's scores (`garden-gold.md`); the engine then gets none either.
+them; `search`, the call the engine makes for an owner turn (ADR-0156), answers at least one fact
+about `<ENTITY>`. No fact: the engine then gets none either.
 
 Send the owner's main channel one message, then the next:
 
-1. `What do you know about <ENTITY>? First quote the garden pointers you got with this message.`
+1. `What do you know about <ENTITY>? First quote the garden facts you got with this message.`
 2. `Use garden_search for <ENTITY> and quote its answer.`
 
 Then:
@@ -355,16 +355,16 @@ sqlite3 <ENGINE_JOURNAL> "SELECT message FROM messages WHERE message LIKE '%gard
 journalctl --user -u paseka-engine --since '-10 min' --no-pager | grep -c 'paseka-engine: garden'
 ```
 
-Expected: the reply to the first message quotes `- there is a fact about <ENTITY> (...)` (the
-pointers are sent with the turn and never journaled, so only the reply shows them); the first
+Expected: the reply to the first message quotes `- <text> [<fact id>, from <date>]` (the
+facts are sent with the turn and never journaled, so only the reply shows them); the first
 query prints the block `GARDEN CORE PROFILE (pinned facts about the owner, read-only) [...]`
 with `<PINNED>`; the second shows the model's `garden_search` call and its result with `facts`,
 each with its `ref`, `source_ref` and `valid_from`; the count is `0`. In case (b) use `journalctl
 -u paseka-engine` as root.
 
-Fail: a line `paseka-engine: garden pointers: garden timed out; the turn runs without them` on
-every owner turn: the garden answers `pointers` slower than `garden.pointers_deadline_ms`, by
-default 750 ms (compare the `pointers` p50 of the `paseka-garden` budgets; the time grows with the
+Fail: a line `paseka-engine: garden recall: garden timed out; the turn runs without it` on
+every owner turn: the garden answers `search` slower than `garden.pointers_deadline_ms`, by
+default 750 ms (compare the `search` p50 of the `paseka-garden` budgets; the time grows with the
 length of the message, and with the embedder on, the helper's first query after a start is
 slower). On a slow host raise `garden.pointers_deadline_ms` (at most 5000) and restart the
 engine. `garden socket: ...`: the engine does not reach the socket (step 6). `paseka-engine: garden
@@ -372,6 +372,6 @@ core profile: ...`: the engine cannot read `garden.core_file`. No `garden_search
 calls: `garden.socket` is unset for the engine.
 
 Roll back: the engine has no switch of its own for the garden. Stop the garden (step 4's roll
-back): every owner turn then runs without pointers with one stderr line, and the two tools answer
+back): every owner turn then runs without garden facts, with one stderr line, and the two tools answer
 that the garden is not reachable. The core profile block stays while `core.md` exists; to drop
 it, remove `core_file` from `[garden]`, delete the file and restart the garden and the engine.

@@ -38,7 +38,7 @@ and the other plugins run. Fixed, it comes back on or off as it was.
 - **Notices.** A plugin may tell the bot of something new, such as an invoice that came in. The
   bot gets it as data, never as an instruction, and decides whether you need to hear of it now;
   at most 6 of a plugin reach it in an hour.
-- **Waiting for you.** A plugin's open questions are on Home under "Waiting for you"; the first
+- **Waiting for you.** A plugin's open questions are on Today under "Waiting for you"; the first
   answer, there or in the chat, counts.
 - **Its tab and the calendar.** A plugin may have a tab, with sub-tabs and cards, and rows in the
   dashboard's calendar and on the Today page. The dashboard draws what the plugin computes: what
@@ -102,7 +102,7 @@ waits on, for example when it had to guess an amount. Its tab in the dashboard i
 (Nutrition) and shows these numbers. Its row in the calendar is "Food": each day's calories against
 the energy target you had that day, open without one.
 
-The plugin's schedules are reminder series of the hive: the next ones show under "next" on Home.
+The plugin's schedules are reminder series of the hive: the next ones show under "Next" on Agents.
 One evening summary of the core carries the block of every plugin that is on and has an evening
 schedule (ADR-0139, above): nutrition's is the day's energy and protein against that day's targets.
 It is off

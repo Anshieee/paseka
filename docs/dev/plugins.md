@@ -46,7 +46,8 @@ package, `locale.json` and the migrations among them, is the program's own, read
 strings (write a line break in a default as `\n`). A text has a key per language, `<key>_en`
 (required) and `<key>_ru` (falls back to English). Its JSON form is C12 `Manifest`; a key that C12
 does not know refuses the package. `plugins/activity/plugin.toml` is a product plugin with every
-table but `[connector]`; `plugins/garmin/plugin.toml` is a connector.
+table but `[connector]`, `[[uses]]` and `[[introduces]]`; `plugins/garmin/plugin.toml` is a
+connector.
 
 ```toml
 name = "side_gigs"              # the directory's name; the namespace of its tools and settings
@@ -70,7 +71,7 @@ output = "schema/tools.json#/side_gigs_log/output"   # optional; documentation f
 
 - `class`: `product` is offered on the Functions page, `developer` on the Developers page,
   `connector` among the connectors. A connector writes at least one data type and has no tab
-  view, no evening schedule, no `[goals]`, no `[[uses]]` and no `[[reads]]`.
+  view, no evening schedule, no `[goals]`, no `[days]`, no `[[uses]]` and no `[[reads]]`.
 - Tools: `data_query` and `data_correct` are the host's own names and refuse a package that uses
   them; a tool named twice refuses it too. The description is what the agent reads, so write it
   as an instruction. The input schema is what the agent and the clients see; when its reference

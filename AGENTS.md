@@ -22,8 +22,8 @@ and the retired ones, whose file is gone; read a number that a comment cites the
 Every crate and `hive-py/` has its own `AGENTS.md`; read it before changing that tree.
 
 Documentation is split by reader. `docs/` holds only what a person installing paseka needs:
-install and upgrade, CLI, dashboard, secrets, plugins, connectors, feedback, budgets, systemd
-units, the example config and the owner's runbooks (backup and restore, moving to a fresh host,
+install and upgrade, CLI, dashboard, secrets, plugins, connectors, skills, feedback, budgets,
+systemd units, the example config and the owner's runbooks (backup and restore, moving to a fresh host,
 IO classes, places import, the canary). Everything for development goes under `docs/dev/`: ADRs and
 architecture, contracts, development, testing, modules, internal runbooks and specs.
 Put a new document by the same rule; the README's documentation section links only to `docs/`.

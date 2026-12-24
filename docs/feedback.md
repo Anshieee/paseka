@@ -18,8 +18,8 @@ the exact bytes.** The model cannot approve or send anything. It is on by defaul
 
 ## The summary and the approval
 
-Once a day, at `feedback.ask_at` (20:00 by default) and only if there is something to say, the bot
-sends a short summary of the last day: how many answers, how many slow or failed, your 👎. It
+When you send `/feedback`, and only if there is something to say, the bot shows a short summary of
+the days since the last one you answered: how many answers, how many slow or failed, your 👎. It
 contains numbers and classes only, no text of yours, no names, links or paths. You send
 `/feedback send <hash>` to approve it, `/feedback no <hash>` to reject it; silence is no, and an
 old summary expires after 7 days. A bug report, which does contain words, is approved on its own

@@ -211,7 +211,7 @@ engine can name any source the pattern allows, as the secretary can today.
   `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `MemoryMax=256M`, `TasksMax=64`,
   `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`), writable only in the hive's
   root named by a drop-in `ReadWritePaths=` the host writes (the hive's store, its lock,
-  workspaces and results; the unit's default is `%h/.local/share/hive`). On a host of
+  workspaces and results; the unit's default is `%S/paseka/hive`). On a host of
   ADR-0069 case (b) the namespace options are inert, as for `ulei-inbox` and `ulei-tg`; the
   server's guarantees of section 7 do not rest on them.
 - Released as `ulei-hive-mcp` in `ci/release.sh`, `SHA256SUMS` and `deploy/install.sh`; the

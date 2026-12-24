@@ -152,7 +152,7 @@ hits far under the 1 MiB body cap.
 exposes no tool that calls it, and it is run as `ulei-memory delete <id> --reason <text>`, the
 owner's direct command of 12:39. `delete` removes the blob, its FTS row and its entries and, in the same
 transaction, writes a `deletions` row (time, `id`, `len`, the entries' metadata, the reason, the
-caller's pid and uid from the socket), which is never removed, and one stderr line. No other
+command's own pid and uid), which is never removed, and one stderr line. No other
 method updates or deletes a row. Traces to d8 scope 3 and the decision of 12:39.
 
 Host and transport. The daemon `ulei-memory serve [--config PATH]` reads `ulei.toml` (keys

@@ -20,7 +20,7 @@ Otherwise it is a **class-2 internal module** and lives in `crates/` of this rep
 
 | Module | Class | Where |
 |---|---|---|
-| qb (quota balancer) | 1 | vladmesh/quota-balancer, pinned in `ecosystem.lock` (ADR-0003) |
+| qb (quota balancer) | 1 | pasekahq/quota-balancer, pinned in `ecosystem.lock` (ADR-0003) |
 | A2A gate | 1, fails condition 4 today | vladmesh/agent-peer-protocol; split in step G (ADR-0004) |
 | core, hive, memory (garden + retrieval + forest as one module), runtime-adapters, channels, glue | 2 | `crates/` |
 | profile pack (personal watchers, backups, digests) | outside | stays in the private secretary repository |

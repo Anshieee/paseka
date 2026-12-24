@@ -59,9 +59,6 @@ steps() {
 }
 ```
 
-Read the units' journal only while `paseka status` shows the session `idle`: a read holds a shared
-lock that the engine's next append waits for.
-
 ## 1. Accounts, groups and the socket directory
 
 As root:
@@ -192,7 +189,8 @@ uid = <QB_UID>
 role = "<QB_ROLE>"
 ```
 
-A `uid` is unique among qbd's clients: when `<QB_UID>` is one already, identify the gateway by
+A `uid` is unique among qbd's clients, and under qb's shipped `qbd.service` it matches no caller
+(`PrivateUsers=yes`): there, or when `<QB_UID>` is a client already, identify the gateway by
 bearer instead (qb `docs/runbooks/hermes-secretary-cutover.md`, "qbd, if absent").
 
 ```sh
@@ -303,14 +301,14 @@ unzip paseka-x86_64-unknown-linux-musl.zip -d <RELEASE_DIR>
 ~/.local/bin/paseka --version
 ```
 
-Expected: `sha256sum -c` prints `OK` for the six binaries and the two files of
-`connectors/test/`, and `SHA256SUMS` equals the `SHA256SUMS` notice of the run's `release` job.
+Expected: `sha256sum -c` prints `OK` for every file of the release, and `SHA256SUMS` equals
+the `SHA256SUMS` notice of the run's `release` job.
 The script prints `installed` or `unchanged` for each binary in `$HOME/.local/bin` and each unit in
 `<CONFIG_HOME>/systemd/user`, the line `write <CONFIG_HOME>/paseka/paseka.toml before the first start`
-and the `systemctl --user` commands; it starts nothing and installs no connector. `paseka --version`
+and the `systemctl --user` commands; it starts nothing. `paseka --version`
 prints `paseka <identity>`, its line in the `versions` notice of the run's `release` job (ADR-0109).
 
-Pass: exit 0 and the six binaries in place. Fail: `install.sh: verify: ...` (a file does not
+Pass: exit 0 and the binaries in place. Fail: `install.sh: verify: ...` (a file does not
 match `SHA256SUMS`; nothing was copied) or another `install.sh: <step>: <reason>` line.
 
 Roll back: remove the files the script reported `installed`; `systemctl --user daemon-reload`. A
@@ -593,8 +591,8 @@ As `<PASEKA_USER>`:
 Expected (port map R5 as ADR-0034 section 2 renders it):
 
 - qb: each report answers `"login_status": "rate_limited"`.
-- Telegram: within seconds and without retries, exactly one message, the reply to `pong`:
-  `quota exhausted on route <ROUTE_MAIN>; nearest reset YYYY-MM-DD HH:MM:SS UTC`.
+- Telegram: within seconds and without retries, exactly one message, the reply to `pong`: the
+  channel's text that the model's usage limit is used up and when it resets, in the owner's time.
 - `paseka status`: `route <ROUTE_MAIN>: exhausted, resets <time>` and `last turn: <turn>
   quota_exhausted at <time>: quota exhausted on route <ROUTE_MAIN>; nearest reset ...`, the
   reset in both the same instant.
@@ -602,13 +600,13 @@ Expected (port map R5 as ADR-0034 section 2 renders it):
   (section "paseka-engine run" below).
 - Journal: the turn's prompt is the session's last message; no assistant message follows it.
 
-Pass: one line, at once, naming the route and the reset. Fail: a delay of minutes before it,
+Pass: one message, at once, naming the reset. Fail: a delay of minutes before it,
 more than one message, a provider failure reply, or a reply `pong` (a mark ended before the
 turn: repeat both reports and send at once).
 
-Roll back: none can lift the marks early ("Marks end by time only", qb `docs/api.md`); wait
-until the reset in the line, then `curl -sS --unix-socket <QB_GATEWAY_SOCKET>
-http://localhost/v1/model/routes` shows `<ROUTE_MAIN>` `ready` again.
+Roll back: the marks end by time (an admin of `qbd` lifts them early with
+`POST /v1/admin/logins/reset` and `quota`, qb `docs/api.md`); wait until the reset in the line, then
+`curl -sS --unix-socket <QB_GATEWAY_SOCKET> http://localhost/v1/model/routes` shows `<ROUTE_MAIN>` `ready` again.
 
 ## 11. `/model`: switch the route alias
 
@@ -1236,9 +1234,10 @@ no turn. The turn settings come from the config file read at the start and from
 the environment when each turn starts, as `run` reads them; one that would fail a `run` fails
 that turn with outcome `failed`. A missing directory of the socket is created 0700; a directory that is
 not the user's or that other users can access fails the start, as does any setting below. A
-failed start or a failed `accept` exits 1 with one stderr line `paseka-engine: <reason>`.
-SIGINT and SIGTERM end `serve` at once: running turns are not appended, and their tool process
-groups end only with the service unit's control group (ADR-0029).
+failed start or a failed `accept` exits 1 with one stderr line `paseka-engine: <reason>`, a
+refused config exits 2. The first SIGINT or SIGTERM drains `serve` (ADR-0170): no new turn
+starts, the running turns have 120 s to end, then 10 s to unwind and be appended once
+interrupted, and it exits 0 with the stderr line `paseka-engine: stopped`.
 
 The windows line names each alias qb lists, then `engine.default_route`,
 `engine.compression.route` and `night.route` when qb does not list them, each with its window
@@ -1261,15 +1260,16 @@ window runs as the settings row says.
 (ADR-0040 section 2); with no file there the start fails with
 `paseka-engine: config <path>: <reason>`. The file is read through `paseka_contracts::config`,
 which checks it whole against C9. Each environment variable wins over its key, so an empty
-file with every setting in the environment runs. Only
+file with every setting in the environment runs. Of the settings with a row below, only
 `engine.concurrent_tool_timeout`, `engine.max_steps`, `engine.prompt_cache`,
 `engine.hardline_malformed_mode`, `engine.empty_response_guard.enabled`,
-`engine.memory_char_limit`, `engine.user_char_limit`, `engine.web_extract_char_limit`,
+`engine.skills_index`, `engine.stall_guards`, `engine.memory_char_limit`, `engine.user_char_limit`, `engine.web_extract_char_limit`,
 `engine.spill_*`, `engine.no_ask_guard.timeout`, the `engine.tool_loop_guardrails.*` and
 `engine.compression.*` settings and `security.redact_secrets` have a default, and
 `garden.socket`, `memory.socket`, `engine.service_unit`, `engine.timezone`, `engine.disabled_skills`, `engine.web_helper`,
-`engine.main_channel`, `engine.turn_reminder_file`, `engine.no_ask_guard.route`,
-`engine.mcp_servers` and the `engine.routes.<alias>.*` settings may stay unset.
+`engine.main_channel`, `engine.turn_reminder_file`, `engine.task_board_file`,
+`engine.no_ask_guard.route`, `engine.mcp_servers` and the `engine.routes.<alias>.*` settings may stay unset. The engine's
+settings without a row are optional too; `docs/paseka.example.toml` describes them.
 `engine.c6_socket`, `engine.owner_session` and `engine.default_route` are read by `serve`
 only, which requires them. The other `engine.web_*` settings are read only when
 `engine.web_helper` is set, the other `engine.no_ask_guard.*` settings only when
@@ -1280,8 +1280,8 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 |---|---|---|
 | (the file itself) | `PASEKA_CONFIG` | Path of the config file when no `--config PATH` is given. |
 | `qb.socket` | `PASEKA_QB_SOCKET` | Unix socket of the qb gateway. |
-| `garden.socket` | `PASEKA_GARDEN_SOCKET` | C7 socket of `paseka-garden serve`, which only the `forget` and `archive_search` tools connect to: the `query` of `forget` lists the seedbed's records beside the history candidates, `seed:<seq>` refs are marked and lifted there, and every journal ref it marks or lifts goes to the garden's forget queue; `archive_search` asks the garden first. Unset or unreachable: `forget` says so in a `garden` line, refuses `seed:` refs and keeps journal marks without the queue (ADR-0051 section 5); `archive_search` says so in a `garden_error` line and goes on to the history. |
-| `memory.socket` | `PASEKA_MEMORY_SOCKET` | C10 socket of `paseka-memory serve`, which only the `archive_search` and `archive_read` tools connect to: `archive_search` asks the archive when the garden and the history find nothing, `archive_read` reads an item's original. Unset or unreachable: both tools fail the call saying so (ADR-0051 section 6). |
+| `garden.socket` | `PASEKA_GARDEN_SOCKET` | C7 socket of `paseka-garden serve`, which the `forget`, `archive_search` and `garden_*` tools and the recall of an owner turn connect to: the `query` of `forget` lists the seedbed's records beside the history candidates, `seed:<seq>` refs are marked and lifted there, and every journal ref it marks or lifts goes to the garden's forget queue; `archive_search` asks the garden first. Unset or unreachable: `forget` says so in a `garden` line, refuses `seed:` refs and keeps journal marks without the queue (ADR-0051 section 5); `archive_search` says so in a `garden_error` line and goes on to the history. |
+| `memory.socket` | `PASEKA_MEMORY_SOCKET` | C10 socket of `paseka-memory serve`, which the `archive_search`, `archive_read` and `forget` tools connect to: `archive_search` asks the forest after the garden, and the archive when the garden, the forest and the history find nothing, `archive_read` reads an item's original, `forget` marks forest records. Unset: `archive_read` is not offered, and `archive_search` and `forget` only with `garden.socket` set. Unreachable: `archive_read`, and `archive_search` when no earlier tier found anything, fail the call saying so (ADR-0051 section 6). |
 | `engine.c6_socket` | `PASEKA_ENGINE_C6_SOCKET` | Path of the C6 socket of `serve`, at most 107 bytes, in a directory only the user can access. |
 | `engine.owner_session` | `PASEKA_ENGINE_OWNER_SESSION` | Session key of the owner's session, which `inject` runs events in and `is_idle` reports on; 1 to 128 chars. |
 | `engine.default_route` | `PASEKA_ENGINE_DEFAULT_ROUTE` | Route alias in qb on which the turns of `serve` run in a session that stores none, matching `^[a-z][a-z0-9_-]{0,63}$`. A global `set_route` (`/model <alias> --global`) stores a default in the journal that takes its place until the next global switch (ADR-0094). |
@@ -1406,7 +1406,8 @@ table it contains, the earlier row on a tie, so `claude-opus-4-8-20261001` takes
 | `mimo-v2-omni`, `mimo-v2-flash` | 262144 |
 
 The config file accepts only section headers, `key = "string"`, `key = integer`,
-`key = true` or `false`, comments and blank lines; any other line fails with
+`key = true` or `false`, one-line arrays `key = ["string", ...]`, comments and blank lines; any
+other line fails with
 `config <path> line <n>: <reason>`, and so do a section or key C9 does not list
 (`unknown section [<name>]`, `unknown key <key>: paseka reads no such key, delete line <n> from
 <path>`) and a value of another kind than C9 gives

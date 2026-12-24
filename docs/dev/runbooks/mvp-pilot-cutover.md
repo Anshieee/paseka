@@ -176,38 +176,44 @@ installed binary whose sha256 is neither the record's nor the release's. The ins
 those binaries like any other; keep a copy of one first if it is still needed.
 
 The install also keeps the list `${XDG_DATA_HOME:-~/.local/share}/paseka/install.manifest`, one line
-`<sha256>  <path>` for each binary, plugin file and unit it put in place (ADR-0042 section 12).
+`<sha256>  <path>` for each binary, plugin or connector file and unit it put in place (ADR-0042 section 12).
 Once the release is in place it removes each file that the release no longer ships and that the
 list, the install record or `deploy/install-alpha9.manifest` (the files of v0.1.0-alpha.9) names
 with its present bytes, one line `removed <path>` each; an edited one stays, named in one line.
 
 Expected: `git describe` prints `<TAG>-0-g<sha>`. The archive's check prints
 `paseka-x86_64-unknown-linux-musl.tar.gz: OK`. `sha256sum -c SHA256SUMS` prints `OK` for every
-file `SHA256SUMS` lists: the 20 binaries `paseka`, `paseka-inbox`, `paseka-engine`, `paseka-web`,
-`paseka-tg`, `paseka-connectors`, `paseka-memory`, `paseka-hive-mcp`, `paseka-priv`, `paseka-backup`,
+file `SHA256SUMS` lists: the 23 binaries `paseka`, `paseka-inbox`, `paseka-engine`, `paseka-aims`,
+`paseka-web`, `paseka-tg`, `paseka-connectors`, `paseka-connectors-https`, `paseka-connector-custom`,
+`paseka-memory`, `paseka-hive-mcp`, `paseka-priv`, `paseka-backup`,
 `paseka-feedback`, `paseka-feedback-upload`, `paseka-garden`, `paseka-garden-embed`, `paseka-plugins`,
 `paseka-plugin-nutrition`, `paseka-plugin-finances`, `paseka-plugin-activity`, `paseka-plugin-garmin`
-and `paseka-api` (the list `BINS` of `ci/release.sh`), the two files of `connectors/test/`, every file
-of the first-party plugins under `plugins/` and the hive's files under `hive-py/`; that `SHA256SUMS`
+and `paseka-api` (the list `BINS` of `ci/release.sh`), the two files of each connector
+(`test`, `gmail` and `calendar`), every file of the first-party plugins under `plugins/` and the
+hive's files under `hive-py/`; that `SHA256SUMS`
 equals the one in the notes of the release `<TAG>`. `--verify` prints `verified <RELEASE_DIR>: ...`
-naming the 19 binaries the script installs (all but `paseka-priv`, which is 5.2's) and the hive's
+naming the 22 binaries the script installs (all but `paseka-priv`, which is 5.2's) and the hive's
 identity, and one of the three record lines. The install prints `installed` or `unchanged` for each
-of the 19 binaries in `$HOME/.local/bin`, each unit and each slice in `<CONFIG_HOME>/systemd/user`
+of the 22 binaries in `$HOME/.local/bin`, each plugin file, each file of the connectors but `test`,
+each unit and each slice in `<CONFIG_HOME>/systemd/user`
 (the lists `units` and `slices` of `deploy/install.sh`), the line
 `write <CONFIG_HOME>/paseka/paseka.toml before the first start` and the `systemctl --user` commands;
-it starts nothing and installs no connector. `paseka --version` prints `paseka <TAG>-0-g<sha>`, the
+it starts nothing. `paseka --version` prints `paseka <TAG>-0-g<sha>`, the
 output of `git describe` above (ADR-0109).
 
-Pass: exit 0 and the 19 binaries in place. Fail: a `FAILED` line of `sha256sum -c`,
+Pass: exit 0 and the 22 binaries in place. Fail: a `FAILED` line of `sha256sum -c`,
 `install.sh: verify: ...` (nothing was copied) or another `install.sh: <step>: <reason>` line.
 
 Roll back: remove what the install printed as `installed`; on a host without an earlier release
-that is every file below. A file it printed as `replaced` or `unchanged` was there before this step
+that is every file below, the plugins, the connectors and the hive under
+`${XDG_DATA_HOME:-~/.local/share}/paseka`, and the link `~/.local/bin/paseka-hive`. A file it
+printed as `replaced` or `unchanged` was there before this step
 (an earlier release, or a slice of the host's hive) and stays.
 
 ```sh
-cd ~/.local/bin && rm paseka-install.record paseka paseka-inbox paseka-engine paseka-web paseka-tg \
-  paseka-connectors paseka-memory paseka-hive-mcp paseka-backup paseka-feedback paseka-feedback-upload \
+cd ~/.local/bin && rm paseka-install.record paseka paseka-inbox paseka-engine paseka-aims paseka-web \
+  paseka-tg paseka-connectors paseka-connectors-https paseka-connector-custom paseka-memory \
+  paseka-hive-mcp paseka-backup paseka-feedback paseka-feedback-upload \
   paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition paseka-plugin-finances \
   paseka-plugin-activity paseka-plugin-garmin paseka-api
 cd <CONFIG_HOME>/systemd/user && rm paseka-engine.service paseka-inbox.service paseka-tg.service \
@@ -674,7 +680,7 @@ and check again.
 Expected: `paseka status` prints the lines of `engine-live-smoke.md` step 7 and `exit 0`; one lock
 line, `paseka-inbox` with the MainPID above; the journal has no `owner inbox delivery off` line and
 no `engine unreachable` line; in case (b) the same `user:[...]` twice and no denial. The
-events that waited since 2.3 reach the live chat one by one as quiet messages, and the queue line
+events that waited since 2.3 reach the live chat one by one, and the queue line
 reads `pending 0` once they are delivered. In case (gate) the owner's messages that waited in the
 gate since 2.4 arrive now. In Telegram, to the live bot, `Reply with the word: cutover` is answered
 `cutover`.
@@ -835,8 +841,8 @@ voice message's file without that line: the stash holds no `GROQ_API_KEY`.
 Send: one photo with the caption `Reply with the file name of the image I sent, nothing else.`
 
 Must come back: one reply with a file name that `ls <STATE_HOME>/paseka/telegram/attachments` lists.
-The agent does not describe the picture: the turn carries the note that it cannot view images
-(ADR-0033 section 8).
+The image goes to the engine beside the text, which names its path in a line
+`[Image attached at: <path>]`.
 
 Fail: no reply, a name not in the directory, or a description of the picture.
 
@@ -856,8 +862,8 @@ Fail: two replies (the two messages were not joined) or another author.
 Send: three photos as one album, the caption `How many images did I send? Reply with the number
 only.` on the first.
 
-Must come back: one reply, `3`, after one typing period. `prompt` shows three `[The user sent an
-image.` notes, then the caption.
+Must come back: one reply, `3`, after one typing period. `prompt` shows the caption, then three
+`[Image attached at: <path>]` lines.
 
 Fail: more than one reply or another number.
 
@@ -874,8 +880,9 @@ Fail: a missing or repeated part, or a send error in the `paseka-tg` journal.
 
 The engine reaches the hive only through `paseka-hive-mcp` and its typed tools: the five of ADR-0071
 (`hive_create`, `hive_list`, `hive_show`, `hive_steer`, `hive_cancel`), `hive_resolve` (ADR-0095),
-`hive_reminder` (ADR-0101) and the three read-only snapshots of ADR-0086 (`hive_inspect`,
-`hive_health`, `hive_file`); it gets no path of the hive.
+`hive_reminder` (ADR-0101), the three read-only snapshots of ADR-0086 (`hive_inspect`,
+`hive_health`, `hive_file`), `hive_cooldown_clear`, `hive_register_turn`, `hive_turn_ended`,
+`hive_accept_review`, `hive_ask` and `hive_answer`; it gets no path of the hive.
 Set it up once, as `<PASEKA_USER>`, before the first run of this item. The token goes into the
 engine's state directory, which the engine (and its `terminal`) can read: it opens only the same
 typed calls.
@@ -1039,8 +1046,8 @@ As `engine-live-smoke.md` step 10, without the `paseka-engine run` line: the two
 as `<QB_USER>`, then `Reply with the word: pong`. The marks are qbd's, so every client of these two
 logins, the old runtime included when it uses them, waits until they end; run it at a quiet time.
 
-Must come back: at once and exactly one message, `quota exhausted on route <ROUTE_MAIN>; nearest
-reset YYYY-MM-DD HH:MM:SS UTC`; `paseka status` reads `route <ROUTE_MAIN>: exhausted, resets <time>`.
+Must come back: at once and exactly one message, that the model's usage limit is used up and when
+it resets; `paseka status` reads `route <ROUTE_MAIN>: exhausted, resets <time>`.
 
 Fail: a delay of minutes, more than one message, a provider failure reply, or `pong`.
 
@@ -1279,7 +1286,7 @@ adds to the earlier ones; an empty assignment resets the list it names, and only
 |---|---|---|---|
 | `05-sandbox.conf` | none | with `--sandbox` | the sandbox: `NoNewPrivileges=yes` (no `sudo`, part 5), the file system read-only but the engine's state directory, the home's secret paths denied, the runtime directory's tmpfs with the paseka sockets and the proxy's directory bound, the system call filter, address families, an empty capability set, `UMask=0077`. |
 | `10-host.conf` | `PASEKA_HOST_DENY` | with `--sandbox`, when given | `InaccessiblePaths=` of the account's keyring and of the host's paths beside the unit's list. |
-| `20-home-allowlist.conf` | the account's home | with `--sandbox` | `TemporaryFileSystem=<PASEKA_HOME>:ro` hides the home; binds back the engine binary, its web helper `paseka-web` (if present) and `paseka.toml` (read), `<PASEKA_HOME>/.local/state/paseka/engine` (written) and the channel's attachments (read, if present). |
+| `20-home-allowlist.conf` | the account's home | with `--sandbox` | `TemporaryFileSystem=<PASEKA_HOME>:ro` hides the home; binds back the engine binary, its web helper `paseka-web` (if present) and `paseka.toml` (read), `<PASEKA_HOME>/.local/state/paseka/engine` (written) and the channel's attachments and the stash (read, if present). |
 | `30-secretary-health.conf` | `PASEKA_SECRETARY_CHECKOUT`, `PASEKA_SECRETARY_BRAIN`, `PASEKA_HEALTH_LOG`, `PASEKA_HEALTH_DATA` | with `--sandbox`, when all four are given | binds the secretary's checkout (read) with its `secrets/` hidden and its `brain/` written, the brain repository and the health log (written) and the health data (read, if present). |
 | `40-owner-full-access.conf` | none | with `--sandbox`, only with `--owner-full-access` | resets `TemporaryFileSystem=` and `InaccessiblePaths=` of 05 to 30, then sets again the runtime directory's tmpfs and the Docker socket's denial: the engine's tools read the whole home, its keys and tokens included. The binds stay, so what 20 and 30 write stays writable. |
 

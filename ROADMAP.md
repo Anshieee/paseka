@@ -4,9 +4,8 @@ This is the public roadmap for outside contributors. It shows the stages from to
 alpha to a beta, the open issues that move each stage forward and the larger steps that are
 not done yet.
 
-All issues below have the `help wanted` label unless marked *needs decision*. Each issue says
-where to start, how to check your change locally and when it is done. To take one, see
-[Contribute](README.md#contribute).
+All issues below have the `help wanted` label. Each issue says where to start, how to check your
+change locally and when it is done. To take one, see [Contribute](README.md#contribute).
 
 ## Where we are: alpha
 
@@ -34,16 +33,10 @@ Done when:
 Open issues:
 
 **Flaky tests**
-- [#337](https://github.com/pasekahq/paseka/issues/337) garden restart race on the dense check (*needs decision*)
 - [#339](https://github.com/pasekahq/paseka/issues/339) inject a clock into `deliver::Consumer`
 
 **CI speed**
-- [#342](https://github.com/pasekahq/paseka/issues/342) split the serial budgets job into parallel parts
 - [#343](https://github.com/pasekahq/paseka/issues/343) re-measure a noisy budget inside `ci/budgets.sh`
-
-**Contract and architecture tooling**
-- [#354](https://github.com/pasekahq/paseka/issues/354) `xtask contracts compat` misses an added `allOf` / `if-then`
-- [#356](https://github.com/pasekahq/paseka/issues/356) refuse inline tables in C9 TOML instances
 
 ## Stage 2: beta
 
@@ -61,15 +54,13 @@ Open issues:
 
 **Parity with the reference implementation**
 - [#345](https://github.com/pasekahq/paseka/issues/345) `paseka-engine`: continue a reply cut by the output limit, port the repetition guard
-- [#346](https://github.com/pasekahq/paseka/issues/346) `paseka-engine` web tools: non-UTF-8 settings paths, result cap for `web_extract`
 
 **Refactoring**
 - [#349](https://github.com/pasekahq/paseka/issues/349) move the duplicated UDS HTTP/1.1 framing and base64 into `paseka-contracts`
 
 **Storage and performance**
 - [#358](https://github.com/pasekahq/paseka/issues/358) SQLite IO profile: WAL, batch commits, `EXPLAIN` tests for hot queries
-- [#359](https://github.com/pasekahq/paseka/issues/359) `paseka-garden`: one read-write SQLite connection per process
-- [#365](https://github.com/pasekahq/paseka/issues/365) garden night is 4.2x slower on a crowded entity; `budgets.sh` passes a missing key
+- [#365](https://github.com/pasekahq/paseka/issues/365) garden night is 4.2x slower on a crowded entity
 
 **Features**
 - [#366](https://github.com/pasekahq/paseka/issues/366) hive ladder: name a model family, resolve it to the newest model at launch

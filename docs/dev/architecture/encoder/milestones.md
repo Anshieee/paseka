@@ -463,7 +463,7 @@ The dated results of the milestones of ADR-0087 section 4, with its sections 4.1
     helper on the same 116 texts; the helper on the 664 synthetic texts; `speed_probe` AVX2 and
     portable on bge-m3 (76 inputs) and `mem_probe` on bge-m3 against the bge-m3 reference. That
     includes the CPU without AVX-512 and an AMD part. `ulei-garden-embed verify` gives the same
-    content digests everywhere (e5-small `a06d5035…`, bge-m3 `60691050…`). The golden cosines
+    content digests everywhere (e5-small `a06d503f…`, bge-m3 `60691050…`). The golden cosines
     follow from byte identity and were not re-run there (no cargo on the machines).
   - Speed, one thread, seconds per round (median). e5-small, 116 inputs: engine and helper one
     warm-up and three timed rounds, ONNX Runtime one warm-up pass and three rounds. bge-m3, 76
