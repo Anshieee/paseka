@@ -21,6 +21,7 @@ counted by test over every ``SHARDS/*/tests.json``.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import shutil
@@ -43,6 +44,7 @@ FAILURES = "failures.jsonl"
 MAX_CHANGE = 60
 # How much of the equal text stays before the change in a line that is cut.
 CONTEXT = 20
+DIGEST_LEN = 8
 
 # Exit codes of a mutant's test process, as mutmut 3.10 reads them; any other one is Suspicious.
 OUTCOMES = {
@@ -167,16 +169,19 @@ def baseline(staged: Path) -> int:
 
 
 def change(original: list[str], mutated: list[str]) -> tuple[int, str]:
-    """The index of the first line that differs, and the differing lines as `old -> new`."""
+    """The index of the first line that differs, and the differing lines as `old -> new`; when they are
+    cut, a digest of the whole texts follows, so that different changes never read the same."""
     start = min(len(os.path.commonprefix([original, mutated])), len(original) - 1)
     old, new = original[start:], mutated[start:]
     while len(old) > 1 and len(new) > 1 and old[-1] == new[-1]:
         old, new = old[:-1], new[:-1]
     texts = [" ".join(" ".join(lines).split()).replace("`", "'") for lines in (old, new)]
+    digest = ""
     if max(map(len, texts)) > MAX_CHANGE:
+        digest = f" ({hashlib.sha256(' -> '.join(texts).encode()).hexdigest()[:DIGEST_LEN]})"
         skipped = max(0, len(os.path.commonprefix(texts)) - CONTEXT)
         texts = [("..." if skipped else "") + t[skipped : skipped + MAX_CHANGE] for t in texts]
-    return start, " -> ".join(texts)
+    return start, " -> ".join(texts) + digest
 
 
 def mutants(staged: Path, module: str) -> list[tuple[str, str, int | None]]:
