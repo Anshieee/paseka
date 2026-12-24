@@ -1,0 +1,11 @@
+{
+  "split_id": 3,
+  "into": "alex-2",
+  "facts": [
+    "edge-12~1800000000",
+    "edge-15~1800000000"
+  ],
+  "referring": [
+    "tea-with-alex"
+  ]
+}

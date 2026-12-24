@@ -931,6 +931,48 @@ fn search_meets_other_case_forms_and_latin_spellings_of_cyrillic_names() {
     }
 }
 
+#[test]
+fn a_split_and_its_undo_round_trip_over_the_socket_and_a_refusal_carries_its_code() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    let dentist = "Bram Sample sees the dentist on Fridays.";
+    let accepted = decided(&socket, &owner_fact("Bram Sample", dentist));
+    let bram = search(&socket, &json!({"q": "dentist"})).facts.remove(0);
+    let order = json!({
+        "entity": bram.entity,
+        "facts": [accepted.fact_id],
+        "into": {"name": "Bram Tester"},
+        "asked_by": "owner",
+    });
+    let split: c7::SplitResponse = serde_json::from_slice(&ok(&socket, "split", &order)).unwrap();
+    let found = search(&socket, &json!({"q": "dentist"})).facts.remove(0);
+    assert_eq!(
+        (&found.entity, found.fact_id.as_ref()),
+        (&split.into, split.facts.first())
+    );
+    assert_ne!(found.entity, bram.entity);
+
+    let undo = json!({"split_id": split.split_id});
+    let undone: c7::SplitUndoResponse =
+        serde_json::from_slice(&ok(&socket, "split_undo", &undo)).unwrap();
+    assert!(undone.gone);
+    let back = search(&socket, &json!({"q": "dentist"})).facts.remove(0);
+    assert_eq!(
+        (&back.entity, back.fact_id.as_ref()),
+        (&bram.entity, undone.facts.first())
+    );
+
+    let unknown = json!({"split_id": 9});
+    for (method, body, answer) in [
+        ("split", &order, (400, c7::ErrorCode::InvalidRequest)),
+        ("split_undo", &undo, (400, c7::ErrorCode::InvalidRequest)),
+        ("split_undo", &unknown, (404, c7::ErrorCode::NotFound)),
+    ] {
+        assert_eq!(refused(post(&socket, method, body)), answer, "{method}");
+    }
+}
+
 fn propose(socket: &Path, candidate: &Value) -> c7::ProposeResponse {
     serde_json::from_slice(&ok(socket, "propose", candidate)).unwrap()
 }

@@ -19,8 +19,8 @@ use paseka_garden::model::{
 use paseka_garden::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness};
 use paseka_garden::wire::c7;
 use support::{
-    OWNER_ALIASES, OWNER_NAME, all_rows, apply, attributed, entity, entity_id, fact,
-    lexical_garden, owner_garden, place, preference, searched, unresolved_garden, visit_with,
+    OWNER_ALIASES, OWNER_NAME, all_rows, apply, attributed, entity, entity_id, fact, hits,
+    lexical_garden, owner_garden, place, preference, unresolved_garden, visit_with,
 };
 
 const T: i64 = 1_800_000_000;
@@ -494,14 +494,6 @@ fn standing(g: &Garden, key: &str, now: i64) -> (Entity, Vec<Held>) {
         .collect();
     facts.sort_by_key(|f| f.0.clone());
     (e, facts)
-}
-
-/// The entity, its kind and the text of each fact C7 `search` finds for `q` at `now`.
-fn hits(g: &mut Garden, q: &str, now: i64) -> Vec<(String, Option<c7::EntityKind>, String)> {
-    searched(g, None, q, None, None, None, now)
-        .into_iter()
-        .map(|f| (f.entity, f.kind, f.fact))
-        .collect()
 }
 
 /// Merges `from` of [`two_kinds`] into `into` of `into_kind`, finds the one fact of `from` that

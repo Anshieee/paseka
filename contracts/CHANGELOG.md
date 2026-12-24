@@ -6,6 +6,20 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.27.0
+- New methods `split` and `split_undo` (additive, ADR-0178 section 10). `SplitRequest` (`entity`,
+  1 to 1000 `facts`, `into`, `asked_by`, the optional `reason`) moves facts of an entity to the one
+  `SplitInto` names by exactly one of `entity` and `name` (with the optional `aliases`, a new entity
+  of the same kind) and is answered by `SplitResponse`: `split_id`, `into`, the new ids `facts` and
+  `referring`, the entities whose attributes name the entity split. `SplitUndoRequest` (`split_id`)
+  is answered by `SplitUndoResponse`: `split_id`, `entity`, `into`, `gone` and the `facts` written
+  back. Both are the owner's alone. No existing method or definition changes, but for the text of
+  `ErrorCode`. Fixtures `SplitRequest.new_person`, `SplitRequest.existing`, `SplitResponse.referred`,
+  `SplitUndoRequest.one`, `SplitUndoResponse.gone`, `SplitUndoResponse.kept`,
+  `SplitRequest.no_facts`, `SplitRequest.missing_asked_by`, `SplitRequest.entity_and_name`,
+  `SplitRequest.no_target`, `SplitRequest.extra_view`, `SplitResponse.missing_referring`,
+  `SplitUndoRequest.missing_split` and `SplitUndoResponse.missing_gone`.
+
 ## C7 0.26.0
 - New methods `person` and `person_facts` (additive, ADR-0199). `PersonRequest` (`entity`) is
   answered by `PersonResponse`: names, `owner`, `important`, the counts `current`, `past` and

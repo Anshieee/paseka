@@ -42,21 +42,23 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `SCHEMA_19` (sources, membership intervals and grants, ADR-0181), `SCHEMA_20` (the decision
   journal, ADR-0178 section 10), `SCHEMA_21` (the links of facts of different visibility,
   ADR-0181 section 6), `SCHEMA_22` (the marks of important people and the journal's wider
-  `kind` check) and `SCHEMA_23` (`edge_proposal.said_at`, ADR-0199), created whole in an empty database in one transaction; `SCHEMA_VERSION`
-  is 23. A store of version 17 to 22 is upgraded at open, in one immediate transaction,
-  by the same `SCHEMA_18` to `SCHEMA_23`, so it ends with the schema a fresh store gets; an
+  `kind` check), `SCHEMA_23` (`edge_proposal.said_at`, ADR-0199) and `SCHEMA_24` (the journal of
+  splits, ADR-0178 section 10), created whole in an empty database in one transaction;
+  `SCHEMA_VERSION` is 24. A store of version 17 to 23 is upgraded at open, in one immediate
+  transaction, by the same `SCHEMA_18` to `SCHEMA_24`, so it ends with the schema a fresh store gets; an
   older or newer store is refused. Stores of alpha.9 must keep opening: a
   later schema change bumps the version and upgrades stores of 17 and every later version the
   same way. Secret facts never reach `fact_fts` or `fact_vectors`.
 - `decision_journal` (`decisions`, ADR-0178 section 10) is append-only: one row per owner
   decision, written in the decision's unit of work by `Store::merge_entities` (owner-asked or
   owner-judged only), `Store::merge_across_kinds` (every merge of two kinds, with its judge and
-  reason, since no rebuild derives one again), `Store::unmerge`, `places::Bed::verdict` (a new
-  verdict only),
+  reason, since no rebuild derives one again), `Store::unmerge`, `Store::split` and
+  `Store::unsplit` (whoever judged), `places::Bed::verdict` (a new verdict only),
   `Store::forget`, `Store::unforget` (`undo`) and `people::set_important` (a change of the mark
   only). Its payload names entities by kind, name and
   normalised aliases, places by that key with `osm_id` and `location`, and a `seed:` ref by its
-  record's `source_ref` and text, never by a row or entity id; a decision whose key cannot be
+  record's `source_ref` and text, never by a row or entity id, and a moved fact of a split by its
+  text and the keys of its sources; a decision whose key cannot be
   built is refused. `Store::export_decisions` (`paseka-garden decisions export STORE`) writes
   the entries of the owner decisions a store holds without them, once.
   `Store::apply_decisions` (`paseka-garden decisions apply --from OLD NEW`) exports `OLD`, then
@@ -108,11 +110,19 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Every `Store::merge_entities` writes a row of `merge_journal` in its unit of work, with what
   `Store::unmerge` needs to reverse it. An unmerge is one unit of work: refused for an unknown,
   undone merge or one whose `into` was merged away since; it makes `from` live with its names,
-  re-points the entities the merge re-pointed, writes each copy still current back on `from` as
+  re-points the entities the merge re-pointed, writes each copy that still stands on `into`
+  (`store::merges::standing_copies` follows it over later moves and their undos) back on `from` as
   a new version (a copy closed since and facts added to `into` since stay on `into`), points
   the attrs the merge rewrote at `from`, reindexes both, sets `undone_at` and records the
   verdict `different` of the judge `owner` on the pair. `merge_verdicts` keeps every verdict on
-  a pair, never replaced; `Store::judged_pairs` gives `merge::candidates` its `exclude`.
+  a pair, never replaced; `Store::judged_pairs` gives `merge::candidates` its `exclude`: these
+  pairs and those of the splits not undone.
+- `Store::split` (C7 `split`, ADR-0178 section 10) moves listed facts of an entity to another and
+  `Store::unsplit` (C7 `split_undo`) reverses it by the row of `split_journal`; both move facts by
+  `store::merges::move_facts`, as merges and unmerges do, which refuses a clash naming every pair.
+  A split changes no names, no attributes and no mark. A target a split created that is left with
+  nothing (`store::splits::left_empty`) is merged into the entity by the undo; a table that later
+  refers to an entity joins that check. Both methods render the core profile and wake the worker.
 - A seedbed record (ADR-0055 section 1) is never deleted; its only change is setting
   `processed_at` and `outcome` once. A non-secret record is the row `-seq` of `fact_fts`, so
   `Store::lexical` ranks records among facts and filters them by both time axes (written to

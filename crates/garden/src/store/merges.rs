@@ -200,20 +200,7 @@ impl Store {
         } else {
             (from, into, asked_from, asked_into)
         };
-        let moving = current_versions(&tx, from)?;
-        let staying = current_versions(&tx, into)?;
-        let (clashing, linked) = clashes(&tx, &moving, &staying)?;
-        if let Some((f, k)) = clashing.first() {
-            return invalid(format!(
-                "entities {} and {}: current facts {} and {} set {} over overlapping \
-                 validity; supersede one first",
-                from.0,
-                into.0,
-                f.id.0,
-                k.id.0,
-                k.attribute.as_deref().unwrap_or_default()
-            ));
-        }
+        let moving = own_names(current_versions(&tx, from)?);
         tx.execute("DELETE FROM entity_aliases WHERE entity = ?1", [&from.0])?;
         write_aliases(&tx, into, &merged_aliases(&kept, &gone))?;
         let repointed: Vec<String> = tx
@@ -225,7 +212,7 @@ impl Store {
             params![from.0, into.0],
         )?;
         let rewritten = redirect_refs(&tx, from, into)?;
-        let copies = move_facts(&tx, &moving, into, &linked, at)?;
+        let copies = move_facts(&tx, &moving, from, into, at)?;
         reindex_entity(&tx, into)?;
         reindex_seeds(&tx, from, into)?;
         let id = write_journal(
@@ -247,7 +234,7 @@ impl Store {
                 rewritten,
                 copies: moving
                     .into_iter()
-                    .map(|f| f.id)
+                    .map(|(id, _)| id)
                     .zip(copies.clone())
                     .collect(),
             },
@@ -271,7 +258,7 @@ impl Store {
         from: &EntityId,
         into: &EntityId,
     ) -> Result<Vec<(Fact, Fact)>, StoreError> {
-        let moving = current_versions(&self.conn, from)?;
+        let moving = own_names(current_versions(&self.conn, from)?);
         let staying = current_versions(&self.conn, into)?;
         Ok(clashes(&self.conn, &moving, &staying)?.0)
     }
@@ -279,11 +266,12 @@ impl Store {
     /// Reverses the merge `id` of the journal at transaction time `at`: `from` is live again
     /// with its aliases before the merge, and the entities the merge re-pointed point to it.
     /// `into` keeps its aliases before the merge and those added since that are not names of
-    /// `from`. Each copy the merge wrote that is still current is closed at `at` and written
-    /// back on `from` (vectors included); a copy closed since stays in the history of `into`,
-    /// and facts added to `into` since stay there. The attrs the merge rewrote name `from`
-    /// again: as before the merge when unchanged since. The pair gets the verdict `different`
-    /// of the judge `owner`, asked `by`, so it is not offered again.
+    /// `from`. Each copy the merge wrote that still stands on `into`, also after a later merge or
+    /// split took it away and its undo brought it back, is closed at `at` and written back on
+    /// `from` (vectors included); a copy closed since stays in the history of `into`, and facts
+    /// added to `into` since stay there. The attrs the merge rewrote name `from` again: as before
+    /// the merge when unchanged since. The pair gets the verdict `different` of the judge `owner`,
+    /// asked `by`, so it is not offered again.
     ///
     /// # Errors
     ///
@@ -328,19 +316,8 @@ impl Store {
         write_aliases(&tx, from, &j.from_aliases)?;
         write_aliases(&tx, into, &unmerged_aliases(&tx, &j)?)?;
         restore_refs(&tx, &j.rewritten, into, from)?;
-        for (original, copy) in &j.copies {
-            let c = load_fact(&tx, copy)?
-                .ok_or_else(|| StoreError::Corrupt(format!("merge {id}: copy {}", copy.0)))?;
-            if c.superseded_at.is_some() {
-                continue;
-            }
-            let mut back = c.clone();
-            back.id = copy_id(&tx, original, at)?;
-            back.entity = from.clone();
-            back.recorded_at = at;
-            close(&tx, &c, at, Some(&back.id))?;
-            write_copy(&tx, &c.id, back)?;
-        }
+        let back = standing_copies(&tx, &j.copies, into)?;
+        move_facts(&tx, &back, into, from, at)?;
         reindex_entity(&tx, from)?;
         reindex_entity(&tx, into)?;
         tx.execute(
@@ -416,8 +393,8 @@ impl Store {
         Ok(id)
     }
 
-    /// Every pair of entities with a verdict, the smaller id first, as
-    /// [`crate::merge::CandidateOptions::exclude`] takes them.
+    /// Every pair of entities with a verdict or with a split between them that is not undone, the
+    /// smaller id first, as [`crate::merge::CandidateOptions::exclude`] takes them.
     ///
     /// # Errors
     ///
@@ -425,7 +402,12 @@ impl Store {
     pub fn judged_pairs(&self) -> Result<HashSet<(EntityId, EntityId)>, StoreError> {
         let rows: Vec<(String, String)> = self
             .conn
-            .prepare("SELECT DISTINCT a, b FROM merge_verdicts")?
+            .prepare(
+                "SELECT a, b FROM merge_verdicts
+                 UNION
+                 SELECT min(entity, into_entity), max(entity, into_entity) FROM split_journal
+                 WHERE undone_at IS NULL",
+            )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         Ok(rows
@@ -448,9 +430,7 @@ fn check_kinds(c: &Connection, gone: &Entity, kept: &Entity) -> Result<(), Store
             "entity {from}: the owner's entity is never merged away"
         ));
     }
-    let bedded = "SELECT 1 FROM bed_entity b JOIN entities e ON e.id = b.entity
-         WHERE e.id = ?1 OR e.merged_into = ?1";
-    if exists(c, bedded, from)? {
+    if of_the_bed(c, &gone.id)? {
         return invalid(format!(
             "entity {from} is a place of the bed, entity {into} a {}: it merges only into a place",
             kept.kind
@@ -469,6 +449,13 @@ fn check_kinds(c: &Connection, gone: &Entity, kept: &Entity) -> Result<(), Store
     Ok(())
 }
 
+/// Whether `e`, or an entity merged into it, is a place of the bed.
+pub(super) fn of_the_bed(c: &Connection, e: &EntityId) -> Result<bool, StoreError> {
+    let bedded = "SELECT 1 FROM bed_entity b JOIN entities e ON e.id = b.entity
+         WHERE e.id = ?1 OR e.merged_into = ?1";
+    exists(c, bedded, &e.0)
+}
+
 /// The decision journal's payload of the merge of `from` into `into` as asked: their keys and,
 /// for two kinds, the judge and the reason of `origin`, which any judge may have given.
 fn decided(from: &Entity, into: &Entity, origin: &MergeOrigin) -> Result<Value, StoreError> {
@@ -485,7 +472,7 @@ fn decided(from: &Entity, into: &Entity, origin: &MergeOrigin) -> Result<Value, 
 
 /// Every stored entity with attributes, merged ones included, by id: its id and its attributes
 /// as stored and decoded.
-fn stored_attrs(c: &Connection) -> Result<Vec<(String, String, Attrs)>, StoreError> {
+pub(super) fn stored_attrs(c: &Connection) -> Result<Vec<(String, String, Attrs)>, StoreError> {
     let rows: Vec<(String, String)> = c
         .prepare("SELECT id, attrs FROM entities WHERE attrs IS NOT NULL ORDER BY id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -842,19 +829,56 @@ fn current_versions(c: &Connection, e: &EntityId) -> Result<Vec<Fact>, StoreErro
     query_facts(c, &sql, [&e.0])
 }
 
-/// Pairs of a fact of `from` and a fact of `into` in an entity merge.
+/// Pairs of a fact that moves and a fact of the entity it moves to.
 type Pairs = Vec<(Fact, Fact)>;
+
+/// A current version that moves to another entity, after the id its copy is named by.
+pub(super) type Moving = (FactId, Fact);
+
+/// `facts`, each copy to be named by the version it is made of.
+pub(super) fn own_names(facts: Vec<Fact>) -> Vec<Moving> {
+    facts.into_iter().map(|f| (f.id.clone(), f)).collect()
+}
+
+/// The versions the copies of a journal's `pairs` (original, copy) stand as on `on` now, each to
+/// be named by its original again. A copy that later merges, splits and their undos moved on and
+/// back is followed by its ids; one closed since, or standing on another entity, is left out.
+pub(super) fn standing_copies(
+    c: &Connection,
+    pairs: &[(FactId, FactId)],
+    on: &EntityId,
+) -> Result<Vec<Moving>, StoreError> {
+    let stored = |id: &FactId| {
+        load_fact(c, id)?.ok_or_else(|| StoreError::Corrupt(format!("journaled copy {}", id.0)))
+    };
+    let stem = |f: &Fact| f.id.0.split('~').next().map(str::to_owned);
+    let mut out = Vec::with_capacity(pairs.len());
+    for (original, copy) in pairs {
+        let mut f = stored(copy)?;
+        while let Some(by) = &f.superseded_by {
+            let next = stored(by)?;
+            if next.entity == f.entity || stem(&next) != stem(&f) {
+                break;
+            }
+            f = next;
+        }
+        if f.superseded_at.is_none() && f.entity == *on {
+            out.push((original.clone(), f));
+        }
+    }
+    Ok(out)
+}
 
 /// The pairs of `moving` and `staying` with one attribute over overlapping validity, by
 /// `moving`, then `staying`: those of the same visibility ([`same_visibility`]), which keep the
 /// entities apart, and the others, which the merge links.
 fn clashes(
     c: &Connection,
-    moving: &[Fact],
+    moving: &[Moving],
     staying: &[Fact],
 ) -> Result<(Pairs, Pairs), StoreError> {
     let (mut clashing, mut linked) = (Vec::new(), Vec::new());
-    for f in moving.iter().filter(|f| f.attribute.is_some()) {
+    for (_, f) in moving.iter().filter(|(_, f)| f.attribute.is_some()) {
         for k in staying {
             if k.attribute == f.attribute && overlap(f, k) {
                 let pairs = if same_visibility(c, &f.id, &k.id)? {
@@ -869,19 +893,37 @@ fn clashes(
     Ok((clashing, linked))
 }
 
-/// Closes each of `moving` at `at` and writes its copy on `into` with its sources, linking the
-/// copy to the facts of `into` that `linked` pairs it with; the copies, in order.
-fn move_facts(
+/// Closes each of `moving`, current versions about `from`, at `at` and writes its copy on `into`
+/// with its sources, vectors, pin and place in the judge's queue; the copies, in order. A copy
+/// is linked to each current fact of `into` with its attribute, overlapping validity and another
+/// visibility; [`StoreError::Invalid`] naming every pair of the same visibility.
+pub(super) fn move_facts(
     tx: &Connection,
-    moving: &[Fact],
+    moving: &[Moving],
+    from: &EntityId,
     into: &EntityId,
-    linked: &[(Fact, Fact)],
     at: UnixTime,
 ) -> Result<Vec<FactId>, StoreError> {
+    let (clashing, linked) = clashes(tx, moving, &current_versions(tx, into)?)?;
+    if !clashing.is_empty() {
+        let pairs: Vec<String> = clashing
+            .iter()
+            .map(|(f, k)| {
+                let attribute = k.attribute.as_deref().unwrap_or_default();
+                format!("{} and {} set {attribute}", f.id.0, k.id.0)
+            })
+            .collect();
+        return invalid(format!(
+            "entities {} and {}: current facts {} over overlapping validity; supersede one first",
+            from.0,
+            into.0,
+            pairs.join(", ")
+        ));
+    }
     let mut copies = Vec::with_capacity(moving.len());
-    for f in moving {
+    for (name, f) in moving {
         let mut c = f.clone();
-        c.id = copy_id(tx, &f.id, at)?;
+        c.id = copy_id(tx, name, at)?;
         c.entity = into.clone();
         c.recorded_at = at;
         close(tx, f, at, Some(&c.id))?;

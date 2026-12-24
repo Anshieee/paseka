@@ -551,7 +551,8 @@ systemctl --user start paseka-garden.service
 ```
 
 The first line counts the old journal's entries: `applied`, `present`, `pending` and `refused`.
-Each pending or refused entry follows on its own line with its id, kind and reason. Check the
+Each pending or refused entry, and each split applied in part with the facts that stayed, follows
+on its own line with its id, kind and reason. Check the
 `pending` count: an entry naming an entity, place or record the new garden does not hold yet stays
 pending, and the same command applies it after a later import brings that in. A second run
 applies nothing new.

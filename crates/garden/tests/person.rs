@@ -8,44 +8,16 @@ mod support;
 
 use paseka_garden::api::{ApiError, Garden};
 use paseka_garden::model::{EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind};
-use paseka_garden::people::{MAX_PAGE_BYTES, set_important};
+use paseka_garden::people::set_important;
 use paseka_garden::store::{OWNER, Store};
 use paseka_garden::wire::c7;
 use paseka_lasting::STALE_SECONDS;
 use support::{
-    T0, accept, attributed, bulk_import, cand, done, entity, entity_id, fact, hint, lexical,
-    lexical_garden, merge, observed, owner_garden, settle, verdict,
+    T0, accept, attributed, bulk_import, cand, card, done, entity, entity_id, fact, facts_page,
+    hint, lexical, lexical_garden, merge, observed, owner_garden, repeat, settle, verdict,
 };
 
 const DAY: i64 = 86_400;
-
-/// The card of `id` at `now`, within its bound of bytes.
-fn card(g: &Garden, id: &str, now: i64) -> c7::PersonResponse {
-    let req = c7::PersonRequest { entity: id.into() };
-    let answer = g.garden_person(&req, now).unwrap();
-    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
-    answer
-}
-
-/// At most `limit` facts of `id` in `part` after `offset` others at `now`, within the bound of
-/// bytes.
-fn page(
-    g: &Garden,
-    id: &str,
-    part: c7::FactsPart,
-    (limit, offset): (u64, u64),
-    now: i64,
-) -> c7::PersonFactsResponse {
-    let req = c7::PersonFactsRequest {
-        entity: id.into(),
-        part,
-        limit: Some(limit),
-        offset: Some(offset),
-    };
-    let answer = g.garden_person_facts(&req, now).unwrap();
-    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
-    answer
-}
 
 /// The texts of the facts of `id` in `part` at `now`, in order, walked by pages of at most
 /// `limit`; every page before the end holds a fact.
@@ -53,7 +25,7 @@ fn walk(g: &Garden, id: &str, part: c7::FactsPart, limit: u64, now: i64) -> Vec<
     let mut texts = Vec::new();
     loop {
         let offset = u64::try_from(texts.len()).unwrap();
-        let next = page(g, id, part, (limit, offset), now);
+        let next = facts_page(g, id, part, (limit, offset), now);
         assert!(!next.more || !next.facts.is_empty(), "stuck at {offset}");
         texts.extend(next.facts.into_iter().map(|f| f.fact));
         if !next.more {
@@ -162,12 +134,6 @@ fn sampleton(source_ref: &str, said: i64) -> c7::ProposeRequest {
         source_ref: source_ref.into(),
         ..observed(cand("Ada Example", "Ada lives in Sampleton."), said)
     }
-}
-
-/// Proposes `c` at `now`, which repeats a current fact.
-fn repeat(g: &mut Garden, c: &c7::ProposeRequest, now: i64) {
-    let outcome = &bulk_import(g, std::slice::from_ref(c), now)[0];
-    assert_eq!(outcome.status, c7::ProposalStatus::Duplicate, "{outcome:?}");
 }
 
 #[test]
@@ -579,7 +545,7 @@ fn a_person_with_thousands_of_long_facts_is_cut_on_the_card_and_walked_whole() {
     assert_eq!(named, all[..named.len()]);
 
     facts.sort_by_key(|f| std::cmp::Reverse(f.valid_from));
-    let first = page(&g, "p-ada", c7::FactsPart::Current, (200, 0), T0);
+    let first = facts_page(&g, "p-ada", c7::FactsPart::Current, (200, 0), T0);
     assert!(
         first.more && first.facts.len() < 200,
         "the bytes end the page"

@@ -1,0 +1,15 @@
+{
+  "entity": "alex",
+  "facts": [
+    "edge-12",
+    "edge-15"
+  ],
+  "into": {
+    "name": "Alex",
+    "aliases": [
+      "Alex Sample"
+    ]
+  },
+  "asked_by": "owner",
+  "reason": "two people of one first name"
+}

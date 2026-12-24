@@ -12,10 +12,11 @@ pub(super) const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -128; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
-/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, then `SCHEMA_23`. A store of
+/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, `SCHEMA_23`, then `SCHEMA_24`. A store of
 /// [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
-/// `LINKS_VERSION` or `MARKS_VERSION` is upgraded to it at open; an older one is refused.
-pub const SCHEMA_VERSION: i64 = 23;
+/// `LINKS_VERSION`, `MARKS_VERSION` or `SAID_AT_VERSION` is upgraded to it at open; an older one
+/// is refused.
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -39,6 +40,10 @@ const LINKS_VERSION: i64 = 21;
 /// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_22`, which added the
 /// marks of important people.
 const MARKS_VERSION: i64 = 22;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_23`, which added the times
+/// of the statements.
+const SAID_AT_VERSION: i64 = 23;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -513,7 +518,7 @@ CREATE TABLE IF NOT EXISTS important_people (
     entity TEXT PRIMARY KEY REFERENCES entities(id)
 ) STRICT;
 ALTER TABLE decision_journal RENAME TO decision_journal_21;
--- `split` and `unsplit` are reserved, as `answer` is.
+-- `answer` is reserved.
 CREATE TABLE decision_journal (
     id INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,
@@ -539,11 +544,34 @@ const SCHEMA_23: &str = "ALTER TABLE edge_proposal ADD COLUMN said_at INTEGER;";
 /// Finds the column of [`SCHEMA_23`], which SQLite cannot add only where it is missing.
 const HAS_SAID_AT: &str = "SELECT 1 FROM pragma_table_info('edge_proposal') WHERE name = 'said_at'";
 
-/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`], [`SCHEMA_22`]
-/// and [`SCHEMA_23`] in an empty database (`user_version` 0) and adds the later ones to a store
-/// of [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`], [`JOURNAL_VERSION`],
-/// [`LINKS_VERSION`] or [`MARKS_VERSION`], each in one immediate transaction, so a failed change
-/// leaves the store as it was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
+/// What schema 24 adds: the journal of the splits of entities, empty after an upgrade.
+const SCHEMA_24: &str = r"
+-- One row per split with what its undo needs: whether it created `into_entity`, the facts it
+-- moved as a JSON array of pairs of the original and its copy, and the payload its entries of
+-- `decision_journal` carry.
+CREATE TABLE IF NOT EXISTS split_journal (
+    id INTEGER PRIMARY KEY,
+    entity TEXT NOT NULL REFERENCES entities(id),
+    into_entity TEXT NOT NULL REFERENCES entities(id),
+    created INTEGER NOT NULL CHECK (created IN (0, 1)),
+    at INTEGER NOT NULL,
+    asked_by TEXT NOT NULL,
+    reason TEXT,
+    copies TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    undone_at INTEGER,
+    undone_by TEXT,
+    CHECK (undone_at IS NULL OR undone_at >= at),
+    CHECK ((undone_at IS NULL) = (undone_by IS NULL))
+) STRICT;
+";
+
+/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`], [`SCHEMA_22`],
+/// [`SCHEMA_23`] and [`SCHEMA_24`] in an empty database (`user_version` 0) and adds the later ones
+/// to a store of [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`],
+/// [`JOURNAL_VERSION`], [`LINKS_VERSION`], [`MARKS_VERSION`] or [`SAID_AT_VERSION`], each in one
+/// immediate transaction, so a failed change leaves the store as it was; opens a store of
+/// [`SCHEMA_VERSION`] as it is and refuses any other.
 pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
@@ -567,6 +595,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
         JOURNAL_VERSION,
         LINKS_VERSION,
         MARKS_VERSION,
+        SAID_AT_VERSION,
     ]
     .contains(&have)
     {
@@ -586,6 +615,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if !tx.prepare(HAS_SAID_AT)?.exists([])? {
         tx.execute_batch(SCHEMA_23)?;
     }
+    tx.execute_batch(SCHEMA_24)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())

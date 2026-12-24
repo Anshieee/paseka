@@ -9,14 +9,13 @@ mod support;
 use paseka_garden::api::{ApiError, Garden};
 use paseka_garden::decisions::{Decision, DecisionKind};
 use paseka_garden::model::{EntityKind, Fact, Sensitivity};
-use paseka_garden::people::MAX_PAGE_BYTES;
 use paseka_garden::store::{MergeOrigin, OWNER, Store, StoreError};
 use paseka_garden::wire::c7;
 use serde_json::json;
 use support::{
     DECIDED, accept, apply, archive_decisions, archive_records, attributed, bulk_import, cand,
-    entity, entity_id, entity_named, fact, fed, lexical, lexical_garden, merge, settle,
-    unresolved_garden,
+    entity, entity_id, entity_named, fact, fed, lexical, lexical_garden, merge, people_page,
+    settle, unresolved_garden,
 };
 
 /// When the tests read and mark, after every fact but those a test writes later.
@@ -25,24 +24,11 @@ const NOW: i64 = DECIDED;
 /// When a rebuilt garden takes the old journal.
 const APPLIED: i64 = DECIDED + 100;
 
-/// The page of at most `limit` people matching `q` after `offset` others at `now`, within its
-/// bound of bytes.
-fn page(g: &Garden, q: Option<&str>, limit: u64, offset: u64, now: i64) -> c7::PeopleResponse {
-    let req = c7::PeopleRequest {
-        q: q.map(Into::into),
-        limit: Some(limit),
-        offset: Some(offset),
-    };
-    let answer = g.garden_people(&req, now).unwrap();
-    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
-    answer
-}
-
 /// Everyone in pages of at most `limit`, each page starting where the last one ended.
 fn walk(g: &Garden, limit: u64) -> Vec<c7::PeopleResponse> {
     let (mut pages, mut offset) = (Vec::new(), 0);
     loop {
-        let next = page(g, None, limit, offset, NOW);
+        let next = people_page(g, None, limit, offset, NOW);
         assert_ne!(next.people, [], "a page before the end has people");
         offset += u64::try_from(next.people.len()).unwrap();
         let more = next.more;
@@ -70,7 +56,7 @@ fn mark(g: &mut Garden, id: &str, important: bool, at: i64) -> String {
 
 /// The names of the people that are important.
 fn important(g: &Garden) -> Vec<String> {
-    let everyone = page(g, None, 200, 0, NOW).people;
+    let everyone = people_page(g, None, 200, 0, NOW).people;
     everyone
         .into_iter()
         .filter(|p| p.important)
@@ -121,7 +107,7 @@ fn people_come_important_first_then_by_facts_last_fact_name_and_id_page_by_page(
     mark(&mut g, "p-gil", true, NOW);
     mark(&mut g, "p-hal", true, NOW);
 
-    let everyone = page(&g, None, 200, 0, NOW);
+    let everyone = people_page(&g, None, 200, 0, NOW);
     assert_eq!(
         ids(&everyone.people),
         [
@@ -155,7 +141,7 @@ fn people_come_important_first_then_by_facts_last_fact_name_and_id_page_by_page(
     assert!(pages.iter().all(|p| p.total == 9));
     let walked: Vec<c7::Person> = pages.into_iter().flat_map(|p| p.people).collect();
     assert_eq!(walked, everyone.people);
-    let past = page(&g, None, 2, 9, NOW);
+    let past = people_page(&g, None, 2, 9, NOW);
     assert_eq!((past.people, past.total, past.more), (vec![], 9, false));
 }
 
@@ -186,11 +172,11 @@ fn q_matches_part_of_a_name_or_an_alias_as_plain_text() {
         ("  ", &["p-ada", "p-bo", "p-cy", "p-kit"]),
     ];
     for (q, found) in cases {
-        let answer = page(&g, Some(q), 200, 0, NOW);
+        let answer = people_page(&g, Some(q), 200, 0, NOW);
         assert_eq!(ids(&answer.people), found, "{q:?}");
         assert_eq!(usize::try_from(answer.total).unwrap(), found.len(), "{q:?}");
     }
-    let second = page(&g, Some("ada"), 1, 1, NOW);
+    let second = people_page(&g, Some("ada"), 1, 1, NOW);
     assert_eq!(ids(&second.people), ["p-bo"]);
     assert_eq!((second.total, second.more), (2, false));
 }
@@ -280,7 +266,7 @@ fn only_the_facts_the_owners_readers_see_are_counted_and_a_merged_away_person_is
         ],
     );
     let counted = |g: &Garden, n: u64, last: i64, now: i64| {
-        let ada = &page(g, Some("ada example"), 50, 0, now).people[0];
+        let ada = &people_page(g, Some("ada example"), 50, 0, now).people[0];
         assert_eq!((ada.facts, ada.last_fact_at), (n, Some(last as f64)));
     };
     counted(&g, 3, NOW - 400, NOW);
@@ -291,7 +277,7 @@ fn only_the_facts_the_owners_readers_see_are_counted_and_a_merged_away_person_is
     counted(&g, 4, NOW, NOW + 1);
 
     merge(&mut g, "p-ada", "p-bob", NOW + 10);
-    let everyone = page(&g, None, 50, 0, NOW + 10);
+    let everyone = people_page(&g, None, 50, 0, NOW + 10);
     assert_eq!(ids(&everyone.people), ["p-bob"]);
     assert_eq!(everyone.total, 1);
     assert_eq!(everyone.people[0].aliases, ["Ada Example"]);

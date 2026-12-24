@@ -109,13 +109,13 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    after the module map, and a push that changes an ADR triggers it, so a worker never writes the
    ADR index by hand.
 
-10. The owner's decision journal (built, schema 20, wider in 22; amendment of 2026-12-13). The owner's
-    manual decisions live only as changes of the store, so a garden rebuilt from the archive
-    loses them; the journal keeps them for a rebuild to apply again.
+10. The owner's decision journal (built, schema 20, wider in 22, the splits in 24; amendment of
+    2026-12-13). The owner's manual decisions live only as changes of the store, so a garden
+    rebuilt from the archive loses them; the journal keeps them for a rebuild to apply again.
     - Table `decision_journal`: `id` (monotonic), `at`, `by`, `kind` and `payload`, a JSON
       object of stable keys. `kind` is `merge`, `unmerge`, `place_verdict`, `forget`,
       `person_important`, `answer`, `split` or `unsplit`; `answer`, an answer to a question of
-      the gardener, `split` and `unsplit` are reserved. Triggers refuse every update and delete.
+      the gardener, is reserved. Triggers refuse every update and delete.
       A store of version 17, 18 or 19 takes the table empty at open; one of 20 or 21 keeps its
       rows.
     - The mark of an important person is a row of the table `important_people` on the entity it
@@ -123,13 +123,30 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       merge of either side keeps the mark and an undo gives it back to the side that had it.
       C7 `person_important` sets it, or clears it from the person and everything merged into
       them; C7 `people` lists the people with it, important first.
+    - An entity that holds the facts of two, such as two people of one first name, is split: C7
+      `split` (`Store::split`) moves the listed current facts to an existing entity of the same
+      kind or to a new one, which may bear the same name. Each fact is closed and its copy
+      written on the target with its sources, vectors, pin and place in the judge's queue. The
+      names, the other facts and the mark of the entity stay, and so do the attributes of other
+      entities that name it: the answer lists those entities. A split is refused, with nothing
+      written, for a fact that is no current version about the entity, a target that is the
+      entity, was merged away or is of another kind, a place of the places bed on either side, or
+      facts that clash with facts of the target as in a merge, every pair named. Its row of the
+      table `split_journal` keeps the pair out of `merge_take` until the split is undone.
+    - C7 `split_undo` (`Store::unsplit`) writes the moved facts that still stand on the target back
+      on the entity; those superseded since, and the target's own, stay. A target a split created
+      that holds nothing else then stands for the entity, as one merged into it, so no reader
+      answers it. An undo is refused for a split already undone, one with a side merged away
+      since, or a moved fact that clashes with a fact the entity got since.
     - Owner decisions, each written in its own unit of work: `Store::merge_entities` when
       `asked_by` or `judge` is `owner` (the night judge's merges of one kind are left out, a
       rebuild derives them again); every merge of two kinds, whoever judged it, since `merge_take`
       offers no such pair and no rebuild derives it; every `Store::unmerge`, `by` as asked;
       `places::Bed::verdict` for a new verdict, `by` `owner` (a repeated `source_ref` writes
       nothing); `Store::forget` and its undo `Store::unforget`, `by` the owner's command
-      (`provenance`); `people::set_important` for a mark that changes, `by` `owner`.
+      (`provenance`); `people::set_important` for a mark that changes, `by` `owner`; every
+      `Store::split` and `Store::unsplit`, whoever judged it, `by` as asked, since no rebuild
+      derives a split.
     - Stable keys, never a row id or an entity id. An entity is `kind`, `name` as stored and
       `aliases` after the store's `norm`, sorted, each once. A merge and its unmerge carry
       `from` and `into`, each entity's names before the merge, and a merge of two kinds also the
@@ -139,51 +156,64 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       (one `osm_id` is one place whatever its name, else a similar name near its point, else its
       one equal name); and `verdict`, `note`, `said_at` and `source_ref`. A forget carries
       `refs`, `reason` (none for an undo) and `undo`. A mark carries `person`, the entity's key,
-      and `important`. A `c8:`, `archive:` or file ref is stable
+      and `important`. A split and its undo carry `from` and `into`; `created`, null or, for a new
+      entity, its aliases as written and how many others of its name there were (`namesakes`);
+      `reason`; and `facts`, each its `text` and `sources`, a source being its ref with `all`,
+      whether the entity has no current fact of it left. A `c8:`, `archive:` or file ref is stable
       as given; a `seed:<seq>` ref also carries its record's `source_ref` and text, since a
       rebuild numbers records anew. A decision whose key cannot be built (an entity without a
       name, a record without a `source_ref` or text) is refused and writes nothing.
-    - The export, `Store::export_decisions` and `paseka-garden decisions export STORE`, migrates
-      an existing store: in one unit of work, in the order decided, it writes an entry for each
-      owner merge of `merge_journal`, each unmerge (`by` as the owner's verdict `different` on
-      the pair names it), each live row of `seed_marks`, each ref of `forget_queue` other than
-      `seed:` (one per ref, mark time and reason, `by` `owner`) and each row of `bed_verdict`. A
-      decision an entry of the journal already covers is counted as present, so a second run
-      writes nothing, and so is a decision journaled live: a merge or unmerge of the same two
-      keys either way round, a verdict of the same `source_ref`, `said_at` and `verdict` about a
-      place of the same kind and name whatever its `osm_id`, `location` and aliases, a forget of
-      the same reason and `undo` holding the ref among its refs. A mark and a merge of two kinds
-      are always journaled live, so the export has none to write. A decision without a buildable
-      key is counted and listed, never dropped. `Store::decisions` lists the journal in order.
-    - The apply, `Store::apply_decisions` and `paseka-garden decisions apply --from OLD NEW`,
-      ends a rebuild from the archive: it runs the export on `OLD`, then performs each entry of
-      `OLD`'s journal again in `NEW`, in journal order, at the time of the run, through the owner
-      function that recorded it, so `NEW` gets the same effects and its own entries. Each entry
-      is one unit of work and ends `applied`, `present` (its effect already holds; nothing is
-      written), `pending` (what it names is not in `NEW` yet; a later run applies it) or
-      `refused` (the store refused it, or a key names more than one; the other entries go on).
-      An entity key resolves to the one live entity of its kind whose name or an alias equals
-      the key's name after `norm`. A place key resolves by the dedup rule it was built for: its
-      `osm_id`, else a similar name within the same-place radius of its `location`, else its one
-      equal name. A `c8:`, `archive:` or file ref is used as given, a `seed:` ref resolves to the
-      one record of its `source_ref` and text. A merge of two kinds that a judge asked for settles
-      clashes as `merge_done` does (section 3). A merge is present when both keys resolve to one
-      entity, when `NEW` already holds as many owner merges (of two kinds: merges) between their
-      kinds and names as `OLD`'s journal holds up to it, or, of two kinds, when `from` names no
-      live entity but one merged into the entity `into` names; an unmerge likewise counts undone
-      merges, and is pending while `NEW` holds no merge of the pair to undo; a verdict is present
-      when its place has a verdict of its `source_ref`; a forget or its undo is present when `NEW`'s
-      journal holds as many entries covering it, and an undo is pending until `NEW`'s journal holds
-      a forget of each of its refs; a set or clear of a mark is present when `NEW`'s journal holds
-      as many entries of the same `important` on a person of the same name, and a clear is pending
-      while the person has no mark. A set whose key names the live person only by an alias goes on
-      the one person of the key's name merged into them, so an undo of that merge takes the mark
-      along; without exactly one it goes on the live person. `NEW`'s entry of a mark keeps `OLD`'s
-      key, since the person may bear another name in `NEW`. A second run therefore applies nothing.
-      The command prints `applied <n> present <n> pending <n> refused <n>` and one line per pending
-      or refused entry with its id, kind and reason, no fact text: exit 0; a store failure exits 1,
-      bad arguments or a missing store 2. Answers are not applied.
-    - Not built: the `answer`, `split` and `unsplit` entries.
+    - The export, `Store::export_decisions` and `paseka-garden decisions export STORE`, migrates an
+      existing store: in one unit of work, in the order decided, it writes an entry for each owner
+      merge of `merge_journal`, each unmerge (`by` as the owner's verdict `different` on the pair
+      names it), each split and each undo of one, each live row of `seed_marks`, each ref of
+      `forget_queue` other than `seed:` (one per ref, mark time and reason, `by` `owner`) and each
+      row of `bed_verdict`. A decision an entry of the journal already covers is counted as
+      present, so a second run writes nothing, and so is a decision journaled live: a merge or
+      unmerge of the same two keys either way round, a verdict of the same `source_ref`, `said_at`
+      and `verdict` about a place of the same kind and name whatever its `osm_id`, `location` and
+      aliases, a forget of the same reason and `undo` holding the ref among its refs, as many
+      splits or undos of the same payload. A mark and a merge of two kinds are always journaled
+      live, so the export has none to write. A decision without a buildable key is counted and
+      listed, never dropped. `Store::decisions` lists the journal in order.
+    - The apply, `Store::apply_decisions` and `paseka-garden decisions apply --from OLD NEW`, ends
+      a rebuild from the archive: it runs the export on `OLD`, then performs each entry of `OLD`'s
+      journal again in `NEW`, in journal order, at the time of the run, through the owner function
+      that recorded it, so `NEW` gets the same effects and its own entries. Each entry is one unit
+      of work and ends `applied`, `present` (its effect already holds; nothing is written),
+      `pending` (what it names is not in `NEW` yet; a later run applies it) or `refused` (the store
+      refused it, or a key names more than one; the other entries go on). An entity key resolves to
+      the one live entity of its kind whose name or an alias equals the key's name after `norm`. A
+      place key resolves by the dedup rule it was built for: its `osm_id`, else a similar name
+      within the same-place radius of its `location`, else its one equal name. A `c8:`, `archive:`
+      or file ref is used as given, a `seed:` ref resolves to the one record of its `source_ref`
+      and text. A merge of two kinds that a judge asked for settles clashes as `merge_done` does
+      (section 3). A merge is present when both keys resolve to one entity, when `NEW` already
+      holds as many owner merges (of two kinds: merges) between their kinds and names as `OLD`'s
+      journal holds up to it, or, of two kinds, when `from` names no live entity but one merged
+      into the entity `into` names; an unmerge likewise counts undone merges, and is pending while
+      `NEW` holds no merge of the pair to undo; a verdict is present when its place has a verdict
+      of its `source_ref`; a forget or its undo is present when `NEW`'s journal holds as many
+      entries covering it, and an undo is pending until `NEW`'s journal holds a forget of each of
+      its refs; a set or clear of a mark is present when `NEW`'s journal holds as many entries of
+      the same `important` on a person of the same name, and a clear is pending while the person
+      has no mark. A set whose key names the live person only by an alias goes on the one person of
+      the key's name merged into them, so an undo of that merge takes the mark along; without
+      exactly one it goes on the live person. `NEW`'s entry of a mark keeps `OLD`'s key, since the
+      person may bear another name in `NEW`. A split moves every current fact the entity has in
+      `NEW` from a source whose facts all moved, whatever its words, and from another source only a
+      fact of the same text (after `edge::normalise`); the others of that source are named by id in
+      the report, and the entry counts as applied. It goes to the entity `into` names, or to a new
+      one when it created one and `NEW` has no more others of the name than `namesakes`. Of several
+      entities `from` names, it takes the one with facts to move. It is pending while an entity, a
+      source or a fact to move is missing, and present when `NEW`'s journal holds as many entries
+      of its payload or the facts are on `into` already. An undo is pending while `NEW` holds no
+      split of its payload to undo. Both entries keep `OLD`'s payload. A second run therefore
+      applies nothing. The command prints `applied <n> present <n> pending <n> refused <n>` and one
+      line per entry applied in part, pending or refused with its id, kind and reason, no fact
+      text: exit 0; a store failure exits 1, bad arguments or a missing store 2. Answers are not
+      applied.
+    - Not built: the `answer` entries, and a judge that proposes splits.
 
 ## Consequences
 
@@ -196,3 +226,5 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
   `important_people` and the journal's new kinds.
 - C7 0.25.0 gains `into_kind` of a judged pair and of a listed merge, an additive change. A judge or
   the owner can merge one thing stored as two entities of two kinds, reversibly and across a rebuild.
+- C7 0.27.0 gains `split` and `split_undo`, an additive change. Schema 24 adds `split_journal`. An
+  entity that mixes two people can be divided, reversibly and across a rebuild.

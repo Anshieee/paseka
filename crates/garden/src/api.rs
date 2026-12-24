@@ -3,7 +3,7 @@
 //! `garden_resolve`, the night stage's `garden_seedbed_take`, `garden_seedbed_done`,
 //! `garden_forget_take` and `garden_forget_done`, the night's entity merges `garden_merge_take`
 //! and `garden_merge_done` with the owner's `garden_merge_review` and `garden_merge_undo`, the
-//! owner's `garden_forget`, `garden_dated`, `garden_people`, `garden_person`,
+//! split of an entity `garden_split` and its `garden_split_undo`, the owner's `garden_forget`, `garden_dated`, `garden_people`, `garden_person`,
 //! `garden_person_facts` and `garden_person_important`, the places bed's search
 //! `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict` and
 //! `garden_places_profile`.
@@ -21,13 +21,14 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, MutexGuard};
 
 use crate::dated;
+use crate::decisions::OWNER;
 use crate::edge::{Edge, EdgeConfig, EdgeError, proof_count, seed_ref, wire_kind};
 use crate::embed::Embedder;
 use crate::embed::supervisor::Supervisor;
 use crate::judge::{self, Refused};
 use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
-use crate::model::{EntityId, Fact, Sensitivity, SourceKind, UnixTime, Viewer};
+use crate::model::{EntityId, Fact, FactId, Sensitivity, SourceKind, UnixTime, Viewer};
 use crate::people;
 use crate::person;
 use crate::places::{
@@ -37,7 +38,9 @@ use crate::places::{
 use crate::places_search::{self, FindError};
 use crate::rerank::Reranker;
 use crate::search::{self, PointerGate, SearchError, SearchParams, Searcher, is_trivial_prompt};
-use crate::store::{ForgetRef, Indexed, SeedRecord, Store, StoreError, Writer};
+use crate::store::{
+    ForgetRef, Indexed, SeedRecord, SplitInto, SplitOrder, Store, StoreError, Writer,
+};
 use crate::wire::c7;
 
 /// What a retriever found, and whether it comes from the lexical side alone because the dense
@@ -305,6 +308,8 @@ const MERGE_TAKE: usize = 20;
 pub const MAX_MERGE_TAKE_BYTES: usize = 768 * 1024;
 /// Bytes of one pair of a `merge_take` answer at most, so that a page holds six pairs or more.
 pub const MAX_MERGE_ITEM_BYTES: usize = 128 * 1024;
+/// Facts of one `split` at most.
+pub const MAX_SPLIT_FACTS: usize = 1000;
 /// Bytes of a `forget` provenance at most.
 const MAX_PROVENANCE: usize = 64;
 /// Places of a `places_write` batch at most.
@@ -331,8 +336,9 @@ pub enum ApiError {
     UnknownRow(u64),
     /// The places bed refused the write, which wrote nothing.
     Refused(Refusal),
-    /// A `reconcile_done`, `reconcile_undo`, `merge_done`, `merge_undo`, `person`,
-    /// `person_facts` or `person_important` names a fact, a change, an entity or a merge the garden does not hold for it.
+    /// A `reconcile_done`, `reconcile_undo`, `merge_done`, `merge_undo`, `split`,
+    /// `split_undo`, `person`, `person_facts` or `person_important` names a fact, a change, an
+    /// entity, a merge or a split the garden does not hold for it.
     Unknown(String),
 }
 
@@ -1345,7 +1351,7 @@ impl<R: Retriever> Garden<R> {
         now: UnixTime,
     ) -> Result<c7::PersonResponse, ApiError> {
         let store = self.conn.read();
-        let e = people::live_person(store, &EntityId(req.entity.clone())).map_err(no_person)?;
+        let e = people::live_person(store, &EntityId(req.entity.clone())).map_err(store_refusal)?;
         person::card(store, e, now)
     }
 
@@ -1360,7 +1366,7 @@ impl<R: Retriever> Garden<R> {
         now: UnixTime,
     ) -> Result<c7::PersonFactsResponse, ApiError> {
         let store = self.conn.read();
-        let e = people::live_person(store, &EntityId(req.entity.clone())).map_err(no_person)?;
+        let e = people::live_person(store, &EntityId(req.entity.clone())).map_err(store_refusal)?;
         let bounds = people::page_bounds(req.limit, req.offset);
         person::facts(store, &e.id, req.part, bounds, now)
     }
@@ -1378,7 +1384,7 @@ impl<R: Retriever> Garden<R> {
     ) -> Result<c7::PersonImportantResponse, ApiError> {
         let asked = EntityId(req.entity.clone());
         let live = people::set_important(&mut self.conn.write(), &asked, req.important, now)
-            .map_err(no_person)?;
+            .map_err(store_refusal)?;
         Ok(c7::PersonImportantResponse {
             entity: live.0,
             important: req.important,
@@ -1399,6 +1405,85 @@ impl<R: Retriever> Garden<R> {
     ) -> Result<c7::MergeUndoResponse, ApiError> {
         Ok(c7::MergeUndoResponse {
             change: merge::undo(&mut self.conn.write(), req.merge_id, now)?,
+        })
+    }
+
+    /// Moves facts of an entity to a new or an existing one at `now` ([`Store::split`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Invalid`] for no facts or more than [`MAX_SPLIT_FACTS`], an empty `asked_by`,
+    /// an `into` with both or neither of `entity` and `name` or with `aliases` beside `entity`,
+    /// and what the store refuses; [`ApiError::Unknown`] for an unknown entity or fact; failures
+    /// of the store. Nothing changes then.
+    pub fn garden_split(
+        &mut self,
+        req: &c7::SplitRequest,
+        now: UnixTime,
+    ) -> Result<c7::SplitResponse, ApiError> {
+        if req.facts.is_empty() || req.facts.len() > MAX_SPLIT_FACTS {
+            return Err(ApiError::Invalid(format!(
+                "`facts` holds 1 to {MAX_SPLIT_FACTS} ids"
+            )));
+        }
+        if req.asked_by.trim().is_empty() {
+            return Err(ApiError::Invalid("`asked_by` is empty".into()));
+        }
+        let into = match (&req.into.entity, &req.into.name, &req.into.aliases) {
+            (Some(id), None, None) => SplitInto::Existing(EntityId(id.clone())),
+            (None, Some(name), aliases) => SplitInto::New {
+                name: name.clone(),
+                aliases: aliases.clone().unwrap_or_default(),
+            },
+            _ => {
+                return Err(ApiError::Invalid(
+                    "`into` has either `entity` alone or `name` with its `aliases`".into(),
+                ));
+            }
+        };
+        let order = SplitOrder {
+            entity: EntityId(req.entity.clone()),
+            facts: req.facts.iter().cloned().map(FactId).collect(),
+            into,
+            by: req.asked_by.clone(),
+            reason: req.reason.clone(),
+        };
+        let split = self
+            .conn
+            .write()
+            .split(&order, now)
+            .map_err(store_refusal)?;
+        Ok(c7::SplitResponse {
+            split_id: split.id.unsigned_abs(),
+            into: split.into.0,
+            facts: split.copies.into_iter().map(|f| f.0).collect(),
+            referring: split.referring.into_iter().map(|e| e.0).collect(),
+        })
+    }
+
+    /// Reverses one split at `now` for the owner ([`Store::unsplit`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown split, [`ApiError::Invalid`] for one the store does
+    /// not reverse; failures of the store. Nothing changes then.
+    pub fn garden_split_undo(
+        &mut self,
+        req: &c7::SplitUndoRequest,
+        now: UnixTime,
+    ) -> Result<c7::SplitUndoResponse, ApiError> {
+        let id = i64::try_from(req.split_id).unwrap_or(i64::MAX);
+        let undone = self
+            .conn
+            .write()
+            .unsplit(id, OWNER, now)
+            .map_err(store_refusal)?;
+        Ok(c7::SplitUndoResponse {
+            split_id: req.split_id,
+            entity: undone.entity.0,
+            into: undone.into.0,
+            gone: undone.gone,
+            facts: undone.copies.into_iter().map(|f| f.0).collect(),
         })
     }
 
@@ -1658,8 +1743,9 @@ impl<R: Retriever> Garden<R> {
     }
 }
 
-/// The refusal of a request whose entity is unknown or not a person, else the store's failure.
-fn no_person(e: StoreError) -> ApiError {
+/// The refusal of a request that names what the store does not hold or breaks one of its rules,
+/// else the store's failure.
+fn store_refusal(e: StoreError) -> ApiError {
     match e {
         StoreError::NotFound(m) => ApiError::Unknown(m),
         StoreError::Invalid(m) => ApiError::Invalid(m),

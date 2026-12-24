@@ -733,6 +733,8 @@ enum MergeMethod {
     Done,
     Review,
     Undo,
+    Split,
+    SplitUndo,
 }
 
 /// A C7 method of the places bed.
@@ -771,6 +773,8 @@ impl Method {
             "merge_done" => Self::Merge(MergeMethod::Done),
             "merge_review" => Self::Merge(MergeMethod::Review),
             "merge_undo" => Self::Merge(MergeMethod::Undo),
+            "split" => Self::Merge(MergeMethod::Split),
+            "split_undo" => Self::Merge(MergeMethod::SplitUndo),
             "places_search" => Self::Places(PlacesMethod::Search),
             "places_write" => Self::Places(PlacesMethod::Write),
             "places_verdict" => Self::Places(PlacesMethod::Verdict),
@@ -1064,6 +1068,18 @@ impl<C: Clock> Server<C> {
             MergeMethod::Undo => {
                 let req: c7::MergeUndoRequest = serde_json::from_slice(body).map_err(invalid)?;
                 let answer = g.garden_merge_undo(&req, now).map_err(|e| failure(&e))?;
+                self.changed(now);
+                serde_json::to_vec(&answer)
+            }
+            MergeMethod::Split => {
+                let req: c7::SplitRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let answer = g.garden_split(&req, now).map_err(|e| failure(&e))?;
+                self.changed(now);
+                serde_json::to_vec(&answer)
+            }
+            MergeMethod::SplitUndo => {
+                let req: c7::SplitUndoRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let answer = g.garden_split_undo(&req, now).map_err(|e| failure(&e))?;
                 self.changed(now);
                 serde_json::to_vec(&answer)
             }
