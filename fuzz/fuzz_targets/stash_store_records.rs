@@ -1,9 +1,12 @@
 //! The sealed store `secrets.json` of `paseka-stash` (ADR-0128 section 4) through `Store` over a
 //! temporary directory with a fixed key that has sealed exactly one secret. Even first byte: the
 //! rest is the whole file; odd: that secret's real file with the rest as patches (2-byte offset,
-//! byte to xor in). Never a panic; a malformed or tampered record is an error, never a wrong
-//! value: every value that opens is the one secret sealed, under its name.
+//! byte to xor in). The key file is 0600 and `secrets.json` keeps the store's 0600, since a read
+//! refuses either one open to group or other. Never a panic; a malformed or tampered record is an
+//! error, never a wrong value: every value that opens is the one secret sealed, under its name.
 #![no_main]
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -22,7 +25,14 @@ fn setup() -> &'static (PathBuf, Vec<u8>) {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the store's directory");
         let key: Vec<u8> = (0..KEY_BYTES).map(|i| i as u8 ^ 0x5a).collect();
-        std::fs::write(dir.join(KEY_FILE), key).expect("the key file");
+        // 0600: the store refuses a key open to group or other.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join(KEY_FILE))
+            .expect("the key file");
+        file.write_all(&key).expect("the key's bytes");
         let secret = Secret { name: NAME.into(), comment: "c".into(), value: VALUE.into() };
         Store::new(&dir).put(&secret, 1).expect("the one secret is stored");
         let text = std::fs::read(dir.join(SECRETS_FILE)).expect("secrets.json");
