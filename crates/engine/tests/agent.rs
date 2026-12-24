@@ -167,12 +167,12 @@ impl Run {
             batch_timeout: self.batch_timeout,
             empty_guard: self.empty_guard,
             origin: self.origin,
-            images: &self.images,
+            images: self.images.clone(),
             trace: self.trace.as_ref(),
             ..agent(&client, &tools, &mut self.chain, &self.cwd, &template)
         };
         agent.run(
-            &self.history,
+            self.history.clone(),
             &request_id,
             &self.interrupt,
             self.max_steps,
@@ -3489,6 +3489,43 @@ fn a_thinking_signature_bad_request_resends_the_step_without_thinking_for_the_re
     assert_eq!(run.history, signed_history());
     assert_eq!(out.messages[0].content[0], thinking_block("sig-new"));
     assert_eq!(out.messages[2], text_message(Role::Assistant, "Done."));
+}
+
+#[test]
+fn a_step_resent_without_thinking_keeps_the_image_and_the_context_a_message_of_its_own() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        Answer::Reject(400, bad_request(BOUND_ELSEWHERE)),
+        text_step("Done."),
+    ]);
+    let image: Block = serde_json::from_value(
+        json!({"type": "image", "media_type": "image/png", "base64": "AAAA"}),
+    )
+    .unwrap();
+    let mut run = Run::new(&dir.0);
+    run.origin = Origin::TopLevelOwner;
+    run.chain = Chain::new(vec![Box::new(Note("Synthetic note."))]);
+    run.history = signed_history();
+    run.images = vec![image.clone()];
+    let out = run.go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    let tail = text_message(Role::User, "Synthetic note.");
+    let tail = std::slice::from_ref(&tail);
+    let mut history = signed_history();
+    history.last_mut().unwrap().content.push(image);
+    let mut stripped = history.clone();
+    stripped[1].content.remove(0);
+    assert_eq!(
+        turns(&fake),
+        vec![
+            expected_body_after(history, 0, tail),
+            expected_body_after(stripped, 0, tail),
+        ]
+    );
 }
 
 #[test]
