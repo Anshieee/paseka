@@ -295,6 +295,22 @@ class HiveMerge(unittest.TestCase):
         self.assertIn("## Stale entries of the lists (0)\n", md)
         self.assertIn("(0 unexplained, 1 explained), 0 stale entries", printed)
 
+    def test_an_entry_of_a_function_outside_the_run_is_not_stale(self):
+        gone = entry(PICK, "return a xor b", None, file="hive/card.py")
+        last = entry(LAST, "a = None\nreturn a or b", None, file="hive/card.py")
+        caught = {"01": hive_name(7, LAST, 2), "02": hive_name(6, "hive.card.x_last: a = None -> a = 1", 1)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(root, {"hive-py/hive/card.py": HIVE_SOURCE,
+                              "hive-py/mutants-equivalent.toml": PICK_ENTRY + gone + last})
+            for shard, name in caught.items():
+                doc = {"functions": {"hive-py/hive/card.py": ["hive.card.x_last"]},
+                       "outcomes": [{"scenario": {"Mutant": {"name": name}}, "summary": "CaughtMutant"}]}
+                write_tree(root, {f"shards/{shard}/outcomes.json": json.dumps(doc)})
+            run_main(["merge", str(root / "shards"), str(root / "out")], root)
+            md = (root / "out" / "summary.md").read_text(encoding="utf-8")
+        self.assertIn(f"## Stale entries of the lists (1)\n\n- `hive-py/hive/card.py:7: {LAST}`: CaughtMutant\n", md)
+
     def test_each_suspicious_mutant_is_named(self):
         pick, last = hive_name(2, PICK, 1), hive_name(7, LAST, 2)
         _, md, _ = self.merge({last: "Suspicious", pick: "Suspicious"}, PICK_ENTRY)

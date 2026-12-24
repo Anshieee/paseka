@@ -1,7 +1,8 @@
 """Mutation testing of the Python hive with mutmut, for the workflow `hive-mutants` (ADR-0197).
 
 ``python3 ci/hive_mutants.py plan [MODULES]`` prints the JSON list of shard names. MODULES holds file
-names of ``hive-py/hive/`` separated by spaces or commas; empty means every module.
+names of ``hive-py/hive/`` separated by spaces or commas; empty means every module. ``dispatcher.py:claim``
+is only the functions and methods of that name in the module; a name mutmut cannot mutate there is an error.
 
 ``python3 ci/hive_mutants.py stage DIR SHARD [MODULES]`` writes into DIR the tree in which
 ``mutmut run`` tests the functions of that shard.
@@ -9,10 +10,11 @@ names of ``hive-py/hive/`` separated by spaces or commas; empty means every modu
 ``python3 ci/hive_mutants.py baseline DIR`` runs the unmutated suite of that tree to its end with the
 pytest options of mutmut's runs, so that one run names every test they break.
 
-``python3 ci/hive_mutants.py convert DIR OUT`` writes mutmut's results in DIR as the
+``python3 ci/hive_mutants.py convert DIR OUT [MODULES]`` writes mutmut's results in DIR as the
 ``outcomes.json``, ``missed.txt`` and ``timeout.txt`` of cargo-mutants, which
 ``ci/mutants_summary.py merge`` reads, and ``tests.json``: the test that killed each caught mutant, and each
-failure under a mutant that did not repeat. It fails when no mutant was tested.
+failure under a mutant that did not repeat. ``functions`` in ``outcomes.json`` names the functions MODULES
+picks in each module it does not take whole. It fails when no mutant was tested.
 
 ``python3 ci/hive_mutants.py chance SHARDS`` prints the summary's section on the failures that did not repeat,
 counted by test over every ``SHARDS/*/tests.json``.
@@ -91,7 +93,8 @@ class Function(NamedTuple):
 
 
 def functions(source: Path, module: str) -> list[Function]:
-    """The functions of a module that mutmut can mutate: top-level ones and methods of top-level classes."""
+    """The functions of a module that mutmut can mutate: top-level ones and methods of top-level classes, with no
+    decorator or only `staticmethod` or `classmethod`."""
     found = []
     for node in ast.parse((source / module).read_text(encoding="utf-8")).body:
         if isinstance(node, ast.ClassDef):
@@ -99,22 +102,48 @@ def functions(source: Path, module: str) -> list[Function]:
             found += [Function(module, f"xǁ{node.name}ǁ{f.name}", f) for f in methods]
         elif isinstance(node, ast.FunctionDef):
             found.append(Function(module, f"x_{node.name}", node))
+    allowed = ([], ["staticmethod"], ["classmethod"])
+    return [f for f in found if [ast.unparse(d) for d in f.node.decorator_list] in allowed]
+
+
+def parse_modules(modules: str) -> dict[str, set[str] | None]:
+    """The function names MODULES picks in each module it names; None is the whole module."""
+    picked: dict[str, set[str] | None] = {}
+    for word in modules.replace(",", " ").split():
+        module, colon, function = word.partition(":")
+        if not colon:
+            picked[module] = None
+        elif (names := picked.setdefault(module, set())) is not None:
+            names.add(function)
+    return picked
+
+
+def selected(source: Path, modules: str) -> dict[str, list[Function]]:
+    """The functions to mutate in each module of MODULES, in source order."""
+    known = sorted(p.name for p in source.glob("*.py"))
+    picked = parse_modules(modules) or dict.fromkeys(known)
+    if unknown := sorted(set(picked) - set(known)):
+        raise SystemExit(f"no such module in {source}: {', '.join(unknown)}")
+    found, wrong = {}, []
+    for module in sorted(picked):
+        found[module], names = functions(source, module), picked[module]
+        if names is not None:
+            wrong += [f"{module}:{name}" for name in sorted(names - {f.node.name for f in found[module]})]
+            found[module] = [f for f in found[module] if f.node.name in names]
+    if wrong:
+        raise SystemExit(f"no function that mutmut can mutate: {', '.join(wrong)}")
     return found
 
 
 def shards(source: Path, modules: str) -> dict[str, list[Function]]:
-    """The functions of the named modules in source order, cut into runs of about SHARD_NODES nodes."""
-    known = sorted(p.name for p in source.glob("*.py"))
-    named = modules.replace(",", " ").split()
-    if unknown := sorted(set(named) - set(known)):
-        raise SystemExit(f"no such module in {source}: {', '.join(unknown)}")
+    """The functions MODULES selects in source order, cut into runs of about SHARD_NODES nodes."""
     placed, total = [], 0
-    for function in (f for m in known if not named or m in named for f in functions(source, m)):
+    for function in (f for found in selected(source, modules).values() for f in found):
         nodes = sum(1 for _ in ast.walk(function.node))
         placed.append((total + nodes // 2, function))
         total += nodes
     if not placed:
-        raise SystemExit(f"no function to mutate in: {', '.join(named)}")
+        raise SystemExit(f"no function to mutate in: {modules}")
     count = -(-total // SHARD_NODES)
     runs = [[f for _, f in run] for _, run in groupby(placed, key=lambda p: p[0] * count // total)]
     return {f"{i:02}": run for i, run in enumerate(runs, 1)}
@@ -211,7 +240,7 @@ def mutants(staged: Path, module: str) -> list[tuple[str, str, int | None]]:
     return out
 
 
-def convert(staged: Path, out: Path) -> None:
+def convert(staged: Path, out: Path, modules: str = "") -> None:
     results = [r for meta in sorted((staged / "mutants" / "hive").glob("*.py.meta"))
                for r in mutants(staged, meta.name.removesuffix(".meta"))]
     if all(code is None or code in UNCOVERED for _, _, code in results):
@@ -233,7 +262,11 @@ def convert(staged: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     for file, outcome in (("missed.txt", "MissedMutant"), ("timeout.txt", "Timeout")):
         (out / file).write_text("".join(f"{n}\n" for n, o in named if o == outcome), encoding="utf-8")
-    doc = {"outcomes": [{"scenario": {"Mutant": {"name": n}}, "summary": o} for n, o in named]}
+    picked = parse_modules(modules)
+    functions_of = {f"hive-py/hive/{module}": [f"hive.{module.removesuffix('.py')}.{f.mangled}" for f in found]
+                    for module, found in selected(staged / "hive", modules).items() if picked.get(module) is not None}
+    doc = {"functions": functions_of,
+           "outcomes": [{"scenario": {"Mutant": {"name": n}}, "summary": o} for n, o in named]}
     (out / "outcomes.json").write_text(json.dumps(doc), encoding="utf-8")
     tests = json.dumps({"killed": killed, "chance": chance}, ensure_ascii=False, indent=1)
     (out / "tests.json").write_text(tests, encoding="utf-8")
@@ -258,8 +291,8 @@ def main(argv: list[str]) -> int:
             stage(hive, ROOT / "contracts", Path(dest), shards(hive / "hive", "".join(modules))[shard])
         case ["baseline", staged]:
             return baseline(Path(staged))
-        case ["convert", staged, out]:
-            convert(Path(staged), Path(out))
+        case ["convert", staged, out, *modules] if len(modules) <= 1:
+            convert(Path(staged), Path(out), "".join(modules))
         case ["chance", shards_dir]:
             print(chance_section(Path(shards_dir)), end="")
         case _:

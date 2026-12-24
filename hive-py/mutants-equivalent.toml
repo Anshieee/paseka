@@ -16,3 +16,114 @@ code = "answer = None"
 reason = """
 The value stands for a body that is not JSON. The next statement raises C1Error for every answer that is
 not a dict, None and "" alike, and its message names only the method and the status."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁhandle_run: ...context(r), backoff=False) -> ...context(r), backoff=None) (7a125271)"
+code = '''self.fail(c, f"worker provider {r['provider_failure']}", feedback=self.break_context(r), backoff=False)'''
+reason = """
+`fail` only tests the truth of `backoff`, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁhandle_panel_run: self.record_provider_failure(r, c['via']) -> self.record_provider_failure(r, None)"
+code = '''
+"""Inside a tx. Keep member reports; only a complete synthesis reaches the gate."""
+if r['provider_failure']:
+self.record_provider_failure(r, c['via'])'''
+reason = """
+A panel card has no via: its members span at least two vendors, and `create` refuses a via on a card with a
+member of another vendor than the via's. `c['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁhandle_panel_run: self.record_provider_failure(r, c['via']) -> self.record_provider_failure(r, )"
+code = '''
+"""Inside a tx. Keep member reports; only a complete synthesis reaches the gate."""
+if r['provider_failure']:
+self.record_provider_failure(r, c['via'])'''
+reason = """
+A panel card has no via: its members span at least two vendors, and `create` refuses a via on a card with a
+member of another vendor than the via's. `c['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁhandle_panel_run: ...wn_key(r['vendor'], c['via']),)) -> ...wn_key(r['vendor'], None),)) (39f3cb0d)"
+code = '''
+return 1
+self.conn.execute('DELETE FROM meta WHERE key=?', (heads.cooldown_key(r['vendor'], c['via']),))'''
+reason = """
+A panel card has no via: its members span at least two vendors, and `create` refuses a via on a card with a
+member of another vendor than the via's. `c['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁhandle_panel_run: ...wn_key(r['vendor'], c['via']),)) -> ...wn_key(r['vendor'], ),)) (d702d937)"
+code = '''
+return 1
+self.conn.execute('DELETE FROM meta WHERE key=?', (heads.cooldown_key(r['vendor'], c['via']),))'''
+reason = """
+A panel card has no via: its members span at least two vendors, and `create` refuses a via on a card with a
+member of another vendor than the via's. `c['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁfailover: ...nd(self.cfg, other, head['model'], head['effort'], c['workdi -> ...nd(self.cfg, other, None, head['effort'], c['workdir'], r['r (319fffa7)"
+code = "heads.command(self.cfg, other, head['model'], head['effort'], c['workdir'], r['run_dir'],"
+reason = """
+The built command is thrown away: the call only asks whether the other vendor's binary exists, and its argument
+`model` goes nowhere but into that command."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁfailover: ...her, head['model'], head['effort'], c['workdir'], r['run_dir -> ...her, head['model'], None, c['workdir'], r['run_dir'], (c9e8d57d)"
+code = "heads.command(self.cfg, other, head['model'], head['effort'], c['workdir'], r['run_dir'],"
+reason = """
+The built command is thrown away: the call only asks whether the other vendor's binary exists, and its argument
+`effort` goes nowhere but into that command."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁfailover: ...'], head['effort'], c['workdir'], r['run_dir'], -> ...'], head['effort'], None, r['run_dir'], (fed0cc1e)"
+code = "heads.command(self.cfg, other, head['model'], head['effort'], c['workdir'], r['run_dir'],"
+reason = """
+The built command is thrown away: the call only asks whether the other vendor's binary exists, and its argument
+`workdir` goes nowhere but into that command."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁfailover: json.loads(c['deny_tools']), via=c['via']) -> json.loads(c['deny_tools']), via=None)"
+code = "json.loads(c['deny_tools']), via=c['via'])"
+reason = """
+The other vendor is allowed only for a card without a via, since a via runs heads on its own vendor alone, so
+`c['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁfailover: json.loads(c['deny_tools']), via=c['via']) -> json.loads(c['deny_tools']), )"
+code = "json.loads(c['deny_tools']), via=c['via'])"
+reason = """
+The other vendor is allowed only for a card without a via, since a via runs heads on its own vendor alone, so
+`c['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁfailover: return True -> return False"
+code = '''
+'reason': r['provider_failure']})
+return True'''
+reason = """
+The card has just gone to the queue, so its version is no longer the one `c` holds. The caller goes on to
+`fail`, whose compare-and-swap of `c` misses and writes neither the card nor an event, and returns 1 as after a
+failover."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁfailover: return False -> return True"
+code = '''
+'reason': r['provider_failure']})
+return True
+return False'''
+reason = """
+The line is never reached: the card was read in the same write transaction, which no other writer enters, so
+the compare-and-swap cannot miss."""

@@ -44,9 +44,9 @@ cargo-mutants does not read Python.
    in `THIRD_PARTY_NOTICES.md`. The runtime lock and the Rust crates keep the list of `deny.toml`.
    `cargo xtask arch` enforces both (`TEST_LICENSES` in `xtask/src/pytree.rs`).
 3. **The run.** Workflow `hive-mutants.yml` mutates every module of `hive-py/hive/` weekly on
-   `main`, the named modules on demand, and one small module on a pull request that changes the
-   workflow, its scripts or the test lock; that pull request first runs the unmutated suite of the
-   copied tree to its end. It is not a required check. `ci/hive_mutants.py` cuts the functions into
+   `main`, the named modules or functions on demand, and one small module on a pull request that
+   changes the workflow, its scripts or the test lock; that pull request first runs the unmutated
+   suite of the copied tree to its end. It is not a required check. `ci/hive_mutants.py` cuts the functions into
    shards, each a job, and turns mutmut's results into the files of cargo-mutants, which
    `ci/mutants_summary.py` merges into one summary. No mutant is reported without its file and line.
 4. **What fails it.** A missed mutant does not. A shard whose unmutated suite fails, or that tests no

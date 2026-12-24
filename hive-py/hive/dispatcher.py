@@ -810,8 +810,7 @@ class Dispatcher:
     @staticmethod
     def scheduled_wait(c):
         """Unchanged results are expected while waiting for an external event."""
-        return (c['recheck_every'] is not None or c['kind'] == 'recurring'
-                or c['card_class'] == 'series_run')
+        return c['recheck_every'] is not None or c['card_class'] == 'series_run'
 
     def repeated_report(self, c, r):
         if self.scheduled_wait(c):
