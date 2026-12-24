@@ -11,6 +11,7 @@ mod support {
 }
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -639,6 +640,53 @@ fn download_streams_a_file_from_the_file_base() {
     assert_eq!(
         fake.calls("file_1.oga")[0].path,
         "/file/bot123456:TEST/voice/file_1.oga"
+    );
+}
+
+#[test]
+fn an_answer_of_several_megabytes_is_read_whole() {
+    let fake = FakeBotApi::start();
+    let text = "A ribbon \u{2014} \u{1f380} ".repeat(250_000);
+    fake.script("getMe", ok(json!({ "id": 7, "username": text })));
+    let me = client(&fake).get_me().expect("getMe");
+    assert!(text.len() > 4_000_000, "{}", text.len());
+    assert!(me.username.is_some_and(|name| name == text));
+}
+
+#[test]
+fn answer_headers_up_to_the_connection_buffer_are_read_and_longer_ones_are_refused_as_such() {
+    let answer_with = |padding: usize| {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}/bot", server.local_addr().expect("addr"));
+        let answering = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().expect("accept");
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // `getMe` posts the two bytes `{}`.
+            while !seen.ends_with(b"\r\n\r\n{}") {
+                let n = stream.read(&mut chunk).expect("read");
+                assert_ne!(n, 0, "the request ends early");
+                seen.extend_from_slice(&chunk[..n]);
+            }
+            let body = r#"{"ok":true,"result":{"id":7}}"#;
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-Padding: {}\r\n\r\n{body}",
+                body.len(),
+                "p".repeat(padding)
+            );
+            // The client may hang up on headers it refuses.
+            let _ = stream.write_all(answer.as_bytes());
+        });
+        let me = Client::new(Config::new(TOKEN, Some(&base))).get_me();
+        answering.join().expect("server");
+        me
+    };
+    assert_eq!(answer_with(16_000).expect("16,000 bytes").id, 7);
+    let err = answer_with(20_000).expect_err("20,000 bytes");
+    assert_eq!(err.kind, ErrorKind::InvalidResponse);
+    assert!(
+        err.to_string().contains("response headers too large"),
+        "{err}"
     );
 }
 
