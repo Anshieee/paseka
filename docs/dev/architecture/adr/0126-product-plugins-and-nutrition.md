@@ -75,7 +75,7 @@ Relates to: ADR-0002 (module classes), ADR-0016 (the engine loads no Hermes plug
   checkbox while its check fails. This record defines the package those scenarios check.
 
 The word "module" already means a crate in this repository. This record says **product plugin**
-(the owner's "модуль"/"плагин" of the dashboard), or plugin for short.
+(what the owner calls a "module" or a "plugin" of the dashboard), or plugin for short.
 
 ## Decision
 

@@ -43,7 +43,7 @@ ADR-0133); its package is `plugins/finances/`. It is off by default.
 |---|---|
 | `txn` | `kind` (`expense`, `income`, `deposit`, `deposit_back`, `debt`, `debt_back`, `transfer`), the amount as an integer in minor units with its ISO 4217 currency (never a float), `at`, `day`, a category, the place or counterparty, the owner's words verbatim, `origin` (`chat`, `receipt`, `order`, `salary`, `import`, `web`), `source_ref` (receipt number, order id), the archive id of a receipt photo, revisions |
 | `txn_item` | the lines of a receipt or an order: name, quantity, amount |
-| `category` | the owner's categories, with a seed set he edits (продукты, еда вне дома, транспорт, дом, одежда, здоровье, связь и подписки, налоги, комиссии, прочее) |
+| `category` | the owner's categories, with a seed set he edits (groceries, eating out, transport, home, clothes, health, phone and subscriptions, taxes, fees, other) |
 | `income_plan` | an expected income (salary): name, the expected day of the month, the currency; never an amount the owner did not say |
 | `waiting` | open questions with options |
 
@@ -69,7 +69,7 @@ guess.
   or the ride is over, with the final amount. This is a skill rule with an eval (`.capture`), not
   a hook in the core. The order tools differ by install.
 - **Salary.** An `income_plan` row makes a schedule of the plugin: on the expected day the
-  assistant asks one question ("пришла зарплата? сумма и дата?"). The answer logs the income. No
+  assistant asks one question ("has the salary come? the amount and the date?"). The answer logs the income. No
   answer repeats the question the next day, at most three times. The amount is never guessed or
   carried over from last month.
 - **Web.** Add, correct and delete a record. The "Waiting for you" answers.
@@ -101,7 +101,7 @@ ADR-0144 item 11.
 
 `.capture` (chat phrases, receipts, an order record), `.zeros` (no invented, lost or duplicate
 record; a deposit is never an expense; no currency mixed in a sum without a rate), `.query`
-("сколько я потратил на такси в ноябре"), `.rights`, `.toggle`, `.injection` (receipt text is
+("how much did I spend on taxis in November"), `.rights`, `.toggle`, `.injection` (receipt text is
 data), and `.privacy` (no amount in an outward document).
 
 ### 8. Phases
@@ -121,7 +121,7 @@ data), and `.privacy` (no amount in an outward document).
 3. The visualisation: by category and over time both, as in section 4. Default: both.
 4. The salary: which day of the month to ask, and in which currency. Default: no plan until the
    owner names the day.
-5. Deposits and debts in this module, as balances «Долги и залоги»? Default: yes.
+5. Deposits and debts in this module, as balances "Debts and deposits"? Default: yes.
 6. Budgets or limits per category: out of scope now? Default: out.
 7. Bank statements (CSV or PDF import): later? Default: later, its own card.
 
@@ -130,14 +130,14 @@ data), and `.privacy` (no amount in an outward document).
 Through the secretary, msg 15140 and 15142:
 
 1. Import the ledger: yes, once, with a preview; the ledger in the notes is then frozen (phase 4).
-2. Main currency and rates: «Нужна настройка - по умолчанию евро». The main currency is a plugin
+2. Main currency and rates: "A setting is needed, euro by default". The main currency is a plugin
    setting in Settings → Plugins, EUR by default; each record keeps its own currency and amount, and
    totals and charts convert at the ECB rate of the record's day. The ECB publishes no RSD rate;
    ADR-0144 section 7 takes the National Bank of Serbia's middle rate for it.
 3. Both visualisations, by category and over time (default).
 4. The salary: about the 27th of each month, in EUR (phase 3; the amount the owner named is his
    data, kept in his install, not in this repository).
-5. Deposits and debts in this module as balances «Долги и залоги» (default).
+5. Deposits and debts in this module as balances "Debts and deposits" (default).
 6. Budgets: out of scope (default).
 7. Bank statements: later, their own card (default).
 

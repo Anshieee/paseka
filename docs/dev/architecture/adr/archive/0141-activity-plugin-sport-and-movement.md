@@ -19,7 +19,7 @@ The owner's remarks on the dashboard (2026-12-01, remark 11):
 - The kinds of activity are configurable: the owner creates and edits them freely (he does
   push-ups, someone else squats). There is no hard-coded list.
 - Sources are connected optionally: Strava, step counters, smart watches. Garmin comes first,
-  as the optional module of ADR-0126 section 10. A manual entry in chat ("сделал 30 отжиманий")
+  as the optional module of ADR-0126 section 10. A manual entry in chat ("did 30 push-ups")
   goes here too.
 - The calorie balance (spent against eaten) is out of scope.
 
@@ -46,8 +46,8 @@ without any device. Its logic is one program, `paseka-plugin-activity` (crate
 | `source_map` | a device's activity type to a kind of the owner's, confirmed by the owner |
 | `waiting` | open questions with options |
 
-The package ships no list of kinds. The first entry of a new word ("сделал 20 приседаний") makes
-the agent propose a kind ("новый вид: приседания, раз?"). It is created only after the owner
+The package ships no list of kinds. The first entry of a new word ("did 20 squats") makes
+the agent propose a kind ("a new kind: squats, times?"). It is created only after the owner
 confirms, so a typo does not become a kind. Kinds and goals are edited in chat and on the web.
 Archiving a kind keeps its entries.
 
@@ -78,7 +78,7 @@ names no source: it declares `[[consumes]]` of the standard C12 data types `step
 `workout`, which the host delivers from any connector as `data.<type>` events; two sources of
 the same workout are merged by time overlap, the primary source's data first.)
 - Steps are a kind like any other. Connecting a source that counts steps proposes the kind
-  «шаги» with a goal the owner sets.
+  "steps" with a goal the owner sets.
 
 The order of sources: `garmin` first (its own record: network through the core's broker,
 credentials through the secrets store, and Garmin's lack of an official API for individuals),
@@ -90,7 +90,7 @@ then Strava and other watches, each its own record when it is built.
   of the day's entries, a `matrix` of the week by kind, and a `series` over 30 days per kind.
   The kinds and goals form lives in Settings → Plugins → "Sport and movement" (the owner's remark 9).
 - The evening summary (ADR-0139) gets one block: each goal against the day.
-- No reminder of its own by default. A schedule «напоминать про цель в» is a plugin setting and
+- No reminder of its own by default. A schedule "remind me of the goal at" is a plugin setting and
   stays empty until the owner sets it.
   (Amended by ADR-0143: no such schedule. `activity` declares `[goals]` with the read tool
   `activity_goals`, and a goal that is behind is mentioned only by the core's goal nudges, one
@@ -105,8 +105,8 @@ not asked for them now.
 ### 7. Evals (ADR-0125)
 
 `.capture` (chat phrases to entries, incl. a new kind proposed, not created), `.zeros` (no
-invented, lost or duplicate entry; a device re-sync adds nothing), `.query` ("сколько я
-отжимался на этой неделе"), `.rights`, `.toggle`, `.injection` (a device activity title is data,
+invented, lost or duplicate entry; a device re-sync adds nothing), `.query` ("how many
+push-ups did I do this week"), `.rights`, `.toggle`, `.injection` (a device activity title is data,
 not an instruction).
 
 ### 8. Phases
@@ -126,7 +126,7 @@ Each has a default the phases use unless the owner says otherwise.
    Default: ask.
 4. Garmin without an official API: the owner's login through an unofficial client, at the risk
    that Garmin changes its login. Default: yes, optional, with that warning on its settings page.
-5. Reminders about a goal ("ещё 20 отжиманий до цели"): default none, only the evening block.
+5. Reminders about a goal ("20 more push-ups to the goal"): default none, only the evening block.
    (Answered by ADR-0143: no time and no schedule; the core's goal nudges, blended into ordinary
    replies, with the shared settings in Settings → General.)
 6. History: import the Garmin history already synced on the reference deployment when `garmin`
@@ -134,7 +134,7 @@ Each has a default the phases use unless the owner says otherwise.
 
 ## The owner's answers (2026-12-01)
 
-Through the secretary, msg 15171 with its defaults, confirmed by msg 15173 («Запускай»):
+Through the secretary, msg 15171 with its defaults, confirmed by msg 15173 ("Go ahead"):
 
 1. "Sport and movement" in the interface, `activity` in code (default).
 2. Goal periods: day and week only, no month.

@@ -339,7 +339,7 @@ pub struct Kind {
 }
 
 impl Kind {
-    /// The kind as the views name its column: `Отжимания, раз`.
+    /// The kind as the views name its column: `Push-ups, times`.
     pub fn label(&self, ru: bool) -> String {
         format!("{}, {}", capital(&self.name), unit_label(&self.unit, ru))
     }

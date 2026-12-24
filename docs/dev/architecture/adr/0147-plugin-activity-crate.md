@@ -19,7 +19,7 @@ ADR-0141 makes "Sport and movement" a product plugin and asks for its program as
 `crates/plugin-activity`, with a record like ADR-0133. Its phase 1 is manual only: the owner's
 own kinds of activity, goals per kind by day or week, entries from the chat and the web, the web
 tab and the block of the evening summary. The owner's answers (2026-12-01, msg 15171 and 15173,
-«Запускай») take the defaults of ADR-0141: the name and the id, goal periods day and week only,
+"Go ahead") take the defaults of ADR-0141: the name and the id, goal periods day and week only,
 a question when a manual entry and a device's describe the same thing, Garmin optional, no
 reminder of its own (ADR-0143), the Garmin history imported once with a preview. Kinds are the
 owner's data with no list in the package; the calorie balance is out of scope.
@@ -47,7 +47,7 @@ owner's data with no list in the package; the calorie balance is out of scope.
    `source_map` (empty until phase 2) and `waiting`.
 5. **A new kind is a question.** `activity_log` with a kind the owner has not got (by name or
    alias, archived ones included) stores nothing: it opens one question in `waiting` holding the
-   entry's draft and the proposed kind («Новый вид: «приседания», раз? Записать 20?», options
+   entry's draft and the proposed kind ("A new kind: 'squats', times? Log 20?", options
    create or not) and answers `asked`. The first answer, from the web or the chat, creates the kind
    and logs the entry once; «no» drops the draft; a later answer is `conflict`. A kind the owner
    asks for in so many words is created by `activity_kind_upsert`.
@@ -81,7 +81,7 @@ owner's data with no list in the package; the calorie balance is out of scope.
    it exists. Its component is a `catalogue` of `activity_kinds`: each kind with its unit, how a
    day adds up and its daily and weekly goal, edited in place through `activity_kind_upsert`;
    a search for a name the owner has not got answers it as a new kind to fill in, so the owner's
-   own «Сохранить» is the confirmation. The client's `catalogue` takes a field's label and its
+   own "Save" is the confirmation. The client's `catalogue` takes a field's label and its
    choices from an entry's `labels` and `choices` objects when the plugin gives them, in the
    asked language. A `stat` component without `metric` whose answer has an array `stats`
    (items `{id, title, stat}`) shows one stat per item: the goals are the owner's data, so the
@@ -137,7 +137,7 @@ through that plugin's declared read tools, relayed by the host.
     that kind and day follow it («keep mine» skips them, the others count). A device entry is
     never a duplicate of the owner's within five minutes: it is this question.
 16. **A device title is data.** The activity's title is kept in `title` and shown; the entry's
-    words are neutral («Garmin: бег»), and no kind, question or instruction comes from a title.
+    words are neutral ("Garmin: running"), and no kind, question or instruction comes from a title.
     Entries answer `source` (`garmin`) and their `detail` names it, so the tab labels them.
 17. **The store** gains `0002-sources.sql`: `entry.held`, `entry.title`, a unique `source_ref`,
     `waiting.about_ref`, and the tables `source_pending`, `source_skip` and `source_event`. The

@@ -97,8 +97,8 @@ class ModelResponseError(ValueError):
         self.raw = raw
 
 
-JSON_ONLY = ('\n\nНАПОМИНАНИЕ: предыдущий ответ не разобран. Верни только один JSON-объект '
-             '{"cancel":[...],"decisions":[...]} без markdown-ограды, пояснений и текста до или после.')
+JSON_ONLY = ('\n\nREMINDER: the previous answer could not be parsed. Return only one JSON object '
+             '{"cancel":[...],"decisions":[...]} without a markdown fence, explanations or any text before or after it.')
 FENCE = re.compile(r'```[A-Za-z0-9_-]*[ \t]*\r?\n?(.*?)```', re.S)
 SECRET = re.compile(r'(?i)(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}'
                     r'|xox[abpr]-[A-Za-z0-9-]{8,}|\b\d{6,}:[A-Za-z0-9_-]{30,}'

@@ -47,7 +47,7 @@ function called on the last line, so a truncated download runs nothing.
 - Answers: language, bot token, owner id, bot name, each with a flag. Prompts and answers go
   through `/dev/tty`; the token is read without echo and never printed. The language is asked first,
   its default `engine.language` of the current `paseka.toml`, else `ru` for a `LANG` starting `ru`
-  and `en` otherwise; it picks the default name (`Ботик` for `ru`, `Buzz` for `en`) and the text of
+  and `en` otherwise; it picks the default name (a Russian diminutive of "bot" for `ru`, `Buzz` for `en`) and the text of
   a SOUL.md the script writes only when none exists. A rerun keeps the current language, token, id
   and name by default, also without a terminal.
 - Files: `paseka.toml` from the one template `deploy/paseka.toml.in`, with the paths of

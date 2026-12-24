@@ -1431,8 +1431,8 @@ fn the_assistants_settings_live_in_settings_with_the_warning() {
 
 #[test]
 fn a_stat_never_says_unknown_twice() {
-    // The owner's remark 10 (2026-12-01): an empty day's tile said «неизвестно» and, under its
-    // target, «не известно» again. No value is a dash with the word only as its title, and a
+    // The owner's remark 10 (2026-12-01): an empty day's tile said "unknown" and, under its
+    // target, "not known" again. No value is a dash with the word only as its title, and a
     // state the plugin could not judge gets no line.
     let views = asset_text("/views.js");
     // One stat is drawn by `drawStat`, which the stat renderer calls per stat (ADR-0147).
@@ -1475,7 +1475,7 @@ fn the_models_page_compares_models_not_aliases() {
 
 #[test]
 fn the_save_button_does_not_squeeze_the_model_list() {
-    // With "Сохранить" shown the list was left ~125 px and cut the name to «claude-sonn…»: the
+    // With "Save" shown the list was left ~125 px and cut the name to «claude-sonn…»: the
     // button wraps under the list instead, and the list keeps a basis for a whole model name.
     let css = asset_text("/base.css");
     let control = css
@@ -1494,7 +1494,7 @@ fn the_save_button_does_not_squeeze_the_model_list() {
 #[test]
 fn the_views_draw_a_money_tab() {
     // ADR-0144 section 9: a stat without a target shows its note (C12 0.1.2 `Stat.note`), not
-    // «цель не задана»; a ledger record shows its `detail` line and, in a month's ledger, its
+    // "no target set"; a ledger record shows its `detail` line and, in a month's ledger, its
     // day; a list item's `share` is a bar; the columns keep the order the tool answers in
     // `metrics`; the tab's "Waiting for you" reads the `open` questions a plugin's waiting tool answers.
     let views = asset_text("/views.js");
@@ -1604,7 +1604,7 @@ fn the_views_draw_the_owners_goals_and_a_settings_form() {
 fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
     // ADR-0143 section 4, phase 3: Settings → General shows the block "Goal nudges"
     // (switch, how often, a checkbox per enabled plugin with
-    // goals, the lone message, N and M under «Подробнее»), and the quiet window sits in the block
+    // goals, the lone message, N and M under "More"), and the quiet window sits in the block
     // Time beside the day start; the settings search has a row for each of them.
     let text = asset_text;
     let body = |src: &str, head: &str| {
@@ -1664,8 +1664,8 @@ fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
 #[test]
 fn a_refused_core_setting_says_it_was_not_saved() {
     // Live on 5wce: N = 9 was refused by the host and the note under "Goal nudges" said
-    // «Не показано: …», the label of a block that failed to draw. A refusal is a save that did not
-    // work, said as the plugins' settings say it: «Не получилось: …».
+    // "Not shown: …", the label of a block that failed to draw. A refusal is a save that did not
+    // work, said as the plugins' settings say it: "It did not work: …".
     let app = asset_text("/app.js");
     let core_save = app
         .split("function coreSave(key, value, note) {")

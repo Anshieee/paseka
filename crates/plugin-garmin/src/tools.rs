@@ -736,7 +736,7 @@ fn open(conn: &Connection, ctx: &Ctx) -> Result<Vec<Value>, Fail> {
 }
 
 /// `garmin_waiting`: the open questions, or the owner's answer to one; the first answer counts.
-/// «Загрузить» imports the history (the network is used only then).
+/// "Import" imports the history (the network is used only then).
 fn waiting(
     conn: &mut Connection,
     ctx: &Ctx,

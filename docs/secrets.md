@@ -3,7 +3,7 @@
 Stash level 1 ([ADR-0128](dev/architecture/adr/0128-stash-level-1.md)) keeps passwords, tokens
 and keys out of the chat, the engine's journal and the model's context:
 
-1. Send `/secret` to the bot. It answers with a button `🔐 Add a secret` (`🔐 Добавить секрет`);
+1. Send `/secret` to the bot. It answers with a button `🔐 Add a secret` (in the install's language);
    the link works once, for 15 minutes. Open it in Telegram on a **phone or in Telegram
    Desktop**; the form does not work from **Telegram Web**, so a secret cannot be saved there.
 2. The button opens a form (a static page on GitHub Pages, `stash.form_url` names another): a

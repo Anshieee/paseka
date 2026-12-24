@@ -103,7 +103,7 @@ fn kind_of(word: &str) -> Option<(&'static str, Option<&'static str>)> {
 }
 
 /// The amount and currency of a ledger amount field: one number, at most one currency word or
-/// sign, nothing else (`11`, `17.77`, `35000 RSD`, `€ 12`, `12,50 евро`).
+/// sign, nothing else (`11`, `17.77`, `35000 RSD`, `€ 12`, `12,50 euro`).
 fn amount_of(field: &str) -> Result<(String, Option<&'static str>), String> {
     let mut spaced = String::new();
     for c in field.chars() {

@@ -1,1 +1,1 @@
-"""Hive (Улей): the secretary's own swarm task board."""
+"""Hive: the secretary's own swarm task board."""

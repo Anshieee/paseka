@@ -90,7 +90,7 @@ its settings, its skills, its store and its package with the program, then forge
 wrote into the shared types, such as weigh-ins, stays. It removes only an own plugin; one of
 paseka's own is turned off instead.
 
-## Nutrition (food and КБЖУ)
+## Nutrition (food, calories and macros)
 
 The plugin `nutrition` (ADR-0133, [`plugins/nutrition`](../plugins/nutrition/README.md)) is a food
 journal. You tell the assistant what you ate in the chat, and it writes the meals straight into the
@@ -112,14 +112,14 @@ turning a plugin on sends nothing unasked.
 ## Finances ("Finances")
 
 The plugin `finances` (ADR-0142, ADR-0144, ADR-0148, [`plugins/finances`](../plugins/finances/README.md)) is a
-money journal. Tell the assistant what you spent or got ("такси 12 евро"), and it stores the record
+money journal. Tell the assistant what you spent or got ("taxi 12 euro"), and it stores the record
 with your words, its category and its currency. It never guesses: without an amount or a currency it
 stores nothing and asks, and the question also waits under "Waiting for you". Send a photo of a receipt and
 the assistant logs it once with its shop, number and lines (the photo stays in your archive; the
 same receipt twice is refused, and a purchase you already named gets the receipt attached). An
 order the assistant places for you (food, a taxi) is logged by it once delivered or over, with the
-final amount and its lines, marked «заказ секретаря» on the tab. Deposits you paid and debts
-are balances («Мне должны», «Я должен»), never expenses. Every record keeps its own currency; the
+final amount and its lines, marked "assistant's order" on the tab. Deposits you paid and debts
+are balances ("Owed to me", "I owe"), never expenses. Every record keeps its own currency; the
 totals are in the main currency, a setting of the plugin in Settings → Plugins → "Finances" (EUR by
 default), converted at the reference rate of the record's day (the ECB's; for the dinar the
 National Bank of Serbia's, since the ECB publishes none), which the assistant fetches and stores.
@@ -138,12 +138,12 @@ a daily budget you set in Settings → Plugins → "Finances" (`daily_budget`), 
 
 The plugin `activity` (ADR-0141, ADR-0147, [`plugins/activity`](../plugins/activity/README.md))
 keeps your activity journal with kinds you make yourself: nothing is built in. Tell the assistant
-what you did ("сделал 30 отжиманий"), and it stores the entry with your words. A kind you have not
-got yet is a question, never a kind: it is created only after your yes, in the chat or under «Ждёт
-вас». An amount is never guessed, and the same kind and amount within five minutes is taken for a
+what you did ("did 30 push-ups"), and it stores the entry with your words. A kind you have not
+got yet is a question, never a kind: it is created only after your yes, in the chat or under "Waiting
+for you". An amount is never guessed, and the same kind and amount within five minutes is taken for a
 duplicate unless you say it was another set. Goals are by day or by week (Monday to Sunday); a day
-without an entry counts as 0. Kinds and goals are also edited in Settings → Plugins → «Спорт и
-движение». Its tab shows one block per goal with what remains, the day's entries and the week by
+without an entry counts as 0. Kinds and goals are also edited in Settings → Plugins → "Sport and
+movement". Its tab shows one block per goal with what remains, the day's entries and the week by
 kind; its block in the evening summary is each goal against the day. Steps and
 workouts come from any connected data connector (Garmin below) by type; the calorie balance is out
 of scope. Its rows in the calendar are "Sport / steps" (the day's steps against the steps goal,

@@ -625,8 +625,8 @@ Run `paseka status` and `steps` as `<PASEKA_USER>` after the third and the sixth
 
 Expected:
 
-- `/model`: `Текущая: ` and `<ROUTE_MAIN>` in code.
-- `/model <ROUTE_KEY>`: `Модель изменена на ` and `<ROUTE_KEY>` in code, then the line about the
+- `/model`: the current-model line ("Current: ") with `<ROUTE_MAIN>` in code.
+- `/model <ROUTE_KEY>`: the switched text ("Model switched to ") with `<ROUTE_KEY>` in code, then the line about the
   session scope; `paseka status` reads `route <ROUTE_KEY>` in its `session:` line.
 - `switched`: the reply; its step on `<VENDOR_KEY>` and `<MODEL_KEY>`. The running turn keeps
   its route; every later turn reads the stored alias (ADR-0028 section 5).
@@ -636,7 +636,7 @@ Expected:
   reads `last turn: <turn> failed at <time>: ...` naming `bad_request`.
 - `/model <ROUTE_MAIN>`: the switched text; `paseka status` reads `route <ROUTE_MAIN>`.
 
-Pass: each answer as above. Fail: `Ошибка: ` and an engine error on a valid alias, a step of
+Pass: each answer as above. Fail: the error reply ("Error: ") with an engine error on a valid alias, a step of
 `switched` on `<VENDOR_SUB>`, or a `never` turn that ran.
 
 Roll back: the last message is the roll back; `/new` also returns the key to

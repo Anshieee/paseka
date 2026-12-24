@@ -34,7 +34,7 @@
     },
     "currency": {
      "type": "string",
-     "description": "ISO 4217 code (EUR, RSD, USD, ...) the owner named or clearly meant ('евро' is EUR)."
+     "description": "ISO 4217 code (EUR, RSD, USD, ...) the owner named or clearly meant ('euro' in any language is EUR)."
     },
     "category": {
      "type": "string",
@@ -168,7 +168,7 @@
     },
     "currency": {
      "type": "string",
-     "description": "ISO 4217 code (EUR, RSD, USD, ...) the owner named or clearly meant ('евро' is EUR)."
+     "description": "ISO 4217 code (EUR, RSD, USD, ...) the owner named or clearly meant ('euro' in any language is EUR)."
     },
     "category": {
      "type": "string",

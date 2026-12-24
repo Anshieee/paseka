@@ -1,4 +1,4 @@
-# nutrition — Питание и КБЖУ
+# nutrition: Nutrition, calories and macros
 
 The first product plugin of paseka (ADR-0126 section 11, ADR-0133). The program
 `paseka-plugin-nutrition` (crate `crates/plugin-nutrition`) keeps the owner's food journal: a

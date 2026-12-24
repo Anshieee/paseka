@@ -20,8 +20,8 @@ the amendment of 2026-12-11 at the end is the part in CI.
 ## Context
 
 - The owner asked for evals of the whole product: install, synthetic fill, garden fill (memory
-  chain: archive, forest, seedbed (рассада), garden), queries, the Hive
-  (Улей) alone and in parallel, A2A when it lands, injections. CI (`docs/dev/testing.md`) runs
+  chain: archive, forest, seedbed, garden), queries, the Hive
+  alone and in parallel, A2A when it lands, injections. CI (`docs/dev/testing.md`) runs
   every check without a model or money (`ci/install_run.py`, `ci/bootstrap_run.py`,
   `ci/night_run.py`, `garden-eval`); two manual runbooks reach real services
   (`docs/dev/runbooks/engine-live-smoke.md`, `docs/dev/runbooks/garden-gold.md`); two hand-run

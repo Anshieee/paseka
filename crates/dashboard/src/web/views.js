@@ -63,7 +63,7 @@ window.PasekaViews = (function () {
 
   const UNITS = ['kcal', 'kj', 'g', 'mg', 'mcg', 'ml', 'l', 'pct', 'percent', 'share', 'min', 'h', 'km', 'm', 'kg', 'count'];
 
-  // `energy_kcal` -> {label: 'Energy' ('Энергия'), unit: 'kcal' ('ккал')}: a known nutrient
+  // `energy_kcal` -> {label: 'Energy', unit: 'kcal'}, both in the asked language: a known nutrient
   // by its `nutrient_*` string, any other key by its own words.
   function metricLabel(key) {
     const parts = String(key).split('_');
@@ -142,7 +142,7 @@ window.PasekaViews = (function () {
     return latest ? h('div.fold-box', null, button, ul) : h('div.fold-box', null, ul, button);
   }
 
-  // A unit as the language writes it: `kcal` is «ккал» in Russian.
+  // A unit as the language writes it: `kcal` has a Russian form.
   function unitText(unit) {
     if (!unit) return '';
     const known = t('unit_' + unit);
@@ -223,14 +223,14 @@ window.PasekaViews = (function () {
     const known = stat.value !== null && stat.value !== undefined;
     box.classList.add('state-' + state);
     // No value is a dash, never 0 and never the word "unknown"; a state the plugin could not
-    // judge gets no line (the owner, 2026-12-01: "неизвестно" was shown twice).
+    // judge gets no line (the owner, 2026-12-01: "unknown" was shown twice).
     append(box, [
       h('p.stat-line', null,
         known
           ? h('span.stat-value', null, num(stat.value, digits), unit ? h('span.stat-unit', { text: ' ' + unit }) : null)
           : h('span.stat-value.is-unknown', { title: t('unknown') }, '—')),
       // A stat without a target may carry a note instead (C12 0.1.2 `Stat.note`: the period, or a part left
-      // out), so a money total does not read «цель не задана».
+      // out), so a money total does not read "no target set".
       h('p.stat-target', { text: !stat.target && stat.note ? String(stat.note) : targetText(stat.target, unit) }),
       state !== 'unknown' ? h('p.stat-state', { text: t('state_' + state) }) : null,
     ]);

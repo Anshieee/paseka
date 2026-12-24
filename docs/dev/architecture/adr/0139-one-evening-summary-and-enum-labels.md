@@ -14,11 +14,11 @@ event kind)
 
 The owner's remarks on the dashboard (2026-11-30):
 
-- Remark 8: the nutrition tab has "Вечерняя сводка в", nutrition's `[[setting]] summary_time` and
+- Remark 8: the nutrition tab has "Evening summary at", nutrition's `[[setting]] summary_time` and
   its `[[schedule]] evening-summary`. There must be one evening summary for the owner: its time in
   the core's settings, each module adding its own block to it (nutrition: the day's totals against
-  the targets), not a message of its own. The module's tab keeps only its own question ("Спрашивать,
-  что я ел, в"). If there is no common mechanism yet, the minimum: a core key `summary_time`, and
+  the targets), not a message of its own. The module's tab keeps only its own question ("Ask what I
+  ate at"). If there is no common mechanism yet, the minimum: a core key `summary_time`, and
   nutrition builds its block for it.
 - Remark 7: an `enum` setting shows its raw value (`fixed`). Every enum value is to be shown with
   a label in the interface's language. (An enum with one value is already hidden by the client.)
@@ -97,7 +97,7 @@ through the agent's usual reply to Telegram; the host never messages the owner i
 C12 `Setting.option_labels` (`OptionLabels`, TOML `option_labels_en` and `option_labels_ru`) gives
 one label per value of `options`, in order; the host answers them in the asked language as
 `SettingEntry.option_labels`; the web shows the label and sends the value; a value without a label
-is shown as itself. Nutrition labels `fixed` "Fixed range" / "Фиксированный диапазон". C12 goes to
+is shown as itself. Nutrition labels `fixed` "Fixed range" and its Russian translation. C12 goes to
 0.1.1 (additive) and nutrition declares it.
 
 ## Consequences

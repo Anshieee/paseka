@@ -109,7 +109,7 @@ plugins. Nothing passed a plugin a secret. A `[[schedule]]` with only `every` ma
    - `garmin_history` (write): `preview` (workouts by type since when, and the days of steps it
      would read; nothing stored) and `import` (every workout, and the steps of the setting
      `history_days`, 60 by default). The first sync that succeeds opens one question on "Waiting for you"
-     (`garmin_waiting`) with that preview; «Загрузить» imports. An import changes nothing twice.
+     (`garmin_waiting`) with that preview; "Import" imports. An import changes nothing twice.
    - `garmin_history` `import_files`: Garmin's JSON as the API answers it (workouts, and day
      files with `calendarDate` and `totalSteps`), put by the operator into `import/` of the
      plugin's state directory. It is stored as a sync stores it, without the network or the key.
