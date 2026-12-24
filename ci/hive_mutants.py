@@ -11,7 +11,11 @@ pytest options of mutmut's runs, so that one run names every test they break.
 
 ``python3 ci/hive_mutants.py convert DIR OUT`` writes mutmut's results in DIR as the
 ``outcomes.json``, ``missed.txt`` and ``timeout.txt`` of cargo-mutants, which
-``ci/mutants_summary.py merge`` reads. It fails when no mutant was tested.
+``ci/mutants_summary.py merge`` reads, and ``tests.json``: the test that killed each caught mutant, and each
+failure under a mutant that did not repeat. It fails when no mutant was tested.
+
+``python3 ci/hive_mutants.py chance SHARDS`` prints the summary's section on the failures that did not repeat,
+counted by test over every ``SHARDS/*/tests.json``.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
@@ -32,6 +37,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SHARD_NODES = 3000
 PRAGMA = "  # pragma: no mutate block"
 NO_TEST = "no covering test"
+# The plugin that repeats a failed test under a mutant, and the file it appends each failure to.
+PLUGIN = "hive_mutants_repeat"
+FAILURES = "failures.jsonl"
 MAX_CHANGE = 60
 # How much of the equal text stays before the change in a line that is cut.
 CONTEXT = 20
@@ -59,15 +67,16 @@ UNCOVERED = (5, 33)
 CONFIG = """\
 [tool.mutmut]
 source_paths = ["hive"]
-also_copy = ["scripts", "texts", "config.example.toml"]
+also_copy = ["scripts", "texts", "config.example.toml", "{plugin}.py"]
 only_mutate = {only}
 pytest_add_cli_args_test_selection = ["tests"]
 # A worker leaves by os._exit, so pytest removes a passed test's directory only under this policy.
-pytest_add_cli_args = ["-p", "no:cacheprovider", "-o", "tmp_path_retention_policy=failed"]
+pytest_add_cli_args = ["-p", "{plugin}", "-p", "no:cacheprovider", "-o", "tmp_path_retention_policy=failed"]
 # The default isolation waits for any child and fails on one that a hive test left behind.
 process_isolation = "forkserver"
+# A test that waits up to 60 s for what a mutant broke fails twice within the limit, multiplier * (constant + usual time).
 timeout_multiplier = 4.0
-timeout_constant = 15.0
+timeout_constant = 30.0
 # `string.wrap` already changes every string; a change of case is no change to SQL.
 disable_mutation_types = ["string.lower", "string.upper"]
 """
@@ -129,6 +138,8 @@ def stage(hive: Path, contracts: Path, dest: Path, shard: list[Function]) -> Non
     for name in ("hive", "tests", "scripts", "texts"):
         shutil.copytree(hive / name, dest / name, ignore=clean)
     shutil.copy(hive / "config.example.toml", dest)
+    shutil.copy(ROOT / "ci" / f"{PLUGIN}.py", dest)
+    (dest / FAILURES).touch()
     wanted = {(f.module, f.node.lineno) for f in shard}
     modules = sorted({f.module for f in shard})
     for module in modules:
@@ -139,7 +150,7 @@ def stage(hive: Path, contracts: Path, dest: Path, shard: list[Function]) -> Non
                 lines[header_line(lines, f.node) - 1] += PRAGMA
         path.write_text("\n".join(lines), encoding="utf-8")
     only = json.dumps([f"hive/{m}" for m in modules])
-    (dest / "pyproject.toml").write_text(CONFIG.format(only=only), encoding="utf-8")
+    (dest / "pyproject.toml").write_text(CONFIG.format(only=only, plugin=PLUGIN), encoding="utf-8")
 
 
 def baseline(staged: Path) -> int:
@@ -168,8 +179,8 @@ def change(original: list[str], mutated: list[str]) -> tuple[int, str]:
     return start, " -> ".join(texts)
 
 
-def mutants(staged: Path, module: str) -> list[tuple[str, int | None]]:
-    """(name, exit code) of each mutant of a module; the name starts with the file and the line."""
+def mutants(staged: Path, module: str) -> list[tuple[str, str, int | None]]:
+    """(mutmut's key, name, exit code) of each mutant of a module; the name starts with the file and the line."""
     path = staged / "mutants" / "hive" / module
     codes = json.loads(Path(f"{path}.meta").read_text(encoding="utf-8"))["exit_code_by_key"]
     if not codes:
@@ -191,21 +202,46 @@ def mutants(staged: Path, module: str) -> list[tuple[str, int | None]]:
         function = local.rpartition("__mutmut_")[0]
         offset, text = change(copy(f"{function}__mutmut_orig", function), copy(local, function))
         note = f"{NO_TEST}: " if code in UNCOVERED else ""
-        out.append((f"hive-py/hive/{module}:{first_line[function] + offset}: {note}{key}: {text}", code))
+        out.append((key, f"hive-py/hive/{module}:{first_line[function] + offset}: {note}{key}: {text}", code))
     return out
 
 
 def convert(staged: Path, out: Path) -> None:
     results = [r for meta in sorted((staged / "mutants" / "hive").glob("*.py.meta"))
                for r in mutants(staged, meta.name.removesuffix(".meta"))]
-    if all(code is None or code in UNCOVERED for _, code in results):
+    if all(code is None or code in UNCOVERED for _, _, code in results):
         raise SystemExit(f"no mutant was tested in {staged}")
-    named = [(name, OUTCOMES.get(code, "Suspicious")) for name, code in results]
+    failures = [json.loads(line) for line in (staged / FAILURES).read_text(encoding="utf-8").splitlines()]
+    killers = {f["mutant"]: f["test"] for f in failures if f["repeated"]}
+    named, killed = [], {}
+    for key, name, code in results:
+        outcome = OUTCOMES.get(code, "Suspicious")
+        if outcome == "CaughtMutant":
+            if key in killers:
+                killed[name] = killers[key]
+            else:
+                # pytest itself failed, not a test twice.
+                outcome = "Suspicious"
+        named.append((name, outcome))
+    names = {key: name for key, name, _ in results}
+    chance = [{"test": f["test"], "mutant": names[f["mutant"]]} for f in failures if not f["repeated"]]
     out.mkdir(parents=True, exist_ok=True)
     for file, outcome in (("missed.txt", "MissedMutant"), ("timeout.txt", "Timeout")):
         (out / file).write_text("".join(f"{n}\n" for n, o in named if o == outcome), encoding="utf-8")
     doc = {"outcomes": [{"scenario": {"Mutant": {"name": n}}, "summary": o} for n, o in named]}
     (out / "outcomes.json").write_text(json.dumps(doc), encoding="utf-8")
+    tests = json.dumps({"killed": killed, "chance": chance}, ensure_ascii=False, indent=1)
+    (out / "tests.json").write_text(tests, encoding="utf-8")
+
+
+def chance_section(shards: Path) -> str:
+    """Markdown that names each test with a failure that did not repeat and counts these failures, most first."""
+    counts = Counter(f["test"].replace("`", "'") for path in shards.glob("*/tests.json")
+                     for f in json.loads(path.read_text(encoding="utf-8"))["chance"])
+    rows = [f"- `{test}`: {n}\n" for test, n in sorted(counts.items(), key=lambda c: (-c[1], c[0]))]
+    return (f"\n## Failed by chance ({len(counts)})\n\n"
+            "Tests that failed under a mutant and passed when repeated, with how often; such a failure kills no mutant.\n\n"
+            + "".join(rows))
 
 
 def main(argv: list[str]) -> int:
@@ -219,6 +255,8 @@ def main(argv: list[str]) -> int:
             return baseline(Path(staged))
         case ["convert", staged, out]:
             convert(Path(staged), Path(out))
+        case ["chance", shards_dir]:
+            print(chance_section(Path(shards_dir)), end="")
         case _:
             print(__doc__, file=sys.stderr)
             return 2
