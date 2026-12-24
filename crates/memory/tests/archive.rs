@@ -182,6 +182,82 @@ fn a_body_that_does_not_hash_to_its_id_is_refused_on_read() {
 }
 
 #[test]
+fn long_originals_read_back_whole_and_by_range_around_every_block_edge() {
+    let dir = Scratch::new("long");
+    let mut archive = Archive::open(&dir.file(), own()).unwrap();
+    let text = |len: usize| {
+        let mut bytes = Vec::new();
+        for n in 0.. {
+            bytes.extend_from_slice(format!("Row {n} of the orchard ledger.\n").as_bytes());
+            if bytes.len() >= len {
+                bytes.truncate(len);
+                return bytes;
+            }
+        }
+        bytes
+    };
+    let block = 16 * 1024;
+    for len in [4 * block, 4 * block + 1, 5 * block - 1, 5 * block, 700_001] {
+        for (codec, bytes) in [("none", noise(len)), ("deflate", text(len))] {
+            let name = format!("{codec}-{len}");
+            let id = archive.put(&item("files", &name, "", &bytes)).unwrap().id;
+            assert_eq!(stored_codec(&dir.file(), &id).0, codec, "{name}");
+            assert!(archive.read(&id).unwrap().bytes == bytes, "{name}");
+            for from in [0, 1, block - 1, block, block + 1, len - 1, len] {
+                for want in [1, block, block + 1, 300_000] {
+                    let to = (from + want).min(len);
+                    let range = archive.read_range(&id, from as u64, want as u64).unwrap();
+                    assert!(range.bytes == bytes[from..to], "{name} {from}..{to}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_body_deflated_in_one_piece_reads_back_and_a_damaged_one_is_refused() {
+    let dir = Scratch::new("damaged");
+    let mut archive = Archive::open(&dir.file(), own()).unwrap();
+    let original = "Harvest notes of the orchard, page after page.\n".repeat(5_000);
+    let id = archive
+        .put(&item("notes", "a", "harvest", original.as_bytes()))
+        .unwrap()
+        .id;
+    let db = Connection::open(dir.file()).unwrap();
+    db.execute_batch("DROP TRIGGER blobs_immutable").unwrap();
+    let store = |codec: &str, body: &[u8]| {
+        db.execute(
+            "UPDATE blobs SET codec = ?1, body = ?2 WHERE id = ?3",
+            rusqlite::params![codec, body, id],
+        )
+        .unwrap();
+    };
+    // As every release so far wrote it.
+    let packed = miniz_oxide::deflate::compress_to_vec(original.as_bytes(), 6);
+    store("deflate", &packed);
+    assert!(archive.read(&id).unwrap().bytes == original.as_bytes());
+
+    let longer = miniz_oxide::deflate::compress_to_vec(format!("{original}.").as_bytes(), 6);
+    let mut turned = packed.clone();
+    turned[packed.len() / 2] ^= 0x10;
+    for (codec, body) in [
+        ("deflate", &packed[..packed.len() / 2]),
+        ("deflate", &[]),
+        ("deflate", &longer),
+        ("deflate", &turned),
+        ("deflate", original.as_bytes()),
+        ("none", &original.as_bytes()[1..]),
+        ("none", &packed),
+    ] {
+        store(codec, body);
+        let refused = archive.read(&id).unwrap_err();
+        assert!(matches!(refused, Error::Corrupt(_)), "{refused}");
+        let refused = archive.read_range(&id, 0, 1).unwrap_err();
+        assert!(matches!(refused, Error::Corrupt(_)), "{refused}");
+    }
+}
+
+#[test]
 fn a_repeated_put_stores_nothing_and_answers_duplicate() {
     let dir = Scratch::new("duplicate");
     let mut archive = Archive::open(&dir.file(), own()).unwrap();

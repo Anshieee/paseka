@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::audit::{self, Record};
-use crate::child;
+use crate::child::{self, Outcome};
 use crate::policy::{self, Policy, Stdout};
 use crate::wire::{self, Request};
 
@@ -127,7 +127,7 @@ fn dispatch(shared: &Arc<Shared>, mut stream: UnixStream) {
         let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
         let reply = answer(&slot.0, &mut stream, &mut rec, started);
-        let _ = stream.write_all(&reply);
+        let _ = reply.write(&mut stream);
     });
     if let Err(e) = spawned {
         // The closure, the stream and the slot with it, is dropped: the peer sees EOF.
@@ -146,8 +146,33 @@ fn record_for(stream: &UnixStream) -> (Record, Option<u32>) {
     }
 }
 
-/// The reply bytes of one connection; the audit line is written before it returns.
-fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: Instant) -> Vec<u8> {
+/// The reply of one connection: its header line and, for a command that ran, the captured output
+/// where the run left it, so that a long output is not held twice.
+struct Reply {
+    header: Vec<u8>,
+    outcome: Outcome,
+}
+
+impl Reply {
+    /// A reply that is its header line alone.
+    fn bare(header: Vec<u8>) -> Self {
+        Self {
+            header,
+            outcome: Outcome::default(),
+        }
+    }
+
+    /// Writes the header line, stdout and stderr.
+    fn write(&self, out: &mut impl Write) -> io::Result<()> {
+        for piece in [&self.header, &self.outcome.stdout, &self.outcome.stderr] {
+            out.write_all(piece)?;
+        }
+        Ok(())
+    }
+}
+
+/// The reply of one connection; the audit line is written before it returns.
+fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: Instant) -> Reply {
     let (request, passed) = match wire::read_request(stream) {
         Ok((line, fd)) => (wire::decode(&line), fd),
         Err(fault) => (Err(fault), None),
@@ -162,7 +187,7 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
         Err(_) => {}
     }
     let refuse = |rec: &mut Record, reason: &'static str| {
-        wire::refused(finish(shared, rec, None, reason, started))
+        Reply::bare(wire::refused(finish(shared, rec, None, reason, started)))
     };
     let (id, args) = match request {
         Err(fault) => return refuse(rec, fault.as_str()),
@@ -175,9 +200,9 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
                 .collect();
             let reason = finish(shared, rec, None, "ok", started);
             if reason != "ok" {
-                return wire::refused(reason);
+                return Reply::bare(wire::refused(reason));
             }
-            return line(&json!({"decision": "ok", "commands": commands}));
+            return Reply::bare(line(&json!({"decision": "ok", "commands": commands})));
         }
         Ok(Request::Run { id, args }) => (id, args),
     };
@@ -217,7 +242,8 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
         Ok(o) => o,
         Err(e) => {
             eprintln!("paseka-priv: {}: {e}", cmd.id);
-            return wire::refused(finish(shared, rec, Some(file), "exec_failed", started));
+            let reason = finish(shared, rec, Some(file), "exec_failed", started);
+            return Reply::bare(wire::refused(reason));
         }
     };
     rec.set("exit", outcome.exit);
@@ -233,9 +259,9 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
     rec.set("stderr_bytes", outcome.stderr.len());
     rec.set("truncated", outcome.truncated);
     if finish(shared, rec, Some(file), "ok", started) != "ok" {
-        return wire::refused("audit_failed");
+        return Reply::bare(wire::refused("audit_failed"));
     }
-    let mut reply = line(&json!({
+    let header = line(&json!({
         "decision": "ok",
         "exit": outcome.exit,
         "signal": outcome.signal,
@@ -244,9 +270,7 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
         "stderr_bytes": outcome.stderr.len(),
         "truncated": outcome.truncated,
     }));
-    reply.extend_from_slice(&outcome.stdout);
-    reply.extend_from_slice(&outcome.stderr);
-    reply
+    Reply { header, outcome }
 }
 
 /// `fd` when it is a pipe or a regular file open for writing: what a `stdout = "caller"`

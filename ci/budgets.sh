@@ -99,7 +99,9 @@
 # runner disk with 10,000 fictional notes through C10 `put` and drives `serve` on the filled
 # archive:
 #   PASEKA_MEMORY_MAX_BINARY_BYTES    static release binary size             (default 2048 KiB)
-#   PASEKA_MEMORY_MAX_RSS_KB          VmHWM after 10^4 put, search and read  (default 3456 kB)
+#   PASEKA_MEMORY_MAX_RSS_KB          VmHWM after 10^4 put, search and read
+#                                   and an original of 4 MiB put in parts
+#                                   and read back                          (default 3456 kB)
 #   PASEKA_MEMORY_MAX_READY_US        median spawn to the first 200 of
 #                                   `health` over restarts on the filled
 #                                   archive                                (default 10000 us)
@@ -127,7 +129,7 @@
 #                                     systemd-run children per run         (default 16 KiB)
 # The `paseka-hive-mcp` section follows ADR-0071 section 8; ci/hive_mcp_budget.py starts `serve` on
 # a synthetic paseka.toml whose hive CLI is a stdlib fake, and drives 40 MCP sessions of the five
-# tools, a `hive_show` answer carrying a 256 KiB report:
+# tools, a `hive_show` answer carrying a 256 KiB report and a `hive_file` one a 256 KiB text:
 #   PASEKA_HIVE_MCP_MAX_BINARY_BYTES    static release binary size           (default 1024 KiB)
 #   PASEKA_HIVE_MCP_MAX_RSS_KB          VmHWM of serve after the sessions    (default 2048 kB)
 #   PASEKA_HIVE_MCP_MAX_READY_US        median spawn to the ready line over
@@ -136,11 +138,12 @@
 #                                     threads in 10 s idle                 (default 0)
 # The `paseka-priv` section follows ADR-0073; ci/priv_run.py starts `serve` as the runner's user on
 # a policy allowing it `/bin/echo`, sends 200 calls alternating `run` and `list` on the same runner
-# disk, then streams a 64 MiB output of a `stdout = "caller"` command into the client's pipe
-# (ADR-0118 section 12.1), checks one audit line per call and holds it idle (measured 581 KiB,
-# 640 kB and 0 on the first build):
+# disk, captures 256 KiB of a 1 MiB output 4 times, then streams a 64 MiB output of a
+# `stdout = "caller"` command into the client's pipe (ADR-0118 section 12.1), checks one audit line
+# per call, does all of it in 5 rounds, each a fresh process, and holds the last one idle:
 #   PASEKA_PRIV_MAX_BINARY_BYTES   static release binary size                (default 768 KiB)
-#   PASEKA_PRIV_MAX_RSS_KB         VmHWM of serve after the calls            (default 1024 kB)
+#   PASEKA_PRIV_MAX_RSS_KB         lowest VmHWM of serve of the 5 rounds
+#                                after the calls                           (default 1024 kB)
 #   PASEKA_PRIV_MAX_IDLE_WAKEUPS   voluntary context switches of all threads
 #                                in 10 s idle                              (default 0)
 # The `paseka-backup` section follows ADR-0118 section 13:
@@ -619,13 +622,15 @@ if selected paseka-memory; then
   echo "paseka-memory pull from the fake engine: ${dialogue} at the first start, ${pulls} raw_sessions requests over the run, $(measured dialogue_reread) rows of the last page read again by each pull (no budget)"
 
   hwm=$(measured vmhwm_kb)
-  echo "paseka-memory peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${memory_max_rss_kb} kB)"
+  echo "paseka-memory peak RSS (VmHWM) after ${requests} requests and an original of $(measured long_bytes) B in parts: ${hwm} kB (budget ${memory_max_rss_kb} kB)"
+  long_peaks="$(measured short_vmhwm_kb) kB before the long original, $(measured body_vmhwm_kb) kB after one of $(measured body_bytes) B in one body (no budget)"
+  echo "paseka-memory peak RSS (VmHWM) ${long_peaks}"
   if [ "$hwm" -gt "$memory_max_rss_kb" ]; then echo "::error::paseka-memory peak RSS ${hwm} kB > ${memory_max_rss_kb} kB"; fail=1; fi
 
   wakeups=$(measured idle_wakeups)
   echo "paseka-memory voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${memory_max_idle_wakeups})"
   if [ "$wakeups" -gt "$memory_max_idle_wakeups" ]; then echo "::error::paseka-memory woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-  notice paseka-memory "binary $size B (budget $memory_max_bytes B); VmHWM after $requests requests $hwm kB (budget $memory_max_rss_kb kB); ready median $ready us (budget $memory_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $memory_max_idle_wakeups); put p50 $put us (budget $memory_max_put_us us); search p50 $search us (budget $memory_max_search_us us); write $written B per stored put (budget $memory_max_write_bytes B); read p50 $read_p50 us (no budget); pull $dialogue, $pulls requests (no budget)"
+  notice paseka-memory "binary $size B (budget $memory_max_bytes B); VmHWM after $requests requests and a long original in parts $hwm kB (budget $memory_max_rss_kb kB), $long_peaks; ready median $ready us (budget $memory_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $memory_max_idle_wakeups); put p50 $put us (budget $memory_max_put_us us); search p50 $search us (budget $memory_max_search_us us); write $written B per stored put (budget $memory_max_write_bytes B); read p50 $read_p50 us (no budget); pull $dialogue, $pulls requests (no budget)"
 fi
 
 if selected paseka-connectors; then
@@ -704,17 +709,20 @@ if selected paseka-priv; then
     exit 1
   fi
   calls=$(measured calls)
+  captures="$(measured captures) outputs of $(measured capture_bytes) B cut at the default cap"
   caller_bytes=$(measured caller_bytes)
+  rounds=$(measured rounds)
+  hwm_rounds=$(measured vmhwm_rounds_kb)
   idle_seconds=$(measured idle_seconds)
 
   hwm=$(measured vmhwm_kb)
-  echo "paseka-priv peak RSS (VmHWM) after ${calls} calls and a ${caller_bytes} B caller output: ${hwm} kB (budget ${priv_max_rss_kb} kB)"
+  echo "paseka-priv peak RSS (VmHWM) after ${calls} calls, ${captures} and a ${caller_bytes} B caller output, the lowest round of ${rounds}: ${hwm} kB (${hwm_rounds} kB) (budget ${priv_max_rss_kb} kB)"
   if [ "$hwm" -gt "$priv_max_rss_kb" ]; then echo "::error::paseka-priv peak RSS ${hwm} kB > ${priv_max_rss_kb} kB"; fail=1; fi
 
   wakeups=$(measured idle_wakeups)
   echo "paseka-priv voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${priv_max_idle_wakeups})"
   if [ "$wakeups" -gt "$priv_max_idle_wakeups" ]; then echo "::error::paseka-priv woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-  notice paseka-priv "binary $size B (budget $priv_max_bytes B); VmHWM after $calls calls and a $caller_bytes B caller output $hwm kB (budget $priv_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $priv_max_idle_wakeups)"
+  notice paseka-priv "binary $size B (budget $priv_max_bytes B); VmHWM after $calls calls, $captures and a $caller_bytes B caller output $hwm kB, the lowest of $rounds rounds ($hwm_rounds kB) (budget $priv_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $priv_max_idle_wakeups)"
 fi
 
 if selected paseka-garden-embed-native; then

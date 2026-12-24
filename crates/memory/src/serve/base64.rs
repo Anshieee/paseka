@@ -24,13 +24,24 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
 /// The bytes of `text` when it matches the C10 `bytes_b64` pattern: whole groups of four from
 /// the standard alphabet, padding only in the last group; `None` otherwise.
 pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
-    let text = text.as_bytes();
+    decode_own(text.as_bytes().to_vec())
+}
+
+/// [`decode`] of a text that is given away: its bytes take the place of the text, and the memory
+/// past them is given back.
+pub(crate) fn decode_own(mut text: Vec<u8>) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(4) {
         return None;
     }
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let groups = text.len() / 4;
-    for (n, group) in text.chunks(4).enumerate() {
+    let mut len = 0;
+    for n in 0..groups {
+        let group = [
+            text[4 * n],
+            text[4 * n + 1],
+            text[4 * n + 2],
+            text[4 * n + 3],
+        ];
         let pad = match group {
             [.., b'=', b'='] => 2,
             [.., b'='] => 1,
@@ -44,10 +55,14 @@ pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
             acc = acc << 6 | u32::from(sextet(c)?);
         }
         acc <<= 6 * pad;
-        let [_, b0, b1, b2] = acc.to_be_bytes();
-        out.extend_from_slice(&[b0, b1, b2][..3 - pad]);
+        let [_, bytes @ ..] = acc.to_be_bytes();
+        // Three bytes for four characters: never past the group just read.
+        text[len..len + 3].copy_from_slice(&bytes);
+        len += 3 - pad;
     }
-    Some(out)
+    text.truncate(len);
+    text.shrink_to_fit();
+    Some(text)
 }
 
 fn sextet(c: u8) -> Option<u8> {

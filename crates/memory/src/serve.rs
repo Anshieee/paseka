@@ -8,8 +8,9 @@ pub(crate) mod base64;
 
 use std::fmt;
 use std::fs::{self, DirBuilder};
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::net::Shutdown;
+use std::ops::Range;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -214,8 +215,42 @@ impl Method {
     }
 }
 
+/// The member of a request or an answer that carries an original's bytes.
+const BYTES_B64: &[u8] = b"bytes_b64";
+/// Bytes of an original encoded at a time: whole groups of three.
+const ENCODED: usize = 6 * 1024;
+
 /// An HTTP status and its JSON body.
-type Reply = (u16, Vec<u8>);
+struct Reply {
+    status: u16,
+    body: Vec<u8>,
+    /// The bytes whose base64 stands in the body at a place, encoded only while the answer is
+    /// written.
+    bytes: Option<(usize, Vec<u8>)>,
+}
+
+impl Reply {
+    /// Writes the answer, headers first.
+    fn write(&self, out: impl Write) -> io::Result<()> {
+        let mut out = BufWriter::new(out);
+        let encoded = self
+            .bytes
+            .as_ref()
+            .map_or(0, |(_, bytes)| bytes.len().div_ceil(3) * 4);
+        out.write_all(header(self.status, self.body.len() + encoded).as_bytes())?;
+        match &self.bytes {
+            None => out.write_all(&self.body)?,
+            Some((at, bytes)) => {
+                out.write_all(&self.body[..*at])?;
+                for chunk in bytes.chunks(ENCODED) {
+                    out.write_all(base64::encode(chunk).as_bytes())?;
+                }
+                out.write_all(&self.body[*at..])?;
+            }
+        }
+        out.flush()
+    }
+}
 
 /// The archive served to peers of one uid, with the engine its dialogue is pulled from.
 pub struct Server {
@@ -295,9 +330,9 @@ impl Server {
         }
     }
 
-    fn send(&self, stream: &mut UnixStream, (status, body): &Reply) {
+    fn send(&self, stream: &mut UnixStream, reply: &Reply) {
         if stream.set_write_timeout(Some(self.timeout)).is_ok() {
-            let _ = stream.write_all(&response(*status, body));
+            let _ = reply.write(stream);
         }
     }
 
@@ -306,7 +341,7 @@ impl Server {
         match read_request(stream, deadline) {
             Ok((line, body)) => Some(
                 route(&line)
-                    .and_then(|m| self.dispatch(m, &body))
+                    .and_then(|m| self.dispatch(m, body))
                     .unwrap_or_else(|e| e),
             ),
             Err(Refused::Answer(code, message)) => Some(error(code, message)),
@@ -322,36 +357,17 @@ impl Server {
     }
 
     /// Runs `method` on the archive; `Err` is a C10 `Error` reply.
-    fn dispatch(&mut self, method: Method, body: &[u8]) -> Result<Reply, Reply> {
-        let invalid = |_| error(ErrorCode::InvalidRequest, "body is not the method input");
+    fn dispatch(&mut self, method: Method, body: Vec<u8>) -> Result<Reply, Reply> {
         let out = match method {
-            Method::Put => {
-                let req: c10::PutRequest = serde_json::from_slice(body).map_err(invalid)?;
-                let bytes = base64::decode(&req.bytes_b64).ok_or_else(|| {
-                    error(
-                        ErrorCode::InvalidRequest,
-                        "bytes_b64 is not standard base64",
-                    )
-                })?;
-                let item = Item {
-                    source: &req.source,
-                    external_id: &req.external_id,
-                    who: req.who.as_deref(),
-                    at: req.at,
-                    kind: &req.kind,
-                    text: &req.text,
-                    bytes: &bytes,
-                };
-                serde_json::to_vec(&self.archive.put(&item).map_err(|e| failure(&e))?)
-            }
-            Method::PutBegin => self.put_begin(body)?,
+            Method::Put => self.put(body)?,
+            Method::PutBegin => self.put_begin(&body)?,
             Method::PutPart => self.put_part(body)?,
             Method::PutEnd => {
-                let req: c10::PutEndRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let req: c10::PutEndRequest = serde_json::from_slice(&body).map_err(invalid)?;
                 serde_json::to_vec(&self.archive.end(req.upload).map_err(|e| failure(&e))?)
             }
             Method::Search => {
-                let req: c10::SearchRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let req: c10::SearchRequest = serde_json::from_slice(&body).map_err(invalid)?;
                 let synced = self.pull().synced;
                 serde_json::to_vec(&c10::SearchResponse {
                     hits: self.archive.search(&req).map_err(|e| failure(&e))?,
@@ -359,56 +375,37 @@ impl Server {
                 })
             }
             Method::List => {
-                let req: c10::ListRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let req: c10::ListRequest = serde_json::from_slice(&body).map_err(invalid)?;
                 serde_json::to_vec(&self.archive.list(&req).map_err(|e| failure(&e))?)
             }
             Method::Sources => {
-                let c10::SourcesRequest {} = serde_json::from_slice(body).map_err(invalid)?;
+                let c10::SourcesRequest {} = serde_json::from_slice(&body).map_err(invalid)?;
                 let sources = self.archive.sources().map_err(|e| failure(&e))?;
                 serde_json::to_vec(&c10::SourcesResponse { sources })
             }
-            Method::Read => {
-                let req: c10::ReadRequest = serde_json::from_slice(body).map_err(invalid)?;
-                let original = if req.offset.is_none() && req.length.is_none() {
-                    self.archive.read(&req.id)
-                } else {
-                    self.archive.read_range(
-                        &req.id,
-                        req.offset.unwrap_or(0),
-                        req.length.unwrap_or(MAX_RANGE),
-                    )
-                }
-                .map_err(|e| failure(&e))?;
-                serde_json::to_vec(&c10::ReadResponse {
-                    bytes_b64: base64::encode(&original.bytes),
-                    kind: original.kind,
-                    len: original.len,
-                    offset: original.offset,
-                    entries: original.entries,
-                })
-            }
+            Method::Read => return self.read(&body),
             Method::ForestPut => {
-                let req: c10::ForestPutRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let req: c10::ForestPutRequest = serde_json::from_slice(&body).map_err(invalid)?;
                 serde_json::to_vec(&self.archive.forest_put(&req).map_err(|e| failure(&e))?)
             }
             Method::ForestSearch => {
                 let req: c10::ForestSearchRequest =
-                    serde_json::from_slice(body).map_err(invalid)?;
+                    serde_json::from_slice(&body).map_err(invalid)?;
                 serde_json::to_vec(&c10::ForestSearchResponse {
                     hits: self.archive.forest_search(&req).map_err(|e| failure(&e))?,
                 })
             }
             Method::ForestForget => {
                 let req: c10::ForestForgetRequest =
-                    serde_json::from_slice(body).map_err(invalid)?;
+                    serde_json::from_slice(&body).map_err(invalid)?;
                 serde_json::to_vec(&self.archive.forest_forget(&req).map_err(|e| failure(&e))?)
             }
             Method::Sync => {
-                let c10::SyncRequest {} = serde_json::from_slice(body).map_err(invalid)?;
+                let c10::SyncRequest {} = serde_json::from_slice(&body).map_err(invalid)?;
                 serde_json::to_vec(&self.pull())
             }
             Method::Health => {
-                let c10::HealthRequest {} = serde_json::from_slice(body).map_err(invalid)?;
+                let c10::HealthRequest {} = serde_json::from_slice(&body).map_err(invalid)?;
                 let skipped = self.archive.skipped().map_err(|e| failure(&e))?;
                 let forest = self.archive.forest_records().map_err(|e| failure(&e))?;
                 serde_json::to_vec(&c10::Health {
@@ -421,14 +418,68 @@ impl Server {
                 })
             }
         };
-        out.map(|body| (200, body))
-            .map_err(|_| error(ErrorCode::StoreFailed, "answer does not serialize"))
+        out.map(|body| Reply {
+            status: 200,
+            body,
+            bytes: None,
+        })
+        .map_err(unserialized)
+    }
+
+    /// `put`: the archive's `put` of the request in `body`.
+    fn put(&mut self, body: Vec<u8>) -> Result<serde_json::Result<Vec<u8>>, Reply> {
+        let (fields, text) = split_bytes(body);
+        let req: c10::PutRequest = serde_json::from_slice(&fields).map_err(invalid)?;
+        drop(fields);
+        let bytes = decoded(text, &req.bytes_b64)?;
+        let item = Item {
+            source: &req.source,
+            external_id: &req.external_id,
+            who: req.who.as_deref(),
+            at: req.at,
+            kind: &req.kind,
+            text: &req.text,
+            bytes: &bytes,
+        };
+        Ok(serde_json::to_vec(
+            &self.archive.put(&item).map_err(|e| failure(&e))?,
+        ))
+    }
+
+    /// `read`: the original or the range the request in `body` asks for.
+    fn read(&self, body: &[u8]) -> Result<Reply, Reply> {
+        let req: c10::ReadRequest = serde_json::from_slice(body).map_err(invalid)?;
+        let original = if req.offset.is_none() && req.length.is_none() {
+            self.archive.read(&req.id)
+        } else {
+            self.archive.read_range(
+                &req.id,
+                req.offset.unwrap_or(0),
+                req.length.unwrap_or(MAX_RANGE),
+            )
+        }
+        .map_err(|e| failure(&e))?;
+        let body = serde_json::to_vec(&c10::ReadResponse {
+            bytes_b64: String::new(),
+            kind: original.kind,
+            len: original.len,
+            offset: original.offset,
+            entries: original.entries,
+        })
+        .map_err(unserialized)?;
+        let at = bytes_text(&body)
+            .ok_or_else(|| error(ErrorCode::StoreFailed, "answer has no bytes_b64"))?
+            .start;
+        Ok(Reply {
+            status: 200,
+            body,
+            bytes: Some((at, original.bytes)),
+        })
     }
 
     /// `put_begin`: the archive's `begin` of the request in `body`.
     fn put_begin(&mut self, body: &[u8]) -> Result<serde_json::Result<Vec<u8>>, Reply> {
-        let req: c10::PutBeginRequest = serde_json::from_slice(body)
-            .map_err(|_| error(ErrorCode::InvalidRequest, "body is not the method input"))?;
+        let req: c10::PutBeginRequest = serde_json::from_slice(body).map_err(invalid)?;
         let upload = Upload {
             source: &req.source,
             external_id: &req.external_id,
@@ -455,16 +506,10 @@ impl Server {
     }
 
     /// `put_part`: the archive's `part` of the request in `body`, its bytes decoded.
-    fn put_part(&mut self, body: &[u8]) -> Result<serde_json::Result<Vec<u8>>, Reply> {
-        let req: c10::PutPartRequest = serde_json::from_slice(body)
-            .map_err(|_| error(ErrorCode::InvalidRequest, "body is not the method input"))?;
-        let bytes = base64::decode(&req.bytes_b64).ok_or_else(|| {
-            error(
-                ErrorCode::InvalidRequest,
-                "bytes_b64 is not standard base64",
-            )
-        })?;
-        drop(req.bytes_b64);
+    fn put_part(&mut self, body: Vec<u8>) -> Result<serde_json::Result<Vec<u8>>, Reply> {
+        let (fields, text) = split_bytes(body);
+        let req: c10::PutPartRequest = serde_json::from_slice(&fields).map_err(invalid)?;
+        let bytes = decoded(text, &req.bytes_b64)?;
         let received = self
             .archive
             .part(req.upload, req.index, &bytes)
@@ -475,6 +520,89 @@ impl Server {
             received: received.bytes,
         }))
     }
+}
+
+/// The refusal of a body that does not decode.
+fn invalid(_: serde_json::Error) -> Reply {
+    error(ErrorCode::InvalidRequest, "body is not the method input")
+}
+
+/// The failure of an answer that does not encode.
+fn unserialized(_: serde_json::Error) -> Reply {
+    error(ErrorCode::StoreFailed, "answer does not serialize")
+}
+
+/// The request `body` with an empty `bytes_b64`, and the text of that member in the memory the
+/// body came in, so that a long text is not held twice; the body as it is and `None` when the
+/// text cannot be cut out: an escape in it, or a body that is not such an object.
+fn split_bytes(mut body: Vec<u8>) -> (Vec<u8>, Option<Vec<u8>>) {
+    let Some(Range { start, end }) = bytes_text(&body) else {
+        return (body, None);
+    };
+    let fields = [&body[..start], &body[end..]].concat();
+    body.truncate(end);
+    body.drain(..start);
+    (fields, Some(body))
+}
+
+/// The bytes of a request's `bytes_b64`: its `text` cut out of the body, else its `field`.
+fn decoded(text: Option<Vec<u8>>, field: &str) -> Result<Vec<u8>, Reply> {
+    text.map_or_else(|| base64::decode(field), base64::decode_own)
+        .ok_or_else(|| {
+            error(
+                ErrorCode::InvalidRequest,
+                "bytes_b64 is not standard base64",
+            )
+        })
+}
+
+/// Where the text of the member `bytes_b64` of the JSON object `body` stands, without its quotes,
+/// when it is a string without escapes. A body that is not valid JSON up to there may give a
+/// place too: what is left of it does not decode either.
+fn bytes_text(body: &[u8]) -> Option<Range<usize>> {
+    let mut depth = 0usize;
+    let mut at = 0;
+    while let Some(&c) = body.get(at) {
+        match c {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.checked_sub(1)?,
+            b'"' => {
+                let end = string_end(body, at + 1)?;
+                if depth == 1 && &body[at + 1..end] == BYTES_B64 {
+                    let colon = after_space(body, end + 1);
+                    if body.get(colon) == Some(&b':') {
+                        let quote = after_space(body, colon + 1);
+                        let text = quote + 1..string_end(body, quote + 1)?;
+                        let plain = body[quote] == b'"' && !body[text.clone()].contains(&b'\\');
+                        return plain.then_some(text);
+                    }
+                }
+                at = end;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The place of the quote that ends the JSON string whose text starts at `at`.
+fn string_end(body: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        match body.get(at)? {
+            b'"' => return Some(at),
+            b'\\' => at += 2,
+            _ => at += 1,
+        }
+    }
+}
+
+/// The first place from `at` that holds no JSON whitespace.
+fn after_space(body: &[u8], mut at: usize) -> usize {
+    while matches!(body.get(at), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+        at += 1;
+    }
+    at
 }
 
 /// Why a request was not dispatched.
@@ -621,10 +749,15 @@ fn error(code: ErrorCode, message: &str) -> Reply {
         code.as_str(),
         Value::from(message)
     );
-    (status, body.into_bytes())
+    Reply {
+        status,
+        body: body.into_bytes(),
+        bytes: None,
+    }
 }
 
-fn response(status: u16, body: &[u8]) -> Vec<u8> {
+/// The response line and headers of an answer with a body of `len` bytes.
+fn header(status: u16, len: usize) -> String {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -634,11 +767,7 @@ fn response(status: u16, body: &[u8]) -> Vec<u8> {
         413 => "Content Too Large",
         _ => "Internal Server Error",
     };
-    let mut out = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
     )
-    .into_bytes();
-    out.extend_from_slice(body);
-    out
 }

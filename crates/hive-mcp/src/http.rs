@@ -2,11 +2,12 @@
 //! `Server: paseka-hive-mcp <build identity>`, `Content-Length` and `Connection: close`.
 
 use std::fmt::Write as _;
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::net::TcpStream;
 use std::time::Instant;
 
 use paseka_contracts::BUILD_VERSION;
+use serde_json::Value;
 
 /// The most bytes of a request head.
 pub const MAX_HEAD: usize = 16 * 1024;
@@ -69,10 +70,24 @@ pub struct Response {
     pub status: u16,
     /// Extra header fields.
     pub headers: Vec<(&'static str, String)>,
-    /// The `Content-Type` of a body.
-    pub content_type: Option<&'static str>,
-    /// The body.
-    pub body: Vec<u8>,
+    /// The `application/json` body, serialized only while it is written: a long text is held
+    /// once, not once more as the answer's bytes.
+    pub body: Option<Value>,
+}
+
+/// Counts the bytes written to it.
+#[derive(Default)]
+struct Count(usize);
+
+impl Write for Count {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Response {
@@ -81,18 +96,16 @@ impl Response {
         Self {
             status,
             headers: Vec::new(),
-            content_type: None,
-            body: Vec::new(),
+            body: None,
         }
     }
 
     /// An `application/json` answer of `status`.
-    pub fn json(status: u16, body: &serde_json::Value) -> Self {
+    pub fn json(status: u16, body: Value) -> Self {
         Self {
             status,
             headers: Vec::new(),
-            content_type: Some("application/json"),
-            body: body.to_string().into_bytes(),
+            body: Some(body),
         }
     }
 
@@ -116,19 +129,21 @@ impl Response {
         for (name, value) in &self.headers {
             let _ = write!(text, "{name}: {value}\r\n");
         }
-        if let Some(ct) = self.content_type {
-            let _ = write!(text, "Content-Type: {ct}\r\n");
+        let mut length = Count::default();
+        if let Some(body) = &self.body {
+            text.push_str("Content-Type: application/json\r\n");
+            serde_json::to_writer(&mut length, body)?;
         }
         let _ = write!(
             text,
             "Content-Length: {}\r\nConnection: close\r\n\r\n",
-            self.body.len()
+            length.0
         );
-        let mut bytes = text.into_bytes();
-        if !head_only {
-            bytes.extend_from_slice(&self.body);
+        let mut out = BufWriter::new(out);
+        out.write_all(text.as_bytes())?;
+        if let Some(body) = self.body.as_ref().filter(|_| !head_only) {
+            serde_json::to_writer(&mut out, body)?;
         }
-        out.write_all(&bytes)?;
         out.flush()
     }
 }
@@ -240,6 +255,31 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn an_answer_is_its_header_and_its_json_and_a_head_request_gets_the_header_alone() {
+        // Longer than the write buffer, with characters whose JSON is longer than their UTF-8.
+        let body = serde_json::json!({"text": "a\n\"\u{e9}".repeat(10_000)});
+        let json = body.to_string();
+        let answer = Response::json(200, body).with("X-Test", "1");
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nServer: paseka-hive-mcp {BUILD_VERSION}\r\nX-Test: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            json.len()
+        );
+        let written = |answer: &Response, head_only| {
+            let mut out = Vec::new();
+            answer.write(&mut out, head_only).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(written(&answer, false), format!("{head}{json}"));
+        assert_eq!(written(&answer, true), head);
+        assert_eq!(
+            written(&Response::empty(202), false),
+            format!(
+                "HTTP/1.1 202 Accepted\r\nServer: paseka-hive-mcp {BUILD_VERSION}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        );
+    }
 
     #[test]
     fn two_content_lengths_are_refused() {

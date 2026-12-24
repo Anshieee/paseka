@@ -11,7 +11,7 @@ build = "../pack_relocs.rs"
 
 [dependencies]
 paseka-contracts.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["blob"] }
 sha2.workspace = true
 miniz_oxide.workspace = true
 serde_json.workspace = true

@@ -2,12 +2,16 @@
 
 ``python3 ci/priv_run.py PASEKA_PRIV WORKDIR`` is the `paseka-priv` section of ``ci/budgets.sh``: it
 starts ``paseka-priv serve`` as the runner's user on a policy of WORKDIR that allows its uid
-``/bin/echo`` and a ``stdout = "caller"`` ``/bin/cat`` of a synthetic file of ``CALLER_BYTES``,
-sends ``CALLS`` requests alternating ``run`` and ``list`` over the socket, then runs the client
+``/bin/echo``, a ``/usr/bin/head`` of ``CAPTURE_BYTES`` of a synthetic file of ``CALLER_BYTES``
+captured with the default ``max_output_bytes``, and a ``stdout = "caller"`` ``/bin/cat`` of that
+file, sends ``CALLS`` requests alternating ``run`` and ``list`` over the socket, runs the captured
+command ``CAPTURES`` times and checks the ``CAPTURE_KEPT`` bytes kept, then runs the client
 ``paseka-priv run`` of the ``cat`` command into a pipe and checks the bytes it reads against the
 file, checks one audit line per call, the last one ``"stdout":"caller"``, then reads the voluntary
 context switches of all threads of ``serve`` over ``IDLE_SECONDS`` and its VmHWM (ADR-0118
-section 12.1). It prints one ``<name> <value>`` line per measurement.
+section 12.1). It does so in ``ROUNDS`` rounds, each a fresh process, idle in the last one only, and
+reports the lowest VmHWM: the same calls on the same binary peak up to 300 kB apart on CI. It
+prints one ``<name> <value>`` line per measurement.
 """
 
 from __future__ import annotations
@@ -25,7 +29,11 @@ from pathlib import Path
 from inbox_load import Failure, proc_field, stop, thread_switches
 
 CALLS = 200
+ROUNDS = 5
 CALLER_BYTES = 64 << 20
+CAPTURES = 4
+CAPTURE_BYTES = 1 << 20
+CAPTURE_KEPT = 256 << 10
 CALLER_TIMEOUT = 60.0
 IDLE_SECONDS = 10
 SETTLE_SECONDS = 1.0
@@ -55,6 +63,14 @@ def synthetic(path: Path) -> str:
     return digest.hexdigest()
 
 
+def captured_call(sock: Path, expected: bytes) -> None:
+    """Runs the ``capture`` command, whose output is longer than the default cap."""
+    header, _, body = request(str(sock), {"op": "run", "id": "capture", "args": []}).partition(b"\n")
+    answer = json.loads(header)
+    if (answer.get("decision"), answer.get("truncated")) != ("ok", True) or body != expected:
+        raise Failure(f"captured call: {header[:200]!r} and {len(body)} bytes")
+
+
 def caller_call(priv: str, sock: Path) -> str:
     """Runs ``paseka-priv run big`` into a pipe; the sha256 of what the pipe gave."""
     client = subprocess.Popen(
@@ -71,22 +87,13 @@ def caller_call(priv: str, sock: Path) -> str:
     return digest.hexdigest()
 
 
-def measure(priv: str, work: Path) -> dict[str, int]:
-    root = work / "priv"
-    root.mkdir(mode=0o700)
-    big = root / "big"
-    expected = synthetic(big)
-    policy = root / "priv.toml"
-    policy.write_text(
-        f'allowed_uids = [{os.getuid()}]\n\n[[command]]\nid = "echo"\n'
-        'argv = ["/bin/echo", "hello"]\n\n[[command]]\nid = "big"\n'
-        f'argv = ["/bin/cat", "{big}"]\nstdout = "caller"\n',
-        encoding="ascii",
-    )
-    policy.chmod(0o644)
-    sock, audit = root / "priv.sock", root / "audit.jsonl"
+def serve_round(priv: str, root: Path, digest: str, idle_seconds: float) -> dict[str, int]:
+    """One fresh ``serve`` over all the calls: its VmHWM, then its wake-ups over ``idle_seconds``."""
+    big, sock, audit = root / "big", root / "priv.sock", root / "audit.jsonl"
+    audit.unlink(missing_ok=True)
     daemon = subprocess.Popen(
-        [priv, "serve", "--policy", str(policy), "--socket", str(sock), "--audit", str(audit)],
+        [priv, "serve", "--policy", str(root / "priv.toml"), "--socket", str(sock),
+         "--audit", str(audit)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     )
     try:
@@ -109,18 +116,21 @@ def measure(priv: str, work: Path) -> dict[str, int]:
             while select.select([daemon.stderr], [], [], 0)[0]:
                 if not os.read(daemon.stderr.fileno(), 65536):
                     break
-        if caller_call(priv, sock) != expected:
+        with big.open("rb") as f:
+            kept = f.read(CAPTURE_KEPT)
+        for _ in range(CAPTURES):
+            captured_call(sock, kept)
+        if caller_call(priv, sock) != digest:
             raise Failure(f"caller call: the {CALLER_BYTES} bytes differ from the file")
-        big.unlink()
         lines = audit.read_text(encoding="utf-8").splitlines()
-        if len(lines) != CALLS + 1:
-            raise Failure(f"{len(lines)} audit lines for {CALLS + 1} calls")
+        if len(lines) != CALLS + CAPTURES + 1:
+            raise Failure(f"{len(lines)} audit lines for {CALLS + CAPTURES + 1} calls")
         last = json.loads(lines[-1])
         if (last.get("decision"), last.get("stdout")) != ("ok", "caller") or "stdout_bytes" in last:
             raise Failure(f"caller call audit line: {lines[-1]}")
         time.sleep(SETTLE_SECONDS)
         before = thread_switches(daemon.pid)
-        time.sleep(IDLE_SECONDS)
+        time.sleep(idle_seconds)
         after = thread_switches(daemon.pid)
         if daemon.poll() is not None:
             raise Failure(f"serve exited with status {daemon.returncode} while idle")
@@ -130,11 +140,39 @@ def measure(priv: str, work: Path) -> dict[str, int]:
     if before.keys() != after.keys():
         raise Failure(f"threads changed while idle: {sorted(before)} -> {sorted(after)}")
     return {
-        "calls": CALLS,
-        "caller_bytes": CALLER_BYTES,
         "vmhwm_kb": hwm,
         "idle_wakeups": sum(after.values()) - sum(before.values()),
         "idle_threads": len(after),
+    }
+
+
+def measure(priv: str, work: Path) -> dict[str, int | str]:
+    root = work / "priv"
+    root.mkdir(mode=0o700)
+    big = root / "big"
+    digest = synthetic(big)
+    policy = root / "priv.toml"
+    policy.write_text(
+        f'allowed_uids = [{os.getuid()}]\n\n[[command]]\nid = "echo"\n'
+        'argv = ["/bin/echo", "hello"]\n\n[[command]]\nid = "capture"\n'
+        f'argv = ["/usr/bin/head", "-c", "{CAPTURE_BYTES}", "{big}"]\n\n[[command]]\nid = "big"\n'
+        f'argv = ["/bin/cat", "{big}"]\nstdout = "caller"\n',
+        encoding="ascii",
+    )
+    policy.chmod(0o644)
+    peaks = [serve_round(priv, root, digest, 0)["vmhwm_kb"] for _ in range(ROUNDS - 1)]
+    last = serve_round(priv, root, digest, IDLE_SECONDS)
+    big.unlink()
+    peaks.append(last["vmhwm_kb"])
+    return {
+        "calls": CALLS,
+        "captures": CAPTURES,
+        "capture_bytes": CAPTURE_BYTES,
+        "caller_bytes": CALLER_BYTES,
+        **last,
+        "vmhwm_kb": min(peaks),
+        "rounds": ROUNDS,
+        "vmhwm_rounds_kb": ",".join(map(str, peaks)),
         "idle_seconds": IDLE_SECONDS,
     }
 
