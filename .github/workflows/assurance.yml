@@ -146,9 +146,10 @@ jobs:
       # the time is (times of run 50540392120): the 12 garden shards take 92 to 207 minutes each,
       # over 31 hours one at a time, 8.3 hours 5 at a time; the 16 infer shards 7 to 25 minutes each,
       # 5.2 hours one at a time; the 9 engine and pipe fuzz targets 47 minutes each and the 15
-      # parser targets about 17 (15 of fuzzing), under 6 hours 2 at a time; the 6 evals-long jobs
-      # 14 minutes to 2 hours, 4.3 hours 2 at a time; miri, the sanitizers and the e2e are done
-      # within 2.6 hours, and their runners go idle. The runner of neon (16 minutes) then has the
+      # parser targets, newer than that run, an estimated 17 (15 of fuzzing and the 2 of setup
+      # the others take), under 6 hours 2 at a time; the 6 evals-long jobs 14 minutes to 2
+      # hours, 4.3 hours 2 at a time; miri, the sanitizers and the e2e are done within 2.6
+      # hours, and their runners go idle. The runner of neon (16 minutes) then has the
       # small crates: stash, priv and intake took 39 and 78 minutes one at a time (runs 51462150972
       # and 51484625816), and feedback is estimated, not measured, at 1,100 to 1,700 mutants of up
       # to 10 seconds, 5 hours, so all of it ends before the garden. A full run takes about 11
