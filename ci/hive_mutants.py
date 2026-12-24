@@ -6,6 +6,9 @@ names of ``hive-py/hive/`` separated by spaces or commas; empty means every modu
 ``python3 ci/hive_mutants.py stage DIR SHARD [MODULES]`` writes into DIR the tree in which
 ``mutmut run`` tests the functions of that shard.
 
+``python3 ci/hive_mutants.py baseline DIR`` runs the unmutated suite of that tree to its end with the
+pytest options of mutmut's runs, so that one run names every test they break.
+
 ``python3 ci/hive_mutants.py convert DIR OUT`` writes mutmut's results in DIR as the
 ``outcomes.json``, ``missed.txt`` and ``timeout.txt`` of cargo-mutants, which
 ``ci/mutants_summary.py merge`` reads. It fails when no mutant was tested.
@@ -17,7 +20,9 @@ import ast
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tomllib
 from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
@@ -137,6 +142,19 @@ def stage(hive: Path, contracts: Path, dest: Path, shard: list[Function]) -> Non
     (dest / "pyproject.toml").write_text(CONFIG.format(only=only), encoding="utf-8")
 
 
+def baseline(staged: Path) -> int:
+    """The exit code of pytest over an unmutated copy that lies in `staged` as mutmut's copy does."""
+    config = tomllib.loads((staged / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["mutmut"]
+    copy = staged / "baseline"
+    for name in (*config["source_paths"], *config["also_copy"], "tests"):
+        if (staged / name).is_dir():
+            shutil.copytree(staged / name, copy / name)
+        else:
+            shutil.copy(staged / name, copy / name)
+    options = [*config["pytest_add_cli_args_test_selection"], *config["pytest_add_cli_args"]]
+    return subprocess.run([sys.executable, "-m", "pytest", "--rootdir=.", "-q", *options], cwd=copy).returncode
+
+
 def change(original: list[str], mutated: list[str]) -> tuple[int, str]:
     """The index of the first line that differs, and the differing lines as `old -> new`."""
     start = min(len(os.path.commonprefix([original, mutated])), len(original) - 1)
@@ -197,6 +215,8 @@ def main(argv: list[str]) -> int:
             print(json.dumps(list(shards(hive / "hive", "".join(modules)))))
         case ["stage", dest, shard, *modules] if len(modules) <= 1:
             stage(hive, ROOT / "contracts", Path(dest), shards(hive / "hive", "".join(modules))[shard])
+        case ["baseline", staged]:
+            return baseline(Path(staged))
         case ["convert", staged, out]:
             convert(Path(staged), Path(out))
         case _:

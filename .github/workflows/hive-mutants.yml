@@ -83,22 +83,32 @@ jobs:
       - name: Stage the shard's tree
         run: python3 ci/hive_mutants.py stage "$RUNNER_TEMP/hive-mutants" "$SHARD" "$MODULES"
       # The namespace of job `hive-py` in ci.yml. The address-space cap ends a mutant that allocates
-      # without end before the runner's memory does. At the time limit (exit 124) mutmut stops with the
-      # results it has, and the mutants it did not reach count as NotChecked. After any other failure
-      # the results there are still converted, and the job fails.
+      # without end before the runner's memory does. mutmut stops its clean run at the first failure, so a
+      # pull request first runs the unmutated suite to its end and shows every failure at once. At the
+      # time limit (exit 124) mutmut stops with the results it has, and the mutants it did not reach count
+      # as NotChecked. After any other failure the results there are still converted, and the job fails.
       - name: Mutants without network
         run: |
+          staged="$RUNNER_TEMP/hive-mutants"
+          venv="$RUNNER_TEMP/hive-py-venv/bin"
+          offline() {
+            sudo unshare --net -- sh -c '
+              set -e
+              ip link set lo up
+              cd "$1"
+              uid=$2 gid=$3 groups=$4 home=$5
+              shift 5
+              exec setpriv --reuid="$uid" --regid="$gid" --groups="$groups" -- \
+                env HOME="$home" prlimit --as=6442450944 -- "$@"
+            ' sh "$staged" "$(id -u)" "$(id -g)" "$(id -G | tr ' ' ,)" "$HOME" "$@"
+          }
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            offline "$venv/python" "$PWD/ci/hive_mutants.py" baseline "$staged"
+          fi
           rc=0
-          sudo unshare --net -- sh -c '
-            set -e
-            ip link set lo up
-            cd "$5"
-            exec setpriv --reuid="$1" --regid="$2" --groups="$3" -- \
-              env HOME="$4" prlimit --as=6442450944 -- timeout -s INT -k 60s 315m "$6" run
-          ' sh "$(id -u)" "$(id -g)" "$(id -G | tr ' ' ,)" "$HOME" "$RUNNER_TEMP/hive-mutants" \
-            "$RUNNER_TEMP/hive-py-venv/bin/mutmut" || rc=$?
+          offline timeout -s INT -k 60s 315m "$venv/mutmut" run || rc=$?
           echo "mutmut exit $rc"
-          python3 ci/hive_mutants.py convert "$RUNNER_TEMP/hive-mutants" "$RUNNER_TEMP/hive-mutants-out"
+          python3 ci/hive_mutants.py convert "$staged" "$RUNNER_TEMP/hive-mutants-out"
           case "$rc" in 0 | 124) ;; *) exit "$rc" ;; esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

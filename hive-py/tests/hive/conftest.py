@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from fake_gateway import FakeGateway  # noqa: E402
+import fake_inbox  # noqa: E402
 import journal_watch  # noqa: E402
 
 
@@ -17,6 +18,12 @@ def gateway(tmp_path):
     yield gw
     gw.close()
     assert gw.invalid == []
+
+
+@pytest.fixture(autouse=True)
+def no_opened_inboxes():
+    """A test finds no packets of an earlier one, even when pytest gives it the same directory again."""
+    fake_inbox.OPENED.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -14,6 +14,8 @@ FIELDS = frozenset({'version', 'kind', 'id', 'payload', 'source_ts', 'trust', 'm
 KINDS = frozenset({'weekly', 'task_result', 'task_blocked', 'provider_outage', 'provider_recovery'})
 MAX_PAYLOAD = 65536
 ID = re.compile(r'[a-zA-Z0-9:_-]{1,96}')
+# The inboxes that fake_inbox_library/inbox.py opened in this test, by directory.
+OPENED = {}
 
 
 def canonical(value):
