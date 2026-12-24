@@ -7,52 +7,13 @@
 
 mod common;
 
-use common::{AIM_AT, DAY, Scratch, aim, aim_host, cause, entry, mail};
+use common::{AIM_AT, DAY, Scratch, aim_host, entry, goal, mail};
 use paseka_contracts::generated::c12::{DayState, Days, RefusalCode};
 use paseka_contracts::plugin_client::AimStepOwner;
 use paseka_core::plugins::Host;
-use paseka_core::plugins::aims::{Actor, Aims, By, NewAim, State, Step, Who};
+use paseka_core::plugins::aims::{State, Who};
 use paseka_core::plugins::host::aim_feed::{AimToday, MAX_TODAY, MAX_TODAY_BYTES};
 use paseka_core::plugins::host::days::check_days;
-
-/// A goal `gist` created `minute` minutes after [`AIM_AT`], due `due`, with the step `step`, then
-/// moved to `state`; answers its id.
-fn goal(
-    store: &mut Aims,
-    gist: &str,
-    state: State,
-    due: Option<&str>,
-    step: Option<(&str, Who)>,
-    minute: i64,
-) -> i64 {
-    let step = step.map(|(text, who)| Step {
-        text: text.to_owned(),
-        who,
-    });
-    let new = NewAim {
-        due,
-        next_step: step.as_ref(),
-        state: if state == State::Draft {
-            State::Draft
-        } else {
-            State::Open
-        },
-        ..aim(gist)
-    };
-    let by = By::Actor(Actor::Owner);
-    let id = store
-        .create(&new, &cause(by, "the user set it", minute), None)
-        .unwrap()
-        .id;
-    if !matches!(state, State::Open | State::Draft) {
-        let letter = mail(u32::try_from(id).unwrap());
-        let by = By::Source(&letter);
-        store
-            .set_state(id, state, &cause(by, "the letter says so", minute + 1))
-            .unwrap();
-    }
-    id
-}
 
 /// The cells of the one layer `goals` of `days` with lines: each day, state and lines.
 fn marked(days: &Days) -> Vec<(String, DayState, Vec<String>)> {
@@ -293,6 +254,60 @@ fn today_answers_at_most_twenty_goals_and_whole_goals_within_its_byte_bound() {
     let today = host.aims_today(t).unwrap();
     assert!(!today.is_empty() && today.len() < MAX_TODAY);
     assert!(serde_json::to_vec(&today).unwrap().len() <= MAX_TODAY_BYTES);
+}
+
+#[test]
+fn a_closed_goal_the_feed_does_not_show_is_not_read() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let day = |k: i64| host.day_of(t + k * DAY);
+    for (gist, state, due) in [
+        ("a synthetic boat is sold", State::Done, Some(-4)),
+        ("a synthetic bike is sold", State::Done, Some(3)),
+        ("a synthetic visa is issued", State::Done, None),
+        ("a synthetic crate is shipped", State::Rejected, Some(0)),
+    ] {
+        goal(&mut store, gist, state, due.map(day).as_deref(), None, 0);
+    }
+    // Each of the 400 goals refuses a read: its links are not JSON.
+    let db = rusqlite::Connection::open(host.settings().state.join("aims.sqlite")).unwrap();
+    db.execute_batch(
+        "UPDATE aim SET links = 'unreadable';
+         WITH RECURSIVE copy(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM copy WHERE n < 99)
+         INSERT INTO aim (gist, done_when, due, links, state, revision, created_at)
+         SELECT gist, done_when, due, links, state, revision, created_at FROM aim, copy;",
+    )
+    .unwrap();
+    assert!(store.list(None).is_err());
+    let step = Some(("sign the synthetic lease", Who::Owner));
+    for (gist, state, due, step) in [
+        ("a synthetic permit is issued", State::Done, -3, step),
+        ("a synthetic form is filed", State::Done, 2, None),
+        ("a synthetic flat is let", State::Open, 0, None),
+    ] {
+        goal(&mut store, gist, state, Some(&day(due)), step, 0);
+    }
+    // Nor does a done goal that is shown need its history.
+    db.execute_batch(
+        "UPDATE revision SET change = 'unreadable'
+         WHERE aim_id IN (SELECT id FROM aim WHERE state = 'done');",
+    )
+    .unwrap();
+
+    let days = layer(&host, &day(-3), &day(2), t);
+    let line = |k: i64, state: DayState, gist: &str| (day(k), state, vec![gist.to_owned()]);
+    assert_eq!(
+        marked(&days),
+        [
+            line(-3, DayState::Met, "a synthetic permit is issued"),
+            line(0, DayState::Open, "a synthetic flat is let"),
+            line(2, DayState::Met, "a synthetic form is filed"),
+        ]
+    );
+    let today = host.aims_today(t).unwrap();
+    let gists: Vec<&str> = today.iter().map(|a| a.gist.as_str()).collect();
+    assert_eq!(gists, ["a synthetic flat is let"]);
 }
 
 #[test]

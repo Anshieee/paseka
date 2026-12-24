@@ -222,6 +222,8 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             to_value(&host.days(from, to, lang))
         }
         ClientOp::AimsList => to_value(&host.aims_list(request.state.as_deref())?),
+        ClientOp::AimGet => to_value(&host.aim_get(aim()?)?),
+        ClientOp::AimsHeads => to_value(&host.aims_heads(request.state.as_deref())?),
         ClientOp::AimHistory => to_value(&host.aim_history(aim()?)?),
         ClientOp::AimCreate => {
             let goal = need(request.goal.as_ref(), "goal")?;

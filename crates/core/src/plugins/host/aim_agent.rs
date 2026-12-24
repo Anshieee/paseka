@@ -35,7 +35,7 @@ const GIST_CHARS: usize = 120;
 /// Most characters of a next step's text in the block.
 const STEP_CHARS: usize = 80;
 /// The live states, in the order they are read.
-const LIVE: [State; 3] = [State::Open, State::Draft, State::LooksDone];
+pub(super) const LIVE: [State; 3] = [State::Open, State::Draft, State::LooksDone];
 /// The text the store refuses an edit with when it leaves the value as it is.
 const ALREADY: &str = "is already that";
 
