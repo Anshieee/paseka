@@ -1,5 +1,6 @@
 """What the dispatcher makes of a finished run: the card's next state, its whole events and feedback, the cooldown and
 outage records and the number `tick` adds to `advanced`; and what an acceptance command runs with and leaves."""
+import contextlib
 import hashlib
 import os
 from pathlib import Path
@@ -682,6 +683,21 @@ def gate_row(conn, d, acceptance, workdir=None):
     return row
 
 
+@contextlib.contextmanager
+def dispatcher_stdin(tmp_path):
+    """The stdin of the test process, which a child would inherit, is a file with a text."""
+    source = tmp_path / 'stdin.txt'
+    source.write_text('for the dispatcher')
+    saved = os.dup(0)
+    try:
+        with source.open() as f:
+            os.dup2(f.fileno(), 0)
+        yield
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)
+
+
 def test_acceptance_runs_in_the_cards_workdir_or_else_in_its_workspace(env, tmp_path):
     cfg, conn, d = env
     elsewhere = tmp_path / 'elsewhere'
@@ -703,16 +719,8 @@ def test_acceptance_gets_the_dispatchers_locale_or_utf8(env, monkeypatch, lang, 
 
 def test_acceptance_reads_nothing_from_the_dispatchers_stdin(env, tmp_path):
     _, conn, d = env
-    source = tmp_path / 'stdin.txt'
-    source.write_text('for the dispatcher')
-    saved = os.dup(0)
-    try:
-        with source.open() as f:
-            os.dup2(f.fileno(), 0)
+    with dispatcher_stdin(tmp_path):
         row = gate_row(conn, d, 'cat')
-    finally:
-        os.dup2(saved, 0)
-        os.close(saved)
     assert (row['exit_code'], row['output']) == (0, '')
 
 

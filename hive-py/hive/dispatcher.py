@@ -2621,7 +2621,7 @@ class Dispatcher:
                 continue
             final = r['card_state'] in store.TERMINAL and r['card_wait'] is None
             if final or now - r['started_at'] > ec['timeout_s']:
-                n += self.reap_external(r, now, final, margin)
+                n += self.reap_external(r, now, margin)
                 continue
             if r['end_notice'] == api.END_DUE:
                 with store.tx(self.conn):
@@ -2662,8 +2662,8 @@ class Dispatcher:
                               files=[Path(f).name for f in answer['files']])
         return n
 
-    def reap_external(self, r, now, final, margin):
-        """End the active external run `r` of a final card (`final`) or one older than its executor's timeout_s. A
+    def reap_external(self, r, now, margin):
+        """End the active external run `r` of a final card or one older than its executor's timeout_s. A
         non-turn run ends at once, `timeout` past timeout_s, else `interrupted`. A turn ends once the engine client's
         `cancel JOB` stopped it or said the engine has no such turn (stop_turn, asked again each tick; for a cancelled
         card Dispatcher.stop_cancelled_runs asked it this tick); without either it is still reaped, as run_reaped,

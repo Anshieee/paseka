@@ -7,7 +7,7 @@ from contextlib import closing
 import pytest
 from fake_gateway import answer, fixture, rejected
 from test_audit345 import report_run
-from test_dispatcher_tick import fake_systemctl
+from test_dispatcher_tick import fake_program
 from test_hive import completed_scheduled_card, env, fake_time, mk, mk_epic  # noqa: F401
 from test_judge import in_check
 from test_liveness import HANDOFF, wrote_result
@@ -222,7 +222,7 @@ def test_a_failed_gate_of_a_hand_off_counts_the_wait_it_starts(world, monkeypatc
 
 def test_a_passed_gate_of_a_hand_off_queues_the_stop_of_its_unit(world, tmp_path, monkeypatch):  # noqa: F811
     _, conn, d, _ = world
-    fake_systemctl(tmp_path, monkeypatch, 'exit 0')
+    fake_program(tmp_path, monkeypatch, 'systemctl', 'exit 0')
     cid, rid = handed_off(world, monkeypatch)
     wrote_result(conn, cid)
     assert accepted(conn, d, cid) == (1, [
@@ -232,7 +232,7 @@ def test_a_passed_gate_of_a_hand_off_queues_the_stop_of_its_unit(world, tmp_path
 
 def test_a_refused_stop_is_journaled_with_the_end_of_what_systemctl_said(world, tmp_path, monkeypatch):  # noqa: F811
     _, conn, d, _ = world
-    fake_systemctl(tmp_path, monkeypatch, 'seq 1000 >&2; exit 1')
+    fake_program(tmp_path, monkeypatch, 'systemctl', 'seq 1000 >&2; exit 1')
     cid, rid = handed_off(world, monkeypatch)
     wrote_result(conn, cid)
     error = f'systemctl exit 1: {LONG.strip()[-300:]}'

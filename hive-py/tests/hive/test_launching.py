@@ -445,11 +445,11 @@ LINES = ''.join(f'{n}\n' for n in range(300))
 
 def client_answers(monkeypatch, *answers):
     """The executor's client gives `answers` in turn, an exception by raising it; returns the arguments it is called
-    with."""
+    with, a text on its stdin as the last one."""
     calls, answers = [], list(answers)
 
-    def call(cfg, *args):
-        calls.append(args)
+    def call(cfg, *args, stdin_text=None):
+        calls.append(args if stdin_text is None else (*args, stdin_text))
         answer = answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
