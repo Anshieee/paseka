@@ -1134,12 +1134,13 @@ pub(crate) fn decide(store: &mut Store) -> Merged {
 }
 
 /// Makes the store file at `path` one of version 19 that keeps its decisions but has no
-/// journal and no links, running `sql` on it as well.
+/// journal, no links and no marks of people, running `sql` on it as well.
 pub(crate) fn before_the_journal(path: &Path, sql: &str) {
     rusqlite::Connection::open(path)
         .unwrap()
         .execute_batch(&format!(
-            "DROP TABLE fact_links; DROP TABLE decision_journal; {sql} PRAGMA user_version = 19;"
+            "DROP TABLE important_people; DROP TABLE fact_links; DROP TABLE decision_journal; {sql}
+             PRAGMA user_version = 19;"
         ))
         .unwrap();
 }

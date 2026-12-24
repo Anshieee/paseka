@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c7-garden.schema.json",
   "title": "Garden",
-  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
+  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `people` lists the people of the garden in pages and `person_important` sets or clears the owner's mark on one (ADR-0178 section 10). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
   "x-methods": [
     {
       "name": "search",
@@ -123,6 +123,16 @@
       "name": "dated",
       "input": "#/$defs/DatedRequest",
       "output": "#/$defs/DatedResponse"
+    },
+    {
+      "name": "people",
+      "input": "#/$defs/PeopleRequest",
+      "output": "#/$defs/PeopleResponse"
+    },
+    {
+      "name": "person_important",
+      "input": "#/$defs/PersonImportantRequest",
+      "output": "#/$defs/PersonImportantResponse"
     }
   ],
   "x-transport": {
@@ -2812,7 +2822,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity or of two kinds or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
+      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity or of two kinds or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `person_important` of an entity that is not a person), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
       "enum": [
         "invalid_request",
         "forbidden",
@@ -3089,6 +3099,146 @@
       },
       "required": [
         "items"
+      ],
+      "additionalProperties": false
+    },
+    "PeopleRequest": {
+      "type": "object",
+      "description": "The people of the garden, for the owner: entities of kind `person` not merged away. Order: important ones first, then more facts, then the later last fact (a person without facts last), then `name` by code point, then `entity`. Reads only.",
+      "properties": {
+        "q": {
+          "type": "string",
+          "description": "Only people with this text in their name or an alias, whatever its case and its runs of whitespace; `%`, `_` and quotes are plain text. Absent or blank: everyone."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "At most this many people; default 50.",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "description": "How many people of the order to skip; default 0. The next page starts at this page's `offset` plus the number of its `people`.",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Person": {
+      "type": "object",
+      "description": "One person of the garden. The facts counted are those the owner's readers see now: current, valid now, past the night's judge (ADR-0096), not secret and not expired.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's name; one that takes over half of the page's bytes is cut to 240 characters with an ellipsis.",
+          "minLength": 1
+        },
+        "aliases": {
+          "type": "array",
+          "description": "The entity's other names. A person whose aliases alone go over the page's bytes is listed alone with the first ones that fit.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "facts": {
+          "type": "integer",
+          "description": "How many facts are counted.",
+          "minimum": 0
+        },
+        "last_fact_at": {
+          "type": "number",
+          "description": "The newest `observed_at` of the facts counted (Unix time, negative before 1970), not the time a fact was recorded, which a merge renews; absent without facts."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Whether the owner marked this person, or an entity merged into them, as important."
+        },
+        "owner": {
+          "type": "boolean",
+          "description": "Whether this is the owner's own entity."
+        }
+      },
+      "required": [
+        "entity",
+        "name",
+        "aliases",
+        "facts",
+        "important",
+        "owner"
+      ],
+      "additionalProperties": false
+    },
+    "PeopleResponse": {
+      "type": "object",
+      "description": "A page of people, at most 512 KiB of JSON: it ends before the person that would take it over, with `more` true.",
+      "properties": {
+        "people": {
+          "type": "array",
+          "description": "The people, each whole.",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/Person"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "description": "How many people match `q`, on every page.",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean",
+          "description": "Whether more people follow this page."
+        }
+      },
+      "required": [
+        "people",
+        "total",
+        "more"
+      ],
+      "additionalProperties": false
+    },
+    "PersonImportantRequest": {
+      "type": "object",
+      "description": "Set or clear the owner's mark `important` on a person. A merged-away id means the entity it was merged into; clearing also clears the marks of everything merged into the person. Each change is an entry of the owner's decision journal, so a rebuilt garden gets it again (ADR-0178 section 10); setting what already holds writes nothing. An unknown id is `not_found`, an entity that is not a person `invalid_request`. Nothing changes then.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "important": {
+          "type": "boolean",
+          "description": "True sets the mark, false clears it."
+        }
+      },
+      "required": [
+        "entity",
+        "important"
+      ],
+      "additionalProperties": false
+    },
+    "PersonImportantResponse": {
+      "type": "object",
+      "description": "The mark as it now stands.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The id of the live entity it applies to.",
+          "minLength": 1
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Whether the person is important."
+        }
+      },
+      "required": [
+        "entity",
+        "important"
       ],
       "additionalProperties": false
     }

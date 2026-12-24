@@ -214,7 +214,7 @@ fn item(day: i64, kind: c7::DatedKind, row: &Row, year: Option<i64>) -> c7::Date
 }
 
 /// `text` cut to [`MAX_TEXT`] characters, its end an ellipsis when cut.
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     if text.chars().count() <= MAX_TEXT {
         return text.to_owned();
     }

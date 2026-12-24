@@ -1,0 +1,26 @@
+{
+  "people": [
+    {
+      "entity": "owner",
+      "name": "Ada Example",
+      "aliases": [
+        "Ada",
+        "A. Example"
+      ],
+      "facts": 12,
+      "last_fact_at": 1700300000,
+      "important": true,
+      "owner": true
+    },
+    {
+      "entity": "bob-sample",
+      "name": "Bob Sample",
+      "aliases": [],
+      "facts": 0,
+      "important": false,
+      "owner": false
+    }
+  ],
+  "total": 7,
+  "more": true
+}

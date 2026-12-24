@@ -99,18 +99,26 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    after the module map, and a push that changes an ADR triggers it, so a worker never writes the
    ADR index by hand.
 
-10. The owner's decision journal (built, schema 20; amendment of 2026-12-13). The owner's
+10. The owner's decision journal (built, schema 20, wider in 22; amendment of 2026-12-13). The owner's
     manual decisions live only as changes of the store, so a garden rebuilt from the archive
     loses them; the journal keeps them for a rebuild to apply again.
     - Table `decision_journal`: `id` (monotonic), `at`, `by`, `kind` and `payload`, a JSON
-      object of stable keys. `kind` is `merge`, `unmerge`, `place_verdict`, `forget` or
-      `answer`; `answer`, an answer to a question of the gardener, is reserved. Triggers refuse
-      every update and delete. A store of version 17, 18 or 19 takes the table empty at open.
+      object of stable keys. `kind` is `merge`, `unmerge`, `place_verdict`, `forget`,
+      `person_important`, `answer`, `split` or `unsplit`; `answer`, an answer to a question of
+      the gardener, `split` and `unsplit` are reserved. Triggers refuse every update and delete.
+      A store of version 17, 18 or 19 takes the table empty at open; one of 20 or 21 keeps its
+      rows.
+    - The mark of an important person is a row of the table `important_people` on the entity it
+      was set on. A person is important when they or an entity merged into them has a row, so a
+      merge of either side keeps the mark and an undo gives it back to the side that had it.
+      C7 `person_important` sets it, or clears it from the person and everything merged into
+      them; C7 `people` lists the people with it, important first.
     - Owner decisions only, each written in its own unit of work: `Store::merge_entities` when
       `asked_by` or `judge` is `owner` (the night judge's merges are left out, a rebuild derives
       them again); every `Store::unmerge`, `by` as asked; `places::Bed::verdict` for a new
       verdict, `by` `owner` (a repeated `source_ref` writes nothing); `Store::forget` and its
-      undo `Store::unforget`, `by` the owner's command (`provenance`).
+      undo `Store::unforget`, `by` the owner's command (`provenance`); `people::set_important`
+      for a mark that changes, `by` `owner`.
     - Stable keys, never a row id or an entity id. An entity is `kind`, `name` as stored and
       `aliases` after the store's `norm`, sorted, each once. A merge and its unmerge carry
       `from` and `into`, each entity's names before the merge. A place verdict carries `place`
@@ -118,7 +126,8 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       the inputs of the dedup rule of ADR-0080 section 6, by which an import finds a place again
       (one `osm_id` is one place whatever its name, else a similar name near its point, else its
       one equal name); and `verdict`, `note`, `said_at` and `source_ref`. A forget carries
-      `refs`, `reason` (none for an undo) and `undo`. A `c8:`, `archive:` or file ref is stable
+      `refs`, `reason` (none for an undo) and `undo`. A mark carries `person`, the entity's key,
+      and `important`. A `c8:`, `archive:` or file ref is stable
       as given; a `seed:<seq>` ref also carries its record's `source_ref` and text, since a
       rebuild numbers records anew. A decision whose key cannot be built (an entity without a
       name, a record without a `source_ref` or text) is refused and writes nothing.
@@ -131,7 +140,8 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       writes nothing, and so is a decision journaled live: a merge or unmerge of the same two
       keys either way round, a verdict of the same `source_ref`, `said_at` and `verdict` about a
       place of the same kind and name whatever its `osm_id`, `location` and aliases, a forget of
-      the same reason and `undo` holding the ref among its refs. A decision without a buildable
+      the same reason and `undo` holding the ref among its refs. A mark is always journaled live,
+      so the export has none to write. A decision without a buildable
       key is counted and listed, never dropped. `Store::decisions` lists the journal in order.
     - The apply, `Store::apply_decisions` and `paseka-garden decisions apply --from OLD NEW`,
       ends a rebuild from the archive: it runs the export on `OLD`, then performs each entry of
@@ -150,11 +160,14 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       no merge of the pair to undo; a verdict is present when its place has a verdict of its
       `source_ref`; a forget or its undo is present when `NEW`'s journal holds as many entries
       covering it, and an undo is pending until `NEW`'s journal holds a forget of each of its
-      refs. A second run therefore applies nothing. The command prints
+      refs; a set or clear of a mark is present when `NEW`'s journal holds as many entries of
+      the same `important` on a person of the same name, and a clear is pending while the person
+      has no mark. `NEW`'s entry of a mark keeps `OLD`'s key, since the person may bear another
+      name in `NEW`. A second run therefore applies nothing. The command prints
       `applied <n> present <n> pending <n> refused <n>` and one line per pending or refused
       entry with its id, kind and reason, no fact text: exit 0; a store failure exits 1, bad
       arguments or a missing store 2. Answers are not applied.
-    - Not built: the `answer` entries. C7 is unchanged.
+    - Not built: the `answer`, `split` and `unsplit` entries.
 
 ## Consequences
 
@@ -163,3 +176,5 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
 - A merge refused twice leaves its retractions in place, each reversible on its own; the pair is
   not offered again, as every judged pair.
 - C7 0.15.0 gains the two methods, an additive change. Schema 20 adds the decision journal.
+- C7 0.24.0 gains `people` and `person_important`, an additive change. Schema 22 adds
+  `important_people` and the journal's new kinds.

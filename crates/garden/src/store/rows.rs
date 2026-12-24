@@ -75,7 +75,7 @@ macro_rules! visible {
 }
 
 /// [`Fact::holds`] over alias `f`.
-pub(super) const HOLDS: &str = holds!("f", "recorded_at", "superseded_at");
+pub(crate) const HOLDS: &str = holds!("f", "recorded_at", "superseded_at");
 
 /// A fact over alias `f` that does not wait for the night's judge (ADR-0096 section 1). Every
 /// reader of facts adds it to its query; the edge, the hints, the judge, `forget`, merges and

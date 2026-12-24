@@ -21,8 +21,9 @@
 //! the row taken (ADR-0051 section 5).
 //!
 //! Each entity merge is a row of `merge_journal` that [`Store::unmerge`] reverses, and every
-//! verdict on a pair of entities a row of `merge_verdicts`. Each decision of the owner is also a
-//! row of the append-only `decision_journal` ([`crate::decisions`]).
+//! verdict on a pair of entities a row of `merge_verdicts`. The owner's marks of important
+//! people are rows of `important_people` ([`crate::people`]). Each decision of the owner is also
+//! a row of the append-only `decision_journal` ([`crate::decisions`]).
 
 mod entities;
 mod facts;
@@ -49,7 +50,7 @@ pub use self::entities::parse_domains;
 pub(crate) use self::entities::{load_entity, norm};
 pub(crate) use self::merges::merge_keys;
 pub use self::merges::{MergeOrigin, MergeRecord, MergeVerdict, Merged, Sameness};
-pub(crate) use self::rows::JUDGED;
+pub(crate) use self::rows::{HOLDS, JUDGED};
 pub use self::schema::{ALPHA9_VERSION, SCHEMA_VERSION};
 pub use self::seedbed::{
     Changed, Cleared, ForgetQueued, ForgetRef, HISTORY_REF_PREFIX, Indexed, SeedMark, SeedRecord,

@@ -40,17 +40,19 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   17 (`tests/fixtures/store-v0.1.0-alpha.9.schema` pins it), then `SCHEMA_18` (the index on
   `facts(superseded_by)`, which `edge::PROOFS` joins by, and the merge journal and verdicts),
   `SCHEMA_19` (sources, membership intervals and grants, ADR-0181), `SCHEMA_20` (the decision
-  journal, ADR-0178 section 10) and `SCHEMA_21` (the links of facts of different visibility,
-  ADR-0181 section 6), created whole in an empty database in one transaction; `SCHEMA_VERSION`
-  is 21. A store of version 17, 18, 19 or 20 is upgraded at open, in one immediate transaction,
-  by the same `SCHEMA_18` to `SCHEMA_21`, so it ends with the schema a fresh store gets; an
+  journal, ADR-0178 section 10), `SCHEMA_21` (the links of facts of different visibility,
+  ADR-0181 section 6) and `SCHEMA_22` (the marks of important people and the journal's wider
+  `kind` check), created whole in an empty database in one transaction; `SCHEMA_VERSION`
+  is 22. A store of version 17 to 21 is upgraded at open, in one immediate transaction,
+  by the same `SCHEMA_18` to `SCHEMA_22`, so it ends with the schema a fresh store gets; an
   older or newer store is refused. Stores of alpha.9 must keep opening: a
   later schema change bumps the version and upgrades stores of 17 and every later version the
   same way. Secret facts never reach `fact_fts` or `fact_vectors`.
 - `decision_journal` (`decisions`, ADR-0178 section 10) is append-only: one row per owner
   decision, written in the decision's unit of work by `Store::merge_entities` (owner-asked or
   owner-judged only), `Store::unmerge`, `places::Bed::verdict` (a new verdict only),
-  `Store::forget` and `Store::unforget` (`undo`). Its payload names entities by kind, name and
+  `Store::forget`, `Store::unforget` (`undo`) and `people::set_important` (a change of the mark
+  only). Its payload names entities by kind, name and
   normalised aliases, places by that key with `osm_id` and `location`, and a `seed:` ref by its
   record's `source_ref` and text, never by a row or entity id; a decision whose key cannot be
   built is refused. `Store::export_decisions` (`paseka-garden decisions export STORE`) writes
@@ -58,6 +60,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `Store::apply_decisions` (`paseka-garden decisions apply --from OLD NEW`) exports `OLD`, then
   performs each of its entries again in `NEW` through the same owner functions; an entry whose
   effect holds is `present`, so it is idempotent.
+- `people` answers C7 `people` by one SQL statement over the live person entities, counting the
+  facts that hold now, are judged and are not secret, and cuts the page at `MAX_PAGE_BYTES`. The
+  owner's mark `important` is a row of `important_people` on the entity it was set on; a person
+  is important when they or an entity merged into them has one, so merges and unmerges never
+  touch the table. A clear removes the rows of the person and of everything merged into them.
 - `Store::merge_entities` never merges the owner's entity (`store::OWNER`) away: asked as
   `from`, the other entity merges into it, and the night's survivor choice keeps it too.
 - Every fact version has at least one row of `fact_sources`, its own `source_ref` among them,
