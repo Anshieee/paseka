@@ -58,6 +58,10 @@ on and the attempt not spent. Either records a `gate_unknown` event (`round` or
 unknown in a row of the same round or attempt, or when the next ask would fall at or past
 `recheck_until`.
 
+An acceptance that cannot be started, because the card's workspace is gone for example, is a
+failure with exit 126 and the error as its output: it spends the round or the recheck attempt like
+any other false answer and is never asked again on every tick.
+
 A failed gate fails the round with its output as feedback and calls no model. A head card whose
 gate passed goes to its reviewer if it has `--review`, then to the one-shot judge
 (`hive/judge.py`); a script card and an epic finish on the gate, and a round an external
