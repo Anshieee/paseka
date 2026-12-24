@@ -77,6 +77,12 @@ MINUS = "hive.card.xǁCardǁlabel__mutmut_1"
 TEXT = "hive.card.xǁCardǁlabel__mutmut_2"
 LIMIT_CHANGE = f"{LIMIT}: if value > top: -> if value >= top:"
 MINUS_CHANGE = f"{MINUS}: return \"card \" + name -> return \"card \" - name"
+KILLER = "tests/hive/test_card.py::test_limit"
+UNSTABLE = "tests/hive/test_card.py::test_slow"
+
+
+def failure(mutant: str, test: str, repeated: bool) -> dict:
+    return {"mutant": mutant, "test": test, "repeated": repeated}
 
 
 class Convert(unittest.TestCase):
@@ -85,8 +91,12 @@ class Convert(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def results(self, codes: dict[str, int | None]) -> tuple[dict[str, str], list[str], list[str]]:
-        """Outcome by mutant name, missed.txt and timeout.txt of a run with these exit codes."""
+    def results(self, codes: dict[str, int | None],
+                failures: list[dict] | None = None) -> tuple[dict[str, str], list[str], list[str]]:
+        """Outcome by mutant name, missed.txt and timeout.txt of a run with these exit codes and failures; without
+        `failures`, KILLER failed twice under each mutant whose exit code is a failure of pytest."""
+        if failures is None:
+            failures = [failure(m, KILLER, True) for m, code in codes.items() if code in (1, 3)]
         staged = self.root / "staged"
         mutated = staged / "mutants" / "hive"
         mutated.mkdir(parents=True)
@@ -95,6 +105,7 @@ class Convert(unittest.TestCase):
         (mutated / "card.py").write_text(MUTATED, encoding="utf-8")
         (mutated / "card.py.meta").write_text(json.dumps({"exit_code_by_key": codes}), encoding="utf-8")
         (mutated / "card.py.spans").write_text(json.dumps({"version": 1, "spans": SPANS}), encoding="utf-8")
+        (staged / "failures.jsonl").write_text("".join(json.dumps(f) + "\n" for f in failures), encoding="utf-8")
         out = self.root / "shards" / "hive-mutants-01"
         hive_mutants.convert(staged, out)
         doc = json.loads((out / "outcomes.json").read_text(encoding="utf-8"))
@@ -127,6 +138,30 @@ class Convert(unittest.TestCase):
     def test_a_run_that_tested_nothing_fails(self) -> None:
         with self.assertRaises(SystemExit):
             self.results({LIMIT: None, MINUS: 33})
+
+    def test_a_kill_without_a_repeated_failure_is_neither_caught_nor_missed(self) -> None:
+        outcomes, missed, _ = self.results({LIMIT: 1, MINUS: 3, TEXT: 0}, [failure(LIMIT, UNSTABLE, False)])
+        self.assertEqual(sorted(outcomes.values()), ["MissedMutant", "Suspicious", "Suspicious"])
+        self.assertEqual(len(missed), 1)
+
+    def test_tests_json_names_the_killer_and_each_failure_by_chance(self) -> None:
+        _, missed, _ = self.results({LIMIT: 1, MINUS: 0}, [
+            failure(LIMIT, UNSTABLE, False), failure(MINUS, UNSTABLE, False), failure(LIMIT, KILLER, True)])
+        limit, minus = f"hive-py/hive/card.py:7: {LIMIT_CHANGE}", f"hive-py/hive/card.py:15: {MINUS_CHANGE}"
+        self.assertEqual(missed, [minus])
+        tests = json.loads((self.root / "shards" / "hive-mutants-01" / "tests.json").read_text(encoding="utf-8"))
+        self.assertEqual(tests, {"killed": {limit: KILLER}, "chance": [
+            {"test": UNSTABLE, "mutant": limit}, {"test": UNSTABLE, "mutant": minus}]})
+
+    def test_chance_section_counts_failures_by_test_over_the_shards(self) -> None:
+        for shard, tests in (("01", [KILLER, UNSTABLE]), ("02", [UNSTABLE])):
+            path = self.root / "shards" / f"hive-mutants-{shard}" / "tests.json"
+            path.parent.mkdir(parents=True)
+            chance = [{"test": t, "mutant": LIMIT} for t in tests]
+            path.write_text(json.dumps({"killed": {}, "chance": chance}), encoding="utf-8")
+        section = hive_mutants.chance_section(self.root / "shards")
+        self.assertIn("## Failed by chance (2)\n", section)
+        self.assertTrue(section.endswith(f"\n- `{UNSTABLE}`: 2\n- `{KILLER}`: 1\n"), section)
 
     def test_merged_summary_names_the_missed_mutant_and_the_lost_shard(self) -> None:
         self.results({LIMIT: 33, MINUS: 1})

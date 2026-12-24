@@ -437,4 +437,6 @@ gh workflow run hive-mutants.yml -f modules="judge.py gate.py"
 ```
 
 The step summary of its job `summary` and the artifact `hive-mutation-summary` list each missed mutant with its file and line;
-`no covering test` marks one that no test reaches in its own process.
+`no covering test` marks one that no test reaches in its own process. The summary also counts, by test, the failures under a
+mutant that passed when repeated: these tests are unstable. `tests.json` in a shard's artifact `hive-mutants-NN` names the
+mutant of each such failure and the test that killed each caught mutant.
