@@ -265,11 +265,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `core:goals:<day>:morning` with every due goal line no used offer of the day carried, and
   `goals_context` leaves out the goals it carried for the rest of the day. A `done` goal the
   reminders will not report is marked reported, so `goals_context` does not read its history
-  again. Other processes reach it only
-  through the client ops `aims_list`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`,
-  ADR-0189 section 3), one store call each. The dashboard's feed (`plugins/host/aim_feed.rs`,
+  again. Other processes reach it only through the client ops `aims_list`, `aims_heads`, `aim_*`
+  and `aims_cleanup` (`plugins/host/aim_ops.rs`, ADR-0189 section 3), one store call each. The dashboard's feed (`plugins/host/aim_feed.rs`,
   ADR-0189 section 12) reads it in-process: the core's entry `goals` of `days` and the op
-  `aims_today`, on the reminders' due rules. The secretary's turn (`plugins/host/aim_agent.rs`,
+  `aims_today`, on the reminders' due rules, reading no closed goal but the `done` ones due in the
+  range. The secretary's turn (`plugins/host/aim_agent.rs`,
   ADR-0189, amendment of 2026-12-19) reads it in-process too: `goals_context`'s answer carries
   `aims`, the `<goals-live>` block of the live goals (never a done or rejected one, at most 20 lines
   and 6 KiB), and the MCP face lists `aim_close`, `aim_update` and `aim_step`, which write as the

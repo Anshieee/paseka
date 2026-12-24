@@ -67,9 +67,10 @@ socket (`plugins.socket`, the hand-written `plugin_client` ops of `paseka-contra
 | Consumer | Access path | Built by |
 |---|---|---|
 | The scheduled run: on the Hive schedule it collects the sources, asks the model through qb for JSON (as `crates/engine/src/night/` does) and has the code write goals | `paseka-aims`, a binary of the engine's package (section 11), sends each checked write as an `aim_*` op over the client socket; it calls `aims_cleanup` first; the host writes in one transaction per op | the run's card (issue #668, item 4 of its Done when) |
-| The client socket's ops, for the run and `paseka-api` | each op is one call of the store; a write names its cause (an actor, `owner` or `agent`, or a source, and a reason) and the host stamps its time; a refused request or write is a typed C12 `Refusal` and writes nothing. `aims_list` (optional `state`): the newest goals in id order, at most 200 and at most the client socket's 1 MiB less 64 bytes of whole goals, each with its fields, revision and journal (at most the store's journal limit), and `cut` when older goals are left out by either bound; `aim_history` (`aim`): its revisions; `aim_create` (`goal`, `state`, optional `entry`: the goal's first journal entry, written in the same transaction, its source checked as an append's), `aim_edit` (`aim`, `edit`), `aim_state` (`aim`, `state`): the written goal; `aim_append` (`aim`, `entry`): the entry and the removed entries; `aims_cleanup`: the removed entries | the ops' card (item 4) |
+| The client socket's ops, for the run and `paseka-api` | each op is one call of the store; a write names its cause (an actor, `owner` or `agent`, or a source, and a reason) and the host stamps its time; a refused request or write is a typed C12 `Refusal` and writes nothing. `aims_list` (optional `state`): the newest goals in id order, at most 200 and at most the client socket's 1 MiB less 64 bytes of whole goals, each with its fields, revision and journal (at most the store's journal limit), and `cut` when older goals are left out by either bound; `aims_heads` (optional `state`): the newest goals for a list, newest first, at most 200 and at most 256 KiB of whole goals, each with its id, state, gist, closing condition, next step with its owner, due day, creation time and `last`, the journal's newest entry, and the same `cut`; `aim_get` (`aim`): one goal in any state and of any age, its fields as `aims_list` gives them, `links` as a list of `source` with its `link`, and its whole journal, oldest first, which for the largest goal the store keeps fits the socket's 1 MiB; in both ops an entry carries `link` beside its fields, the address of section 12, and a missing next step, due day, `last` or `link` is left out; `aim_history` (`aim`): its revisions; `aim_create` (`goal`, `state`, optional `entry`: the goal's first journal entry, written in the same transaction, its source checked as an append's), `aim_edit` (`aim`, `edit`), `aim_state` (`aim`, `state`): the written goal; `aim_append` (`aim`, `entry`): the entry and the removed entries; `aims_cleanup`: the removed entries | the ops' card (item 4) |
 | Reminders of user-owned steps and due dates, through the ADR-0143 channel and budget | in-process: `plugins/host/goals.rs` reads the store beside the plugins' `GoalState` for the shared gate and budget; the engine keeps reaching the gate through `goals_context` and `goals_nudged` | the reminders' card (item 5) |
 | The dashboard's home "Goals" block (next step, last journal entry, draft mark) | `paseka-api` over the client socket: the read op `aims_today` (section 12) | the dashboard's card (item 6) |
+| The dashboard's goals: the list and one goal opened | `paseka-api` over the client socket: the read ops `aims_heads` and `aim_get` | the dashboard's cards |
 | The shared calendar's `goals` layer | the host answers the core's entry `goals` of the `days` op (ADR-0187) from the store in-process, by the goals' due dates and the user's steps (section 12) | the dashboard's card (item 6) |
 | The source connectors (mail, calendar, chat, the user's own; ADR-0159, ADR-0160, C11) | never: their items reach the run, which cites them by source (section 6) | the sources' cards (items 2 and 3) |
 
@@ -311,7 +312,10 @@ second place goals are written.
 The host feeds the dashboard's two places of the goals, both read from the store in-process
 (`plugins/host/aim_feed.rs`). The due day and the next reminder of the user's step are the
 reminders' (ADR-0143, "Core goals in the channel"): the days from today to `due`, and the time
-the step's cadence reminds next after the reminder last used.
+the step's cadence reminds next after the reminder last used. Of a live goal the feed reads the
+journal's newest entry only, and its history only when it needs the time its step was set. Of the
+closed goals the calendar layer reads the `done` ones due in the asked range, without journal or
+history, and the Today list none; the store's SQL filter leaves out the rest.
 
 - The calendar layer. After the plugins' entries and the garden's, the `days` answer holds the
   core's entry `goals` (`core: true`, titled in the asked language, read in the same
@@ -335,11 +339,12 @@ the step's cadence reminds next after the reminder last used.
   the same `thread::scope` as the waiting questions, the board and the proposals and answers
   `goals`, the list, or, when the host refused or did not answer, `goals_refusal` with `goals`
   null, never an empty list.
-- `plugin_client` gains only the op `aims_today`: the selection needs the reminders' due rules,
-  which live in the host and which `paseka-api` cannot link (a module reaches another only over
-  the wire), and `aims_list` would carry every goal with its whole journal, up to 1 MiB, for a
-  list of 20 lines. The answer's type lives with its producer (`plugins/host/aim_feed.rs`), and
-  `paseka-api` passes it through as JSON, as it does `waiting`. C12 is unchanged.
+- `aims_today` is an op of its own: the selection needs the reminders' due rules, which live in
+  the host and which `paseka-api` cannot link (a module reaches another only over the wire), and
+  `aims_list` would carry every goal with its whole journal, up to 1 MiB, for a list of 20 lines.
+  The answer types of `aims_today`, `aims_heads` and `aim_get` live with their producers
+  (`plugins/host/aim_feed.rs`, `plugins/host/aim_ops.rs`), and `paseka-api` reads them as JSON, as
+  it does `waiting`. C12 is unchanged.
 
 ### 13. Eval
 

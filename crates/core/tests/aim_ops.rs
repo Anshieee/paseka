@@ -1,22 +1,33 @@
 //! The client socket's ops of the core's goals (ADR-0189 section 3): each op's round trip
 //! through the real socket of a host, the refusals that write nothing, `aims_cleanup` after a
-//! lowered journal limit and the count and byte bounds of `aims_list`. Synthetic data only.
+//! lowered journal limit, one goal whole with the addresses of its sources, and the count and
+//! byte bounds of `aims_list` and `aims_heads`. Synthetic data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod common;
 
 use common::{
-    Scratch, agent_cause, aim, aim_ok, aim_refused, aim_socket, cause, create_request, entry, mail,
+    AIM_AT, Scratch, agent_cause, aim, aim_ok, aim_refused, aim_socket, cause, create_request,
+    entry, goal, mail, packages,
 };
 use paseka_contracts::generated::c12::RefusalCode;
 use paseka_contracts::plugin_client::{
     AimActor, AimAppended, AimChange, AimEntry, AimGoal, AimNextStep, AimRevision, AimState,
     AimStepOwner, AimsList,
 };
-use paseka_core::plugins::aims::{Actor, By, JOURNAL_LIMIT};
+use paseka_core::plugins::aims::{
+    Actor, By, JOURNAL_LIMIT, MAX_LINKS, MAX_SOURCE, MAX_TEXT, NewAim, State, Step, Who,
+};
+use paseka_core::plugins::host::aim_ops::{MAX_HEADS_BYTES, MAX_LISTED};
 use paseka_core::plugins::host::now;
-use serde_json::json;
+use serde_json::{Value, json};
+
+/// The ids of the goals of the `aims_heads` answer `heads`, in its order.
+fn head_ids(heads: &Value) -> Vec<i64> {
+    let aims = heads["aims"].as_array().unwrap();
+    aims.iter().map(|a| a["id"].as_i64().unwrap()).collect()
+}
 
 #[test]
 fn each_goal_op_round_trips_over_the_client_socket() {
@@ -324,4 +335,204 @@ fn aims_list_cuts_whole_goals_to_keep_its_answer_within_1_mib_and_says_it_is_cut
     let answered: Vec<i64> = listed.aims.iter().map(|a| a.id).collect();
     assert_eq!(answered, created[1..]);
     assert!(listed.aims.iter().all(|a| a.journal.len() == 36));
+}
+
+#[test]
+fn aim_get_answers_one_goal_whole_with_the_address_of_each_source_that_has_one() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let page = "https://example.test/case/5";
+    let site = format!("site:page:{page}");
+    let links = [mail(1), site.clone()];
+    let step = Step {
+        text: "the synthetic office replies".to_owned(),
+        who: Who::ThirdParty,
+    };
+    let new = NewAim {
+        next_step: Some(&step),
+        due: Some("2030-03-18"),
+        links: &links,
+        state: State::Draft,
+        ..aim("a synthetic permit is issued")
+    };
+    let found = cause(By::Actor(Actor::Agent), "the agent found it", 0);
+    let id = store.create(&new, &found, None).unwrap().id;
+    let wrote = entry("the synthetic office wrote", Some(&links[0]), 1);
+    let older = store.append(id, &wrote).unwrap().entry.id;
+    let opened = entry("the synthetic office opened a case", Some(&site), 2);
+    let newer = store.append(id, &opened).unwrap().entry.id;
+
+    let whole: Value = aim_ok(&socket, &json!({"op": "aim_get", "aim": id}));
+    assert_eq!(
+        whole,
+        json!({
+            "id": id, "gist": "a synthetic permit is issued",
+            "done_when": "a synthetic confirmation arrives",
+            "next_step": {"text": "the synthetic office replies", "owner": "third_party"},
+            "due": "2030-03-18", "state": "draft", "revision": 1, "created_at": AIM_AT,
+            "links": [{"source": mail(1)}, {"source": site, "link": page}],
+            "journal": [
+                {"id": older, "aim": id, "at": AIM_AT + 60, "text": "the synthetic office wrote",
+                 "source": mail(1)},
+                {"id": newer, "aim": id, "at": AIM_AT + 120, "source": site, "link": page,
+                 "text": "the synthetic office opened a case"},
+            ],
+        })
+    );
+    let refused = aim_refused(&socket, &json!({"op": "aim_get", "aim": 99}));
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        (RefusalCode::NotFound, "no goal 99")
+    );
+}
+
+#[test]
+fn aim_get_answers_the_largest_goal_the_store_keeps_uncut() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    // A control character is six bytes of JSON and a quote, the widest a source holds, two.
+    let wide = "\u{1}".repeat(MAX_TEXT);
+    let source = |n: usize| {
+        let start = format!("site:page:https://{n:02}");
+        let rest = "\"".repeat(MAX_SOURCE - start.len());
+        start + &rest
+    };
+    let links: Vec<String> = (0..MAX_LINKS).map(source).collect();
+    let step = Step {
+        text: wide.clone(),
+        who: Who::ThirdParty,
+    };
+    let new = NewAim {
+        done_when: &wide,
+        next_step: Some(&step),
+        due: Some("2030-03-18"),
+        links: &links,
+        ..aim(&wide)
+    };
+    let set = cause(By::Actor(Actor::Owner), "the user set it", 0);
+    let id = store.create(&new, &set, None).unwrap().id;
+    for _ in 0..JOURNAL_LIMIT {
+        store.append(id, &entry(&wide, Some(&links[0]), 1)).unwrap();
+    }
+    let whole: Value = aim_ok(&socket, &json!({"op": "aim_get", "aim": id}));
+    let count = |field: &str| whole[field].as_array().map(Vec::len);
+    assert_eq!(
+        (count("journal"), count("links")),
+        (Some(JOURNAL_LIMIT), Some(MAX_LINKS))
+    );
+}
+
+#[test]
+fn aims_heads_answers_the_goals_of_a_state_newest_first_each_with_its_newest_entry_only() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let step = Some(("sign the synthetic form", Who::Owner));
+    let due = Some("2030-03-18");
+    let gist = "a synthetic form is filed";
+    let open = goal(&mut store, gist, State::Open, due, step, 3);
+    let site = "site:page:https://example.test/case/5";
+    for (text, source, minute) in [
+        ("the synthetic office wrote", mail(1), 4),
+        ("the synthetic office opened a case", site.to_owned(), 5),
+    ] {
+        let new = entry(text, Some(&source), minute);
+        store.append(open, &new).unwrap();
+    }
+    let last = store.get(open).unwrap().journal[1].id;
+    let mut newest = vec![open];
+    for state in [State::Draft, State::LooksDone, State::Done, State::Rejected] {
+        let id = goal(&mut store, "a synthetic car is sold", state, None, None, 0);
+        newest.insert(0, id);
+        let request = json!({"op": "aims_heads", "state": state.as_str()});
+        let heads: Value = aim_ok(&socket, &request);
+        let bare = json!({"id": id, "state": state.as_str(), "gist": "a synthetic car is sold",
+                          "done_when": "a synthetic confirmation arrives", "created_at": AIM_AT});
+        assert_eq!(heads, json!({"aims": [bare], "cut": false}));
+    }
+    let heads: Value = aim_ok(&socket, &json!({"op": "aims_heads", "state": "open"}));
+    let filed = json!({
+        "id": open, "state": "open", "gist": gist,
+        "done_when": "a synthetic confirmation arrives",
+        "next_step": {"text": "sign the synthetic form", "owner": "owner"},
+        "due": "2030-03-18", "created_at": AIM_AT + 180,
+        "last": {"id": last, "aim": open, "at": AIM_AT + 300, "source": site,
+                 "text": "the synthetic office opened a case",
+                 "link": "https://example.test/case/5"},
+    });
+    assert_eq!(heads, json!({"aims": [filed], "cut": false}));
+    let all: Value = aim_ok(&socket, &json!({"op": "aims_heads"}));
+    assert_eq!(head_ids(&all), newest);
+    let refused = aim_refused(&socket, &json!({"op": "aims_heads", "state": "finished"}));
+    assert_eq!(refused.code, RefusalCode::Invalid);
+    assert!(refused.message.contains("`state`"), "{}", refused.message);
+}
+
+#[test]
+fn a_closed_goal_older_than_the_newest_200_is_cut_from_the_heads_and_answered_by_its_id() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let gist = "a synthetic visa is issued";
+    let closed = goal(&mut store, gist, State::Done, None, None, 0);
+    let mut newest = Vec::new();
+    for n in 0..MAX_LISTED {
+        let gist = format!("a synthetic parcel {n} is collected");
+        let id = goal(&mut store, &gist, State::Open, None, None, 0);
+        newest.insert(0, id);
+    }
+    let all: Value = aim_ok(&socket, &json!({"op": "aims_heads"}));
+    assert_eq!(
+        (head_ids(&all), &all["cut"]),
+        (newest.clone(), &json!(true))
+    );
+    let open: Value = aim_ok(&socket, &json!({"op": "aims_heads", "state": "open"}));
+    assert_eq!((head_ids(&open), &open["cut"]), (newest, &json!(false)));
+    let whole: Value = aim_ok(&socket, &json!({"op": "aim_get", "aim": closed}));
+    assert_eq!(
+        (&whole["gist"], &whole["state"]),
+        (&json!(gist), &json!("done"))
+    );
+}
+
+#[test]
+fn aims_heads_cuts_whole_goals_to_keep_its_byte_bound_and_says_it_is_cut() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    // A control character is six bytes of JSON: 24 goals of a gist and an entry are over 280 KiB.
+    let wide = "\u{1}".repeat(MAX_TEXT);
+    let mut newest = Vec::new();
+    for _ in 0..24 {
+        let id = goal(&mut store, &wide, State::Open, None, None, 0);
+        store.append(id, &entry(&wide, Some(&mail(1)), 1)).unwrap();
+        newest.insert(0, id);
+    }
+    let heads: Value = aim_ok(&socket, &json!({"op": "aims_heads"}));
+    assert_eq!(heads["cut"], json!(true));
+    let ids = head_ids(&heads);
+    assert!(!ids.is_empty() && ids.len() < newest.len());
+    assert_eq!(ids, newest[..ids.len()]);
+    let bytes = serde_json::to_vec(&heads["aims"]).unwrap().len();
+    let one = bytes / ids.len();
+    assert!((MAX_HEADS_BYTES - one..=MAX_HEADS_BYTES).contains(&bytes));
+}
+
+#[test]
+fn a_goals_store_that_cannot_be_read_is_an_internal_refusal_of_each_read() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let gist = "a synthetic form is filed";
+    let id = goal(&mut store, gist, State::Open, None, None, 0);
+    drop(store);
+    rusqlite::Connection::open(packages::settings(&scratch).state.join("aims.sqlite"))
+        .unwrap()
+        .execute_batch("ALTER TABLE aim RENAME TO kept")
+        .unwrap();
+    for request in [
+        json!({"op": "aim_get", "aim": id}),
+        json!({"op": "aims_heads"}),
+        json!({"op": "aims_heads", "state": "open"}),
+    ] {
+        let refused = aim_refused(&socket, &request);
+        assert_eq!(refused.code, RefusalCode::Internal, "{request}");
+        assert!(refused.message.contains("no such table"), "{request}");
+    }
 }
