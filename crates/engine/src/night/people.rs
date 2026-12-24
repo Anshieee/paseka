@@ -3,7 +3,8 @@
 //! when enough facts about the person gathered; until then their facts wait here, in
 //! `people.json` of the state directory, without a card, and every run counts them again at its
 //! end. A person's held facts are kept once by their words, so a retelling of the same fact
-//! does not count twice.
+//! does not count twice. An old statement of a changing state is dated into the past here: a
+//! person's by [`age`], the owner's by [`age_owner`].
 
 use std::collections::BTreeMap;
 use std::io;
@@ -11,6 +12,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use crate::night::extract::{About, Candidate};
 use crate::wire::c7::ProposeRequest;
 
 /// The ledger's file in the state directory.
@@ -34,6 +36,48 @@ pub const SAME_STEMS_LEAST: usize = 4;
 const STEM_CHARS: usize = 5;
 /// Seconds of a year.
 const YEAR: f64 = 365.25 * 86_400.0;
+/// Whole words of an `attribute` that make a fact of the owner lasting whatever its type, looked
+/// up before [`CHANGING`]: `birth_city` is lasting.
+const LASTING: [&str; 13] = [
+    "birth",
+    "birthday",
+    "birthdate",
+    "birthplace",
+    "born",
+    "name",
+    "surname",
+    "education",
+    "degree",
+    "diploma",
+    "citizenship",
+    "nationality",
+    "native",
+];
+/// Whole words of an `attribute` that make a fact of the owner a changing state whatever its
+/// type. With no word of either list the type `preference` or `state` is a changing state, and
+/// any other type or none is not.
+const CHANGING: [&str; 20] = [
+    "city",
+    "town",
+    "country",
+    "address",
+    "residence",
+    "location",
+    "employer",
+    "company",
+    "workplace",
+    "job",
+    "position",
+    "role",
+    "title",
+    "occupation",
+    "profession",
+    "salary",
+    "income",
+    "status",
+    "level",
+    "age",
+];
 
 /// Every person stage c met.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -288,6 +332,19 @@ fn take(person: &mut Person) -> Vec<ProposeRequest> {
         .collect()
 }
 
+/// The years from `from` to `now`, 0 for a later `from`.
+fn years(from: f64, now: f64) -> f64 {
+    ((now - from) / YEAR).max(0.0)
+}
+
+/// Halves the confidence of `request` every [`HALF_LIFE_YEARS`] of `age` in years, not below
+/// [`LEAST_CONFIDENCE`].
+fn weigh_down(request: &mut ProposeRequest, age: f64) {
+    let confidence = request.confidence.unwrap_or(1.0);
+    let aged = confidence * 0.5_f64.powf(age / HALF_LIFE_YEARS);
+    request.confidence = Some(aged.max(LEAST_CONFIDENCE).min(confidence));
+}
+
 /// Ages `request`, a person's preference or state stated at `stated` (its `valid_from`, else the
 /// time of its line), at `now`: it starts when it was stated; one older than [`STALE_YEARS`] with
 /// no end given ends [`STALE_YEARS`] after it, so the garden keeps it as history; and its
@@ -298,15 +355,48 @@ pub fn age(request: &mut ProposeRequest, stated: Option<f64>, now: f64) -> bool 
         return false;
     };
     request.valid_from = Some(from);
-    let years = ((now - from) / YEAR).max(0.0);
-    let confidence = request.confidence.unwrap_or(1.0);
-    let aged = confidence * 0.5_f64.powf(years / HALF_LIFE_YEARS);
-    request.confidence = Some(aged.max(LEAST_CONFIDENCE).min(confidence));
-    if request.valid_to.is_none() && years > STALE_YEARS {
+    let age = years(from, now);
+    weigh_down(request, age);
+    if request.valid_to.is_none() && age > STALE_YEARS {
         request.valid_to = Some(from + STALE_YEARS * YEAR);
         return true;
     }
     false
+}
+
+/// Whether a fact of the owner with `attribute` and type `topic` is a changing state, by the
+/// rule of [`LASTING`] and [`CHANGING`].
+fn changes(attribute: Option<&str>, topic: Option<&str>) -> bool {
+    let attribute = attribute.map(words).unwrap_or_default();
+    let has = |list: &[&str]| attribute.split(' ').any(|word| list.contains(&word));
+    !has(&LASTING) && (has(&CHANGING) || matches!(topic, Some("preference" | "state")))
+}
+
+/// Ages `request`, the proposal of `candidate`, at `now` when it is a changing state of the owner
+/// stated at `stated`, the date of the statement and not of the fact's start. One stated over
+/// [`STALE_YEARS`] ago with no end given ends [`STALE_YEARS`] after the statement, or after its
+/// start when that is later; its confidence falls as in [`age`]. Any other request stays as it
+/// is. Whether it was given an end.
+pub fn age_owner(
+    candidate: &Candidate,
+    request: &mut ProposeRequest,
+    stated: Option<f64>,
+    now: f64,
+) -> bool {
+    let changing =
+        candidate.about == About::Owner && changes(candidate.attribute.as_deref(), candidate.topic);
+    let Some(stated) = stated.filter(|_| changing) else {
+        return false;
+    };
+    let age = years(stated, now);
+    weigh_down(request, age);
+    if request.valid_to.is_some() || age <= STALE_YEARS {
+        return false;
+    }
+    let from = request.valid_from.unwrap_or(stated);
+    request.valid_from = Some(from);
+    request.valid_to = Some(from.max(stated) + STALE_YEARS * YEAR);
+    true
 }
 
 #[cfg(test)]
@@ -427,5 +517,105 @@ mod tests {
         assert_eq!(fresh.valid_to, None);
         let c = fresh.confidence.unwrap();
         assert!(c < 0.9 && c > 0.8, "{c}");
+    }
+
+    #[test]
+    fn the_words_of_an_attribute_then_the_type_tell_a_changing_state_of_the_owner() {
+        for (attribute, topic, changing) in [
+            (Some("birthday"), Some("state"), false),
+            (Some("birth_city"), Some("place"), false),
+            (Some("full_name"), Some("preference"), false),
+            (Some("education_level"), None, false),
+            (Some("citizenship"), Some("state"), false),
+            (Some("home_city"), Some("place"), true),
+            (Some("employer"), Some("work"), true),
+            (Some("Job-Role"), None, true),
+            (Some("english_level"), Some("other"), true),
+            (Some("capacity"), Some("other"), false),
+            (Some("favourite_tea"), Some("preference"), true),
+            (Some("partner"), Some("relation"), false),
+            (None, Some("state"), true),
+            (None, Some("milestone"), false),
+            (None, None, false),
+        ] {
+            assert_eq!(
+                changes(attribute, topic),
+                changing,
+                "{attribute:?} {topic:?}"
+            );
+        }
+    }
+
+    /// The first candidate of a stage c answer about `about` with `attribute`.
+    fn candidate(about: &str, attribute: &str) -> Candidate {
+        let answer = json!({"summary": "Work.", "candidates": [{"entity": "Ada Example",
+            "kind": "person", "fact": "Works at Acme.", "message": 1, "attribute": attribute,
+            "about": about}]});
+        crate::night::extract::parse_history(&answer.to_string(), 1)
+            .unwrap()
+            .candidates
+            .remove(0)
+    }
+
+    /// `[valid_from, valid_to]` that [`age_owner`] leaves an employer of the owner with, given
+    /// `span` and stated at `stated`, and whether it gave the end; all in years from now.
+    fn employed(span: [Option<f64>; 2], stated: f64) -> ([Option<f64>; 2], bool) {
+        let now = 1_800_000_000.0;
+        let mut work = request("The owner works at Acme.");
+        [work.valid_from, work.valid_to] = span.map(|at| at.map(|years| now + years * YEAR));
+        let aged = age_owner(
+            &candidate("owner", "employer"),
+            &mut work,
+            Some(now + stated * YEAR),
+            now,
+        );
+        let years = |at: Option<f64>| at.map(|at| ((at - now) / YEAR * 100.0).round() / 100.0);
+        ([years(work.valid_from), years(work.valid_to)], aged)
+    }
+
+    #[test]
+    fn a_changing_state_of_the_owner_ends_two_years_after_its_statement() {
+        for (span, stated, left, aged) in [
+            ([Some(-7.0), None], -0.1, [Some(-7.0), None], false),
+            ([Some(-7.0), None], -4.0, [Some(-7.0), Some(-2.0)], true),
+            ([None, None], -4.0, [Some(-4.0), Some(-2.0)], true),
+            ([None, None], -1.0, [None, None], false),
+            ([Some(-1.0), None], -4.0, [Some(-1.0), Some(1.0)], true),
+            ([None, Some(-3.5)], -4.0, [None, Some(-3.5)], false),
+            (
+                [Some(-7.0), Some(3.0)],
+                -4.0,
+                [Some(-7.0), Some(3.0)],
+                false,
+            ),
+        ] {
+            assert_eq!(
+                employed(span, stated),
+                (left, aged),
+                "{span:?} stated at {stated}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_changing_state_of_the_owner_with_a_known_statement_is_weighed_down() {
+        let now = 1_800_000_000.0;
+        let old = Some(now - 14.0 * YEAR);
+        for (about, attribute, stated, confidence) in [
+            ("owner", "employer", old, LEAST_CONFIDENCE),
+            ("owner", "employer", None, 0.9),
+            ("owner", "birthday", old, 0.9),
+            ("person", "employer", old, 0.9),
+        ] {
+            let mut fact = request("Works at Acme.");
+            fact.confidence = Some(0.9);
+            let aged = age_owner(&candidate(about, attribute), &mut fact, stated, now);
+            assert_eq!(aged, fact.valid_to.is_some());
+            assert_eq!(
+                fact.confidence,
+                Some(confidence),
+                "{about} {attribute} {stated:?}"
+            );
+        }
     }
 }

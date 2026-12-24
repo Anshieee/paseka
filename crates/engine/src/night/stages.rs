@@ -29,6 +29,7 @@ use crate::night::extract::{
     self, About, CallError, Candidate, Dropped, MAX_FACT_CHARS, Model, Reply, SEED_SYSTEM, Seed,
 };
 use crate::night::judge::{self, JUDGE_SYSTEM, PROMPT_VERSION};
+use crate::night::people;
 use crate::night::spend::{Budget, estimate_output, estimate_tokens};
 use crate::night::state::{self, Report};
 use crate::night::{MAX_JUDGE_BATCH, MAX_SEED_BATCH, STATE, Settings};
@@ -184,6 +185,8 @@ pub struct Totals {
     pub people_released: u64,
     /// Facts about a person whose old preference or state the night dated into the past.
     pub people_aged: u64,
+    /// Facts about the owner whose old changing state the night dated into the past.
+    pub owner_aged: u64,
     /// Groups labelled from a short card of one sample.
     pub labelled_short: u64,
     /// Groups that took the label of the nearest labelled group by key.
@@ -326,6 +329,32 @@ impl Totals {
         }
     }
 
+    /// Ages `request`, the proposal of `candidate` stated at `stated`, when it is a changing state
+    /// of the owner ([`people::age_owner`]), and counts one given an end.
+    fn age_owner(
+        &mut self,
+        candidate: &Candidate,
+        request: &mut ProposeRequest,
+        stated: Option<f64>,
+        now: f64,
+    ) {
+        self.owner_aged += u64::from(people::age_owner(candidate, request, stated, now));
+    }
+
+    /// The request of `candidate` from `record` past the screen, aged at `now` by the date of the
+    /// record's statement: the proposal's `observed_at`, else the record's `written_at`.
+    fn seeded(
+        &mut self,
+        record: &SeedRecord,
+        candidate: &Candidate,
+        now: f64,
+    ) -> Option<ProposeRequest> {
+        let mut request = self.screen(seed_proposal(record, candidate))?;
+        let stated = request.observed_at.or(Some(record.written_at));
+        self.age_owner(candidate, &mut request, stated, now);
+        Some(request)
+    }
+
     /// The one-line summary on stderr.
     #[must_use]
     pub fn line(&self, stop: &Stop, seconds: f64) -> String {
@@ -458,6 +487,7 @@ impl Totals {
         total["people_cards"] = self.people_cards.into();
         total["people_released"] = self.people_released.into();
         total["people_aged"] = self.people_aged.into();
+        total["owner_aged"] = self.owner_aged.into();
         total["judge_screened"] = self.judge_screened.into();
         total["judge_backlog"] = self.judge_backlog.into();
         total["judge_reserved"] = self.judge_reserved.into();
@@ -604,7 +634,7 @@ struct Night<'a> {
     /// does not wait for hints.
     hint_baseline: Option<u64>,
     /// The ledger of people of stage c (ADR-0186 section 8).
-    people: crate::night::people::Ledger,
+    people: people::Ledger,
     /// The facts this run accepted, counted against the judge's reserve.
     reserved_facts: u64,
     /// The method whose answer was over the client's body limit, with the failure of that call:
@@ -677,7 +707,7 @@ impl<'a> Night<'a> {
             apply: true,
             pass_totals: PassTotals::default(),
             hint_baseline: None,
-            people: crate::night::people::Ledger::default(),
+            people: people::Ledger::default(),
             reserved_facts: 0,
             over_limit: None,
         }
@@ -1076,6 +1106,8 @@ impl Night<'_> {
             Extracted::Answer(seed) => seed,
         };
         self.totals.taken += batch.len() as u64;
+        #[allow(clippy::cast_precision_loss)]
+        let now = self.started as f64;
         let items: Vec<SeedbedDoneItem> = batch
             .iter()
             .zip(records)
@@ -1084,7 +1116,7 @@ impl Night<'_> {
                 candidates: Some(
                     candidates
                         .iter()
-                        .filter_map(|c| self.totals.screen(seed_proposal(record, c)))
+                        .filter_map(|c| self.totals.seeded(record, c, now))
                         .collect(),
                 ),
             })

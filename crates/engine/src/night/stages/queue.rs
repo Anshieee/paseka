@@ -952,6 +952,8 @@ impl Night<'_> {
                 request.source_kind = Some(SourceKind::Agent);
                 self.totals.retold += 1;
             }
+            self.totals
+                .age_owner(candidate, &mut request, message.at, now);
             let requests = if candidate.about == About::Person {
                 let topic = candidate.topic.unwrap_or("other");
                 if matches!(topic, "preference" | "state")
