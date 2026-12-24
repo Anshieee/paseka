@@ -11,14 +11,14 @@ the check by size with its time budget, or with `src/rows.rs`, the rows copy of 
 `src/restic.rs` finds restic, checks its version, runs it with the children's environment and
 gives an `sftp:` repository its ssh options; `src/child.rs` runs every child with stdin
 `/dev/null` in a process group of its own, its stdout and stderr polled and read in blocks, the
-group killed and the reading stopped at its timeout or a read error;
+reading stopped and the group sent SIGINT, then SIGKILL 10 s later, at its timeout or a read error;
 `src/command.rs` streams a command state's stdout into the spool;
 `src/run.rs` is `paseka-backup backup`: the spool, restic and the password file, the `[[pre]]`
 commands, the plan, the copies and the command states, `manifest.json` and the stale spool files,
-the two lists, then per repository in order its init when it is a new local one, a `restic copy`
-of the snapshot its `copy_from` source got this run, or a direct `restic backup` when it names no
-source, the source got none, its init with the source's chunker parameters or the copy fails, and
-after its snapshot `unlock` of its stale locks, `forget` and `check`, then the night against
+the two lists, then per repository in order its init when it is a new local one, `unlock` of its
+stale locks, a `restic copy` of the snapshot its `copy_from` source got this run, or a direct
+`restic backup` when it names no source, the source got none, its init with the source's chunker
+parameters or the copy fails, and after its snapshot `forget` and `check`, then the night against
 `[budget]` (ADR-0176):
 `src/budget.rs` turns what each direct backup added (with `--verbose=2`, `restic.rs` sums each
 `verbose_status` message's bytes under the deepest path of the run's list) and the run's duration
@@ -41,9 +41,10 @@ gives restic the excludes of their files and shadow directory and, without an R2
 replicas' directory, and prints the age key's line and the lines of the drop-in of
 `paseka-backup-replicate.service`. `src/age.rs` writes and reads the replicas' age identity beside the password
 file and computes its recipient (X25519 and Bech32 in Rust, no age package); `src/litestream.rs`
-is `replicate`, which checks each database's WAL header and replaces itself with
-`litestream replicate`, and `replica-restore`, which runs `litestream restore`, checks the output
-and checkpoints its WAL into it, leaving no `-wal` or `-shm` beside it; `src/replica.rs` is
+is `replicate`, which checks each database's WAL header and runs `litestream replicate` as its
+child, so that a stop's SIGTERM ends it cleanly whatever Litestream exits with, and
+`replica-restore`, which runs `litestream restore`, checks the output and checkpoints its WAL into
+it, leaving no `-wal` or `-shm` beside it; `src/replica.rs` is
 `replica-watch`, the lag of each replica from `litestream generations` and the replicate unit's
 state from `systemctl --user show`, alerting once per episode through its
 state file in the cache directory, and `replica-check`, which restores each replica after the

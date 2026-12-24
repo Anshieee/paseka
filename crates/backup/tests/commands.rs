@@ -127,7 +127,7 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
             .any(|l| l.starts_with(&format!("reused {} -> ", s(&db))))
     );
     assert_eq!(root.restic_calls_any_day().len(), 10);
-    assert_eq!(root.restic_calls_any_day()[6][2], "backup");
+    assert_eq!(root.restic_calls_any_day()[7][2], "backup");
     assert!(
         stdout(&out)
             .last()

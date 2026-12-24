@@ -155,8 +155,9 @@ paseka-backup.timer`. A failed run starts `paseka-alert@paseka-backup.service` t
 [docs/runbooks/backup-restore.md](runbooks/backup-restore.md).
 
 `paseka-backup-replicate.service` runs `paseka-backup replicate` (ADR-0118 section 16), which
-replaces itself with `litestream replicate` on the databases `backup.toml` replicates while
-`[replication] enabled = true`. It runs in `background.slice` at `Nice=19` and idle IO within
+runs `litestream replicate` on the databases `backup.toml` replicates while
+`[replication] enabled = true`. A stop ends it cleanly, though Litestream 0.3.14 exits 1 when its
+closing checkpoint is cancelled. It runs in `background.slice` at `Nice=19` and idle IO within
 `MemoryHigh=1G`, restarts 5 s after a failure and, after its fifth start within 10 minutes, stays
 failed and starts `paseka-alert@paseka-backup-replicate.service` once. Its sandbox is the backup's:
 the families for R2, writable `~/.local/share/paseka-backup` (the default file replicas),

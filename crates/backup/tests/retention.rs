@@ -78,8 +78,8 @@ fn off_the_prune_day_forget_keeps_by_the_retention_and_each_keep_tag_then_one_ch
         root.restic_calls(),
         [
             owned(&["version"]),
-            on_repo(&root, &backup_args(&root, "example-host")),
             on_repo(&root, &unlock_args()),
+            on_repo(&root, &backup_args(&root, "example-host")),
             on_repo(&root, &forget),
             on_repo(&root, &check_args()),
         ]
@@ -113,9 +113,8 @@ fn on_the_prune_day_forget_prunes_and_a_second_check_reads_the_iso_weeks_part_of
             "10m",
         ]);
         assert_eq!(
-            root.restic_calls()[2..],
+            root.restic_calls()[3..],
             [
-                on_repo(&root, &unlock_args()),
                 on_repo(&root, &forget),
                 on_repo(&root, &check_args()),
                 on_repo(&root, &sampled),
@@ -139,14 +138,14 @@ fn a_failed_check_on_the_prune_day_fails_the_run_and_skips_the_data_check() {
 }
 
 #[test]
-fn unlock_removes_only_stale_locks_before_forget_and_its_failure_is_one_warning_line() {
+fn unlock_removes_only_stale_locks_before_the_backup_and_its_failure_is_one_warning_line() {
     let root = Root::new();
     configure(&root, "", "");
     let calls = |root: &Root| {
         [
             owned(&["version"]),
-            on_repo(root, &backup_args(root, "paseka")),
             on_repo(root, &unlock_args()),
+            on_repo(root, &backup_args(root, "paseka")),
             on_repo(root, &forget_args("paseka", &[])),
             on_repo(root, &check_args()),
         ]
@@ -168,7 +167,7 @@ fn unlock_removes_only_stale_locks_before_forget_and_its_failure_is_one_warning_
         .collect();
     assert_eq!(
         warnings,
-        ["warning: unlock local: restic exited 1; forget runs anyway"]
+        ["warning: unlock local: restic exited 1; the run goes on"]
     );
     assert_eq!(
         root.restic_calls_any_day(),
@@ -199,8 +198,8 @@ fn a_failed_forget_fails_the_run_and_skips_that_repositorys_check() {
         root.restic_calls_any_day(),
         [
             owned(&["version"]),
-            on_repo(&root, &backup_args(&root, "paseka")),
             on_repo(&root, &unlock_args()),
+            on_repo(&root, &backup_args(&root, "paseka")),
             on_repo(&root, &forget_args("paseka", &[])),
         ]
     );

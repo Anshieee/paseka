@@ -155,8 +155,9 @@ pub struct Link {
 
 impl Link {
     /// Starts the engine thread over `client` with [`Hold::DEFAULT`]; replies and notices go
-    /// out through `outbox`, with the dates of `/status` in `zone` and the failure replies in
-    /// `language`, and voice transcripts are echoed when `echo_transcripts` holds.
+    /// out through `outbox`, with the dates of `/status` and the reset time of an exhausted quota
+    /// in `zone` and the failure replies in `language`, and voice transcripts are echoed when
+    /// `echo_transcripts` holds.
     ///
     /// # Errors
     /// The thread could not be spawned.
@@ -193,7 +194,7 @@ impl Link {
         let jobs = Arc::new(jobs);
         let back = Back(Arc::downgrade(&jobs));
         let worker = Worker {
-            followers: Followers::new(client.clone(), outbox.clone(), language, back),
+            followers: Followers::new(client.clone(), outbox.clone(), language, zone.clone(), back),
             sessions: Sessions {
                 client,
                 chats: HashMap::new(),

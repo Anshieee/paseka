@@ -467,10 +467,13 @@ pub(crate) fn put_r2_entry(root: &Root) {
 
 /// A litestream that records its argv, its environment and the config file of `-config` with its
 /// mode, and answers `version`, `replicate`, `restore` and `generations` as Litestream 0.3 does.
-/// `replicate` prints one line and exits `FAKE_LITESTREAM_EXIT`. `restore` copies the database of
-/// its last argument with its `-wal` file, when it has one, to `-o`, making its directory; with
-/// `-timestamp` before `FAKE_LITESTREAM_START` or after `FAKE_LITESTREAM_END`, compared as text, it
-/// answers that no backup matches, and it fails when `FAKE_LITESTREAM_FAIL_RESTORE` is set.
+/// `replicate` prints one line and exits `FAKE_LITESTREAM_EXIT`; with `FAKE_LITESTREAM_UNTIL_STOPPED`
+/// set it writes `replicating` beside its calls and runs until a SIGTERM, which it answers as
+/// Litestream 0.3.14 does when its closing checkpoint is cancelled: it writes `stopped` and
+/// exits 1. `restore` copies the database of its last argument with its `-wal` file, when it has
+/// one, to `-o`, making its directory; with `-timestamp` before `FAKE_LITESTREAM_START` or after
+/// `FAKE_LITESTREAM_END`, compared as text, it answers that no backup matches, and it fails when
+/// `FAKE_LITESTREAM_FAIL_RESTORE` is set.
 /// `generations` lists one generation from `FAKE_LITESTREAM_START` to `FAKE_LITESTREAM_END`, or
 /// prints `FAKE_LITESTREAM_GENERATIONS` when that is set.
 const FAKE_LITESTREAM: &str = r#"#!/bin/sh
@@ -500,6 +503,11 @@ version)
   echo "@VERSION@" ;;
 replicate)
   echo "fake litestream: replicating"
+  if [ -n "${FAKE_LITESTREAM_UNTIL_STOPPED:-}" ]; then
+    trap 'echo "level=ERROR msg=\"failed to run\" error=\"checkpoint: mode=PASSIVE err=release read lock: context canceled\"" >&2; echo TERM > "$calls/stopped"; exit 1' TERM
+    : > "$calls/replicating"
+    while :; do sleep 0.05; done
+  fi
   exit "${FAKE_LITESTREAM_EXIT:-0}" ;;
 restore)
   if [ -n "${FAKE_LITESTREAM_FAIL_RESTORE:-}" ]; then
@@ -535,7 +543,9 @@ esac
 /// repository's `config`; `FAKE_RESTIC_EXIT` is its exit code. `cat config`, `init` and `backup`
 /// fail for a url in the blank-separated `FAKE_RESTIC_FAIL_REPOS`. `copy` fails when
 /// `FAKE_RESTIC_FAIL_COPY` is set; `FAKE_RESTIC_UNLOCK_EXIT`, `FAKE_RESTIC_FORGET_EXIT` and
-/// `FAKE_RESTIC_CHECK_EXIT` are the exit codes of `unlock`, `forget` and `check`.
+/// `FAKE_RESTIC_CHECK_EXIT` are the exit codes of `unlock`, `forget` and `check`. While the file
+/// `FAKE_RESTIC_STALE_LOCK` names exists, the repository holds a stale exclusive lock: `backup`,
+/// `copy`, `forget` and `check` fail as restic does on it, and `unlock` removes the file.
 /// `snapshots --json` lists one snapshot of the `--host` at [`SNAPSHOT_TIME`], none when
 /// `FAKE_RESTIC_NO_SNAPSHOT` is set; `FAKE_RESTIC_SNAPSHOTS_EXIT` is its exit code. `restore`
 /// copies the snapshot's tree, `@STORE@`, into `--target`, or only each `--include` pattern's
@@ -563,6 +573,16 @@ case $cmd in cat|init|backup)
   case " ${FAKE_RESTIC_FAIL_REPOS:-} " in
   *" $repo "*) echo "Fatal: unable to open repository at $repo" >&2; exit 1 ;;
   esac ;;
+esac
+case $cmd in backup|copy|forget|check)
+  if [ -n "${FAKE_RESTIC_STALE_LOCK:-}" ] && [ -e "$FAKE_RESTIC_STALE_LOCK" ]; then
+    echo "repo already locked, waiting up to 10m0s for the lock" >&2
+    echo "unable to create lock in backend: repository is already locked exclusively by PID 4242 on example-host by example (UID 1000, GID 1000)" >&2
+    echo "lock was created at 2026-01-01 03:00:00 (10h0m0s ago)" >&2
+    echo "storage ID 0123abcd" >&2
+    echo "the \`unlock\` command can be used to remove stale locks" >&2
+    exit 1
+  fi ;;
 esac
 case $cmd in
 version)
@@ -620,6 +640,7 @@ unlock)
     echo "Fatal: unable to open repository at $repo" >&2
     exit "$FAKE_RESTIC_UNLOCK_EXIT"
   fi
+  if [ -n "${FAKE_RESTIC_STALE_LOCK:-}" ]; then rm -f "$FAKE_RESTIC_STALE_LOCK"; fi
   echo "successfully removed 1 locks" ;;
 forget)
   echo "Applying Policy: keep daily, weekly and monthly snapshots"

@@ -537,7 +537,7 @@ fn model_with_an_alias_answers_the_switch_and_the_next_turn_uses_the_route() {
 }
 
 #[test]
-fn an_exhausted_quota_gives_the_owner_only_the_engines_quota_line() {
+fn an_exhausted_quota_gives_the_owner_only_the_quota_text_with_the_reset_in_their_zone() {
     let mut stack = Stack::start();
     let quota = GatewayError {
         class: ErrorClass::QuotaExhausted,
@@ -553,8 +553,11 @@ fn an_exhausted_quota_gives_the_owner_only_the_engines_quota_line() {
     stack.bot.wait_sent(1);
     stack.stop();
     let sent = sent(&stack);
-    let line =
-        to_markdown_v2("quota exhausted on route main; nearest reset 2023-11-14 22:13:20 UTC");
+    let line = to_markdown_v2(&format!(
+        "⏳ The model's usage limit is used up. It resets at {} (your time); please write \
+         again after that.",
+        host_zone().local(1_700_000_000).dmy_hm()
+    ));
     assert_eq!(texts(&sent), [line.as_str()]);
     assert_eq!(sent[0]["reply_parameters"]["message_id"], json!(5));
     assert_eq!(stack.gateway.turns().len(), 1);

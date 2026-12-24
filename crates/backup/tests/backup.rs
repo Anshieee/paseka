@@ -62,14 +62,14 @@ fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_fina
         root.restic_calls_any_day(),
         [
             vec!["version".to_owned()],
-            backup_argv(&root, "example-host"),
             on_repo(&root, &unlock_args()),
+            backup_argv(&root, "example-host"),
             on_repo(&root, &forget_args("example-host", &[])),
             on_repo(&root, &check_args()),
         ]
     );
     assert_eq!(
-        root.recorded_lines("files-from", 2),
+        root.recorded_lines("files-from", 3),
         [
             s(&notes),
             s(&dollar),
@@ -83,7 +83,7 @@ fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_fina
         format!("{}/cost$$HOME/tmp", s(&root.srv)),
     ];
     excludes.extend(live(&db));
-    assert_eq!(root.recorded_lines("excludes", 2), excludes);
+    assert_eq!(root.recorded_lines("excludes", 3), excludes);
     assert!(!spool.join(".files-from").exists());
     assert!(!spool.join(".excludes").exists());
 
@@ -172,8 +172,8 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
         [
             vec!["version".to_owned()],
             vec!["--repo".to_owned(), s(&root.repo()), "init".to_owned()],
-            backup_argv(&root, "paseka"),
             on_repo(&root, &unlock_args()),
+            backup_argv(&root, "paseka"),
             on_repo(&root, &forget_args("paseka", &[])),
             on_repo(&root, &check_args()),
         ]
@@ -203,9 +203,43 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
         calls[6..],
         [
             vec!["version".to_owned()],
-            backup_argv(&root, "paseka"),
             on_repo(&root, &unlock_args()),
+            backup_argv(&root, "paseka"),
             on_repo(&root, &forget_args("paseka", &[])),
+            on_repo(&root, &check_args()),
+        ]
+    );
+}
+
+/// A stale exclusive lock, such as a killed `prune` leaves, fails every restic call that locks the
+/// repository until `restic unlock` removes it (issue #920): the run removes the stale locks before
+/// its backup, so one stale lock fails no night.
+#[test]
+fn a_stale_exclusive_lock_is_removed_before_the_backup_which_then_succeeds() {
+    let root = Root::new();
+    root.initialised();
+    let notes = root.srv.join("notes");
+    write(&notes.join("a.txt"), "a");
+    root.without_core("host = \"example-host\"\n", &state(&notes, "dir", ""));
+    let lock = root.path.join("stale-lock");
+    write(&lock, "");
+
+    let out = root.run_with(&["backup"], &[("FAKE_RESTIC_STALE_LOCK", &s(&lock))]);
+
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (Some(0), String::new()),
+        "{:?}",
+        stdout(&out)
+    );
+    assert!(!lock.exists());
+    assert_eq!(
+        root.restic_calls_any_day(),
+        [
+            vec!["version".to_owned()],
+            on_repo(&root, &unlock_args()),
+            backup_argv(&root, "example-host"),
+            on_repo(&root, &forget_args("example-host", &[])),
             on_repo(&root, &check_args()),
         ]
     );
@@ -315,9 +349,9 @@ fn a_missing_required_state_fails_the_run_and_the_rest_is_still_backed_up() {
             )
         )
     );
-    assert_eq!(root.restic_calls()[1], backup_argv(&root, "paseka"));
+    assert_eq!(root.restic_calls()[2], backup_argv(&root, "paseka"));
     assert_eq!(
-        root.recorded_lines("files-from", 2),
+        root.recorded_lines("files-from", 3),
         [s(&notes), s(&root.spool().join("manifest.json"))]
     );
     let lines = stdout(&out);
@@ -353,9 +387,8 @@ fn restic_exit_3_is_a_failure_whose_snapshot_counts_and_another_exit_a_failure()
     assert!(lines.contains(&format!("backup local: {SUMMARY}")));
     assert!(!root.spool().join(".files-from").exists());
     assert_eq!(
-        root.restic_calls_any_day()[2..],
+        root.restic_calls_any_day()[3..],
         [
-            on_repo(&root, &unlock_args()),
             on_repo(&root, &forget_args("paseka", &[])),
             on_repo(&root, &check_args())
         ]
@@ -371,7 +404,11 @@ fn restic_exit_3_is_a_failure_whose_snapshot_counts_and_another_exit_a_failure()
     );
     assert_eq!(
         root.restic_calls_any_day()[5..],
-        [vec!["version".to_owned()], backup_argv(&root, "paseka")]
+        [
+            vec!["version".to_owned()],
+            on_repo(&root, &unlock_args()),
+            backup_argv(&root, "paseka")
+        ]
     );
     assert!(!root.spool().join(".excludes").exists());
 }
@@ -479,7 +516,7 @@ fn a_declared_database_reached_through_a_linked_directory_is_copied_once() {
     assert_eq!(copied.len(), 1, "{copied:?}");
     assert!(copied[0].starts_with(&format!("copied {} -> ", s(&declared))));
     assert!(!root.spool().join("example/.found").exists());
-    let excludes = root.recorded_lines("excludes", 2);
+    let excludes = root.recorded_lines("excludes", 3);
     for pattern in live(&declared).iter().chain(&live(&db)) {
         assert!(excludes.contains(pattern), "{pattern} not in {excludes:?}");
     }
@@ -495,7 +532,7 @@ fn a_blank_at_the_end_of_an_excluded_path_stays_in_the_exclude_file() {
     root.without_core("", &state(&scan, "dir", "scan_sqlite = true\n"));
     let out = root.run(&["backup"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let excludes = root.recorded_lines("excludes", 2);
+    let excludes = root.recorded_lines("excludes", 3);
     assert_eq!(excludes[0], format!("{}/trail.db[ ]", s(&scan)));
     assert_eq!(excludes[1], format!("{}/trail.db -wal", s(&scan)));
 }

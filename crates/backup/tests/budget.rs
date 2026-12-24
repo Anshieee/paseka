@@ -225,7 +225,7 @@ fn without_a_budget_plan_says_nothing_of_it_and_restic_is_not_verbose() {
     let out = n.root.run(&["backup"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
-        n.root.restic_calls_any_day()[1],
+        n.root.restic_calls_any_day()[2],
         on_repo(&n.root, &backup_args(&n.root, "example-host"))
     );
 }
@@ -247,7 +247,7 @@ fn a_night_within_budget_prints_nothing_and_sends_nothing() {
     assert!(!lines.iter().any(|l| l.contains("budget")), "{lines:?}");
     let mut argv = on_repo(&n.root, &backup_args(&n.root, "example-host"));
     argv.push("--verbose=2".into());
-    assert_eq!(n.root.restic_calls_any_day()[1], argv);
+    assert_eq!(n.root.restic_calls_any_day()[2], argv);
 }
 
 #[test]

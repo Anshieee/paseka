@@ -72,12 +72,19 @@ struct FakeArchive {
 
 impl FakeArchive {
     fn start(socket: &Path, state_file: PathBuf) -> Self {
+        Self::start_after(socket, state_file, Duration::ZERO)
+    }
+
+    /// The archive bound at once that accepts only after `delay`, as `paseka-memory serve` is
+    /// while its start pulls the engine's dialogue.
+    fn start_after(socket: &Path, state_file: PathBuf, delay: Duration) -> Self {
         let listener = UnixListener::bind(socket).expect("bind the fake archive");
         let puts = Arc::new(Mutex::new(Vec::<Put>::new()));
         let answers = Arc::new(Mutex::new(HashMap::new()));
         let syncs = Arc::new(AtomicUsize::new(0));
         let (seen, rules, synced) = (Arc::clone(&puts), Arc::clone(&answers), Arc::clone(&syncs));
         thread::spawn(move || {
+            thread::sleep(delay);
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
                 let Some((target, body)) = read_request(&mut stream) else {
@@ -668,6 +675,50 @@ fn an_archive_that_does_not_answer_ends_the_run_archive_with_the_cursor_unchange
     let record = bed.last();
     assert_eq!(record.outcome, RunOutcome::Archive);
     assert!(!record.cursor_moved);
+}
+
+#[test]
+fn a_put_the_starting_archive_answers_late_is_sent_again_and_the_run_ends_ok() {
+    // An install restarts the archive while the runner's first runs go (issue #1034): the new
+    // archive's socket is bound, but it accepts only after its start's pull of the dialogue,
+    // later than one put's 10 s bound.
+    let bed = Bed::new();
+    let line = |text: &str| format!("printf '%s\\n' '{text}'");
+    let item = |id: &str| {
+        line(&format!(
+            r#"{{"type":"item","external_id":"{id}","kind":"text/plain","text":"t","bytes_b64":""}}"#
+        ))
+    };
+    let script = [
+        item("mail-1"),
+        line(r#"{"type":"checkpoint","cursor":"c1"}"#),
+        item("mail-2"),
+        line(r#"{"type":"checkpoint","cursor":"c2"}"#),
+        line(r#"{"type":"done"}"#),
+    ]
+    .join("\n");
+    bed.script("mail", &script);
+    bed.config("mail", "");
+    let archive = FakeArchive::start_after(
+        &bed.socket(),
+        bed.state_file("mail"),
+        Duration::from_secs(11),
+    );
+
+    let out = bed.run("mail");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let record = bed.last();
+    assert_eq!(record.outcome, RunOutcome::Ok);
+    assert_eq!(record.stored + record.duplicate, 2);
+    assert!(record.cursor_moved);
+    assert_eq!(bed.cursor("mail").as_deref(), Some("c2"));
+    // The put the runner stopped waiting for may reach the archive too: a put is idempotent.
+    let ids = archive.ids();
+    assert!(
+        ids.ends_with(&["mail-1".to_owned(), "mail-2".to_owned()])
+            && ids.iter().filter(|id| *id == "mail-1").count() <= 2,
+        "{ids:?}"
+    );
 }
 
 #[test]

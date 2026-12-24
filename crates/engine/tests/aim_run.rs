@@ -19,6 +19,7 @@ mod fake_host;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aim_sources_setup::{
@@ -26,8 +27,8 @@ use aim_sources_setup::{
 };
 use fake_archive::stored;
 use fake_gateway::{
-    Answer, FakeGateway, Scratch, gateway_error, last_user_texts, request, text_step, text_step_of,
-    turns,
+    Answer, FakeGateway, Scratch, gateway_error, last_user_texts, request, route, stop,
+    text as text_event, text_step, text_step_of, turns, usage,
 };
 use fake_host::{FakeHost, Goals, History, LOST, REFUSED};
 use paseka_contracts::config::Language;
@@ -38,10 +39,12 @@ use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
 use paseka_engine::night::extract::Gateway;
 use paseka_engine::night::spend::Prices;
-use paseka_engine::wire::c4g::ErrorClass;
+use paseka_engine::wire::c4g::{ErrorClass, StopReason};
 use paseka_engine::wire::c11::RunOutcome;
 use serde_json::{Value, json};
 
+/// The goals' run's binary, as the hive's series starts it.
+const BIN: &str = env!("CARGO_BIN_EXE_paseka-aims");
 const DAY: f64 = 86_400.0;
 /// How long before the tests' messages the run met its sources: 30 days before now.
 const INSTALLED: f64 = 30.0 * DAY;
@@ -469,6 +472,97 @@ fn a_failed_model_or_a_broken_answer_twice_writes_nothing_and_moves_no_cursor() 
     assert_eq!(again.failed, None);
     assert_eq!(again.created, [100], "the item comes again");
     assert!(prompt(&model, 3).contains(RECENT));
+}
+
+/// A step whose answer the gateway cut at `max_tokens`: the start of a JSON object.
+fn cut_step() -> Answer {
+    Answer::Events(vec![
+        route(),
+        text_event(r#"{"new": [{"gist": "The library card"#),
+        usage(aim_run::MAX_TOKENS),
+        stop(StopReason::MaxTokens),
+    ])
+}
+
+/// A new goal citing the owner's first message, the library card's.
+fn library_card() -> String {
+    json!({"new": [{"gist": "The library card is renewed",
+        "done_when": "the library renews it", "inferred_from": "the user said it",
+        "entry": {"text": "The user plans to renew it.", "source": "chat:owner:3/1"}}]})
+    .to_string()
+}
+
+#[test]
+fn a_batch_whose_answer_hits_max_tokens_is_not_asked_again_but_read_as_its_halves() {
+    let world = World::new(false);
+    world.said(1, 2.0, "The older plan: renew the library card.");
+    world.said(2, 1.0, RECENT);
+    let model = FakeGateway::start(vec![
+        cut_step(),
+        text_step(&library_card()),
+        text_step(r#"{"new": []}"#),
+    ]);
+
+    let outcome = world.run(&model);
+
+    assert_eq!(outcome.failed, None, "{}", outcome.line());
+    assert_eq!((outcome.cut, outcome.batches, outcome.calls), (1, 2, 3));
+    assert_eq!((outcome.shown, outcome.left_out), (2, 0));
+    assert_eq!(outcome.created, [100]);
+    let (whole, older, newer) = (prompt(&model, 0), prompt(&model, 1), prompt(&model, 2));
+    assert!(
+        whole.contains("library card") && whole.contains(RECENT),
+        "{whole}"
+    );
+    assert!(
+        older.contains("library card") && !older.contains(RECENT),
+        "the same prompt is not sent again: {older}"
+    );
+    assert!(
+        newer.contains(RECENT) && !newer.contains("renew the library card."),
+        "{newer}"
+    );
+    let last = world.last();
+    assert_eq!(last["status"], "ok");
+    assert_eq!(last["cut"], 1);
+    assert_eq!(cursor(&world.ledger(), "dialogue").seq, 2);
+}
+
+/// Issue 1033: the answer about one batch cut by `max_tokens` twice failed the whole run (exit 1,
+/// nothing on stdout) and kept failing on the same batch.
+#[test]
+fn an_item_whose_answer_is_cut_is_left_for_the_next_run_and_the_run_is_partial_not_failed() {
+    let world = World::new(false);
+    world.said(1, 3.0, "The older plan: renew the library card.");
+    world.said(2, 2.0, RECENT);
+    world.said(3, 1.0, "And buy a new lamp.");
+    let model = FakeGateway::start(vec![text_step(&library_card()), cut_step(), cut_step()]);
+    let one_item = 200;
+
+    let outcome = world.run_within(&model, one_item);
+
+    assert_eq!(outcome.failed, None, "{}", outcome.line());
+    assert_eq!(outcome.status(), "partial");
+    assert_eq!((outcome.cut, outcome.batches, outcome.calls), (1, 1, 2));
+    assert_eq!(
+        outcome.created,
+        [100],
+        "the batch before the cut stays written"
+    );
+    assert_eq!((outcome.shown, outcome.left_out), (1, 2));
+    let stopped = outcome.stopped.as_deref().unwrap();
+    assert!(
+        stopped.contains("max_tokens") && stopped.contains("left for the next run"),
+        "{stopped}"
+    );
+    assert!(outcome.line().contains("partial"), "{}", outcome.line());
+    assert!(prompt(&model, 1).contains(RECENT));
+    assert_eq!(world.last()["status"], "partial");
+    assert_eq!(
+        cursor(&world.ledger(), "dialogue").seq,
+        1,
+        "the cursor stops before the cut item"
+    );
 }
 
 /// The connectors of [`Settings::read`] over a config whose `[connectors]` holds `world`'s log and
@@ -1377,4 +1471,39 @@ fn a_new_goal_with_the_words_of_a_reached_goal_or_of_a_live_goals_step_is_droppe
     let asked = prompt(&model, 0);
     assert!(asked.contains("<done "), "{asked}");
     assert!(asked.contains("The bank account is open"), "{asked}");
+}
+
+/// Issue 1033: a failed run wrote its reason to stderr only, so the hive's card got an empty
+/// report and `exit 1` with no reason.
+#[test]
+fn a_failed_run_exits_1_and_prints_why_on_stdout_as_well() {
+    let scratch = Scratch::new();
+    let journal = scratch.path("journal.sqlite3");
+    Journal::open(&journal).unwrap();
+    let config = scratch.path("paseka.toml");
+    let text = format!(
+        "[engine]\njournal = \"{}\"\nowner_session = \"{OWNER}\"\n\n[memory]\nsocket = \"{}\"\n\n\
+         [plugins]\nsocket = \"{}\"\n\n[qb]\nsocket = \"{}\"\n",
+        journal.display(),
+        scratch.path("memory.sock").display(),
+        scratch.path("plugins.sock").display(),
+        scratch.path("qb.sock").display(),
+    );
+    fs::write(&config, text).unwrap();
+
+    let out = Command::new(BIN)
+        .arg("run")
+        .arg("--config")
+        .arg(&config)
+        .env_clear()
+        .output()
+        .unwrap();
+
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(stdout.starts_with("the goals' run failed: "), "{stdout}");
+    assert!(stderr.contains(stdout.trim_end()), "{stderr}");
 }
