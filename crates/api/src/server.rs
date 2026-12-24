@@ -297,10 +297,7 @@ impl Server {
             ("GET", ["core-settings"]) => self.ask("core_settings", &[("lang", json!(lang))]),
             ("POST", ["core-settings"]) => self.core_setting_set(body().as_ref(), lang),
             (_, ["connectors", ..]) => self.connectors(request, parts, token, lang),
-            (_, ["goals", ..]) => match goal_call(request, parts) {
-                Ok((op, fields)) => self.ask(op, &fields),
-                Err(refused) => refused,
-            },
+            (_, ["goals", ..]) => self.goals(request, parts),
             ("GET", ["plugins"]) => self.ask("plugins", &[("lang", json!(lang))]),
             ("POST", ["plugins", name, "toggle"]) if plugin_name(name) => {
                 match body()
@@ -385,6 +382,15 @@ impl Server {
                 ],
             ),
             _ => refusal(404, "not_found", "no such endpoint"),
+        }
+    }
+
+    /// The goals through the plugin host (ADR-0130 section 4): the list, one goal, and the
+    /// owner's changes of one.
+    fn goals(&self, request: &Request, parts: &[&str]) -> Response {
+        match goal_call(request, parts) {
+            Ok((op, fields)) => self.ask(op, &fields),
+            Err(refused) => refused,
         }
     }
 
