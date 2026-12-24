@@ -43,8 +43,8 @@
 # It asks on /dev/tty for what no flag gives: the language first (its default engine.language of
 # the current paseka.toml, else from LANG), on a fresh install the provider in that language
 # (Enter takes claude), the bot token without echo, the owner's Telegram id and
-# the bot name (Ботик for ru, Buzz for en); on a rerun Enter keeps the current language, token, id
-# and name. Without a terminal it takes the current values and the language's defaults, and fails
+# the bot name (its default follows the language: Buzz for en); on a rerun Enter keeps the current
+# language, token, id and name. Without a terminal it takes the current values and the language's defaults, and fails
 # naming the flag of an answer it lacks.
 # The profile is full on a fresh install, else the one bootstrap.record names, so a rerun never
 # changes it unasked; --profile minimal installs only the units of the engine, the inbox, the

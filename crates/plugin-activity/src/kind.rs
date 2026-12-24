@@ -13,7 +13,7 @@ use crate::tools::{
     Ctx, Fail, Goal, Kind, PERIODS, SHOWN, UNITS, all_kinds, find_kind, goal_on, internal, invalid,
     judged_on, kind_by_id, not_found, unit_label, unit_of,
 };
-use crate::{amount, report, source, time};
+use crate::{amount, report, russian, source, time};
 
 /// The longest name of a kind.
 const NAME_MAX: usize = 60;
@@ -179,14 +179,14 @@ fn taken_by(all: &[Kind], key: &str, except: Option<i64>) -> Option<String> {
 /// The labels of the form's fields in the asked language.
 fn labels(ctx: &Ctx) -> Value {
     json!({
-        "name": ctx.say("Название", "Name"),
-        "unit": ctx.say("Единица", "Unit"),
-        "aggregate": ctx.say("Как считать день", "How a day adds up"),
-        "goal_day": ctx.say("Цель в день", "Daily goal"),
-        "goal_week": ctx.say("Цель в неделю", "Weekly goal"),
-        "aliases": ctx.say("Другие названия, через запятую", "Other names, comma-separated"),
-        "one_go": ctx.say("Цель за один подход", "Goal done in one go"),
-        "archived": ctx.say("В архиве", "Archived"),
+        "name": ctx.say("field.name", "Name"),
+        "unit": ctx.say("field.unit", "Unit"),
+        "aggregate": ctx.say("field.aggregate", "How a day adds up"),
+        "goal_day": ctx.say("field.goal_day", "Daily goal"),
+        "goal_week": ctx.say("field.goal_week", "Weekly goal"),
+        "aliases": ctx.say("field.aliases", "Other names, comma-separated"),
+        "one_go": ctx.say("field.one_go", "Goal done in one go"),
+        "archived": ctx.say("field.archived", "Archived"),
         "shown": ctx.word("shown", "Show in tables"),
     })
 }
@@ -195,11 +195,11 @@ fn labels(ctx: &Ctx) -> Value {
 fn choices(ctx: &Ctx, unit: &str) -> Value {
     let names = |u: &str| -> String {
         match (u, ctx.ru) {
-            ("count", true) => "раз".to_owned(),
-            ("steps", true) => "шаги".to_owned(),
-            ("min", true) => "минуты".to_owned(),
-            ("km", true) => "километры".to_owned(),
-            ("m", true) => "метры".to_owned(),
+            ("count", true) => russian::text("units.count").to_owned(),
+            ("steps", true) => russian::text("units.steps").to_owned(),
+            ("min", true) => russian::text("units.min").to_owned(),
+            ("km", true) => russian::text("units.km").to_owned(),
+            ("m", true) => russian::text("units.m").to_owned(),
             ("count", false) => "times".to_owned(),
             ("min", false) => "minutes".to_owned(),
             ("km", false) => "kilometres".to_owned(),
@@ -217,8 +217,8 @@ fn choices(ctx: &Ctx, unit: &str) -> Value {
     json!({
         "unit": units,
         "aggregate": [
-            {"value": "sum", "label": ctx.say("сумма за день", "the day's total")},
-            {"value": "max", "label": ctx.say("лучший результат", "the best result")},
+            {"value": "sum", "label": ctx.say("aggregate.sum", "the day's total")},
+            {"value": "max", "label": ctx.say("aggregate.max", "the best result")},
         ],
         "shown": [
             {"value": "auto", "label": ctx.word("shown_auto", "if active (an entry in 30 days)")},
@@ -375,14 +375,14 @@ pub fn kinds(conn: &Connection, ctx: &Ctx, args: &KindsArgs) -> Result<Value, Fa
         }
     }
     let mut hint = ctx.say(
-        "Найдите вид по названию или введите новое, чтобы создать вид; цели на день и неделю — в «Изменить».",
+        "hint.find",
         "Find a kind by its name, or type a new one to create it; the daily and weekly goals are under «Edit».",
     );
     if query.is_empty() {
         let offered = offers(conn, ctx)?;
         if !offered.is_empty() {
             hint = ctx.say(
-                "«Шаги» и «Бег» — встроенные виды: с часов они появляются сами. «Шаги» можно включить и вручную: «Изменить» → «Сохранить». Новый вид — введите его название в поиск.",
+                "hint.builtin",
                 "«Steps» and «Running» are built in: they appear by themselves with a watch. Turn «Steps» on by hand with «Edit» → «Save». For a new kind, type its name in the search.",
             );
         }
@@ -395,7 +395,7 @@ pub fn kinds(conn: &Connection, ctx: &Ctx, args: &KindsArgs) -> Result<Value, Fa
         if name_of(&name).is_ok() {
             out.push(new_kind_json(ctx, &name));
             hint = ctx.say(
-                "Такого вида ещё нет: нажмите «Изменить», заполните и сохраните, чтобы создать.",
+                "hint.new",
                 "No such kind yet: press «Edit», fill it in and save to create it.",
             );
         }

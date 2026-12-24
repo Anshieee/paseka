@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::meal::{day_totals, meal_json};
+use crate::russian;
 use crate::time;
 use crate::tools::{Ctx, Fail, invalid};
 use crate::values::{self, SEVEN, Target, Total};
@@ -170,27 +171,34 @@ pub(crate) fn day_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Value,
     }))
 }
 
-/// The goals of `nutrition_goals`: the stat's key, its label and unit in Russian and English,
-/// and the decimals it is shown with.
+/// The goals of `nutrition_goals`: the stat's key, its label and unit (the key in
+/// `locale.ru.txt` and the English text), and the decimals it is shown with.
 const GOALS: [(&str, &str, &str, &str, &str, i32); 7] = [
-    ("energy_kcal", "энергия", "energy", "ккал", "kcal", 0),
-    ("protein_g", "белок", "protein", "г", "g", 0),
-    ("fat_g", "жиры", "fat", "г", "g", 0),
-    ("carbs_g", "углеводы", "carbs", "г", "g", 0),
-    ("fibre_g", "клетчатка", "fibre", "г", "g", 0),
+    (
+        "energy_kcal",
+        "goal.energy",
+        "energy",
+        "unit.kcal",
+        "kcal",
+        0,
+    ),
+    ("protein_g", "goal.protein", "protein", "unit.g", "g", 0),
+    ("fat_g", "goal.fat", "fat", "unit.g", "g", 0),
+    ("carbs_g", "goal.carbs", "carbs", "unit.g", "g", 0),
+    ("fibre_g", "goal.fibre", "fibre", "unit.g", "g", 0),
     (
         "free_sugar_share",
-        "свободный сахар",
+        "goal.free_sugar",
         "free sugar",
-        "% энергии",
+        "unit.share",
         "% of energy",
         1,
     ),
     (
         "sat_fat_share",
-        "насыщенные жиры",
+        "goal.saturated_fat",
         "saturated fat",
-        "% энергии",
+        "unit.share",
         "% of energy",
         1,
     ),
@@ -225,7 +233,14 @@ pub(crate) fn goals_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Valu
         item.insert("id".into(), json!(key));
         item.insert("label".into(), json!(if ctx.ru { ru } else { en }));
         item.insert("period".into(), json!("day"));
-        item.insert("unit".into(), json!(if ctx.ru { unit_ru } else { unit_en }));
+        item.insert(
+            "unit".into(),
+            json!(if ctx.ru {
+                russian::text(unit_ru)
+            } else {
+                unit_en
+            }),
+        );
         item.insert("value".into(), json!(shown(value, decimals)));
         if let Some(min) = min {
             item.insert("min".into(), json!(min));
@@ -281,7 +296,11 @@ pub(crate) fn evening_line(view: &Value, ctx: &Ctx) -> String {
             continue;
         }
         let stat = &view["stats"][key];
-        let label = if ru { label_ru } else { label_en };
+        let label = if ru {
+            russian::text(label_ru)
+        } else {
+            label_en
+        };
         let known = stat["value"]
             .as_f64()
             .filter(|_| stat["complete"].as_bool() == Some(true));
@@ -292,7 +311,7 @@ pub(crate) fn evening_line(view: &Value, ctx: &Ctx) -> String {
             ));
             continue;
         };
-        let unit = if ru { unit_ru } else { unit_en };
+        let unit = if ru { russian::text(unit_ru) } else { unit_en };
         let bounds = &stat["target"];
         let target = match (bounds["min"].as_f64(), bounds["max"].as_f64()) {
             (Some(min), Some(max)) => format!(" ({min}–{max})"),

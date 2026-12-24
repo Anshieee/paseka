@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::money::{self, Rate};
-use crate::{import, payday, record, report, time};
+use crate::{import, payday, record, report, russian, time};
 
 /// A refusal: its C12 code and one line for the reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,9 +105,9 @@ impl Ctx {
             .unwrap_or_else(|| DEFAULT_MAIN.to_owned())
     }
 
-    /// The text of `ru` or `en` in the asked language.
-    pub fn say<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
-        if self.ru { ru } else { en }
+    /// The text of `key` from `locale.ru.txt` when Russian is asked, else `en`.
+    pub fn say<'a>(&self, key: &'a str, en: &'a str) -> &'a str {
+        if self.ru { russian::text(key) } else { en }
     }
 
     /// The text of setting `key` in force on `day`: the dated history when it has one, else the
@@ -233,23 +233,23 @@ pub const ORIGINS: [&str; 6] = ["chat", "receipt", "order", "salary", "import", 
 /// A kind as the owner reads it.
 pub fn kind_label(kind: &str, direction: Option<&str>, ru: bool) -> &'static str {
     match (kind, direction, ru) {
-        ("expense", _, true) => "расход",
+        ("expense", _, true) => russian::text("kind.expense"),
         ("expense", _, false) => "expense",
-        ("income", _, true) => "доход",
+        ("income", _, true) => russian::text("kind.income"),
         ("income", _, false) => "income",
-        ("deposit", _, true) => "залог",
+        ("deposit", _, true) => russian::text("kind.deposit"),
         ("deposit", _, false) => "deposit",
-        ("deposit_back", _, true) => "возврат залога",
+        ("deposit_back", _, true) => russian::text("kind.deposit_back"),
         ("deposit_back", _, false) => "deposit returned",
-        ("debt", Some("lent"), true) => "дал в долг",
+        ("debt", Some("lent"), true) => russian::text("kind.lent"),
         ("debt", Some("lent"), false) => "lent",
-        ("debt", _, true) => "долг",
+        ("debt", _, true) => russian::text("kind.debt"),
         ("debt", _, false) => "borrowed",
-        ("debt_back", Some("lent"), true) => "вернули долг",
+        ("debt_back", Some("lent"), true) => russian::text("kind.lent_back"),
         ("debt_back", Some("lent"), false) => "loan repaid to me",
-        ("debt_back", _, true) => "вернул долг",
+        ("debt_back", _, true) => russian::text("kind.debt_back"),
         ("debt_back", _, false) => "debt repaid",
-        (_, _, true) => "перевод",
+        (_, _, true) => russian::text("kind.transfer"),
         (_, _, false) => "transfer",
     }
 }
@@ -544,7 +544,8 @@ pub fn stat(sum: &Sum, main: &str, ctx: &Ctx, note: &str) -> Value {
         if !line.is_empty() {
             line.push_str(" · ");
         }
-        line.push_str(ctx.say("без курса: ", "no rate: "));
+        line.push_str(ctx.say("no_rate", "no rate:"));
+        line.push(' ');
         line.push_str(&sum.left_text(ctx.ru));
     }
     let mut out = json!({
@@ -608,7 +609,13 @@ pub fn txn_json(
                 let _ = write!(detail, " ≈ {}", money::shown(converted, &main, ctx.ru));
                 in_main = json!(money::exact(converted, money::exponent(&main).unwrap_or(2)));
             }
-            Err(_) => detail.push_str(ctx.say(" (без курса)", " (no rate)")),
+            Err(_) => {
+                let _ = write!(
+                    detail,
+                    " ({})",
+                    ctx.say("no_rate", "no rate:").trim_end_matches(':')
+                );
+            }
         }
     }
     let label = t
@@ -631,10 +638,14 @@ pub fn txn_json(
     // Where a record came from, when not the owner's words (ADR-0148 section 5).
     match (t.origin.as_str(), &t.source_ref) {
         ("receipt", Some(number)) => {
-            let _ = write!(detail, " · {} №{number}", ctx.say("чек", "receipt"));
+            let _ = write!(detail, " · {} №{number}", ctx.say("receipt", "receipt"));
         }
-        ("receipt", None) => detail.push_str(ctx.say(" · чек", " · receipt")),
-        ("order", _) => detail.push_str(ctx.say(" · заказ секретаря", " · assistant's order")),
+        ("receipt", None) => {
+            let _ = write!(detail, " · {}", ctx.say("receipt", "receipt"));
+        }
+        ("order", _) => {
+            let _ = write!(detail, " · {}", ctx.say("order", "assistant's order"));
+        }
         _ => {}
     }
     let items: Vec<Value> = items_of(conn, t.id)?
