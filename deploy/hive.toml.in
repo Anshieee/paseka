@@ -99,7 +99,7 @@ max_s = 3600
 5 = 10800
 
 # The models are the client names the gateway's front maps to its routes claude-large and
-# claude-small.
+# claude-small, which run the latest Opus and Sonnet unless /etc/qb/qbd.toml pins a model.
 [ladder.5]
 claude = { model = "claude-opus-5-6", effort = "high" }
 [ladder.4]

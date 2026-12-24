@@ -70,8 +70,9 @@ difficulty = 0
 [fronts]
 listen = "127.0.0.1:18790"
 grace_file = "@CREDENTIALS@/fronts-grace"
-# The client names of the hive's heads; the earlier release's names stay, so a hive.toml or a
-# claude-hive written before still runs, on the same routes.
+# The client names of the hive's heads, names only: each runs its route's model, the latest unless
+# qbd.toml pins one. The earlier release's names stay, so a hive.toml or a claude-hive written
+# before still runs, on the same routes.
 models = { "claude-opus-5-6" = "claude-large", "claude-sonnet-5-6" = "claude-small", "claude-opus-5-5" = "claude-large", "claude-sonnet-5-5" = "claude-small" }
 
 [[fronts.clients]]
@@ -87,3 +88,7 @@ vendor = "anthropic"
 [usage]
 file = "@USAGE@/usage.jsonl"
 keep_days = 90
+
+# The version of each model family the login runs, so a restart keeps it (qb's ADR 0003).
+[families]
+file = "@USAGE@/families.json"
