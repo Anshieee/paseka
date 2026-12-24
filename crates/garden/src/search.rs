@@ -692,6 +692,9 @@ fn embed_alongside<T>(
     })
 }
 
+/// How many scores [`stored_nearest`] keeps before it cuts them to the best, at least.
+const KEPT_SCORES: usize = 1_024;
+
 /// The `p.candidates` stored vectors of `model` most like `q` among the facts that hold at the
 /// times of `p` and that its viewer sees, best first and ties by fact id.
 fn stored_nearest(
@@ -700,17 +703,29 @@ fn stored_nearest(
     q: &[f32],
     p: &SearchParams,
 ) -> Result<Vec<(FactId, f32)>, StoreError> {
-    let mut scored: Vec<(FactId, f32)> = store
-        .vectors_for(model, p.valid_at, p.known_at, p.include_private, &p.viewer)?
-        .into_iter()
-        .map(|(id, v)| {
-            let s = dot(q, &v);
-            (id, s)
-        })
-        .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    scored.truncate(p.candidates);
-    Ok(scored)
+    let mut best: Vec<(FactId, f32)> = Vec::new();
+    // The last of the best at the last cut: a lower score is never among them.
+    let mut floor: Option<f32> = None;
+    let cut = |best: &mut Vec<(FactId, f32)>| {
+        best.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        best.truncate(p.candidates);
+    };
+    let times = (p.valid_at, p.known_at);
+    let full = p.candidates.saturating_mul(2).max(KEPT_SCORES);
+    store.each_vector_for(model, times, p.include_private, &p.viewer, &mut |id, v| {
+        let likeness = dot(q, v);
+        if floor.is_some_and(|floor| likeness.total_cmp(&floor).is_lt()) {
+            return Ok(());
+        }
+        best.push((FactId(id.to_owned()), likeness));
+        if best.len() == full {
+            cut(&mut best);
+            floor = best.last().map(|(_, likeness)| *likeness);
+        }
+        Ok(())
+    })?;
+    cut(&mut best);
+    Ok(best)
 }
 
 /// RRF of the `dense` and the `lexical` candidates with the weights of `p`, dense first: each
@@ -782,25 +797,28 @@ pub fn nearest(
 ) -> Result<(Vec<FactId>, Basis), SearchError> {
     let entities = siblings(store, &fact.entity)?;
     if let Some(model) = model {
-        let mut vectors = Vec::new();
-        for e in &entities {
-            vectors.extend(store.vectors_of(e, model, valid_at, known_at)?);
-        }
-        if let Some((_, own)) = vectors.iter().find(|(id, _)| *id == fact.id) {
-            let mut dense: Vec<(&FactId, f32)> = vectors
-                .iter()
-                .filter(|(id, _)| *id != fact.id && !skip(id))
-                .map(|(id, v)| (id, dot(own, v)))
-                .collect();
-            crate::sort::sort_by(&mut dense, |a, b| {
-                b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0))
-            });
-            let ids = dense
-                .into_iter()
-                .take(k)
-                .map(|(id, _)| id.clone())
-                .collect();
-            return Ok((ids, Basis::Dense));
+        if let Some(own) = store.vector_of(&fact.id, model)? {
+            // Whether `fact` itself is among the facts that hold.
+            let mut holds = false;
+            let mut dense: Vec<(FactId, f32)> = Vec::new();
+            for e in &entities {
+                store.each_vector_of(e, model, (valid_at, known_at), &mut |id, v| {
+                    let id = FactId(id.to_owned());
+                    if id == fact.id {
+                        holds = true;
+                    } else if !skip(&id) {
+                        dense.push((id, dot(&own, v)));
+                    }
+                    Ok(())
+                })?;
+            }
+            if holds {
+                crate::sort::sort_by(&mut dense, |a, b| {
+                    b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+                });
+                let ids = dense.into_iter().take(k).map(|(id, _)| id).collect();
+                return Ok((ids, Basis::Dense));
+            }
         }
     }
     let query = clean_query(&bounded_query(&fact.text));
