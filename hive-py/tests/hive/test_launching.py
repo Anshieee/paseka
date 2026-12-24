@@ -77,6 +77,18 @@ def test_a_panel_card_that_ends_while_its_members_launch_starts_no_other_member(
     assert launch(conn, d) == [panel, head]
 
 
+def test_a_panel_member_is_looked_at_only_while_a_head_slot_is_free(world):
+    cfg, conn, d, _ = world
+    cfg['concurrency'] = 1
+    cid = panel_card(conn, cfg)
+    second = api.get(conn, cid)['panel'][1]
+    disable(cfg, second['vendor'])
+    cards, events = journaled(conn, cid, lambda: launch(conn, d))
+    assert (cards, [kind for kind, _ in events]) == ([cid], ['claimed'])
+    cfg['concurrency'] = 2
+    assert journaled(conn, cid, d.launch) == ([], [('panel_wait', {'member': second['label'], 'reason': 'disabled'})])
+
+
 def test_a_synthesis_takes_one_head_slot(world):
     cfg, conn, d, _ = world
     cfg['concurrency'] = 3
@@ -203,6 +215,18 @@ def test_the_pick_weighs_the_last_worker_runs(world, head, window, codex_weight,
         'reviewer' if head == 'reviewer' else 'worker', store.SYNTHESIS if head == 'synthesis' else None, vendor)
 
 
+@pytest.mark.parametrize('past_ttl,vendor', [(-0.5, 'claude'), (0, 'codex')], ids=['cached', 'read-again'])
+def test_the_weekly_limits_that_choose_the_vendor_age_on_the_dispatchers_clock(world, past_ttl, vendor):
+    cfg, conn, d, _ = world
+    store.meta_set(conn, 'limits', {'claude': 90.0, 'codex': 30.0})
+    conn.execute("UPDATE meta SET at=1000 WHERE key='limits'")
+    d.limits_fetcher = lambda cfg: {'claude': 30.0, 'codex': 90.0}
+    d.clock = lambda: 1000.0 + cfg['budget']['limits_ttl_s'] + past_ttl
+    cid = mk(conn, '[ok] limits')
+    assert launch(conn, d) == [cid]
+    assert newest_run(conn, cid)['vendor'] == vendor
+
+
 def test_a_failover_round_waits_when_the_other_vendor_was_disabled_meanwhile(world):
     cfg, conn, d, runs = world
     cid = mk(conn, '[ok] failover')
@@ -279,6 +303,19 @@ def test_a_vendor_without_a_live_input_setting_gets_a_live_channel(world):
     job = runs.job(newest_run(conn, cid)['id'])
     assert job['live_input'] is True
     assert 'stream-json' in job['argv']
+
+
+def test_a_codex_head_gets_its_workspace_and_a_private_job_in_its_run_directory(world):
+    cfg, conn, d, runs = world
+    disable(cfg, 'claude')
+    cid = mk(conn, '[ok] codex')
+    assert launch(conn, d) == [cid]
+    run, head = newest_run(conn, cid), cfg['ladder'][1]['codex']
+    workspace, run_dir = Path(cfg['workspaces'], cid), Path(run['run_dir'])
+    assert run_dir.parent == workspace / '.hive'
+    assert (run_dir / 'job.json').stat().st_mode & 0o777 == 0o600
+    assert runs.job(run['id'])['argv'] == heads.command(cfg, 'codex', head['model'], head['effort'], workspace,
+                                                        run_dir, [])
 
 
 def test_a_via_head_is_launched_with_the_model_its_via_maps(world, tmp_path):
