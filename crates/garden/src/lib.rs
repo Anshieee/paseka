@@ -7,7 +7,7 @@
 //! runs the daemon's background passes, [`second`] looks up a search miss and [`miss`]
 //! publishes the misses it does not answer to the owner inbox, [`profile`] renders the pinned
 //! core profile to its file, [`dated`] lists the facts that fall on the days of a range, [`people`] the people with the
-//! owner's mark, `person` one person's card and facts, [`places`] writes the places bed, [`places_search`] answers it,
+//! owner's mark, `person` one person's card and facts, `summary` the summaries of people, [`places`] writes the places bed, [`places_search`] answers it,
 //! [`places_import`] reads a places file into it and [`places_cli`] runs the secretary's commands
 //! on it, both over C7 through [`places_wire`]. [`merge`] lists pairs of entities that may be one and [`namesakes`] the owner's namesakes. [`translit`] spells a name in ASCII so that its Latin and Cyrillic spellings meet, and [`morph`] stems Russian words so
 //! that their forms meet.
@@ -42,6 +42,7 @@ pub mod second;
 pub mod serve;
 mod sort;
 pub mod store;
+mod summary;
 pub mod translit;
 pub mod worker;
 

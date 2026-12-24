@@ -1,0 +1,13 @@
+{
+  "items": [
+    {
+      "entity": "bob-sample",
+      "outcome": "stored"
+    },
+    {
+      "entity": "ada-sample",
+      "outcome": "refused",
+      "reason": "outdated_basis"
+    }
+  ]
+}

@@ -6,8 +6,9 @@
 //! writer, the night's merge of two entities, the synthetic garden of the decision journal with
 //! its decisions, the garden that keeps an owner with its bulk import through the night's path, the scripted judge and the
 //! one without verdicts that lets every waiting fact in, what C7 `search` and `pointers` answer
-//! the owner or a person, the pages of C7 `people`, `person` and `person_facts`, every row of a
-//! store as text, and the gardens fed the same records that a rebuild from the archive compares,
+//! the owner or a person, the pages of C7 `people`, `person` and `person_facts`, the summaries
+//! of people due, handed over and shown, the owner's forget and its clearing, every row of a store
+//! as text, and the gardens fed the same records that a rebuild from the archive compares,
 //! with the old one's decisions and their apply.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
@@ -466,6 +467,105 @@ pub(crate) fn people_page(
     let answer = g.garden_people(&req, now).unwrap();
     assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
     answer
+}
+
+/// The people due a summary at `now` but those of `skip`, at most `limit` of them, with the facts
+/// it may rest on, `min_facts` or more for one neither the owner nor important; within the bound
+/// of bytes.
+pub(crate) fn due_page(
+    g: &Garden,
+    min_facts: u64,
+    limit: Option<u64>,
+    skip: &[String],
+    now: i64,
+) -> c7::SummaryTakeResponse {
+    let req = c7::SummaryTakeRequest {
+        min_facts,
+        limit,
+        skip: (!skip.is_empty()).then(|| skip.to_vec()),
+    };
+    let answer = g.garden_summary_take(&req, now).unwrap();
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
+    answer
+}
+
+/// The entry of `id` among the people due a summary at `now`, if they are.
+pub(crate) fn due(g: &Garden, id: &str, now: i64) -> Option<c7::SummaryPerson> {
+    let page = due_page(g, 1, Some(100), &[], now);
+    assert!(!page.more);
+    page.people.into_iter().find(|p| p.entity == id)
+}
+
+/// A statement `text` resting on `facts`.
+pub(crate) fn statement(text: &str, facts: &[&str]) -> c7::SummaryStatement {
+    c7::SummaryStatement {
+        text: text.into(),
+        facts: facts.iter().map(|f| (*f).to_owned()).collect(),
+    }
+}
+
+/// Hands the summaries `items` to C7 `summary_done` at `now`; the outcomes.
+pub(crate) fn hand(
+    g: &mut Garden,
+    items: Vec<c7::SummaryWritten>,
+    now: i64,
+) -> Vec<c7::SummaryDoneItem> {
+    let req = c7::SummaryDoneRequest {
+        model: "sample-model".into(),
+        prompt_version: "summary-v1".into(),
+        items,
+    };
+    g.garden_summary_done(&req, now).unwrap().items
+}
+
+/// Stores a summary of `id`, due one at `now`, of one statement resting on `facts`.
+pub(crate) fn summarise(g: &mut Garden, id: &str, facts: &[&str], now: i64) {
+    let item = c7::SummaryWritten {
+        entity: id.into(),
+        basis: due(g, id, now).unwrap().basis,
+        statements: vec![statement(&format!("In short, {id}."), facts)],
+    };
+    let stored = c7::SummaryDoneItem {
+        entity: id.into(),
+        outcome: c7::SummaryOutcome::Stored,
+        reason: None,
+    };
+    assert_eq!(hand(g, vec![item], now), [stored]);
+}
+
+/// The summary of the live person `id` at `now`, the same on their card and in the list of people.
+pub(crate) fn summary_of(g: &Garden, id: &str, now: i64) -> Option<c7::PersonSummary> {
+    let shown = card(g, id, now).summary;
+    let people = people_page(g, None, 200, 0, now).people;
+    let listed = people.into_iter().find(|p| p.entity == id).unwrap();
+    assert_eq!(listed.summary, shown, "{id}");
+    shown
+}
+
+/// The owner's forget of `source` at `now`, or its undo.
+pub(crate) fn ask_forget(g: &mut Garden, source: &str, undo: bool, now: i64) {
+    let asked = c7::ForgetRequest {
+        refs: vec![source.into()],
+        reason: Some("Not true.".into()),
+        provenance: "s1-t1".into(),
+        undo: undo.then_some(true),
+    };
+    g.garden_forget(&asked, now).unwrap();
+}
+
+/// Clears the one waiting row of the forget queue at `now` as the night does.
+pub(crate) fn clear_forgotten(g: &mut Garden, now: i64) {
+    let take = c7::ForgetTakeRequest {
+        limit: None,
+        after: None,
+    };
+    let rows = g.garden_forget_take(&take).unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    let ids = rows.iter().map(|r| r.id).collect();
+    let closed = g
+        .garden_forget_done(&c7::ForgetDoneRequest { ids }, now)
+        .unwrap();
+    assert!(closed.closed());
 }
 
 /// The entity, its kind and the text of each fact C7 `search` finds for `q` at `now`.

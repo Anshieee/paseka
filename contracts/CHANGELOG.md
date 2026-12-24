@@ -6,6 +6,25 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.28.0
+- New methods `summary_take` and `summary_done` (additive, ADR-0199 section 7). `SummaryTakeRequest`
+  (`min_facts`, the optional `limit`, at most 100, and `skip`) is answered by `SummaryTakeResponse`:
+  a page of `SummaryPerson` of at most 512 KiB (names, `owner`, the `facts` a summary may rest on,
+  `facts_cut` and the opaque `basis`) and `more`. `SummaryDoneRequest` (`model`, `prompt_version`
+  and 1 to 100 `items` of `SummaryWritten`: `entity`, `basis` and the `statements`, each a
+  `SummaryStatement` of `text` and `facts`) is answered by `SummaryDoneResponse`: per item a
+  `SummaryOutcome` and, when refused, the `SummaryRefusal`. Both are the owner's alone. `Person` and
+  `PersonResponse` gain the optional `summary`, a `PersonSummary` (`statements`, `written_at`,
+  `model`, `prompt_version`), absent while a fact it cites no longer stands. No existing field
+  changes meaning. Fixtures `PersonResponse.summary`, `PeopleResponse.summary`,
+  `SummaryTakeRequest.first`, `SummaryTakeRequest.skipping`, `SummaryTakeResponse.one`,
+  `SummaryTakeResponse.none`, `SummaryDoneRequest.one`, `SummaryDoneRequest.refusable`,
+  `SummaryDoneResponse.mixed`, `SummaryTakeRequest.missing_min_facts`,
+  `SummaryTakeRequest.limit_over`, `SummaryTakeRequest.extra_view`, `SummaryPerson.missing_basis`,
+  `SummaryDoneRequest.no_items`, `SummaryDoneRequest.missing_prompt_version`,
+  `SummaryDoneRequest.extra_view`, `SummaryStatement.missing_facts`,
+  `SummaryDoneItem.unknown_reason` and `PersonSummary.no_statements`.
+
 ## C7 0.27.0
 - New methods `split` and `split_undo` (additive, ADR-0178 section 10). `SplitRequest` (`entity`,
   1 to 1000 `facts`, `into`, `asked_by`, the optional `reason`) moves facts of an entity to the one

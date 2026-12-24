@@ -1,0 +1,16 @@
+{
+  "model": "sample-model",
+  "prompt_version": "summary-v1",
+  "items": [
+    {
+      "entity": "bob-sample",
+      "basis": "5f0c",
+      "statements": [
+        {
+          "text": "",
+          "facts": []
+        }
+      ]
+    }
+  ]
+}

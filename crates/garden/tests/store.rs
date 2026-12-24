@@ -20,7 +20,10 @@ use paseka_garden::store::{
     StoreError, parse_domains, starting_domains,
 };
 use paseka_garden::wire::c7;
-use support::{candidate, entity, fact, observed, person, preference, space, visit_with};
+use support::{
+    candidate, entity, fact, lexical, observed, person, preference, space, summarise, summary_of,
+    visit_with,
+};
 
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
@@ -118,7 +121,7 @@ fn file_store_is_created_once_and_reopens() {
     let path = dir.0.join("garden.db");
     {
         let mut s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 24);
+        assert_eq!(s.schema_version().unwrap(), 25);
         s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
             .unwrap();
         s.insert_fact(&fact("f1", "p-mira", "Mira plays the cello.", 0, NOW))
@@ -135,7 +138,7 @@ fn file_store_is_created_once_and_reopens() {
         assert_eq!(fk, 1);
     }
     let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 24);
+    assert_eq!(s.schema_version().unwrap(), 25);
     assert_eq!(
         s.fact(&FactId("f1".into())).unwrap().unwrap().text,
         "Mira plays the cello."
@@ -247,8 +250,8 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
              upgrades a store that old: remove the store or reinstall",
         ),
         (
-            25,
-            "schema version 25 is newer than 24: run the build that wrote it",
+            26,
+            "schema version 26 is newer than 25: run the build that wrote it",
         ),
     ] {
         rusqlite::Connection::open(&path)
@@ -278,7 +281,7 @@ fn a_store_of_v0_1_0_alpha_9_is_upgraded_to_the_schema_of_a_fresh_store() {
         .unwrap();
     }
     let upgraded = Store::open(&old).unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 24);
+    assert_eq!(upgraded.schema_version().unwrap(), 25);
     assert_eq!(upgraded.decisions().unwrap(), []);
     assert_eq!(
         upgraded
@@ -339,7 +342,7 @@ fn a_store_at_version_18_without_the_merge_tables_takes_them_at_open() {
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 24);
+    assert_eq!(store.schema_version().unwrap(), 25);
     assert_eq!(store.decisions().unwrap(), []);
     drop(store);
     assert_eq!(
@@ -377,7 +380,7 @@ fn a_store_at_version_19_takes_the_empty_decision_journal_at_open() {
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 24);
+    assert_eq!(store.schema_version().unwrap(), 25);
     assert_eq!(store.decisions().unwrap(), []);
     drop(store);
     assert_eq!(
@@ -409,7 +412,7 @@ fn a_store_at_version_20_takes_the_empty_fact_links_at_open() {
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 24);
+    assert_eq!(store.schema_version().unwrap(), 25);
     assert_eq!(store.links(&FactId("f-jazz".into())).unwrap(), []);
     drop(store);
     assert_eq!(
@@ -463,7 +466,7 @@ fn a_store_at_version_21_keeps_its_decisions_and_takes_a_mark_at_open() {
         )
         .unwrap();
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 24);
+    assert_eq!(store.schema_version().unwrap(), 25);
     assert_eq!(store.decisions().unwrap(), kept);
     for change in [
         "UPDATE decision_journal SET at = 0",
@@ -514,7 +517,7 @@ fn a_store_at_version_22_keeps_its_duplicates_without_a_time_at_open() {
         .execute_batch("ALTER TABLE edge_proposal DROP COLUMN said_at; PRAGMA user_version = 22;")
         .unwrap();
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 24);
+    assert_eq!(store.schema_version().unwrap(), 25);
     assert_eq!(proof_count(&store, &id).unwrap(), 2);
     assert_eq!(stated_at(&store, &id).unwrap(), NOW);
     repeat(&mut store, NOW + DAY);
@@ -547,7 +550,7 @@ fn a_store_at_version_23_takes_the_empty_split_journal_at_open() {
         .execute_batch("DROP TABLE split_journal; PRAGMA user_version = 23;")
         .unwrap();
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 24);
+    assert_eq!(store.schema_version().unwrap(), 25);
     let order = SplitOrder {
         entity: EntityId("p-mira".into()),
         facts: vec![FactId("f-jazz".into())],
@@ -562,6 +565,39 @@ fn a_store_at_version_23_takes_the_empty_split_journal_at_open() {
     assert_eq!(split.id, 1);
     assert!(store.unsplit(split.id, "owner", NOW + 2).unwrap().gone);
     drop(store);
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
+    );
+}
+
+/// A store at version 24 with facts takes the table of summaries, empty, at its next open and ends
+/// with the schema of a fresh one; a summary is written there.
+#[test]
+fn a_store_at_version_24_takes_the_empty_summaries_at_open() {
+    let dir = TempDir::new("v24-summaries");
+    let (path, fresh) = (dir.0.join("garden.db"), dir.0.join("fresh.db"));
+    drop(Store::open(&fresh).unwrap());
+    let fresh = schema_dump(&rusqlite::Connection::open(&fresh).unwrap());
+    let mut store = Store::open(&path).unwrap();
+    store
+        .upsert_entity(&entity("p-mira", EntityKind::Person, "Mira", &[]))
+        .unwrap();
+    store
+        .insert_fact(&fact("f-jazz", "p-mira", "Mira likes jazz", NOW, NOW))
+        .unwrap();
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE person_summaries; PRAGMA user_version = 24;")
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 25);
+    let mut g = lexical(store);
+    assert_eq!(summary_of(&g, "p-mira", NOW), None);
+    summarise(&mut g, "p-mira", &["f-jazz"], NOW + 1);
+    assert!(summary_of(&g, "p-mira", NOW + 1).is_some());
+    drop(g);
     assert_eq!(
         schema_dump(&rusqlite::Connection::open(&path).unwrap()),
         fresh
@@ -614,7 +650,7 @@ fn the_facts_of_a_store_at_version_17_stay_owner_only_after_the_upgrade() {
         .unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 24);
+    assert_eq!(store.schema_version().unwrap(), 25);
     store
         .join_space(&EntityId("p-bob".into()), &space("group"), NOW - DAY)
         .unwrap();
@@ -667,7 +703,7 @@ fn the_facts_of_a_store_at_version_18_stay_owner_only_after_the_upgrade() {
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 24);
+    assert_eq!(store.schema_version().unwrap(), 25);
     assert_eq!(store.decisions().unwrap(), []);
     assert_owner_only(
         &store,
