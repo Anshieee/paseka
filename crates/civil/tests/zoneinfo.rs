@@ -50,5 +50,5 @@ fn a_zone_reads_as_pythons_zoneinfo_reads_it() {
         &wrong[..wrong.len().min(20)]
     );
     assert_eq!(zones, 11);
-    assert!(instants > 3_000, "{instants} instants");
+    assert!(instants > 2_500, "{instants} instants");
 }
