@@ -52,7 +52,8 @@ pub struct Settings {
     /// The guest gate that gets the owner's protocol updates first (ADR-0083); none without
     /// `telegram.guest_gate_url`.
     pub guest_gate: Option<GuestGateConfig>,
-    /// The language of the channel's own failure replies (`engine.language`).
+    /// The language of the channel's own replies and of the notes it adds to a turn
+    /// (`engine.language`).
     pub language: Language,
     /// `engine.language` when the file sets it; without it the stash follows the owner's
     /// Telegram client.
@@ -229,9 +230,9 @@ impl Reader<'_> {
         let stt = self.stt(stash.dir.as_deref())?;
         let stt_echo_transcripts = self.flag("telegram.stt_echo_transcripts", true);
         let zone = self.zone()?;
-        let reactions = self.reactions()?;
         let guest_gate = self.guest_gate()?;
         let language = self.0.language().map_err(|e| fail(e.to_string()))?;
+        let reactions = self.reactions(language)?;
         let install_language = self.0.get("engine.language").is_some().then_some(language);
         // Last, so a config that fails a check leaves nothing behind.
         let attachments_dir = self.attachments_dir()?;
@@ -354,8 +355,8 @@ impl Reader<'_> {
         }))
     }
 
-    fn reactions(&self) -> Result<ReactionConfig, SettingsError> {
-        let default = ReactionConfig::default();
+    fn reactions(&self, language: Language) -> Result<ReactionConfig, SettingsError> {
+        let default = ReactionConfig::in_language(language);
         Ok(ReactionConfig {
             wake_delay: self.duration("telegram.reaction_wake_delay", default.wake_delay)?,
             wake_text: self

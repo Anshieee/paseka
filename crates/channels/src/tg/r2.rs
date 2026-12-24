@@ -11,8 +11,8 @@ use paseka_stash::r2::{COMMENT, ENTRY, Target, bucket_name};
 use paseka_stash::{Secret, Store};
 use serde_json::{Value, json};
 
-use super::locale;
 use crate::connector::{agent, base_url};
+use crate::locale;
 
 /// The Cloudflare API host.
 const HOST: &str = "api.cloudflare.com";

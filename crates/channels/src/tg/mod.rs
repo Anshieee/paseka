@@ -9,7 +9,6 @@ mod follow;
 mod guest_gate;
 mod inbox;
 mod link;
-mod locale;
 mod media;
 mod outbound;
 mod provider;

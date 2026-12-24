@@ -1,19 +1,16 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! Labels of forwarded messages (`[<forwarded from> <author>, dd.mm.yyyy HH:MM]` in Russian) in
-//! the configured zone, with ` · <media>, M:SS` for a voice note, video note or audio file, and
+//! Labels of forwarded messages (`[Forwarded from <author>, dd.mm.yyyy HH:MM]` in the install
+//! language) in the configured zone, with ` · <media>, M:SS` for a voice note, video note or audio file, and
 //! the rendering of batches that mix forwarded and own chunks.
 
 use std::path::PathBuf;
 
 use paseka_civil::Zone;
+use paseka_contracts::config::Language;
 
 use super::prepare::format_duration;
 use super::update::{Chat, Message, User};
-
-const UNKNOWN_SENDER: &str = "неизвестного отправителя";
-const OWN_CHUNK_MARKER: &str = "[Сообщение владельца]";
-/// The words of a voice note, a video note and an audio file in a label.
-const MEDIA_WORDS: [&str; 3] = ["голосовое", "кружок", "аудио"];
+use super::words::words;
 
 fn person_label(user: &User) -> String {
     let name = user.full_name();
@@ -26,7 +23,7 @@ fn person_label(user: &User) -> String {
     }
 }
 
-fn chat_label(chat: &Chat, signature: Option<&str>) -> String {
+fn chat_label(chat: &Chat, signature: Option<&str>, language: Language) -> String {
     let title = chat
         .title
         .clone()
@@ -37,37 +34,38 @@ fn chat_label(chat: &Chat, signature: Option<&str>) -> String {
         (Some(title), Some(username)) => format!("{title} (@{username})"),
         (Some(title), None) => title,
         (None, Some(username)) => format!("@{username}"),
-        (None, None) => format!("чат {}", chat.id),
+        (None, None) => format!("{} {}", words(language, "chat"), chat.id),
     };
     match signature.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(sig) => format!("{label}, автор {sig}"),
+        Some(sig) => format!("{label}, {} {sig}", words(language, "author")),
         None => label,
     }
 }
 
 /// ` · <media word>, M:SS` for a message carrying a voice note, video note or audio file;
 /// empty otherwise.
-fn media_suffix(message: &Message) -> String {
-    let (word, file) = if let Some(v) = &message.voice {
-        (MEDIA_WORDS[0], v)
+fn media_suffix(message: &Message, language: Language) -> String {
+    let (key, file) = if let Some(v) = &message.voice {
+        ("voice", v)
     } else if let Some(v) = &message.video_note {
-        (MEDIA_WORDS[1], v)
+        ("video_note", v)
     } else if let Some(a) = &message.audio {
-        (MEDIA_WORDS[2], a)
+        ("audio", a)
     } else {
         return String::new();
     };
+    let word = words(language, key);
     match file.duration {
         Some(d) => format!(" · {word}, {}", format_duration(d)),
         None => format!(" · {word}"),
     }
 }
 
-/// The label of a forwarded message (author, date and the media suffix of [`media_suffix`]),
-/// `None` otherwise.
+/// The label of a forwarded message in `language` (author, date and the media suffix of
+/// [`media_suffix`]), `None` otherwise.
 ///
 /// Reads `forward_origin` and falls back to the legacy `forward_*` fields.
-pub(crate) fn forward_label(message: &Message, zone: &Zone) -> Option<String> {
+pub(crate) fn forward_label(message: &Message, zone: &Zone, language: Language) -> Option<String> {
     let (author, date) = if let Some(origin) = &message.forward_origin {
         let kind = origin.kind.as_str();
         if !matches!(kind, "user" | "hidden_user" | "chat" | "channel") && origin.date.is_none() {
@@ -79,11 +77,11 @@ pub(crate) fn forward_label(message: &Message, zone: &Zone) -> Option<String> {
             "chat" => origin
                 .sender_chat
                 .as_ref()
-                .map(|c| chat_label(c, origin.author_signature.as_deref())),
+                .map(|c| chat_label(c, origin.author_signature.as_deref(), language)),
             "channel" => origin
                 .chat
                 .as_ref()
-                .map(|c| chat_label(c, origin.author_signature.as_deref())),
+                .map(|c| chat_label(c, origin.author_signature.as_deref(), language)),
             _ => None,
         };
         (author, origin.date)
@@ -101,18 +99,19 @@ pub(crate) fn forward_label(message: &Message, zone: &Zone) -> Option<String> {
             message
                 .forward_from_chat
                 .as_ref()
-                .map(|c| chat_label(c, message.forward_signature.as_deref()))
+                .map(|c| chat_label(c, message.forward_signature.as_deref(), language))
         };
         (author, Some(date))
     };
-    let author = author.unwrap_or_else(|| UNKNOWN_SENDER.to_owned());
-    let media = media_suffix(message);
+    let author = author.unwrap_or_else(|| words(language, "unknown_sender").to_owned());
+    let media = media_suffix(message, language);
+    let from = words(language, "forward_from");
     Some(match date {
         Some(date) => {
             let date = zone.local(date).dmy_hm();
-            format!("[Переслано от {author}, {date}{media}]")
+            format!("{from} {author}, {date}{media}]")
         }
-        None => format!("[Переслано от {author}{media}]"),
+        None => format!("{from} {author}{media}]"),
     })
 }
 
@@ -126,8 +125,9 @@ pub(crate) struct Chunk {
 }
 
 /// Text of a batch with at least one forwarded chunk: forwarded chunks keep their own label,
-/// each run of own chunks is opened by [`OWN_CHUNK_MARKER`]; chunks are joined by a blank line.
-pub(crate) fn render_forward_batch(chunks: &[Chunk]) -> String {
+/// each run of own chunks is opened by the marker of the owner's own message in `language`; chunks
+/// are joined by a blank line.
+pub(crate) fn render_forward_batch(chunks: &[Chunk], language: Language) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut prev_forwarded: Option<bool> = None;
     for Chunk {
@@ -145,7 +145,7 @@ pub(crate) fn render_forward_batch(chunks: &[Chunk]) -> String {
                 last.push_str(text);
             }
         } else {
-            parts.push(format!("{OWN_CHUNK_MARKER}\n{text}"));
+            parts.push(format!("{}\n{text}", words(language, "own_chunk")));
         }
         prev_forwarded = Some(*forwarded);
     }

@@ -853,7 +853,7 @@ Send: forward one text message from another chat, then at once `Who wrote the fo
 One line.`
 
 Must come back: one reply naming the author as Telegram shows them. `prompt` shows the label
-(in Russian, "[Forwarded from `<author>`, `<DD.MM.YYYY HH:MM>`]") above the forwarded text and the question in the
+(in the install language, "[Forwarded from `<author>`, `<DD.MM.YYYY HH:MM>`]") above the forwarded text and the question in the
 same turn.
 
 Fail: two replies (the two messages were not joined) or another author.

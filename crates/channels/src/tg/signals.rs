@@ -4,7 +4,7 @@
 use paseka_contracts::config::Language;
 use paseka_contracts::generated::c6::{ModelSwitch, Refusal};
 
-use super::locale;
+use crate::locale;
 
 /// The English lines, one `key = text` line per key.
 const EN: &str = "refusal = ⚠️ The model declined to answer this request.\n\

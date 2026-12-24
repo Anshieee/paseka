@@ -1,6 +1,8 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! One normalised inbound message before coalescing, and the rules that merge several of them.
 
+use paseka_contracts::config::Language;
+
 use super::forward::{Chunk, render_forward_batch};
 use super::media::Attachment;
 
@@ -51,6 +53,8 @@ pub(crate) struct Event {
     /// Each message merged by the text batcher or the turn coalescer.
     pub(crate) chunks: Option<Vec<Chunk>>,
     pub(crate) last_chunk_len: usize,
+    /// The language of the labels a batch adds.
+    pub(crate) language: Language,
 }
 
 impl Event {
@@ -82,7 +86,7 @@ impl Event {
         });
         chunks.push(next.as_chunk());
         if chunks.iter().any(|c| c.forwarded) {
-            self.text = render_forward_batch(&chunks);
+            self.text = render_forward_batch(&chunks, self.language);
         } else if !next.text.is_empty() {
             self.text = if self.text.is_empty() {
                 next.text.clone()
@@ -141,7 +145,7 @@ pub(crate) fn merge_coalesced(mut parts: Vec<Event>) -> Event {
     }
     let chunks: Vec<Chunk> = parts.iter().flat_map(Event::own_chunks).collect();
     let text = if chunks.iter().any(|c| c.forwarded) {
-        render_forward_batch(&chunks)
+        render_forward_batch(&chunks, parts[0].language)
     } else {
         chunks
             .iter()

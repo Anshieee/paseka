@@ -15,17 +15,22 @@
 # Locale files.
 locale README.ru.md
 locale crates/dashboard/src/web/i18n.js
-locale crates/channels/src/uncertain.ru.txt
-locale crates/channels/src/uncertain_full.ru.txt
+locale crates/channels/src/ingress/ingress.ru.txt
 locale crates/channels/src/tg/auth.ru.txt
 locale crates/channels/src/tg/dashboard.ru.txt
+locale crates/channels/src/tg/feedback.ru.txt
 locale crates/channels/src/tg/gateway_busy.ru.txt
+locale crates/channels/src/tg/provider.ru.txt
 locale crates/channels/src/tg/quota.ru.txt
 locale crates/channels/src/tg/quota_reset.ru.txt
 locale crates/channels/src/tg/r2.ru.txt
 locale crates/channels/src/tg/restarting.ru.txt
 locale crates/channels/src/tg/signals.ru.txt
+locale crates/channels/src/tg/stash.ru.txt
 locale crates/channels/src/tg/transient.ru.txt
+locale crates/channels/src/uncertain.ru.txt
+locale crates/channels/src/uncertain_fault.ru.txt
+locale crates/channels/src/uncertain_full.ru.txt
 locale crates/core/src/plugins/host/aim_feed.ru.txt
 locale crates/core/src/plugins/host/important.ru.txt
 locale crates/engine/src/background.ru.txt
@@ -57,7 +62,10 @@ input  crates/api/tests/core_refusal_node.mjs
 input  crates/api/tests/waiting_node.mjs
 input  crates/channels/src/ingress/guest.rs
 input  crates/channels/src/tg/guest_gate.rs
+input  crates/channels/tests/c6.rs
+input  crates/channels/tests/e2e.rs
 input  crates/channels/tests/inbox.rs
+input  crates/channels/tests/ingress.rs
 input  crates/channels/tests/media.rs
 input  crates/channels/tests/render_media.rs
 input  crates/channels/tests/render_send.rs
@@ -136,18 +144,6 @@ debt   contracts/c12-plugin.schema.json 2
 debt   crates/dashboard/src/web/app.js 3
 debt   crates/dashboard/src/web/index.html 2
 debt   crates/api/tests/api.rs 31
-debt   crates/channels/src/alert.rs 2
-debt   crates/channels/src/ingress/command.rs 20
-debt   crates/channels/src/ingress/forward.rs 7
-debt   crates/channels/src/ingress/pipeline.rs 2
-debt   crates/channels/src/ingress/prepare.rs 1
-debt   crates/channels/src/ingress/reaction.rs 12
-debt   crates/channels/src/tg/feedback.rs 3
-debt   crates/channels/src/tg/provider.rs 9
-debt   crates/channels/src/tg/stash.rs 38
-debt   crates/channels/tests/c6.rs 52
-debt   crates/channels/tests/e2e.rs 51
-debt   crates/channels/tests/ingress.rs 66
 debt   crates/contracts/src/generated/c12.rs 2
 debt   crates/core/src/plugins/host/core_settings.rs 10
 debt   crates/core/src/plugins/mcp.rs 10

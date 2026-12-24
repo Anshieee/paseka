@@ -17,6 +17,7 @@ mod prepare;
 mod reaction;
 mod text;
 mod update;
+mod words;
 
 pub use coalesce::Timing;
 pub use command::{

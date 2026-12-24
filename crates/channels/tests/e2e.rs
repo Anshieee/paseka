@@ -300,7 +300,7 @@ fn a_forwarded_message_and_a_reply_reach_the_model_in_the_ingress_formats() {
         [
             with_id(
                 &format!(
-                    "[Переслано от Test Person (@test_person), {}]\nчужой текст",
+                    "[Forwarded from Test Person (@test_person), {}]\nчужой текст",
                     host_zone().local(DATE).dmy_hm()
                 ),
                 5
@@ -431,7 +431,7 @@ fn new_answers_the_reset_banner_and_the_next_turn_carries_no_earlier_history() {
     stack.bot.wait_sent(3);
     stack.stop();
     let sent = sent(&stack);
-    let banner = to_markdown_v2("✨ Сеанс сброшен! Начинаем с чистого листа.");
+    let banner = to_markdown_v2("✨ Session reset! Starting fresh.");
     assert_eq!(texts(&sent), [ANSWER, banner.as_str(), "Начнём"]);
     assert_eq!(sent[1]["reply_parameters"]["message_id"], json!(6));
     let turns = stack.gateway.turns();
@@ -468,7 +468,7 @@ fn stop_during_a_running_tool_kills_it_and_the_next_message_goes_on_in_the_sessi
     stack.bot.wait_sent(2);
     stack.stop();
     let sent = sent(&stack);
-    let stopped = to_markdown_v2("⚡ Остановлено. Вы можете продолжить этот сеанс.");
+    let stopped = to_markdown_v2("⚡ Stopped. You can continue this session.");
     assert_eq!(texts(&sent), [stopped.as_str(), ANSWER]);
     assert_eq!(sent[0]["reply_parameters"]["message_id"], json!(6));
     assert_eq!(sent[1]["reply_parameters"]["message_id"], json!(7));
@@ -498,9 +498,9 @@ fn status_shows_the_ported_state_with_the_route_of_the_session() {
     let expected: Vec<String> = (started..=asked)
         .map(|since| {
             to_markdown_v2(&format!(
-                "📊 **Состояние канала**\n\n**ID сеанса:** `agent:main:telegram:dm:{CHAT}`\n\
-                 **Последняя активность:** {}\n**Model:** `deep`\n**Агент активен:** Нет\n\n\
-                 **Подключённые платформы:** telegram",
+                "📊 **Channel status**\n\n**Session ID:** `agent:main:telegram:dm:{CHAT}`\n\
+                 **Last activity:** {}\n**Model:** `deep`\n**Agent running:** No\n\n\
+                 **Connected platforms:** telegram",
                 zone.local(since).ymd_hm()
             ))
         })
@@ -522,8 +522,8 @@ fn model_with_an_alias_answers_the_switch_and_the_next_turn_uses_the_route() {
     stack.stop();
     let sent = sent(&stack);
     let switched = to_markdown_v2(
-        "Модель изменена на `deep`\n\
-         _(только для этого сеанса — добавьте `--global`, чтобы сохранить)_",
+        "Model switched to `deep`\n\
+         _(this session only — add `--global` to keep it)_",
     );
     assert_eq!(texts(&sent), [switched.as_str(), ANSWER]);
     assert_eq!(sent[0]["reply_parameters"]["message_id"], json!(5));

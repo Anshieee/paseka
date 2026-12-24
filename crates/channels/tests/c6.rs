@@ -388,10 +388,7 @@ fn new_stops_the_running_turn_and_the_next_turn_starts_a_new_session() {
     h.turn(8, "привет", None);
     h.turn(9, "ещё", None);
     let sent_texts = h.finish();
-    assert_eq!(
-        sent_texts,
-        [sent(7, "✨ Сеанс сброшен! Начинаем с чистого листа.")]
-    );
+    assert_eq!(sent_texts, [sent(7, "✨ Session reset! Starting fresh.")]);
     let methods: Vec<String> = engine
         .methods()
         .into_iter()
@@ -415,7 +412,7 @@ fn stop_interrupts_the_running_turn() {
     h.command(7, Command::Stop);
     assert_eq!(
         h.finish(),
-        [sent(7, "⚡ Остановлено. Вы можете продолжить этот сеанс.")]
+        [sent(7, "⚡ Stopped. You can continue this session.")]
     );
     assert_eq!(
         engine.calls(),
@@ -434,10 +431,10 @@ fn status_shows_the_session_state() {
         h.finish(),
         [sent(
             7,
-            "📊 **Состояние канала**\n\n**ID сеанса:** `agent:main:telegram:dm:1001`\n\
-             **Последняя активность:** 2026-09-21 15:13\n**Model:** `main`\n\
-             **Агент активен:** Да ⚡\n**Очередь продолжений:** 1\n\n\
-             **Подключённые платформы:** telegram"
+            "📊 **Channel status**\n\n**Session ID:** `agent:main:telegram:dm:1001`\n\
+             **Last activity:** 2026-09-21 15:13\n**Model:** `main`\n\
+             **Agent running:** Yes ⚡\n**Queued follow-ups:** 1\n\n\
+             **Connected platforms:** telegram"
         )]
     );
     assert_eq!(
@@ -463,8 +460,8 @@ fn model_with_an_alias_sets_the_route_of_the_session() {
         h.finish(),
         [sent(
             7,
-            "Модель изменена на `fast`\n\
-             _(только для этого сеанса — добавьте `--global`, чтобы сохранить)_"
+            "Model switched to `fast`\n\
+             _(this session only — add `--global` to keep it)_"
         )]
     );
     assert_eq!(
@@ -496,8 +493,8 @@ fn model_global_asks_the_engine_for_its_default_route() {
         h.finish(),
         [sent(
             7,
-            "Модель изменена на `fast`\n\
-             Сохранено как модель по умолчанию (`--global`): действует и после `/new`"
+            "Model switched to `fast`\n\
+             Saved as the default model (`--global`): it holds after `/new` too"
         )]
     );
     assert_eq!(
@@ -527,7 +524,7 @@ fn a_refused_alias_shows_the_engines_message() {
     );
     assert_eq!(
         h.finish(),
-        [sent(7, "Ошибка: body is not valid for the method input")]
+        [sent(7, "Error: body is not valid for the method input")]
     );
 }
 
@@ -1658,7 +1655,7 @@ fn stop_during_a_held_read_is_answered_at_once_and_the_turn_ends_with_typing_sto
     held.open(page("t-0", "ended", &[end(2, "interrupted", None)]));
     assert_eq!(
         h.finish_with_typing_stopped(),
-        [sent(8, "⚡ Остановлено. Вы можете продолжить этот сеанс.")]
+        [sent(8, "⚡ Stopped. You can continue this session.")]
     );
     assert_eq!(
         engine.methods(),

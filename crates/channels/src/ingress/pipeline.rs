@@ -27,6 +27,7 @@ use super::text::{
     rich_message_text, rich_reply_text, sanitize_display_name,
 };
 use super::update::{FileRef, Message, MessageReactionUpdated, Update, UpdateKind};
+use super::words::filled;
 use crate::render::pytext::extension;
 
 /// File size cap of the public Bot API (`getFile` serves up to 20 MB).
@@ -56,6 +57,8 @@ pub struct IngressConfig {
     pub timing: Timing,
     /// Reaction wake-up.
     pub reactions: ReactionConfig,
+    /// The install language (`engine.language`) of the labels and notes of a turn.
+    pub language: Language,
 }
 
 /// I/O the ingress needs from other pieces.
@@ -221,8 +224,7 @@ impl Ingress {
         if let Some((_, chat_id)) = self.wake.filter(|(at, _)| *at <= now) {
             self.wake = None;
             // Reactions an owner turn already showed do not wake the agent again.
-            if let Some(block) = context_block(&self.config.reactions.context_header, &self.unseen)
-            {
+            if let Some(block) = self.reactions_block() {
                 self.unseen.clear();
                 // The block is the wake-up turn's prompt, not its ephemeral context: the engine
                 // journals it, so later turns and `session_search` still see which message got
@@ -245,9 +247,18 @@ impl Ingress {
         out
     }
 
+    /// The context block of the reactions not yet shown.
+    fn reactions_block(&self) -> Option<String> {
+        context_block(
+            &self.config.reactions.context_header,
+            &self.unseen,
+            self.config.language,
+        )
+    }
+
     fn turn(&mut self, event: Event) -> Turn {
         let mut turn = prepare(event, self.ports.stt.as_deref());
-        turn.context = context_block(&self.config.reactions.context_header, &self.unseen);
+        turn.context = self.reactions_block();
         self.unseen.clear();
         turn
     }
@@ -378,6 +389,7 @@ impl Ingress {
             forwarded: false,
             chunks: None,
             last_chunk_len: 0,
+            language: self.config.language,
         }
     }
 
@@ -404,7 +416,7 @@ impl Ingress {
     }
 
     fn apply_forward_label(&self, msg: &Message, event: &mut Event) {
-        if let Some(label) = forward_label(msg, &self.config.zone) {
+        if let Some(label) = forward_label(msg, &self.config.zone, self.config.language) {
             event.forwarded = true;
             event.text = if event.text.is_empty() {
                 label
@@ -519,10 +531,11 @@ impl Ingress {
         }
         let mut event = self.build(msg, MessageKind::Text, update_id);
         if event.text.trim().is_empty() {
-            event.text = format!(
-                "[Telegram: пришло сообщение неподдерживаемого формата (поля: {}); текст извлечь не \
-                 удалось — попроси владельца переслать его обычным текстом]",
-                unknown.join(", ")
+            event.text = filled(
+                self.config.language,
+                "unsupported",
+                "fields",
+                &unknown.join(", "),
             );
         }
         self.coalescer.push_text(event, now);
