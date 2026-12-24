@@ -3,8 +3,10 @@
 ``python3 ci/memory_run.py PASEKA_MEMORY WORKDIR`` writes a synthetic ``paseka.toml`` with a fresh
 archive under WORKDIR and a fake engine serving C6 `raw_sessions` from a synthetic dialogue,
 whose rows the first start pulls; it fills the archive through C10 `put` with fictional notes,
-restarts ``serve`` on the filled archive, drives it with `put`, `search` and `read`, and measures
-its idle. Every start and `search` pulls again: the engine's last page carries no cursor, so each
+restarts ``serve`` on the filled archive, drives it with `put`, `search` and `read`, puts one
+original of ``PARTS`` parts of ``PART_BYTES``, the most a part may have, by turns of random bytes
+and of text, and reads it back, which ends what its VmHWM is read for; then it puts and reads one
+of ``BODY_BYTES`` of random bytes in one body, reads VmHWM again, and measures its idle. Every start and `search` pulls again: the engine's last page carries no cursor, so each
 pull reads the ``DIALOGUE_ROWS % PAGE_ROWS`` rows of the last page again. It prints one
 ``<name> <value>`` line per measurement. Any non-200 answer or unexpected body is a failure.
 """
@@ -12,7 +14,9 @@ pull reads the ``DIALOGUE_ROWS % PAGE_ROWS`` rows of the last page again. It pri
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import os
 import socket
 import sys
 import threading
@@ -33,6 +37,10 @@ DIALOGUE_ROWS = 1_050
 SKIP_EVERY = 105
 PAGE_ROWS = 100
 ENGINE_TIMEOUT = 5.0
+PARTS = 8
+PART_BYTES = 512 * 1024
+BODY_BYTES = 768 * 1024 - 1024
+LONG_HEAD = {"source": SOURCE, "kind": "application/octet-stream", "text": "long original"}
 
 
 def dialogue_row(n: int) -> tuple[str, dict]:
@@ -215,6 +223,44 @@ def load(path: str, ids: list[str]) -> dict[str, int]:
     }
 
 
+def long_part(index: int) -> bytes:
+    """Part ``index`` of the upload: random bytes, which deflate cannot shorten, or text."""
+    if index % 2 == 0:
+        return os.urandom(PART_BYTES)
+    text = b"".join(note(n)[2] for n in range(index * 10_000, (index + 1) * 10_000))
+    if len(text) < PART_BYTES:
+        raise Failure(f"{len(text)} bytes of text for a part of {PART_BYTES}")
+    return text[:PART_BYTES]
+
+
+def long_parts(path: str) -> None:
+    """Puts an original in parts and reads it back."""
+    parts = [long_part(i) for i in range(PARTS)]
+    whole = hashlib.sha256(b"".join(parts)).hexdigest()
+    begun, _ = call(path, "put_begin", {**LONG_HEAD, "external_id": "long-parts", "id": whole,
+                                        "len": PARTS * PART_BYTES})
+    for i, part in enumerate(parts):
+        call(path, "put_part", {"upload": begun["upload"], "index": i,
+                                "bytes_b64": base64.b64encode(part).decode("ascii")})
+    ended, _ = call(path, "put_end", {"upload": begun["upload"]})
+    if ended != {"id": whole, "status": "stored"}:
+        raise Failure(f"put_end of the long original answered {ended}")
+    for i, part in enumerate(parts):
+        answer, _ = call(path, "read", {"id": whole, "offset": i * PART_BYTES, "length": PART_BYTES})
+        if base64.b64decode(answer["bytes_b64"]) != part:
+            raise Failure(f"part {i} of the long original read back other bytes")
+
+
+def long_body(path: str) -> None:
+    """Puts an original near the cap of a request in one body and reads it back."""
+    original = os.urandom(BODY_BYTES)
+    stored, _ = call(path, "put", {**LONG_HEAD, "external_id": "long-body",
+                                   "bytes_b64": base64.b64encode(original).decode("ascii")})
+    answer, _ = call(path, "read", {"id": stored["id"]})
+    if base64.b64decode(answer["bytes_b64"]) != original:
+        raise Failure("the original put in one body read back other bytes")
+
+
 def measure(memory: str, work: Path) -> dict[str, int]:
     root = work / "memory"
     root.mkdir(mode=0o700)
@@ -228,12 +274,18 @@ def measure(memory: str, work: Path) -> dict[str, int]:
         try:
             latencies = load(path, ids)
             alive(daemon, "during the load")
+            short_hwm = proc_field(daemon.pid, "status", "VmHWM")
+            long_parts(path)
+            alive(daemon, "during the original in parts")
+            hwm = proc_field(daemon.pid, "status", "VmHWM")
+            long_body(path)
+            alive(daemon, "during the original in one body")
             time.sleep(SETTLE_SECONDS)
             before = thread_switches(daemon.pid)
             time.sleep(IDLE_SECONDS)
             after = thread_switches(daemon.pid)
             alive(daemon, "while idle")
-            hwm = proc_field(daemon.pid, "status", "VmHWM")
+            body_hwm = proc_field(daemon.pid, "status", "VmHWM")
         finally:
             stop(daemon)
         engine.check()
@@ -250,7 +302,11 @@ def measure(memory: str, work: Path) -> dict[str, int]:
         "ready_us": ready,
         "ready_restarts": READY_RESTARTS,
         "requests": REQUESTS,
+        "short_vmhwm_kb": short_hwm,
+        "long_bytes": PARTS * PART_BYTES,
         "vmhwm_kb": hwm,
+        "body_bytes": BODY_BYTES,
+        "body_vmhwm_kb": body_hwm,
         **latencies,
         "idle_wakeups": sum(after.values()) - sum(before.values()),
         "idle_threads": len(after),

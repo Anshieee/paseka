@@ -4,9 +4,9 @@
 ``ci/budgets.sh``. It writes a synthetic ``paseka.toml`` whose ``[hive_mcp]`` runs a stdlib fake of
 the hive's CLI, written under WORKDIR, then measures the median from spawn to the ready line
 over ``READY_RESTARTS`` starts, the voluntary context switches of all threads of ``serve`` in
-``IDLE_SECONDS`` idle, and its VmHWM after ``CALLS`` sessions of the five tools (a
-``hive_show`` of a card with a report of ``REPORT_BYTES``). It prints one ``<name> <value>``
-line per measurement.
+``IDLE_SECONDS`` idle, and its VmHWM after ``CALLS`` sessions of six tools (a ``hive_show`` of a
+card with a report of ``REPORT_BYTES`` and a ``hive_file`` of ``FILE_BYTES`` of text, the most one
+call reads). It prints one ``<name> <value>`` line per measurement.
 """
 
 from __future__ import annotations
@@ -29,8 +29,10 @@ READY = b"paseka-hive-mcp: ready: "
 READY_TIMEOUT = 10.0
 CALLS = 40
 REPORT_BYTES = 256 * 1024
+FILE_BYTES = 256 * 1024
 TOKEN = "synthetic-budget-token-0123456789abcdef"
-# The fake CLI: the hive's JSON answers, a report of REPORT_BYTES on `show`.
+# The fake CLI: the hive's JSON answers, a report of REPORT_BYTES on `show`, FILE_BYTES of
+# text on `file`.
 FAKE_HIVE = """import json, sys
 args = sys.argv[1:]
 cmd = args[0]
@@ -42,11 +44,14 @@ elif cmd == "list":
 elif cmd == "show":
     print(json.dumps({"id": args[-1], "state": "done", "round": 1, "title": "Synthetic",
                       "result": "Synthetic result.", "runs": [{"report": "# Report\\n" + "x" * REPORT}]}))
+elif cmd == "file":
+    print(json.dumps({"path": args[-1], "size": 2 * FILE, "offset": 0, "text": "x" * FILE,
+                      "truncated": True}))
 elif cmd == "steer":
     print(args[-2] + " steer 1 recorded, not delivered yet")
 elif cmd == "cancel":
     print(args[-1] + " cancelled")
-""".replace("REPORT", str(REPORT_BYTES))
+""".replace("REPORT", str(REPORT_BYTES)).replace("FILE", str(FILE_BYTES))
 
 
 def bed(work: Path) -> Path:
@@ -116,13 +121,14 @@ def post(port: int, message: dict, session: str | None) -> tuple[str | None, dic
 
 
 def calls(port: int) -> int:
-    """``CALLS`` sessions of the five tools; the number of requests."""
+    """``CALLS`` sessions of the six tools; the number of requests."""
     requests = 0
     tools = [
         ("hive_create", {"title": "Synthetic", "goal": "G", "acceptance": "true", "step": 1,
                          "source": "manual"}),
         ("hive_list", {"limit": 200}),
         ("hive_show", {"card_id": "h_0000000a"}),
+        ("hive_file", {"card_id": "h_0000000a", "path": "REPORT.md"}),
         ("hive_steer", {"card_id": "h_0000000a", "note": "Synthetic note."}),
         ("hive_cancel", {"card_id": "h_0000000a", "reason": "Synthetic."}),
     ]
@@ -137,6 +143,10 @@ def calls(port: int) -> int:
                                     "params": {"name": name, "arguments": arguments}}, session)
             if answer["result"].get("isError") is not False:
                 raise Failure(f"{name} in session {n}: {answer['result']}")
+            if name == "hive_file":
+                text = answer["result"]["structuredContent"]["text"]
+                if len(text) != FILE_BYTES:
+                    raise Failure(f"{name} in session {n}: {len(text)} bytes of text")
             requests += 1
     return requests
 
