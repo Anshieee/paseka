@@ -104,23 +104,7 @@ impl Wrapped {
         if let Some(limit) = &recipe.limit {
             arguments.insert(limit.clone(), request.limit.into());
         }
-        let mut result = self.call_tool(tool, &Value::Object(arguments))?;
-        if result["isError"] == true {
-            return Err(
-                match serde_json::from_value::<Error>(result["structuredContent"].clone()) {
-                    Ok(passed) if passed.retry_after != Some(0) => passed,
-                    _ => unavailable(format!("{tool} answered an error: {}", text(&result))),
-                },
-            );
-        }
-        if let Some(content) = result.get_mut("structuredContent") {
-            return Ok(content.take());
-        }
-        serde_json::from_str(text(&result)).map_err(|_| {
-            internal(format!(
-                "{tool} answered neither structuredContent nor JSON text"
-            ))
-        })
+        content(tool, self.call_tool(tool, &Value::Object(arguments))?)
     }
 
     /// The tools the server's `tools/list` answered in this session.
@@ -205,6 +189,30 @@ impl Wrapped {
         crate::send(&mut self.stdin, message)
             .map_err(|e| unavailable(format!("the wrapped server's stdin: {e}")))
     }
+}
+
+/// The content of `result`, the answer of `tool`: its `structuredContent`, else the JSON of its first
+/// text content.
+///
+/// # Errors
+/// The source's own error of an `isError` result, or `internal` for a result with neither.
+pub(crate) fn content(tool: &str, mut result: Value) -> Result<Value, Error> {
+    if result["isError"] == true {
+        return Err(
+            match serde_json::from_value::<Error>(result["structuredContent"].clone()) {
+                Ok(passed) if passed.retry_after != Some(0) => passed,
+                _ => unavailable(format!("{tool} answered an error: {}", text(&result))),
+            },
+        );
+    }
+    if let Some(content) = result.get_mut("structuredContent") {
+        return Ok(content.take());
+    }
+    serde_json::from_str(text(&result)).map_err(|_| {
+        internal(format!(
+            "{tool} answered neither structuredContent nor JSON text"
+        ))
+    })
 }
 
 /// The first text content of a tool result.

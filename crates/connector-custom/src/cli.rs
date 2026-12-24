@@ -31,7 +31,15 @@ pub(crate) fn list(
         flags.extend([limit.clone(), request.limit.to_string()]);
     }
     let printed = run(program, args, &flags)?;
-    serde_json::from_slice(&printed)
+    document(program, &printed)
+}
+
+/// The JSON document in `printed`, the whole output of `program`.
+///
+/// # Errors
+/// `internal` when it is anything but one JSON document.
+pub(crate) fn document(program: &str, printed: &[u8]) -> Result<Value, Error> {
+    serde_json::from_slice(printed)
         .map_err(|e| internal(format!("{program} printed no JSON document: {e}")))
 }
 
