@@ -150,6 +150,17 @@ def test_an_overload_stop_requeues_the_turn_and_a_free_slot_reruns_it_with_the_s
     assert not any(cmd == 'send' for cmd, _ in calls(cfg))
 
 
+def test_a_turn_that_answered_before_its_overload_stop_took_effect_is_done_not_rerun(turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    store.event(conn, cid, 'overload_stop', {'run': worker_runs(conn, cid)[0]['id']})
+    reply(cfg, 'turn-7', 'the cheapest flight leaves on Tuesday')
+    clock.offset = 61
+    d.tick()
+    assert api.card_row(conn, cid)['state'] == 'done'
+    assert [r['status'] for r in worker_runs(conn, cid)] == ['exited']
+
+
 def test_inspect_shows_the_turns_state_step_elapsed_time_and_last_tool(turns, monkeypatch, capsys):
     cfg, _, _, _ = turns
     cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']

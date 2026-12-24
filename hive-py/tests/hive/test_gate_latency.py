@@ -3,12 +3,14 @@
 Admitted as a non-urgent launch, the check of an owner card waits out the resource gate's PSI cooldown, and its
 result then waits for the next tick to be published.
 """
+import os
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
-from test_hive import env, mk, run_until, REAL_SCHEDULE_GATE  # noqa: F401
+import pytest
+from test_hive import ROOT, env, mk, run_until, REAL_SCHEDULE_GATE  # noqa: F401
 from test_judge import in_check as after_worker
 from test_resources import healthy
 from hive import api, dispatcher, gate, heads, resources, store
@@ -23,11 +25,12 @@ def closed_gate(cfg, conn, monkeypatch, **sample):
 
 
 def detached(monkeypatch):
+    """Detached gates start no process; returns the (argv, keywords) each one was started with."""
     monkeypatch.setattr(dispatcher.Dispatcher, 'schedule_gate', REAL_SCHEDULE_GATE)
     calls, real_popen = [], subprocess.Popen
     def popen(argv, **kw):
         if 'hive.gate' in argv:
-            return calls.append(argv)
+            return calls.append((argv, kw))
         return real_popen(argv, **kw)
     monkeypatch.setattr(dispatcher.subprocess, 'Popen', popen)
     return calls
@@ -52,7 +55,7 @@ def test_owner_check_starts_under_soft_pressure_background_waits(env, monkeypatc
     background = in_check(conn, 'background')
     d.tick()
     assert gated(conn) == {owner, visible}
-    assert len(calls) == 2 and all('hive.gate' in argv for argv in calls)
+    assert len(calls) == 2 and all('hive.gate' in argv for argv, _ in calls)
     assert api.card_row(conn, background)['state'] == 'check'
 
 
@@ -94,6 +97,49 @@ def test_owner_checks_run_before_slow_bookkeeping(env, monkeypatch):
     assert seen and seen[0] is True
 
 
+def test_a_detached_gate_gets_its_card_version_and_shares_no_session_or_stream(env, monkeypatch):
+    cfg, conn, d = env
+    monkeypatch.setenv('PYTHONPATH', '/elsewhere')
+    calls = detached(monkeypatch)
+    card = api.card_row(conn, in_check(conn, 'check'))
+    assert d.schedule_gate(card, 'gate') == 1
+    [(argv, kw)] = calls
+    assert argv == resources.background([sys.executable, '-m', 'hive.gate', cfg['_path'], cfg['db'], card['id'],
+                                         str(card['version']), 'gate'])
+    assert kw == {'cwd': str(ROOT), 'env': {**os.environ, 'PYTHONPATH': str(ROOT)}, 'start_new_session': True,
+                  'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
+
+
+def test_a_gate_that_cannot_start_gives_back_its_claim_alone(env, monkeypatch):
+    _, conn, d = env
+    detached(monkeypatch)
+    card = api.card_row(conn, in_check(conn, 'check'))
+    held = {(card['id'], card['version'] - 1, 'gate'), (card['id'], card['version'], 'judge'),
+            ('h_other', card['version'], 'gate')}
+    for claim in held:
+        conn.execute('INSERT INTO gate_jobs VALUES(?,?,?,?)', (*claim, d.clock()))
+
+    def refused(argv, **kw):
+        raise OSError('no process')
+    monkeypatch.setattr(dispatcher.subprocess, 'Popen', refused)
+    with pytest.raises(OSError, match='no process'):
+        d.schedule_gate(card, 'gate')
+    assert {tuple(r) for r in conn.execute('SELECT card_id, version, mode FROM gate_jobs')} == held
+
+
+def test_a_claim_is_held_for_its_cards_own_gate_timeout(env, monkeypatch):
+    _, conn, d = env
+    detached(monkeypatch)
+    now = [1000.0]
+    d.clock = lambda: now[0]
+    card = api.card_row(conn, in_check(conn, 'long check', gate_timeout=1000))
+    taken = []
+    for age in (0, 1090, 1091):  # the timeout and the 90 s a gate has to start
+        now[0] = 1000.0 + age
+        taken.append(d.schedule_gate(card, 'gate'))
+    assert taken == [1, 0, 1]
+
+
 def test_gate_worker_publishes_the_result_without_waiting_for_a_tick(env, monkeypatch):
     cfg, conn, d = env
     calls = detached(monkeypatch)
@@ -103,7 +149,7 @@ def test_gate_worker_publishes_the_result_without_waiting_for_a_tick(env, monkey
         if calls:
             break
         d.tick()
-    argv = calls[0]
+    argv, _ = calls[0]
     monkeypatch.setattr(sys, 'argv', argv[argv.index('hive.gate'):])
     gate.main()  # the detached worker, without any further dispatcher tick
     assert api.card_row(conn, owner)['state'] == 'done'
