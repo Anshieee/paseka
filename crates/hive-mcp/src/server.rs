@@ -190,12 +190,12 @@ impl Server {
             return error_body(400, "Bad Request: unsupported MCP-Protocol-Version");
         }
         let Ok(message) = serde_json::from_slice::<Value>(&request.body) else {
-            return Response::json(400, &rpc_error(&Value::Null, PARSE_ERROR, "Parse error"));
+            return Response::json(400, rpc_error(&Value::Null, PARSE_ERROR, "Parse error"));
         };
         let Some(object) = message.as_object() else {
             return Response::json(
                 400,
-                &rpc_error(
+                rpc_error(
                     &Value::Null,
                     INVALID_REQUEST,
                     "Invalid Request: one JSON-RPC message per POST",
@@ -221,12 +221,12 @@ impl Server {
         };
         let params = object.get("params").cloned().unwrap_or(Value::Null);
         let answer = match method {
-            "ping" => rpc_result(&id, &json!({})),
-            "tools/list" => rpc_result(&id, &tools::list_tools()),
+            "ping" => rpc_result(&id, json!({})),
+            "tools/list" => rpc_result(&id, tools::list_tools()),
             "tools/call" => self.call(&id, &params),
             _ => rpc_error(&id, METHOD_NOT_FOUND, "Method not found"),
         };
-        Response::json(200, &answer)
+        Response::json(200, answer)
     }
 
     fn initialize(&self, id: &Value, params: Option<&Value>) -> Response {
@@ -237,7 +237,7 @@ impl Server {
             .filter(|v| VERSIONS.contains(v))
             .unwrap_or(VERSIONS[VERSIONS.len() - 1]);
         let Some(session) = session_id() else {
-            return Response::json(500, &rpc_error(id, -32603, "no session id"));
+            return Response::json(500, rpc_error(id, -32603, "no session id"));
         };
         {
             let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
@@ -252,7 +252,7 @@ impl Server {
             "serverInfo": {"name": "paseka-hive-mcp", "version": BUILD_VERSION},
             "instructions": "The hive's tools: delegate work as a card (hive_create), follow it (hive_list, hive_show), steer it (hive_steer), cancel it (hive_cancel) or decide its dispute (hive_resolve), claim, send or withdraw a due reminder or watchdog alert (hive_reminder), lift a vendor's or executor's cooldown once its cause is fixed (hive_cooldown_clear), assign a judge to a card after its creation (hive_accept_review), ask the owner a question on the card your head works on (hive_ask) and bring the owner's answer back to a card that waits for it (hive_answer); hive_register_turn and hive_turn_ended are the engine's own calls for a turn it moved to the background and for its end.",
         });
-        Response::json(200, &rpc_result(id, &result)).with("Mcp-Session-Id", session)
+        Response::json(200, rpc_result(id, result)).with("Mcp-Session-Id", session)
     }
 
     fn call(&self, id: &Value, params: &Value) -> Value {
@@ -280,11 +280,15 @@ impl Server {
         let result = match outcome {
             Ok(output) => {
                 eprintln!("paseka-hive-mcp: {name} {card} ok {elapsed} ms");
-                json!({
-                    "content": [{"type": "text", "text": output.to_string()}],
-                    "structuredContent": output,
-                    "isError": false,
-                })
+                let text = object([
+                    ("type", Value::from("text")),
+                    ("text", Value::String(output.to_string())),
+                ]);
+                object([
+                    ("content", Value::Array(vec![text])),
+                    ("structuredContent", output),
+                    ("isError", Value::Bool(false)),
+                ])
             }
             Err(refusal) => {
                 eprintln!("paseka-hive-mcp: {name} {card} error {elapsed} ms");
@@ -294,7 +298,7 @@ impl Server {
                 })
             }
         };
-        rpc_result(id, &result)
+        rpc_result(id, result)
     }
 
     fn run(&self, call: &Call) -> Result<Value, tools::Refusal> {
@@ -315,8 +319,22 @@ fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-fn rpc_result(id: &Value, result: &Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
+/// The JSON object of `fields`, moved into it: `json!` would clone each value.
+fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+fn rpc_result(id: &Value, result: Value) -> Value {
+    object([
+        ("jsonrpc", Value::from("2.0")),
+        ("id", id.clone()),
+        ("result", result),
+    ])
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
@@ -327,7 +345,7 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
 fn error_body(status: u16, message: &str) -> Response {
     Response::json(
         status,
-        &json!({"jsonrpc": "2.0", "error": {"code": INVALID_REQUEST, "message": message}}),
+        json!({"jsonrpc": "2.0", "error": {"code": INVALID_REQUEST, "message": message}}),
     )
 }
 
