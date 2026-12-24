@@ -307,7 +307,8 @@ def running_heads(env, count, live_input=True):
     d.spawn = lambda *args: None
     killed = []
     d.kill = lambda r: killed.append(r['id'])
-    cards = [mk(conn, f'[ok] head {n}', assignee='claude', executors=heads.executors(cfg)) for n in range(count)]
+    cards = [mk(conn, f'[ok] head {n}', assignee='claude', executors=heads.executors(cfg), card_id=f'h_{n:08x}')
+             for n in range(count)]
     d.tick()
     conn.execute("UPDATE runs SET status='running'")
     return [(cid, run_of(conn, cid, 1)['id']) for cid in cards], killed
@@ -359,19 +360,21 @@ def test_heads_without_a_steer_around_a_steered_one_do_not_keep_it_from_its_stop
     assert (d.stop_for_steers(), killed) == (1, [rid])
 
 
+@pytest.mark.parametrize('at', range(3))
 @pytest.mark.parametrize('meanwhile', ['ends', 'acknowledges'])
-def test_a_head_that_is_done_with_its_steer_before_the_lock_is_passed_over(env, monkeypatch, meanwhile):
+def test_a_head_that_is_done_with_its_steer_before_the_lock_is_passed_over(env, monkeypatch, meanwhile, at):
     _, conn, d = env
     running, killed = running_heads(env, 3)
     steers = {cid: steered(conn, cid) for cid, _ in running}
     d.clock = lambda: SENT + 2
+    _, waiting = running.pop(at)
 
-    def settle_the_outer_two():
-        for cid, rid in (running[0], running[2]):
+    def settle_the_others():
+        for cid, rid in running:
             if meanwhile == 'ends':
                 conn.execute("UPDATE runs SET status='exited' WHERE id=?", (rid,))
             else:
                 store.event(conn, cid, 'steer_live', {'run': rid, 'steer': steers[cid]}, actor='runner')
-    before_next_lock(monkeypatch, settle_the_outer_two)
+    before_next_lock(monkeypatch, settle_the_others)
     assert d.stop_for_steers() == 1
-    assert killed == [running[1][1]]
+    assert killed == [waiting]

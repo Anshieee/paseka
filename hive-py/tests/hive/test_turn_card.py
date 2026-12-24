@@ -2,6 +2,7 @@
 dispatcher only polls, stops, reruns and cancels it through the engine client, and never sends it or starts a head."""
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -10,7 +11,8 @@ from pathlib import Path
 import pytest
 from fake_delivery import FakeAdapter
 from fake_gateway import answer
-from test_hive import ROOT, Clock, before_next_lock, dots_card, env, events_of, hive_cli, mk  # noqa: F401
+from test_hive import (ROOT, Clock, before_next_lock, dots_card, env, events_of, hive_cli, mk,  # noqa: F401
+                       ticks_before)
 from test_resources import enable
 from hive import api, delivery, dispatcher, inspect, store, wake
 
@@ -112,6 +114,57 @@ def test_a_registration_with_a_free_slot_records_no_reason_of_a_closed_host_gate
     assert gate['reason'] == 'io PSI some'
     assert {k: v for k, v in gate['last_urgent'].items() if k != 'at'} == {
         'card': cid, 'run': run['id'], 'bypass': None, 'bypassed': None}
+
+
+def test_a_registration_is_journaled_whole_and_bypasses_only_a_full_pool(turns, monkeypatch):
+    cfg, conn, d, _ = turns
+    enable(cfg, conn, monkeypatch)
+    d.clock = lambda: 1000.0
+    bypassed = []
+    for turn in ('turn-1', 'turn-2', 'turn-3'):
+        cid, created = d.register_turn(turn, 'first words', 'find the cheapest flight', 'first words of the owner',
+                                       '  owner session s-1  ', 'secretary')
+        [run] = worker_runs(conn, cid)
+        [registered, claimed] = [e for e in api.get(conn, cid)['events'] if e['kind'] in ('turn_registered', 'claimed')]
+        bypassed.append(claimed['data'].pop('bypass'))
+        assert created and re.fullmatch('h_[0-9a-f]{8}', cid)
+        assert Path(run['run_dir']).parent == Path(cfg['workspaces'], cid, '.hive')
+        assert (registered['kind'], registered['actor'], registered['data']) == (
+            'turn_registered', 'secretary', {'run': run['id'], 'job': turn, 'details': 'owner session s-1'})
+        assert claimed['data'] == {'run': run['id'], 'role': 'worker', 'round': 1, 'executor': 'engine',
+                                   'admission_class': 'urgent'}
+    assert bypassed == [None, None, 'cap']  # concurrency 2
+    assert store.meta_get(conn, 'resource_gate')[0]['last_urgent'] == {
+        'card': cid, 'run': run['id'], 'bypass': 'cap', 'bypassed': None, 'at': 1000.0}
+
+
+def test_no_tick_runs_while_a_turn_is_registered(turns, monkeypatch):
+    _, _, d, _ = turns
+    ticks = ticks_before(monkeypatch, d, 'cas_card')
+    d.register_turn('turn-7', 'first words', 'find the cheapest flight', 'first words of the owner',
+                    'owner session s-1', 'secretary')
+    assert ticks == [{'skipped': 'another dispatcher holds the lock'}]
+
+
+def test_a_config_without_executors_refuses_a_turn(env):
+    cfg, conn, d = env
+    del cfg['executors']
+    with pytest.raises(api.CardError) as refused:
+        d.register_turn('turn-7', 'first words', 'find the cheapest flight', 'first words of the owner',
+                        'owner session s-1', 'secretary')
+    assert str(refused.value) == 'no [executors.engine] in the config: the hive cannot reach a turn'
+
+
+def test_queued_turns_run_again_up_to_the_urgent_limit(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cfg['concurrency'] = 1
+    ids = [register(monkeypatch, capsys, cfg, f'turn-{n}')['id'] for n in range(4)]
+    conn.execute("UPDATE runs SET status='interrupted', handled=1")
+    conn.execute("UPDATE cards SET state='queued'")
+    launched = d.launch()
+    assert [worker_runs(conn, cid)[-1]['id'] for cid in ids[:3]] == launched
+    assert api.card_row(conn, ids[3])['state'] == 'queued'
+    assert calls(cfg) == [('rerun', [f'turn-{n}']) for n in range(3)]
 
 
 def test_a_second_registration_changes_only_the_title_and_the_description(turns, monkeypatch, capsys):

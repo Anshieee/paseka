@@ -287,9 +287,9 @@ def test_no_tick_runs_while_a_cancel_moves_its_card(env, monkeypatch):
     assert ticks == [{'skipped': 'another dispatcher holds the lock'}]
 
 
-def running_card(conn, title, state='running'):
+def running_card(conn, title, state='running', **kw):
     """(card, run) of a card in `state` whose head runs."""
-    cid = mk(conn, title)
+    cid = mk(conn, title, **kw)
     rid = running(conn, cid, None, None)
     conn.execute('UPDATE cards SET state=? WHERE id=?', (state, cid))
     return cid, rid
@@ -308,15 +308,17 @@ def test_a_cancel_stops_and_publishes_only_its_own_card(env, monkeypatch):
     assert [r['card_id'] for r in conn.execute('SELECT card_id FROM outbox WHERE published_at IS NOT NULL')] == [cid]
 
 
-def test_a_head_that_exits_before_its_stop_does_not_keep_the_next_one_running(env, monkeypatch):
-    """The query's order is open, so an ended run stands on each side of the live one."""
+@pytest.mark.parametrize('at', range(3))
+def test_a_head_that_exits_before_its_stop_does_not_keep_the_next_one_running(env, monkeypatch, at):
+    """The query's order is open, so the live run stands at each place among the ended ones."""
     _, conn, d = env
     live, killed = live_runs(d, monkeypatch)
-    first, middle, last = (running_card(conn, f'[ok] cancelled {n}', 'cancelled')[1] for n in range(3))
-    live.update((first, middle, last))
-    before_next_lock(monkeypatch, lambda: conn.execute("UPDATE runs SET status='exited' WHERE id IN (?,?)", (first, last)))
+    runs = [running_card(conn, f'[ok] cancelled {n}', 'cancelled', card_id=f'h_{n:08x}')[1] for n in range(3)]
+    live.update(runs)
+    still_live = runs.pop(at)
+    before_next_lock(monkeypatch, lambda: conn.execute("UPDATE runs SET status='exited' WHERE id IN (?,?)", runs))
     d.stop_cancelled_runs()
-    assert killed == [middle]
+    assert killed == [still_live]
 
 
 def test_a_cancel_waits_60_seconds_for_the_head_to_exit_looking_every_tenth_of_one(env, monkeypatch):
