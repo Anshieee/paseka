@@ -6,11 +6,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::entities::{
-    Standing, decode_attrs, encode_attrs, live_entity, load_entity, norm, standing, write_aliases,
+    Standing, decode_attrs, encode_attrs, live_entity, load_entity, norm, refs, standing,
+    write_aliases,
 };
 use super::facts::{close, copy_id, overlap, write_copy};
 use super::lexical::{reindex_entity, reindex_seeds};
-use super::rows::{FACT_COLS, load_fact, query_facts};
+use super::rows::{FACT_COLS, exists, load_fact, query_facts};
 use super::unit::Unit;
 use super::visibility::{LinkReason, link, same_visibility};
 use super::{OWNER, Store, StoreError, invalid};
@@ -57,7 +58,7 @@ pub struct MergeRecord {
     pub from: EntityId,
     /// The entity it was merged into.
     pub into: EntityId,
-    /// The kind of `from`, which `into` shares unless [`Store::merge_owner_namesake`] wrote it.
+    /// The kind of `from`, which `into` shares unless [`Store::merge_across_kinds`] wrote it.
     pub kind: EntityKind,
     /// The transaction time of the merge.
     pub at: UnixTime,
@@ -140,21 +141,34 @@ impl Store {
         self.merge_pair(from, into, origin, at, false)
     }
 
-    /// Merges the owner's namesake `from` into [`OWNER`] as [`Store::merge_entities`] does,
-    /// also when `from` is of a kind a name does not identify ([`EntityKind::is_identity`]) and
-    /// [`OWNER`] a person. Only the owner's namesakes command and the replay of its decisions
-    /// ask for this merge. `from` keeps its kind, so [`Store::unmerge`] restores it as it was.
+    /// Merges `from` into `into` as [`Store::merge_entities`] does, also when they are of two
+    /// kinds; `into` keeps its kind and `from` its own, so [`Store::unmerge`] restores it as it
+    /// was. A merge of two kinds is an entry of the owner's decision journal whoever asked for
+    /// it.
     ///
     /// # Errors
     ///
-    /// As [`Store::merge_entities`], two kinds included unless the pair is as above.
-    pub fn merge_owner_namesake(
+    /// As [`Store::merge_entities`], but two kinds are [`StoreError::Invalid`] only when `from`
+    /// is [`OWNER`], is a place of the bed or has one merged into it, or is named by an attribute
+    /// that takes its kind and not that of `into`.
+    pub fn merge_across_kinds(
         &mut self,
         from: &EntityId,
+        into: &EntityId,
         origin: &MergeOrigin,
         at: UnixTime,
     ) -> Result<Merged, StoreError> {
-        self.merge_pair(from, &EntityId(OWNER.to_owned()), origin, at, true)
+        self.merge_pair(from, into, origin, at, true)
+    }
+
+    /// Whether the kinds of the live entities `from` and `into` let [`Store::merge_across_kinds`]
+    /// merge them: its [`StoreError::Invalid`] when they do not.
+    pub(crate) fn check_kinds(&self, from: &EntityId, into: &EntityId) -> Result<(), StoreError> {
+        let (gone, kept) = (
+            live_entity(&self.conn, from)?,
+            live_entity(&self.conn, into)?,
+        );
+        check_kinds(&self.conn, &gone, &kept)
     }
 
     fn merge_pair(
@@ -163,38 +177,23 @@ impl Store {
         into: &EntityId,
         origin: &MergeOrigin,
         at: UnixTime,
-        namesake: bool,
+        across_kinds: bool,
     ) -> Result<Merged, StoreError> {
         if from == into {
             return invalid(format!("entity {}: cannot merge into itself", from.0));
         }
         let tx = Unit::begin(&self.conn)?;
         let (asked_from, asked_into) = (live_entity(&tx, from)?, live_entity(&tx, into)?);
-        let across = namesake
-            && into.0 == OWNER
-            && asked_into.kind == EntityKind::Person
-            && !asked_from.kind.is_identity();
-        if asked_from.kind != asked_into.kind && !across {
+        let two_kinds = asked_from.kind != asked_into.kind;
+        if two_kinds && !across_kinds {
             return invalid(format!(
                 "entity {} is a {}, entity {} a {}: only one kind merges",
                 from.0, asked_from.kind, into.0, asked_into.kind
             ));
         }
-        let decision = owner_asked(origin)
-            .then(|| {
-                merge_payload(
-                    (
-                        asked_from.kind,
-                        asked_from.name.as_str(),
-                        asked_from.aliases.as_slice(),
-                    ),
-                    (
-                        asked_into.kind,
-                        asked_into.name.as_str(),
-                        asked_into.aliases.as_slice(),
-                    ),
-                )
-            })
+        check_kinds(&tx, &asked_from, &asked_into)?;
+        let decision = (two_kinds || owner_asked(origin))
+            .then(|| decided(&asked_from, &asked_into, origin))
             .transpose()?;
         let (from, into, gone, kept) = if from.0 == OWNER {
             (into, from, asked_into, asked_from)
@@ -436,20 +435,78 @@ impl Store {
     }
 }
 
+/// Refuses the merge of `gone` into `kept` of another kind when it would end the owner's entity,
+/// leave a place of the bed standing for no place, or make an attribute name an entity of a kind
+/// it does not take.
+fn check_kinds(c: &Connection, gone: &Entity, kept: &Entity) -> Result<(), StoreError> {
+    let (from, into) = (&gone.id.0, &kept.id.0);
+    if gone.kind == kept.kind {
+        return Ok(());
+    }
+    if from == OWNER {
+        return invalid(format!(
+            "entity {from}: the owner's entity is never merged away"
+        ));
+    }
+    let bedded = "SELECT 1 FROM bed_entity b JOIN entities e ON e.id = b.entity
+         WHERE e.id = ?1 OR e.merged_into = ?1";
+    if exists(c, bedded, from)? {
+        return invalid(format!(
+            "entity {from} is a place of the bed, entity {into} a {}: it merges only into a place",
+            kept.kind
+        ));
+    }
+    for (id, _, attrs) in stored_attrs(c)? {
+        for (field, target, want) in refs(&attrs) {
+            if let Some(want) = want.filter(|w| *target == gone.id && *w != kept.kind) {
+                return invalid(format!(
+                    "entity {id}: {field} {from} must be a {want}, entity {into} is a {}",
+                    kept.kind
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The decision journal's payload of the merge of `from` into `into` as asked: their keys and,
+/// for two kinds, the judge and the reason of `origin`, which any judge may have given.
+fn decided(from: &Entity, into: &Entity, origin: &MergeOrigin) -> Result<Value, StoreError> {
+    let mut payload = merge_payload(
+        (from.kind, from.name.as_str(), from.aliases.as_slice()),
+        (into.kind, into.name.as_str(), into.aliases.as_slice()),
+    )?;
+    if from.kind != into.kind {
+        payload["judge"] = json!(origin.judge);
+        payload["reason"] = json!(origin.reason);
+    }
+    Ok(payload)
+}
+
+/// Every stored entity with attributes, merged ones included, by id: its id and its attributes
+/// as stored and decoded.
+fn stored_attrs(c: &Connection) -> Result<Vec<(String, String, Attrs)>, StoreError> {
+    let rows: Vec<(String, String)> = c
+        .prepare("SELECT id, attrs FROM entities WHERE attrs IS NOT NULL ORDER BY id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(id, raw)| {
+            let attrs = decode_attrs(&raw)
+                .ok_or_else(|| StoreError::Corrupt(format!("entity {id}: attrs")))?;
+            Ok((id, raw, attrs))
+        })
+        .collect()
+}
+
 /// Rewrites every attribute that names `from` to name `into`; returns what it rewrote.
 fn redirect_refs(
     tx: &Connection,
     from: &EntityId,
     into: &EntityId,
 ) -> Result<Vec<Rewrite>, StoreError> {
-    let rows: Vec<(String, String)> = tx
-        .prepare("SELECT id, attrs FROM entities WHERE attrs IS NOT NULL ORDER BY id")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
     let mut rewritten = Vec::new();
-    for (id, raw) in rows {
-        let mut attrs =
-            decode_attrs(&raw).ok_or_else(|| StoreError::Corrupt(format!("entity {id}: attrs")))?;
+    for (id, raw, mut attrs) in stored_attrs(tx)? {
         if swap_refs(&mut attrs, from, into) {
             let after = encode_attrs(&attrs);
             tx.execute(

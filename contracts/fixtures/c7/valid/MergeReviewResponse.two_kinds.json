@@ -1,0 +1,22 @@
+{
+  "merges": [
+    {
+      "merge_id": 3,
+      "at": 1700500000,
+      "kind": "item",
+      "into_kind": "place",
+      "from": {
+        "entity": "linden-flat",
+        "name": "Linden Flat"
+      },
+      "into": {
+        "entity": "linden-house",
+        "name": "Linden House"
+      },
+      "by": "night",
+      "judge": "example-model merge-v1",
+      "reason": "both are the flat on Linden Lane",
+      "state": "applied"
+    }
+  ]
+}

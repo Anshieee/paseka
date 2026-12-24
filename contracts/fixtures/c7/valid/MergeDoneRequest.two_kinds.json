@@ -1,0 +1,12 @@
+{
+  "judge": "example-model merge-v1",
+  "items": [
+    {
+      "a": "i-1",
+      "b": "pl-1",
+      "decision": "same",
+      "reason": "both are the flat on Linden Lane",
+      "into_kind": "place"
+    }
+  ]
+}

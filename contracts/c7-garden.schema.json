@@ -2508,7 +2508,7 @@
     },
     "MergeDoneRequest": {
       "type": "object",
-      "description": "Night stage: apply the judge's verdicts on pairs, each pair in its own unit of work (ADR-0178). A pair judged `same` is merged into the entity with more current facts; current facts of one attribute that keep it from merging are first settled by the supersede rule of `reconcile_done`, then the merge is tried once more. Every verdict is recorded, so the pair is never offered again. An unknown entity fails the call with `not_found`, a pair of one entity, of two kinds or with an empty reason with `invalid_request`, before any item.",
+      "description": "Night stage: apply the judge's verdicts on pairs, each pair in its own unit of work (ADR-0178). A pair of one kind judged `same` is merged into the entity with more current facts, a pair of two kinds into the entity of its `into_kind`; current facts of one attribute that keep it from merging are first settled by the supersede rule of `reconcile_done`, then the merge is tried once more. Every verdict is recorded, so the pair is never offered again. An unknown entity fails the call with `not_found`, a pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason with `invalid_request`, before any item.",
       "properties": {
         "judge": {
           "type": "string",
@@ -2534,7 +2534,7 @@
     },
     "MergeJudged": {
       "type": "object",
-      "description": "The judge's verdict on one pair.",
+      "description": "The judge's verdict on one pair. `into_kind` is the kind of the entity that stays, required for a pair of two kinds; for a pair of one kind it may only name that kind and changes nothing.",
       "properties": {
         "a": {
           "type": "string",
@@ -2554,6 +2554,9 @@
           "description": "The judge's one-line reason, kept with the verdict.",
           "minLength": 1,
           "maxLength": 500
+        },
+        "into_kind": {
+          "$ref": "#/$defs/EntityKind"
         }
       },
       "required": [
@@ -2640,7 +2643,7 @@
     },
     "MergeOutcome": {
       "type": "string",
-      "description": "What `merge_done` did with a pair: `merged` (one entity now), `refused` (judged `same` but still not mergeable after the retry; the verdict and any retractions stay), `recorded` (`different` or `unsure`, the verdict kept), `stale` (an entity of the pair was merged away; nothing recorded).",
+      "description": "What `merge_done` did with a pair: `merged` (one entity now), `refused` (judged `same` but still not mergeable after the retry, the verdict and any retractions kept; or of two kinds the store cannot merge, the verdict kept and nothing retracted: an attribute of another entity takes only the kind of the entity merged away, or that entity is a place of the bed), `recorded` (`different` or `unsure`, the verdict kept), `stale` (an entity of the pair was merged away; nothing recorded).",
       "enum": [
         "merged",
         "refused",
@@ -2822,7 +2825,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity or of two kinds or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `person_important` of an entity that is not a person), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
+      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `person_important` of an entity that is not a person), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
       "enum": [
         "invalid_request",
         "forbidden",
@@ -2922,7 +2925,7 @@
     },
     "MergeChange": {
       "type": "object",
-      "description": "One entity merge, as its journal row records it.",
+      "description": "One entity merge, as its journal row records it. `kind` is the kind of the entity merged away, `into_kind` that of the surviving entity when it is another; absent = the same.",
       "properties": {
         "merge_id": {
           "type": "integer",
@@ -2935,6 +2938,9 @@
           "minimum": 0
         },
         "kind": {
+          "$ref": "#/$defs/EntityKind"
+        },
+        "into_kind": {
           "$ref": "#/$defs/EntityKind"
         },
         "from": {

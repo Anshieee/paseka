@@ -14,7 +14,7 @@ use paseka_garden::store::{
     Indexed, MergeOrigin, MergeVerdict, Merged, Sameness, Store, StoreError,
 };
 use paseka_garden::wire::c7;
-use support::{candidate, entity, entity_id, fact, visit_with};
+use support::{all_rows, candidate, entity, entity_id, fact, visit_with};
 
 const T: i64 = 1_800_000_000;
 const MERGED: i64 = T + 100;
@@ -130,35 +130,6 @@ fn found(s: &Store, q: &str, known_at: i64) -> Vec<String> {
         .collect();
     hits.sort();
     hits
-}
-
-/// Every row of every table outside the lexical index, as text, sorted.
-fn all_rows(store: &Store) -> Vec<String> {
-    let conn = store.conn();
-    let tables: Vec<String> = conn
-        .prepare(
-            "SELECT name FROM sqlite_master
-             WHERE type = 'table' AND name NOT LIKE 'fact_fts%'",
-        )
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let mut rows = Vec::new();
-    for table in tables {
-        let mut select = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
-        let columns = select.column_count();
-        let mut found = select.query([]).unwrap();
-        while let Some(row) = found.next().unwrap() {
-            let cells: Vec<String> = (0..columns)
-                .map(|col| format!("{:?}", row.get_ref(col).unwrap()))
-                .collect();
-            rows.push(format!("{table}: {}", cells.join(" | ")));
-        }
-    }
-    rows.sort();
-    rows
 }
 
 #[test]

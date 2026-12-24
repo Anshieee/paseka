@@ -541,6 +541,7 @@ fn merge_dana_and_dee(g: &mut Garden) {
             b: "p-dee".into(),
             decision: c7::MergeDecision::Same,
             reason: "one person under two names".into(),
+            into_kind: None,
         }],
     };
     let done = g.garden_merge_done(&req, LINKED_AT).unwrap();
