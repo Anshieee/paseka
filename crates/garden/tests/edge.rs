@@ -140,23 +140,53 @@ fn texts_at(store: &Store, valid_at: i64, known_at: i64) -> Vec<String> {
 }
 
 #[test]
-fn an_equal_source_with_an_older_overlapping_version_is_a_contradiction() {
+fn an_older_version_the_owner_ended_after_the_start_of_a_later_one_is_a_contradiction() {
     let mut store = Store::open_in_memory().unwrap();
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let old = accepted(
         &edge
             .propose(
-                &address("Ada lives at 3 Old Road.", c7::SourceKind::Raw, 300.0),
+                &address("Ada lives at 3 Old Road.", c7::SourceKind::Owner, 300.0),
                 300,
             )
             .unwrap(),
     );
     let c = c7::ProposeRequest {
         valid_to: Some(400.0),
-        ..address("Ada lives at 7 Sample Lane.", c7::SourceKind::Raw, 200.0)
+        ..address("Ada lives at 7 Sample Lane.", c7::SourceKind::Owner, 200.0)
     };
     let (_, reason, with) = queued(&edge.propose(&c, 400).unwrap());
     assert_eq!((reason, with), (c7::DigestReason::Contradiction, Some(old)));
+}
+
+#[test]
+fn an_older_version_of_a_lower_rank_than_the_owner_ends_where_the_next_one_begins() {
+    use c7::SourceKind::{Agent, Internet, Owner, Raw};
+    for (older, later) in [(Raw, Raw), (Raw, Agent), (Internet, Owner), (Agent, Raw)] {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        for (text, from) in [
+            ("Ada lives at 3 Old Road.", 300),
+            ("Ada lives at 5 Hill Street.", 500),
+        ] {
+            let moved = address(text, later, from as f64);
+            accepted(&edge.propose(&moved, from).unwrap());
+        }
+        let c = c7::ProposeRequest {
+            valid_to: Some(600.0),
+            ..address("Ada lives at 7 Sample Lane.", older, 200.0)
+        };
+        let id = accepted(&edge.propose(&c, 700).unwrap());
+        assert_eq!(edge.digest(10).unwrap().len(), 0);
+        assert_eq!(
+            store.fact(&id).unwrap().unwrap().valid_to,
+            Some(300),
+            "{older:?} before {later:?}"
+        );
+        assert_eq!(texts_at(&store, 250, 800), ["Ada lives at 7 Sample Lane."]);
+        assert_eq!(texts_at(&store, 400, 800), ["Ada lives at 3 Old Road."]);
+        assert_eq!(current(&store, 800), ["Ada lives at 5 Hill Street."]);
+    }
 }
 
 #[test]

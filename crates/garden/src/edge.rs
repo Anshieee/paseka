@@ -1290,9 +1290,10 @@ impl<'a> Edge<'a> {
 
     /// Places `c` on the valid-time axis and weighs it against every version the garden holds
     /// now that it would overlap: versions of the same single-valued attribute (the ones the
-    /// store closes) and earlier statements of the same text. The candidate loses to a version
-    /// of a higher-ranked source, and to one of an equal source that starts later; without
-    /// `owner_decided` the first loss is the conflict.
+    /// store closes) and earlier statements of the same text. It ends no later than the next
+    /// version of its attribute begins, unless it is the owner's with an end of its own. The
+    /// candidate loses to a version of a higher-ranked source, and to one of an equal source that
+    /// starts later; without `owner_decided` the first loss is the conflict.
     /// Without `valid_from` it starts at `observed_at`, else the record's `written_at`, else `now`.
     fn reconcile(
         &self,
@@ -1338,15 +1339,20 @@ impl<'a> Edge<'a> {
             .map(secs)
             .or_else(|| known.iter().filter(repeats).map(|f| f.valid_from).max())
             .unwrap_or(said);
-        // An open-ended version that starts before a later one of the attribute ends where
-        // that one begins: old material fills in history, it does not replace the present.
-        let to = given.to.or_else(|| {
-            known
-                .iter()
-                .filter(|f| same_attribute(f) && f.valid_from > from)
-                .map(|f| f.valid_from)
-                .min()
-        });
+        let rank = source_rank(source_kind(c));
+        let later = known
+            .iter()
+            .filter(|f| same_attribute(f) && f.valid_from > from)
+            .map(|f| f.valid_from)
+            .min();
+        // Old material fills in history, it does not replace the present. Only the owner's own
+        // end stands against a later version, as a contradiction.
+        let to = match given.to {
+            Some(end) if rank < source_rank(SourceKind::Owner) => {
+                Some(later.map_or(end, |start| start.min(end)))
+            }
+            end => end.or(later),
+        };
         let span = Span { from, to };
         if let Some(f) = known
             .iter()
@@ -1361,7 +1367,6 @@ impl<'a> Edge<'a> {
             .iter()
             .filter(|f| span.overlaps(f) && (same_text(f) || same_attribute(f)))
             .collect();
-        let rank = source_rank(source_kind(c));
         let loss = rivals.iter().find(|old| {
             let old_rank = source_rank(old.provenance.kind);
             !(rank > old_rank || (rank == old_rank && span.from >= old.valid_from))
