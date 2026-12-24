@@ -201,7 +201,7 @@ bounds what a night reads and changes nothing else. The template of a new instal
      preference only when the unit shows it lasts and for a tie only when the unit says what
      the person is to the owner, and that an important thing is often said in passing. Measured
      on paseka-evals `gardener-trivia` (70 synthetic chats, two nights an arm), the share of
-     trivial facts fell from 22 to 23% to 1 to 4% on the tuning set and from 17 to 20% to 7 to 9%
+     trivial facts fell from 22 to 23% to 3 to 4% on the tuning set and from 17 to 20% to 8 to 10%
      on the held-out one, with none of the 74 important things lost before or after. The floor
      of `matters` stays 1: with this prompt a floor of 2 dropped at most two more facts a night
      there, and on MemoryBench it would drop events the benchmark asks about.

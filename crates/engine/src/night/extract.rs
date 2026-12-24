@@ -101,8 +101,8 @@ Never write: other people's matters the owner only read or heard about (announce
 and lectures, events the owner took no part in, biographies, posts and news from channels); \
 one-off logistics and errands (print a visa, meet at a mall, a delivery, a call at three, a \
 second day of writing a config); what was ordered, eaten, bought or picked once, a suggestion \
-for that day (to call a taxi, to order a cleaning), a trip of a few days, an idea or a plan of \
-that week, how a cafe or a film was; a step of a work task (a review, a merge, a meeting \
+for that day (to call a taxi, to order a cleaning), a day out, an idea or a plan of that week, \
+how a cafe or a film was; a step of a work task (a review, a merge, a meeting \
 moved); what a piece of code, a script, a config or a program does; \
 the status of a task, build or pull request.
 
