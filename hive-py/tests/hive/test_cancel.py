@@ -10,6 +10,7 @@ import pytest
 from test_hive import Clock, before_next_lock, env, events_of, mk, kinds, ticks_before  # noqa: F401
 from test_inspect import running
 from test_judge import in_check
+from test_queue_admission import live_runs
 from hive import api, dispatcher, store
 
 
@@ -294,21 +295,14 @@ def running_card(conn, title, state='running'):
     return cid, rid
 
 
-def stoppable(d):
-    """The ids of the runs the dispatcher stops, each of them alive until then."""
-    killed = []
-    d.kill = lambda r: killed.append(r['id'])
-    d.alive = lambda r: r['id'] not in killed
-    return killed
-
-
-def test_a_cancel_stops_and_publishes_only_its_own_card(env):
+def test_a_cancel_stops_and_publishes_only_its_own_card(env, monkeypatch):
     _, conn, d = env
-    killed = stoppable(d)
+    live, killed = live_runs(d, monkeypatch)
     finished = mk(conn, '[ok] finished, not published yet')
     d.finish(api.card_row(conn, finished), 'blocked', 'gate exit 1')
-    running_card(conn, '[ok] cancelled before, still exiting', 'cancelled')
+    _, exiting = running_card(conn, '[ok] cancelled before, still exiting', 'cancelled')
     cid, rid = running_card(conn, '[ok] cancelled now')
+    live.update((exiting, rid))
     d.cancel(cid)
     assert killed == [rid]
     assert [r['card_id'] for r in conn.execute('SELECT card_id FROM outbox WHERE published_at IS NOT NULL')] == [cid]
@@ -317,11 +311,12 @@ def test_a_cancel_stops_and_publishes_only_its_own_card(env):
 def test_a_head_that_exits_before_its_stop_does_not_keep_the_next_one_running(env, monkeypatch):
     """The query's order is open, so an ended run stands on each side of the live one."""
     _, conn, d = env
-    killed = stoppable(d)
-    first, live, last = (running_card(conn, f'[ok] cancelled {n}', 'cancelled')[1] for n in range(3))
+    live, killed = live_runs(d, monkeypatch)
+    first, middle, last = (running_card(conn, f'[ok] cancelled {n}', 'cancelled')[1] for n in range(3))
+    live.update((first, middle, last))
     before_next_lock(monkeypatch, lambda: conn.execute("UPDATE runs SET status='exited' WHERE id IN (?,?)", (first, last)))
     d.stop_cancelled_runs()
-    assert killed == [live]
+    assert killed == [middle]
 
 
 def test_a_cancel_waits_60_seconds_for_the_head_to_exit_looking_every_tenth_of_one(env, monkeypatch):
@@ -343,10 +338,11 @@ def test_a_cancel_waits_60_seconds_for_the_head_to_exit_looking_every_tenth_of_o
     assert api.card_row(conn, cid)['state'] == 'cancelled'
 
 
-def test_a_cancel_does_not_signal_the_pid_of_an_exited_run_without_a_unit(env):
+def test_a_cancel_does_not_signal_the_pid_of_an_exited_run_without_a_unit(env, monkeypatch):
     """Without a unit nothing says that the pid still belongs to the runner."""
     _, conn, d = env
-    killed = stoppable(d)
+    live, killed = live_runs(d, monkeypatch)
     cid = in_check(conn)
+    live.add(api.get(conn, cid)['runs'][0]['id'])
     d.cancel(cid)
     assert (api.card_row(conn, cid)['state'], killed) == ('cancelled', [])
