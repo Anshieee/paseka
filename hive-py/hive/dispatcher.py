@@ -53,6 +53,7 @@ SCRIPT_DEFER_EXIT = 75  # EX_TEMPFAIL: the script asks to be run again later
 UNKNOWN_EXIT = SCRIPT_DEFER_EXIT
 UNKNOWN_RETRY_S = 900
 UNKNOWN_MAX = 96
+UNSTARTED_EXIT = 126  # the shell's code for a command it cannot run: the acceptance itself could not be started
 STUCK_ROUNDS = 2
 BREAK_LINES = 20
 BREAK_CHARS = 2000
@@ -747,8 +748,9 @@ class Dispatcher:
         return False
 
     def acceptance(self, c):
-        """Run a card acceptance command with the dispatcher gate environment."""
-        workdir = c['workdir'] or str(heads.prepare_workspace(self.cfg, c))
+        """Run a card acceptance command with the dispatcher gate environment. A command that cannot be started (its
+        workspace is gone) answers UNSTARTED_EXIT with the error as its output: a result the caller records, since an
+        exception here would leave the card due and its check claimed again on every tick."""
         started = self.clock()
         env = {**self.cfg['gate_env'], 'LANG': os.environ.get('LANG', 'C.UTF-8'), 'HIVE_CARD': c['id']}
         # Gates may inspect user services. Keep their bus connection, without
@@ -757,9 +759,13 @@ class Dispatcher:
             if os.environ.get(key):
                 env[key] = os.environ[key]
         # A separate session lets the timeout kill all descendants, including background children.
-        p = subprocess.Popen(['bash', '-c', c['acceptance']], cwd=workdir, env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            workdir = c['workdir'] or str(heads.prepare_workspace(self.cfg, c))
+            p = subprocess.Popen(['bash', '-c', c['acceptance']], cwd=workdir, env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            return UNSTARTED_EXIT, f'acceptance not started: {type(e).__name__}: {e}', started
         try:
             out, _ = p.communicate(timeout=store.gate_timeout(self.cfg, c))
             code = p.returncode
