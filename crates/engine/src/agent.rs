@@ -11,7 +11,7 @@ pub mod steer;
 pub(crate) mod summary;
 pub(crate) mod think;
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::fmt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -516,30 +516,44 @@ impl Live {
         )))
     }
 
-    /// The kept messages after the history, as stored: without the images `view_image` showed.
-    fn turn(&self) -> impl Iterator<Item = Message> + '_ {
+    /// The kept messages after the history.
+    fn kept(&self) -> impl Iterator<Item = &Message> {
         self.request.messages[self.history..]
             .iter()
             .zip(&self.kinds)
             .filter(|(_, kind)| **kind == Kind::Kept)
-            .map(|(message, _)| images::copy_without_images(message))
+            .map(|(message, _)| message)
+    }
+
+    /// The kept messages after the history, as stored: without the images `view_image` showed.
+    fn turn(&self) -> impl Iterator<Item = Message> + '_ {
+        self.kept().map(images::copy_without_images)
     }
 
     /// The conversation as stored: the history without its image labels and with the input as
-    /// the turn got it, and the kept messages after it.
-    fn conversation(&self) -> Vec<Message> {
-        let mut messages: Vec<Message> = Vec::with_capacity(self.request.messages.len());
-        messages.extend(
-            self.request.messages[..self.history]
-                .iter()
-                .enumerate()
-                .map(|(at, message)| match &self.input {
-                    Some(input) if input.at == at => input.stored.clone(),
-                    _ => message.clone(),
-                }),
-        );
-        images::unlabel(&mut messages, &self.labelled);
-        messages.extend(self.turn());
+    /// the turn got it, and the kept messages after it. Only a message with a label or an image
+    /// is a copy.
+    fn conversation(&self) -> Vec<Cow<'_, Message>> {
+        let mut messages: Vec<Cow<'_, Message>> = Vec::with_capacity(self.request.messages.len());
+        let history = self.request.messages[..self.history].iter().enumerate();
+        messages.extend(history.map(|(at, message)| match &self.input {
+            Some(input) if input.at == at => Cow::Borrowed(&input.stored),
+            _ => Cow::Borrowed(message),
+        }));
+        for (at, index, text) in &self.labelled {
+            if let Some(message) = messages.get_mut(*at)
+                && let Some(block) = message.to_mut().content.get_mut(*index)
+            {
+                block.text = Some(text.clone());
+            }
+        }
+        messages.extend(self.kept().map(|message| {
+            if images::has_image(message) {
+                Cow::Owned(images::copy_without_images(message))
+            } else {
+                Cow::Borrowed(message)
+            }
+        }));
         messages
     }
 
@@ -1299,7 +1313,7 @@ struct Size {
 }
 
 impl Size {
-    fn of(messages: &[Message]) -> Self {
+    fn of<M: Borrow<Message>>(messages: &[M]) -> Self {
         Self {
             messages: messages.len(),
             tokens: compress::messages_tokens_rough(messages),
