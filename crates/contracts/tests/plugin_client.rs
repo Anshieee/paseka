@@ -84,6 +84,9 @@ fn goal_op_requests_read_and_written_back_the_same() {
     let mut requests = vec![
         json!({"op": "aims_list"}),
         json!({"op": "aims_list", "state": "draft"}),
+        json!({"op": "aim_get", "aim": 3}),
+        json!({"op": "aims_heads"}),
+        json!({"op": "aims_heads", "state": "done"}),
         json!({"op": "aim_history", "aim": 3}),
         json!({"op": "aim_create", "state": "draft", "goal": goal, "cause": by_source}),
         json!({"op": "aim_state", "aim": 3, "state": "looks_done", "cause": by_owner}),

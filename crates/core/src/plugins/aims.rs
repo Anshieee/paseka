@@ -551,6 +551,16 @@ fn journal(conn: &Connection, aim: i64) -> Result<Vec<Entry>, Error> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Refuses an `id` no goal has.
+fn check_known(conn: &Connection, id: i64) -> Result<(), Error> {
+    conn.query_row("SELECT id FROM aim WHERE id = ?1", params![id], |r| {
+        r.get::<_, i64>(0)
+    })
+    .optional()?
+    .map(|_| ())
+    .ok_or(Error::NotFound(id))
+}
+
 /// Goal `id` with its journal.
 fn read(conn: &Connection, id: i64) -> Result<Aim, Error> {
     let mut aim = conn
@@ -828,12 +838,48 @@ impl Aims {
         Ok(found)
     }
 
+    /// The newest `limit` goals, or all when none, in `state`, or in every state when none,
+    /// newest first; each journal holds its newest entry only.
+    ///
+    /// # Errors
+    /// A store error.
+    pub fn heads(&self, state: Option<State>, limit: Option<usize>) -> Result<Vec<Aim>, Error> {
+        // A negative SQL LIMIT is no limit.
+        let limit = limit.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1);
+        let mut stmt = self.conn.prepare(&format!(
+            "{AIM_SELECT} WHERE ?1 IS NULL OR state = ?1 ORDER BY id DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![state.map(State::as_str), limit], aim_row)?;
+        let mut found: Vec<Aim> = rows.collect::<Result<_, _>>()?;
+        let mut newest = self.conn.prepare(&format!(
+            "{ENTRY_SELECT} WHERE aim_id = ?1 ORDER BY id DESC LIMIT 1"
+        ))?;
+        for goal in &mut found {
+            let entry = newest.query_row(params![goal.id], entry_row).optional()?;
+            goal.journal.extend(entry);
+        }
+        Ok(found)
+    }
+
+    /// The `done` goals due on the days `from` to `to` (`YYYY-MM-DD`, both included) in id
+    /// order, each with an empty journal, which is not read.
+    ///
+    /// # Errors
+    /// A store error.
+    pub fn done_due(&self, from: &str, to: &str) -> Result<Vec<Aim>, Error> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{AIM_SELECT} WHERE state = ?1 AND due BETWEEN ?2 AND ?3 ORDER BY id"
+        ))?;
+        let rows = stmt.query_map(params![State::Done.as_str(), from, to], aim_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The revisions of goal `id`, oldest first.
     ///
     /// # Errors
     /// No such goal, a store error.
     pub fn history(&self, id: i64) -> Result<Vec<Revision>, Error> {
-        read(&self.conn, id)?;
+        check_known(&self.conn, id)?;
         let mut stmt = self.conn.prepare(
             "SELECT revision, at, change, previous, reason, source, actor FROM revision
              WHERE aim_id = ?1 ORDER BY revision",
@@ -853,11 +899,7 @@ impl Aims {
         let source = checked_source(entry.source)?;
         check_text("entry", entry.text)?;
         let tx = self.conn.transaction()?;
-        tx.query_row("SELECT id FROM aim WHERE id = ?1", params![aim], |r| {
-            r.get::<_, i64>(0)
-        })
-        .optional()?
-        .ok_or(Error::NotFound(aim))?;
+        check_known(&tx, aim)?;
         tx.execute(
             "INSERT INTO entry (aim_id, at, text, source) VALUES (?1, ?2, ?3, ?4)",
             params![aim, entry.at, entry.text, source],

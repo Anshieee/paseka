@@ -2,7 +2,7 @@
 //! store [`crate::plugins::aims`], whose one writer is this host; the host stamps the time, and a
 //! request field or a store error that refuses is a typed `Refusal` that writes nothing.
 
-use paseka_contracts::generated::c12::{Refusal, RefusalCode};
+use paseka_contracts::generated::c12::{Day, Refusal, RefusalCode};
 use paseka_contracts::plugin_client::{
     AimActor, AimAppended, AimCause, AimChange, AimEdit, AimEntry, AimGoal, AimNew, AimNewEntry,
     AimNextStep, AimRevision, AimState, AimStepOwner, AimsList,
@@ -10,6 +10,7 @@ use paseka_contracts::plugin_client::{
 
 use serde::Serialize;
 
+use super::aim_feed::link_of;
 use super::{Host, lock, refusal};
 use crate::plugins::aims::{
     self, Actor, Aim, By, Cause, Change, Edit, Entry, Error, NewAim, NewEntry, Revision, State,
@@ -17,12 +18,97 @@ use crate::plugins::aims::{
 };
 use crate::plugins::client::MAX_BYTES;
 
-/// The most goals `aims_list` answers, the newest ones.
+/// The most goals `aims_list` and `aims_heads` answer, the newest ones.
 pub const MAX_LISTED: usize = 200;
 
 /// The most bytes of the goals of an `aims_list` answer: the client socket's 1 MiB less room
 /// for the answer's envelope.
 pub const MAX_LISTED_BYTES: usize = MAX_BYTES - 64;
+
+/// The most bytes of the goals of an `aims_heads` answer.
+pub const MAX_HEADS_BYTES: usize = 256 * 1024;
+
+/// A primary source of a goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AimLink {
+    /// The source `<writer>:<what>:<native id>`.
+    pub source: String,
+    /// The address it opens at, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// A journal entry with the address of its source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AimLinkedEntry {
+    /// The entry, its fields beside `link`.
+    #[serde(flatten)]
+    pub entry: AimEntry,
+    /// The address its source opens at, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// The answer of `aim_get`: the fields of an [`AimGoal`], each source with its address. The
+/// largest goal the store keeps fits in the client socket's answer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AimWhole {
+    /// Its id in the store.
+    pub id: i64,
+    /// The state of the world to reach.
+    pub gist: String,
+    /// The closing condition.
+    pub done_when: String,
+    /// The next step and who owns it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<AimNextStep>,
+    /// The due day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<Day>,
+    /// The primary sources.
+    pub links: Vec<AimLink>,
+    /// Its state.
+    pub state: AimState,
+    /// The current revision, `1` for a goal never changed.
+    pub revision: i64,
+    /// When it was created, Unix seconds.
+    pub created_at: i64,
+    /// Its journal, oldest first.
+    pub journal: Vec<AimLinkedEntry>,
+}
+
+/// One goal of `aims_heads`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AimHead {
+    /// Its id in the store.
+    pub id: i64,
+    /// Its state.
+    pub state: AimState,
+    /// The state of the world to reach.
+    pub gist: String,
+    /// The closing condition.
+    pub done_when: String,
+    /// The next step and who owns it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<AimNextStep>,
+    /// The due day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<Day>,
+    /// When it was created, Unix seconds.
+    pub created_at: i64,
+    /// The journal's newest entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<AimLinkedEntry>,
+}
+
+/// The answer of `aims_heads`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AimsHeads {
+    /// The goals, newest first.
+    pub aims: Vec<AimHead>,
+    /// True when older goals were left out to keep the count or the byte bound.
+    pub cut: bool,
+}
 
 /// The leading `items` whose JSON, a comma each, fits in `budget` bytes, and whether any was
 /// left out.
@@ -140,6 +226,46 @@ fn wire_goal(aim: Aim) -> AimGoal {
     }
 }
 
+fn linked_entry(entry: Entry) -> AimLinkedEntry {
+    AimLinkedEntry {
+        link: link_of(&entry.source),
+        entry: wire_entry(entry),
+    }
+}
+
+fn whole(aim: Aim) -> AimWhole {
+    let links = aim.links.into_iter().map(|source| AimLink {
+        link: link_of(&source),
+        source,
+    });
+    AimWhole {
+        id: aim.id,
+        next_step: aim.next_step.as_ref().map(next_step),
+        gist: aim.gist,
+        done_when: aim.done_when,
+        due: aim.due,
+        links: links.collect(),
+        state: wire_state(aim.state),
+        revision: aim.revision,
+        created_at: aim.created_at,
+        journal: aim.journal.into_iter().map(linked_entry).collect(),
+    }
+}
+
+/// The head of `aim`, whose journal's last entry is its newest.
+fn head(mut aim: Aim) -> AimHead {
+    AimHead {
+        id: aim.id,
+        state: wire_state(aim.state),
+        next_step: aim.next_step.as_ref().map(next_step),
+        gist: aim.gist,
+        done_when: aim.done_when,
+        due: aim.due,
+        created_at: aim.created_at,
+        last: aim.journal.pop().map(linked_entry),
+    }
+}
+
 fn wire_revision(revision: Revision) -> AimRevision {
     AimRevision {
         revision: revision.revision,
@@ -196,6 +322,37 @@ impl Host {
         let (mut aims, sized) = fitting(newest, MAX_LISTED_BYTES)?;
         aims.reverse();
         Ok(AimsList {
+            aims,
+            cut: counted || sized,
+        })
+    }
+
+    /// The answer of `aim_get`: goal `id` in any state with its journal, each source with its
+    /// address.
+    ///
+    /// # Errors
+    /// `not_found` for no such goal, `internal` when the store fails.
+    pub fn aim_get(&self, id: i64) -> Result<AimWhole, Refusal> {
+        let found = lock(&self.aims).get(id).map_err(store_refusal)?;
+        Ok(whole(found))
+    }
+
+    /// The answer of `aims_heads`: the newest goals in `state`, or of every state, newest first,
+    /// at most [`MAX_LISTED`] and [`MAX_HEADS_BYTES`] of whole heads, and whether older ones
+    /// were left out.
+    ///
+    /// # Errors
+    /// `invalid` for an unknown state, `internal` when the store fails.
+    pub fn aims_heads(&self, state: Option<&str>) -> Result<AimsHeads, Refusal> {
+        let state = state.map(state_of).transpose()?;
+        // One goal past the bound tells whether the count cuts.
+        let found = lock(&self.aims)
+            .heads(state, Some(MAX_LISTED + 1))
+            .map_err(store_refusal)?;
+        let counted = found.len() > MAX_LISTED;
+        let newest = found.into_iter().take(MAX_LISTED).map(head);
+        let (aims, sized) = fitting(newest, MAX_HEADS_BYTES)?;
+        Ok(AimsHeads {
             aims,
             cut: counted || sized,
         })

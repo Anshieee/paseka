@@ -9,12 +9,13 @@ use paseka_contracts::generated::c12::{
 use paseka_contracts::plugin_client::{AimEntry, AimNextStep, DaysEntry};
 use serde::Serialize;
 
+use super::aim_agent::LIVE;
 use super::aim_ops::{fitting, next_step, wire_entry};
 use super::days::{MAX_LINE, MAX_LINES, check_days};
 use super::goals::{self, AimView, Cadence, view_of};
 use super::important::{cell_text, clip};
 use super::{Host, date_of_days, lock, refusal};
-use crate::plugins::aims::{State, Who};
+use crate::plugins::aims::{self, Aim, Aims, State, Who};
 use crate::plugins::layer::date_days;
 use crate::plugins::registry::AimMark;
 
@@ -75,24 +76,53 @@ struct Due {
     done: bool,
 }
 
-/// Whether a goal in `state` is live: it reminds and Today may list it.
-fn live(state: State) -> bool {
-    matches!(state, State::Open | State::Draft | State::LooksDone)
+/// The live goals of `store`, each journal with its newest entry only.
+fn live(store: &Aims) -> Result<Vec<Aim>, aims::Error> {
+    let mut found = Vec::new();
+    for state in LIVE {
+        found.extend(store.heads(Some(state), None)?);
+    }
+    Ok(found)
 }
 
-/// The lines of `views` under the cadence `c` at `now`: each goal but a rejected one on its due
-/// day, and each live goal's step the user owns on the day of its next reminder per `marks`, today
-/// when that is past.
+/// Whether the user owns the next step of `aim`.
+fn waits_on_user(aim: &Aim) -> bool {
+    aim.next_step.as_ref().is_some_and(|s| s.who == Who::Owner)
+}
+
+/// What the layer of a range shows.
+struct Shown {
+    /// The live goals whose next step the user owns.
+    steps: Vec<AimView>,
+    /// The other live goals and the `done` ones due in the range.
+    others: Vec<Aim>,
+    /// The reminders' marks.
+    marks: Vec<AimMark>,
+}
+
+/// What the layer of the days `from` to `to` shows of `store`; no other closed goal is read.
+fn shown_in(store: &Aims, marks: Vec<AimMark>, from: &str, to: &str) -> Result<Shown, aims::Error> {
+    let (waiting, mut others): (Vec<Aim>, Vec<Aim>) =
+        live(store)?.into_iter().partition(waits_on_user);
+    others.extend(store.done_due(from, to)?);
+    let steps = waiting.into_iter().map(|aim| view_of(store, aim));
+    Ok(Shown {
+        steps: steps.collect::<Result<_, _>>()?,
+        others,
+        marks,
+    })
+}
+
+/// The lines of `shown` under the cadence `c` at `now`: each goal on its due day, and each step
+/// of the user on the day of its next reminder, today when that is past.
 fn due_lines(
     c: &Cadence,
-    views: &[AimView],
-    marks: &[AimMark],
+    shown: &Shown,
     now: i64,
     day_of: &dyn Fn(i64) -> Option<i64>,
 ) -> Vec<Due> {
     let mut lines = Vec::new();
-    for view in views {
-        let aim = &view.aim;
+    for aim in shown.steps.iter().map(|v| &v.aim).chain(&shown.others) {
         if let Some(day) = aim.due.as_deref().and_then(date_days) {
             lines.push(Due {
                 day,
@@ -102,13 +132,13 @@ fn due_lines(
                 done: aim.state == State::Done,
             });
         }
+    }
+    for view in &shown.steps {
+        let aim = &view.aim;
         let Some(step) = aim.next_step.as_ref() else {
             continue;
         };
-        if !live(aim.state) || step.who != Who::Owner {
-            continue;
-        }
-        let mark = marks.iter().find(|m| m.aim == aim.id);
+        let mark = shown.marks.iter().find(|m| m.aim == aim.id);
         let at = goals::step_due_at(c, view, mark).max(now);
         if let Some(day) = day_of(at) {
             lines.push(Due {
@@ -189,7 +219,7 @@ fn layer(due: &[Due], from: &str, to: &str, today: i64, label: &str, more: &str)
 }
 
 /// The address the item of `source` opens at: its native id when that is an `https://` address.
-fn link_of(source: &str) -> Option<String> {
+pub(super) fn link_of(source: &str) -> Option<String> {
     source
         .splitn(3, ':')
         .nth(2)
@@ -209,31 +239,18 @@ pub fn failed(lang: &str, message: &str) -> DaysEntry {
 }
 
 impl Host {
-    /// Every goal but the rejected ones as the reminders read it, in id order, and the
-    /// reminders' marks.
-    ///
-    /// # Errors
-    /// The registry or the store failed.
-    fn feed_views(&self) -> Result<(Vec<AimView>, Vec<AimMark>), String> {
-        let marks = lock(&self.registry).aim_marks()?;
-        let store = lock(&self.aims);
-        let mut views = Vec::new();
-        for aim in store.list(None).map_err(|e| e.to_string())? {
-            if aim.state != State::Rejected {
-                views.push(view_of(&store, aim).map_err(|e| e.to_string())?);
-            }
-        }
-        Ok((views, marks))
-    }
-
     /// The core's entry `goals` of the days `from` to `to` (a range the host checked) at `now`,
     /// titled in `lang`: its layer `goals`, or the refusal of a store that cannot be read.
     pub fn aim_days(&self, from: &str, to: &str, lang: &str, now: i64) -> DaysEntry {
         let (label, more) = words(lang);
         let day_of = |t: i64| date_days(&self.day_of(t));
-        let built = self.feed_views().and_then(|(views, marks)| {
+        let marks = lock(&self.registry).aim_marks();
+        let read = marks.and_then(|marks| {
+            shown_in(&lock(&self.aims), marks, from, to).map_err(|e| e.to_string())
+        });
+        let built = read.and_then(|shown| {
             let today = day_of(now).ok_or("today is not a day")?;
-            let due = due_lines(&self.cadence(), &views, &marks, now, &day_of);
+            let due = due_lines(&self.cadence(), &shown, now, &day_of);
             let days = layer(&due, from, to, today, label, more);
             check_days(&days, from, to)?;
             Ok(days)
@@ -265,31 +282,27 @@ impl Host {
     /// most [`MAX_TODAY`] and [`MAX_TODAY_BYTES`] of whole goals.
     ///
     /// # Errors
-    /// `internal` when the store or the registry fails.
+    /// `internal` when the store fails.
     pub fn aims_today(&self, now: i64) -> Result<Vec<AimToday>, Refusal> {
         let today = self.day_of(now);
-        let (views, _) = self
-            .feed_views()
-            .map_err(|e| refusal(RefusalCode::Internal, format!("the goals' store: {e}")))?;
-        let due_in = |view: &AimView| {
-            view.aim
-                .due
+        let refused =
+            |e: aims::Error| refusal(RefusalCode::Internal, format!("the goals' store: {e}"));
+        let due_in = |aim: &Aim| {
+            aim.due
                 .as_deref()
                 .and_then(|due| goals::days_to(due, &today))
                 .filter(|days| TODAY_DUE.contains(days))
         };
-        let mut shown: Vec<(Option<i64>, &AimView)> = views
-            .iter()
-            .filter(|v| live(v.aim.state))
-            .map(|v| (due_in(v), v))
-            .filter(|(due, v)| {
-                due.is_some()
-                    || v.aim
-                        .next_step
-                        .as_ref()
-                        .is_some_and(|s| s.who == Who::Owner)
-            })
-            .collect();
+        let mut shown: Vec<(Option<i64>, AimView)> = Vec::new();
+        {
+            let store = lock(&self.aims);
+            for aim in live(&store).map_err(refused)? {
+                let due = due_in(&aim);
+                if due.is_some() || waits_on_user(&aim) {
+                    shown.push((due, view_of(&store, aim).map_err(refused)?));
+                }
+            }
+        }
         shown.sort_by_key(|(due, v)| (due.is_none(), *due, v.step_set, v.aim.id));
         let items = shown.into_iter().take(MAX_TODAY).map(|(_, v)| {
             let last = v.aim.journal.last();

@@ -30,7 +30,9 @@ use paseka_contracts::plugin_client::{
     AimOfferItem, ClientOp, ClientRequest, ClientResponse, GoalOfferEntry,
 };
 use paseka_core::inbox::{EventRow, canonical};
-use paseka_core::plugins::aims::{Aims, By, Cause, JOURNAL_LIMIT, NewAim, NewEntry, State};
+use paseka_core::plugins::aims::{
+    Actor, Aims, By, Cause, JOURNAL_LIMIT, NewAim, NewEntry, State, Step, Who,
+};
 use paseka_core::plugins::{Host, client};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -239,6 +241,45 @@ pub(crate) fn aim(gist: &str) -> NewAim<'_> {
         links: &[],
         state: State::Open,
     }
+}
+
+/// A goal `gist` created `minute` minutes after [`AIM_AT`], due `due`, with the step `step`, then
+/// moved to `state`; answers its id.
+pub(crate) fn goal(
+    store: &mut Aims,
+    gist: &str,
+    state: State,
+    due: Option<&str>,
+    step: Option<(&str, Who)>,
+    minute: i64,
+) -> i64 {
+    let step = step.map(|(text, who)| Step {
+        text: text.to_owned(),
+        who,
+    });
+    let new = NewAim {
+        due,
+        next_step: step.as_ref(),
+        state: if state == State::Draft {
+            State::Draft
+        } else {
+            State::Open
+        },
+        ..aim(gist)
+    };
+    let by = By::Actor(Actor::Owner);
+    let id = store
+        .create(&new, &cause(by, "the user set it", minute), None)
+        .expect("create the goal")
+        .id;
+    if !matches!(state, State::Open | State::Draft) {
+        let letter = mail(u32::try_from(id).expect("a small id"));
+        let by = By::Source(&letter);
+        store
+            .set_state(id, state, &cause(by, "the letter says so", minute + 1))
+            .expect("set the goal's state");
+    }
+    id
 }
 
 /// The source of the synthetic letter `n` of the mail connector.

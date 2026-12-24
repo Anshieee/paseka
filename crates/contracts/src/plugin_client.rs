@@ -56,10 +56,13 @@ pub enum ClientOp {
     Days,
     /// The core's goals (ADR-0189) in `state`, or all, an `AimsList`.
     AimsList,
+    /// Goal `aim` whole, each source with the address it opens at (ADR-0189 section 3).
+    AimGet,
+    /// The newest goals in `state`, or all, each with only its newest entry (ADR-0189 section 3).
+    AimsHeads,
     /// The revisions of goal `aim`, oldest first, an `AimRevision` list.
     AimHistory,
-    /// Creates `goal` in `state` (`open` or `draft`) for `cause`, with its first journal `entry`
-    /// when given, the written `AimGoal`.
+    /// Creates `goal` in `state` (`open`/`draft`) for `cause` with any first `entry`, an `AimGoal`.
     AimCreate,
     /// Applies `edit` to goal `aim` for `cause`, the written `AimGoal`.
     AimEdit,
@@ -140,8 +143,8 @@ pub struct ClientRequest {
     /// `connector_authorize`, `connector_grant`: an opaque id of the asking session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// `connector_grant`: the `state` the consent page sent back. `aims_list`, `aim_create`,
-    /// `aim_state`: a goal's state, as `AimState` names it.
+    /// `connector_grant`: the `state` the consent page sent back. `aims_list`, `aims_heads`,
+    /// `aim_create`, `aim_state`: a goal's state, as `AimState` names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// `connector_grant`: the authorization code; the host never keeps or logs it.
@@ -156,11 +159,10 @@ pub struct ClientRequest {
     /// `days`: the last day, at most 42 days in all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Day>,
-    /// `aim_history`, `aim_edit`, `aim_state`, `aim_append`: the goal's id.
+    /// `aim_get`, `aim_history`, `aim_edit`, `aim_state`, `aim_append`: the goal's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aim: Option<i64>,
-    /// `aim_create`, `aim_edit`, `aim_state`: who caused the write and why; the host stamps the
-    /// time.
+    /// `aim_create`, `aim_edit`, `aim_state`: who caused the write and why; the host stamps when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<AimCause>,
     /// `aim_create`: the new goal's fields.
@@ -418,8 +420,7 @@ pub struct AimOfferItem {
     pub due: Option<Day>,
     /// Why it is due now.
     pub why: AimWhy,
-    /// The text of the journal's newest entry with `why` `movement`, the closing line with
-    /// `why` `closed`.
+    /// The text of the journal's newest entry (`why` `movement`) or of the closing line (`closed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub news: Option<String>,
     /// The closing line's source, with `why` `closed`.
@@ -577,8 +578,7 @@ pub struct GoalNudgedAim {
     pub outcome: GoalsNudgedOutcome,
 }
 
-/// The answer of `days` (ADR-0187 section 2): one entry per enabled plugin with `[days]`, in
-/// name order.
+/// The answer of `days` (ADR-0187 section 2): one entry per enabled `[days]` plugin, by name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DaysAnswer {
