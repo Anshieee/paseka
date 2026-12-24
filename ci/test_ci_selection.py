@@ -28,7 +28,7 @@ class Selection(unittest.TestCase):
 
     def test_root_and_crate_docs_and_license(self):
         plan = pr("M", "README.md", "M", "AGENTS.md", "M", "crates/core/AGENTS.md",
-                  "M", "crates/garden/README.md", "M", "LICENSE")
+                  "M", "crates/garden/README.md", "M", "deploy/ansible/README.md", "M", "LICENSE")
         self.assertTrue(plan["docs_only"], plan)
 
     def test_docs_with_ci_script(self):
@@ -41,6 +41,7 @@ class Selection(unittest.TestCase):
     def test_paths_outside_the_allowlist(self):
         for path in ("crates/channels/tests/fixtures/render/x.md", "contracts/CHANGELOG.md",
                      "Cargo.lock", "Cargo.toml", "docs/example.toml", ".github/x.md",
+                     "deploy/SOUL.md.in", "deploy/ansible/hardening.yml",
                      "crates/core/src/x.md", "hive-py/AGENTS.md", "ecosystem.lock",
                      "contracts/c4g-qb-gateway.openapi.json"):
             with self.subTest(path=path):
