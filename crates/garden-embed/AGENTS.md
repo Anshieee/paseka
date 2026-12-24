@@ -13,9 +13,9 @@ Read the root `AGENTS.md` and `crates/garden/AGENTS.md` first. Rules specific to
   `serde_json` and `sha2`; a new dependency needs an ADR.
 - Its reason to exist is the release profile: it builds at opt-level 3
   (`[profile.release.package.paseka-garden-embed]` in the workspace `Cargo.toml`), so that under
-  fat LTO the engine's loops are vectorised in the helper, while `paseka-garden` builds at `"s"`
-  (ADR-0087 section 5.2). Code of the helper's backends and pipe stays in `paseka-garden`'s
-  `embed` modules; only the command line lives here.
+  fat LTO the engine's loops are vectorised in the helper, while `paseka-garden` builds at `"z"`
+  (ADR-0087 section 5.2, ADR-0027 section 1). Code of the helper's backends and pipe stays in
+  `paseka-garden`'s `embed` modules; only the command line lives here.
 - The features `native` and `onnx` forward to the garden's. The release builds `native` alone,
   `cargo build --release --locked -p paseka-garden-embed --features native --target
   x86_64-unknown-linux-musl`, a static-pie binary held to the `paseka-garden-embed` sections of

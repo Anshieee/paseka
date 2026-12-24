@@ -445,8 +445,8 @@ so SQLite's page caches hold at most 384 KiB of the 4,096 kB. ADR-0001's 4 MiB b
 daemon; the model's RSS is the helper's and is measured with the latency on the real corpus
 outside the repository (ADR-0050), not in CI. A limit is lowered when a card measures well
 below it and never raised.
-If a binary passes its limit, the lever is the package's `opt-level`, as for the engine
-(ADR-0027).
+The package `ulei-garden` builds at opt-level "z" to stay inside the size limit (ADR-0027
+section 1); `ulei-garden-embed` has its own (ADR-0104).
 
 ### 8. Implementation cards, in order
 

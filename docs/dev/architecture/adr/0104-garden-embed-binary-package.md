@@ -48,7 +48,7 @@ crate, which ADR-0072 keeps free of processes and files.
 `bert`; its `users` name the package), `serde_json` and `sha2`, which the binary already used.
 The release profile builds the package at opt-level 3
 (`[profile.release.package.ulei-garden-embed]`); the package `ulei-garden`, its daemon and
-`garden-eval` build at the profile's `"s"`, and `ulei-infer` stays at 3 (ADR-0087 section 5.2).
+`garden-eval` build at `"z"` (ADR-0027 section 1), and `ulei-infer` stays at 3 (ADR-0087 section 5.2).
 
 The garden's integration tests that run the helper find it beside `ulei-garden` in the target
 directory. A test run of the workspace builds it there, as the package has an integration test
