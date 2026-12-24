@@ -1,5 +1,5 @@
 //! The store at rest: put, get, replace, delete and list, the modes of its directory and files,
-//! and no value in clear in `secrets.json`.
+//! no value in clear in `secrets.json`, and a symlinked or open file refused on read.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -158,4 +158,77 @@ fn a_value_under_another_key_or_a_lost_key_is_an_error_naming_no_value() {
     // A lost key is never replaced while sealed values remain.
     assert!(store.put(&secret("m", "", "v"), 2).is_err());
     assert!(!dir.join("key").exists());
+}
+
+/// Replaces `path` by a symlink to `target`.
+fn link(target: &Path, path: &Path) {
+    fs::remove_file(path).unwrap();
+    std::os::unix::fs::symlink(target, path).unwrap();
+}
+
+#[test]
+fn a_symlinked_key_or_secrets_file_is_refused_on_read() {
+    let scratch = Scratch::new("symlink");
+    let dir = scratch.0.join("stash");
+    let store = Store::new(&dir);
+    store
+        .put(&secret("github_token", "", "own-value"), 1)
+        .unwrap();
+    // A store elsewhere, whose files are linked into this one.
+    let planted = scratch.0.join("planted");
+    Store::new(&planted)
+        .put(&secret("github_token", "", "planted-value"), 1)
+        .unwrap();
+
+    let refused = |name: &str| format!("{}: must not be a symlink", dir.join(name).display());
+    link(&planted.join("secrets.json"), &dir.join("secrets.json"));
+    for error in [
+        store.list().unwrap_err(),
+        store.get("github_token").unwrap_err(),
+        store.values().unwrap_err(),
+        store.put(&secret("other", "", "v"), 2).unwrap_err(),
+    ] {
+        assert_eq!(error.to_string(), refused("secrets.json"));
+    }
+
+    fs::remove_file(dir.join("secrets.json")).unwrap();
+    fs::copy(planted.join("secrets.json"), dir.join("secrets.json")).unwrap();
+    link(&planted.join("key"), &dir.join("key"));
+    for error in [
+        store.get("github_token").unwrap_err(),
+        store.values().unwrap_err(),
+        // Nor does the linked key seal a new value.
+        store.put(&secret("other", "", "v"), 2).unwrap_err(),
+    ] {
+        assert_eq!(error.to_string(), refused("key"));
+    }
+}
+
+#[test]
+fn a_key_or_secrets_file_open_to_group_or_other_is_refused_on_read() {
+    let scratch = Scratch::new("open-mode");
+    let dir = scratch.0.join("stash");
+    let store = Store::new(&dir);
+    store.put(&secret("n", "", "hidden-value"), 1).unwrap();
+    let chmod = |name: &str, mode: u32| {
+        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let refused = |name: &str, mode: &str| {
+        format!(
+            "{}: has mode {mode}, it must be 0600 or stricter",
+            dir.join(name).display()
+        )
+    };
+
+    chmod("secrets.json", 0o644);
+    let error = store.list().unwrap_err().to_string();
+    assert_eq!(error, refused("secrets.json", "0644"));
+    chmod("secrets.json", 0o600);
+    assert_eq!(store.list().unwrap().len(), 1);
+
+    chmod("key", 0o640);
+    let error = store.get("n").unwrap_err().to_string();
+    assert_eq!(error, refused("key", "0640"));
+    chmod("key", 0o400);
+    assert_eq!(store.get("n").unwrap().as_deref(), Some("hidden-value"));
 }
