@@ -108,7 +108,7 @@ jobs:
           rc=0
           offline timeout -s INT -k 60s 315m "$venv/mutmut" run || rc=$?
           echo "mutmut exit $rc"
-          python3 ci/hive_mutants.py convert "$staged" "$RUNNER_TEMP/hive-mutants-out"
+          python3 ci/hive_mutants.py convert "$staged" "$RUNNER_TEMP/hive-mutants-out/hive-mutants-$SHARD"
           case "$rc" in 0 | 124) ;; *) exit "$rc" ;; esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -131,15 +131,19 @@ jobs:
         env:
           SHARDS: ${{ needs.plan.outputs.shards }}
         run: jq -r '.[] | "shards/hive-mutants-\(.)"' <<< "$SHARDS" | xargs mkdir -p
+      # The action makes a directory per artifact only when it finds several, so each artifact brings its
+      # own directory and they are merged.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: hive-mutants-*
           path: shards
+          merge-multiple: true
       # GitHub drops a step summary over 1 MiB, so the page gets what fits; the log and the artifact
       # have all of it.
       - name: Summary
         run: |
-          env -u GITHUB_STEP_SUMMARY python3 ci/mutants_summary.py merge shards summary
+          env -u GITHUB_STEP_SUMMARY python3 ci/mutants_summary.py merge shards summary > notice.txt
+          cat notice.txt
           uncovered=$(grep -c ': no covering test: ' summary/missed.txt || true)
           printf '\nOf the %s missed mutants, %s have no covering test; the tests ran the others and passed.\n' \
             "$(wc -l < summary/missed.txt)" "$uncovered" | tee -a summary/summary.md
@@ -158,7 +162,12 @@ jobs:
           name: hive-mutation-summary
           path: summary/
           retention-days: 90
-      - name: Every shard ran
+      - name: Every shard ran and is in the summary
         env:
           RESULT: ${{ needs.mutants.result }}
-        run: test "$RESULT" = success
+        run: |
+          test "$RESULT" = success
+          if ! grep -Eq '::[1-9][0-9]* mutants, .* 0 shards without results$' notice.txt; then
+            echo "::error title=summary::every shard succeeded, but the summary counts no mutant or misses a shard"
+            exit 1
+          fi
