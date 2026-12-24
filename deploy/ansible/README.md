@@ -68,11 +68,13 @@ prints its fingerprint.
 
 You need an account on the server that may use sudo (the playbook turns root logins off), and
 ansible-core 2.17 or newer on your computer. The version CI uses, from the lock beside this file,
-into a venv (the commands here run in `deploy/ansible`):
+into a venv (the commands here run in `deploy/ansible`; Debian and Ubuntu need the package
+`python3-venv` first):
 
 ```sh
 python3 -m venv ~/.venvs/paseka-ansible
 ~/.venvs/paseka-ansible/bin/pip install --require-hashes --no-deps -r requirements.lock
+. ~/.venvs/paseka-ansible/bin/activate   # puts ansible-playbook on PATH in this shell
 ```
 
 A fresh VPS usually has only root. Make the admin account as root first; it logs in with the key
