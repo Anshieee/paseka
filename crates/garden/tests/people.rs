@@ -123,6 +123,7 @@ fn people_come_important_first_then_by_facts_last_fact_name_and_id_page_by_page(
         last_fact_at: Some((NOW - 80) as f64),
         important: false,
         owner: false,
+        summary: None,
     };
     assert_eq!(everyone.people[2], bob);
     let owner = c7::Person {
@@ -133,6 +134,7 @@ fn people_come_important_first_then_by_facts_last_fact_name_and_id_page_by_page(
         last_fact_at: None,
         important: false,
         owner: true,
+        summary: None,
     };
     assert_eq!(everyone.people[7], owner);
 

@@ -15,6 +15,7 @@ use crate::model::{Entity, EntityId, Fact, FactId, SourceKind, UnixTime};
 use crate::people::{ENVELOPE, MAX_BARE_BYTES, MAX_PAGE_BYTES, is_important};
 use crate::sort;
 use crate::store::{self, JUDGED, Store, StoreError};
+use crate::summary;
 use crate::wire::c7;
 
 /// The most bytes of one fact, whose texts are cut when it is longer, and of the other
@@ -53,9 +54,11 @@ ORDER BY p.id";
 /// `recorded_at`, the id.
 type Place = (Reverse<(bool, UnixTime, u8, UnixTime, UnixTime)>, FactId);
 
+/// The order of a person's current and past facts over alias `f`.
+pub(crate) const NEWEST: &str = "f.valid_from DESC, f.recorded_at DESC, f.id";
+
 /// The condition of `part` over alias `f` at `?1`, and the order of its facts.
 fn range(part: c7::FactsPart) -> (&'static str, &'static str) {
-    const NEWEST: &str = "f.valid_from DESC, f.recorded_at DESC, f.id";
     match part {
         c7::FactsPart::Current => (
             "f.valid_from <= ?1 AND (f.valid_to IS NULL OR ?1 < f.valid_to)",
@@ -82,28 +85,51 @@ fn count(
 }
 
 /// The facts whose ids `sql` selects.
-fn ids(store: &Store, sql: &str, p: impl Params) -> Result<Vec<FactId>, StoreError> {
+pub(crate) fn ids(store: &Store, sql: &str, p: impl Params) -> Result<Vec<FactId>, StoreError> {
     let mut st = store.conn().prepare(sql)?;
     let rows = st.query_map(p, |r| r.get(0).map(FactId))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// The fact `id`, which a query just found.
-fn found(store: &Store, id: &FactId) -> Result<Fact, StoreError> {
+pub(crate) fn found(store: &Store, id: &FactId) -> Result<Fact, StoreError> {
     store
         .fact(id)?
         .ok_or_else(|| StoreError::Corrupt(format!("fact {}: gone", id.0)))
 }
 
 /// Takes the bytes of `json` and its comma from `room`; whether they fit.
-fn takes(room: &mut usize, json: serde_json::Result<Vec<u8>>) -> Result<bool, StoreError> {
+pub(crate) fn takes(
+    room: &mut usize,
+    json: serde_json::Result<Vec<u8>>,
+) -> Result<bool, StoreError> {
     let left = room.checked_sub(json_len(json)? + 1);
     *room = left.unwrap_or(*room);
     Ok(left.is_some())
 }
 
+/// Those of `aliases` that fit into a quarter of `room`, whose bytes they take, and whether some do
+/// not.
+pub(crate) fn aliases(
+    room: &mut usize,
+    aliases: Vec<String>,
+) -> Result<(Vec<String>, bool), StoreError> {
+    let (mut fitting, mut cut) = (Vec::new(), false);
+    let mut share = *room / 4;
+    *room -= share;
+    for alias in aliases {
+        if takes(&mut share, serde_json::to_vec(&alias))? {
+            fitting.push(alias);
+        } else {
+            cut = true;
+        }
+    }
+    *room += share;
+    Ok((fitting, cut))
+}
+
 /// `fact` as the answers carry it, its texts cut when it takes more than [`MAX_PART_BYTES`].
-fn wired(store: &Store, fact: Fact, conflicts: bool) -> Result<c7::Fact, ApiError> {
+pub(crate) fn wired(store: &Store, fact: Fact, conflicts: bool) -> Result<c7::Fact, ApiError> {
     let mut out = wire_fact(store, fact, 0.0, conflicts)?;
     if json_len(serde_json::to_vec(&out))? > MAX_PART_BYTES {
         out.fact = clip(&out.fact);
@@ -114,8 +140,9 @@ fn wired(store: &Store, fact: Fact, conflicts: bool) -> Result<c7::Fact, ApiErro
 }
 
 /// The card of the live person `e` at `now`, at most [`MAX_PAGE_BYTES`]: the aliases may take a
-/// quarter of it, the contradictions a third of what is left and the attributes the rest, and an
-/// entry that does not fit is left out under the flag of its list.
+/// quarter of what the names and the summary leave, the contradictions a third of the rest and the
+/// attributes what is left then, and an entry that does not fit is left out under the flag of its
+/// list.
 ///
 /// # Errors
 ///
@@ -131,7 +158,6 @@ pub(crate) fn card(
         current: count(store, &e.id, c7::FactsPart::Current, now)?,
         past: count(store, &e.id, c7::FactsPart::Past, now)?,
         upcoming: count(store, &e.id, c7::FactsPart::Upcoming, now)?,
-        entity: e.id.0,
         name: e.name,
         aliases: Vec::new(),
         aliases_cut: false,
@@ -139,22 +165,15 @@ pub(crate) fn card(
         attributes_cut: false,
         contradictions: Vec::new(),
         contradictions_cut: false,
+        summary: summary::shown(store, &e.id, now)?,
+        entity: e.id.0,
     };
     if json_len(serde_json::to_vec(&card))? > MAX_BARE_BYTES {
         card.name = clip(&card.name);
     }
     let mut room = MAX_PAGE_BYTES.saturating_sub(json_len(serde_json::to_vec(&card))?);
-    let mut share = room / 4;
-    room -= share;
-    for alias in e.aliases {
-        if takes(&mut share, serde_json::to_vec(&alias))? {
-            card.aliases.push(alias);
-        } else {
-            card.aliases_cut = true;
-        }
-    }
-    room += share;
-    share = room / 3;
+    (card.aliases, card.aliases_cut) = aliases(&mut room, e.aliases)?;
+    let mut share = room / 3;
     room -= share;
     for id in disputes(store, &card.entity)? {
         let Some(item) = digest_item(store, id)? else {
@@ -192,7 +211,7 @@ fn disputes(store: &Store, entity: &str) -> Result<Vec<i64>, StoreError> {
 }
 
 /// The attributes of the person `entity` with a current fact at `now`, by name, each with the
-/// places of those facts.
+/// places of those facts, the value's first.
 fn attributes(
     store: &Store,
     entity: &str,
@@ -224,19 +243,46 @@ fn attributes(
             _ => out.push((attribute, vec![place])),
         }
     }
+    for (_, places) in &mut out {
+        sort::sort(places);
+    }
     Ok(out)
 }
 
-/// The item of `attribute`: the fact of the first of `places` in their order, the others after it
-/// as candidates; none without places.
+/// Whether the value of `attribute`, the first of `places`, may be out of date at `now`.
+fn unconfirmed(attribute: &str, places: &[Place], now: UnixTime) -> bool {
+    let stale = places.first().is_some_and(|(Reverse((_, stated, ..)), _)| {
+        now.saturating_sub(*stated) > i64::from(STALE_SECONDS)
+    });
+    stale && nature(attribute) != Nature::Lasting
+}
+
+/// The current facts of the person `entity` at `now` under an attribute the card labels
+/// `unconfirmed`: its value and the other candidates, which are less trusted or older.
+pub(crate) fn unconfirmed_facts(
+    store: &Store,
+    entity: &str,
+    now: UnixTime,
+) -> Result<Vec<FactId>, ApiError> {
+    let mut out = Vec::new();
+    for (attribute, places) in attributes(store, entity, now)? {
+        if unconfirmed(&attribute, &places, now) {
+            out.extend(places.into_iter().map(|(_, id)| id));
+        }
+    }
+    Ok(out)
+}
+
+/// The item of `attribute`: the fact of the first of `places`, the others after it as candidates;
+/// none without places.
 fn value(
     store: &Store,
     attribute: String,
-    mut places: Vec<Place>,
+    places: Vec<Place>,
     conflicts: bool,
     now: UnixTime,
 ) -> Result<Option<c7::PersonAttribute>, ApiError> {
-    sort::sort(&mut places);
+    let unconfirmed = unconfirmed(&attribute, &places, now);
     let mut places = places.into_iter();
     let Some((Reverse((_, stated, ..)), first)) = places.next() else {
         return Ok(None);
@@ -244,8 +290,7 @@ fn value(
     let mut item = c7::PersonAttribute {
         fact: wired(store, found(store, &first)?, conflicts)?,
         stated_at: as_f64(stated),
-        unconfirmed: now.saturating_sub(stated) > i64::from(STALE_SECONDS)
-            && nature(&attribute) != Nature::Lasting,
+        unconfirmed,
         attribute,
         others: Vec::new(),
         others_cut: false,

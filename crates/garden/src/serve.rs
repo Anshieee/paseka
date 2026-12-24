@@ -714,6 +714,7 @@ enum Method {
     ForgetDone,
     Reconcile(ReconcileMethod),
     Merge(MergeMethod),
+    Summary(SummaryMethod),
     Places(PlacesMethod),
 }
 
@@ -735,6 +736,13 @@ enum MergeMethod {
     Undo,
     Split,
     SplitUndo,
+}
+
+/// A C7 method of the summaries of people (ADR-0199).
+#[derive(Clone, Copy, Debug)]
+enum SummaryMethod {
+    Take,
+    Done,
 }
 
 /// A C7 method of the places bed.
@@ -775,6 +783,8 @@ impl Method {
             "merge_undo" => Self::Merge(MergeMethod::Undo),
             "split" => Self::Merge(MergeMethod::Split),
             "split_undo" => Self::Merge(MergeMethod::SplitUndo),
+            "summary_take" => Self::Summary(SummaryMethod::Take),
+            "summary_done" => Self::Summary(SummaryMethod::Done),
             "places_search" => Self::Places(PlacesMethod::Search),
             "places_write" => Self::Places(PlacesMethod::Write),
             "places_verdict" => Self::Places(PlacesMethod::Verdict),
@@ -948,6 +958,7 @@ impl<C: Clock> Server<C> {
             }
             Method::Reconcile(m) => return self.reconcile(m, body, now),
             Method::Merge(m) => return self.merge(m, body, now),
+            Method::Summary(m) => summaries(g, m, body, now)?,
             Method::Places(m) => places(g, m, body, now)?,
             Method::Dated => {
                 let req: c7::DatedRequest = serde_json::from_slice(body).map_err(invalid)?;
@@ -1286,6 +1297,26 @@ fn content_length<'a>(lines: impl Iterator<Item = &'a str>) -> Result<usize, Ref
 
 fn bad(message: &'static str) -> Refused {
     Refused::Answer(ErrorCode::InvalidRequest, message)
+}
+
+/// Runs `method` of the summaries of people on `g` at `now`; `Err` is a C7 `Error` reply.
+fn summaries(
+    g: &mut Garden,
+    method: SummaryMethod,
+    body: &[u8],
+    now: UnixTime,
+) -> Result<serde_json::Result<Vec<u8>>, Reply> {
+    let invalid = |_| error(ErrorCode::InvalidRequest, "body is not the method input");
+    Ok(match method {
+        SummaryMethod::Take => {
+            let req: c7::SummaryTakeRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_summary_take(&req, now).map_err(|e| failure(&e))?)
+        }
+        SummaryMethod::Done => {
+            let req: c7::SummaryDoneRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_summary_done(&req, now).map_err(|e| failure(&e))?)
+        }
+    })
 }
 
 /// Runs the places bed's `method` on `g` at `now`; `Err` is a C7 `Error` reply.

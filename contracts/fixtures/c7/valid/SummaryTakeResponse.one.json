@@ -1,0 +1,29 @@
+{
+  "people": [
+    {
+      "entity": "bob-sample",
+      "name": "Bob Sample",
+      "aliases": [
+        "Bob"
+      ],
+      "aliases_cut": false,
+      "owner": false,
+      "facts": [
+        {
+          "fact": "Bob Sample sails on weekends.",
+          "entity": "bob-sample",
+          "valid_from": 1700000000,
+          "source_ref": "msg:42",
+          "score": 0,
+          "fact_id": "f7",
+          "kind": "person",
+          "source_kind": "owner",
+          "proof_count": 1
+        }
+      ],
+      "facts_cut": false,
+      "basis": "5f0c"
+    }
+  ],
+  "more": true
+}

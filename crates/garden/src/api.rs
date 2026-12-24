@@ -5,7 +5,8 @@
 //! and `garden_merge_done` with the owner's `garden_merge_review` and `garden_merge_undo`, the
 //! split of an entity `garden_split` and its `garden_split_undo`, the owner's `garden_forget`,
 //! `garden_dated`, `garden_people`, `garden_person`, `garden_person_facts` and
-//! `garden_person_important`, the places bed's search `garden_places_search` and its writes
+//! `garden_person_important`, the summaries of people `garden_summary_take` and
+//! `garden_summary_done`, the places bed's search `garden_places_search` and its writes
 //! `garden_places_write`, `garden_places_verdict` and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
 //! forgotten, marked `unprocessed`; search also with the processed records of curated documents
@@ -41,6 +42,7 @@ use crate::search::{self, PointerGate, SearchError, SearchParams, Searcher, is_t
 use crate::store::{
     ForgetRef, Indexed, SeedRecord, SplitInto, SplitOrder, Store, StoreError, Writer,
 };
+use crate::summary;
 use crate::wire::c7;
 
 /// What a retriever found, and whether it comes from the lexical side alone because the dense
@@ -310,6 +312,8 @@ pub const MAX_MERGE_TAKE_BYTES: usize = 768 * 1024;
 pub const MAX_MERGE_ITEM_BYTES: usize = 128 * 1024;
 /// Facts of one `split` at most.
 pub const MAX_SPLIT_FACTS: usize = 1000;
+/// Characters of the `model` and of the `prompt_version` of a `summary_done` at most.
+const MAX_AUTHOR: usize = 200;
 /// Bytes of a `forget` provenance at most.
 const MAX_PROVENANCE: usize = 64;
 /// Places of a `places_write` batch at most.
@@ -379,6 +383,12 @@ impl std::error::Error for ApiError {}
 impl From<StoreError> for ApiError {
     fn from(e: StoreError) -> Self {
         Self::Store(e)
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Store(e.into())
     }
 }
 
@@ -1336,7 +1346,7 @@ impl<R: Retriever> Garden<R> {
         req: &c7::PeopleRequest,
         now: UnixTime,
     ) -> Result<c7::PeopleResponse, ApiError> {
-        Ok(people::people(self.conn.read(), req, now)?)
+        people::people(self.conn.read(), req, now)
     }
 
     /// The card of a person at `now` (ADR-0199). Reads only.
@@ -1389,6 +1399,58 @@ impl<R: Retriever> Garden<R> {
             entity: live.0,
             important: req.important,
         })
+    }
+
+    /// Night stage: the people whose summary is due at `now` with the facts it may rest on
+    /// (ADR-0199 section 7). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// Failures of the store.
+    pub fn garden_summary_take(
+        &self,
+        req: &c7::SummaryTakeRequest,
+        now: UnixTime,
+    ) -> Result<c7::SummaryTakeResponse, ApiError> {
+        summary::take(self.conn.read(), req, now)
+    }
+
+    /// Night stage: stores or refuses each summary of `req` at `now` in its own unit of work, in
+    /// the request's order (ADR-0199 section 7).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Invalid`] for no summaries or more than 100 and for a blank or over-long
+    /// `model` or `prompt_version`, before any is stored; failures of the store, which leave the
+    /// summaries before them stored.
+    pub fn garden_summary_done(
+        &mut self,
+        req: &c7::SummaryDoneRequest,
+        now: UnixTime,
+    ) -> Result<c7::SummaryDoneResponse, ApiError> {
+        if req.items.is_empty() || req.items.len() > summary::MAX_BATCH {
+            return Err(ApiError::Invalid(format!(
+                "`items` holds 1 to {} summaries",
+                summary::MAX_BATCH
+            )));
+        }
+        for (field, text) in [
+            ("model", &req.model),
+            ("prompt_version", &req.prompt_version),
+        ] {
+            if text.trim().is_empty() || text.chars().count() > MAX_AUTHOR {
+                return Err(ApiError::Invalid(format!(
+                    "`{field}` holds 1 to {MAX_AUTHOR} characters"
+                )));
+            }
+        }
+        let by = (req.model.as_str(), req.prompt_version.as_str());
+        let mut store = self.conn.write();
+        let mut items = Vec::with_capacity(req.items.len());
+        for item in &req.items {
+            items.push(summary::write(&mut store, item, by, now)?);
+        }
+        Ok(c7::SummaryDoneResponse { items })
     }
 
     /// Reverses one entity merge at `now` for the owner ([`merge::undo`]).

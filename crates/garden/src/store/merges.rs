@@ -17,6 +17,7 @@ use super::visibility::{LinkReason, link, same_visibility};
 use super::{OWNER, Store, StoreError, invalid};
 use crate::decisions::{DecisionKind, merge_payload, owner_asked, record};
 use crate::model::{Attrs, Entity, EntityId, EntityKind, Fact, FactId, UnixTime};
+use crate::summary;
 
 /// Who asked for a merge and why, as its journal row records it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -894,8 +895,8 @@ fn clashes(
 }
 
 /// Closes each of `moving`, current versions about `from`, at `at` and writes its copy on `into`
-/// with its sources, vectors, pin and place in the judge's queue; the copies, in order. A copy
-/// is linked to each current fact of `into` with its attribute, overlapping validity and another
+/// with its sources, vectors, pin and place in the judge's queue; the copies, in order. The stored
+/// summaries of both entities are dropped, also when no fact moves. A copy is linked to each current fact of `into` with its attribute, overlapping validity and another
 /// visibility; [`StoreError::Invalid`] naming every pair of the same visibility.
 pub(super) fn move_facts(
     tx: &Connection,
@@ -920,6 +921,7 @@ pub(super) fn move_facts(
             pairs.join(", ")
         ));
     }
+    summary::drop_of(tx, [from, into])?;
     let mut copies = Vec::with_capacity(moving.len());
     for (name, f) in moving {
         let mut c = f.clone();
