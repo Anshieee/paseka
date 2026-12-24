@@ -7,11 +7,11 @@ import time
 import pytest
 from fake_gateway import answer
 from test_gate_latency import unpublished
-from test_hive import env, hive_cli, mk, run_of, events_of  # noqa: F401
+from test_hive import env, hive_cli, mk, run_of, events_of, ticks_before  # noqa: F401
 from test_judge import in_check, settle, waiting
 from test_turn_card import (turns, register, reply, engine_state, worker_runs, client_calls,  # noqa: F401
                             calls)
-from hive import api, store
+from hive import api
 
 QUESTION = 'Which of the two synthetic ledgers should the totals use?'
 ANSWER = 'Use the ledger named alpha.'
@@ -252,12 +252,7 @@ def test_no_tick_runs_while_a_question_an_answer_or_a_decision_moves_its_card(en
     disputed = in_check(conn)
     settle(d)
     asking, _ = running_head(cfg, conn, d)
-    ticks, move = [], store.cas_card
-
-    def tick_meanwhile(*args, **fields):
-        ticks.append(d.tick())
-        return move(*args, **fields)
-    monkeypatch.setattr(store, 'cas_card', tick_meanwhile)
+    ticks = ticks_before(monkeypatch, d, 'cas_card')
     d.ask(asking, QUESTION, 'worker')
     d.answer(asking, ANSWER)
     d.resolve(disputed, 'accept')

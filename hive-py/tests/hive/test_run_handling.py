@@ -1,7 +1,6 @@
 """What the dispatcher makes of a finished run: the card's next state, its whole events and feedback, the cooldown and
 outage records and the number `tick` adds to `advanced`; and what an acceptance command runs with and leaves."""
 import hashlib
-import json
 import os
 from pathlib import Path
 
@@ -118,6 +117,20 @@ def test_a_head_that_exited_on_its_overload_stop_is_requeued_in_its_round(world)
     ended(world, rid, -15, None, 'stopped by SIGTERM')
     assert handled(conn, d, cid) == (1, [('overload_requeue', {'run': rid, 'round': 1, 'role': 'worker'})])
     assert api.card_row(conn, cid)['state'] == 'queued'
+
+
+def test_a_report_that_quotes_no_clarification_gets_all_of_them_back_with_their_authors(world):
+    _, conn, d, _ = world
+    cid = mk(conn, '[ok] clarified')
+    steers = [api.steer(conn, cid, text, actor=by) for text, by in (('use metres', 'owner'), ('round up', 'secretary'))]
+    rid = started(world, cid)
+    ended(world, rid)
+    assert handled(conn, d, cid) == (1, [
+        ('steer_check', {'run': rid, 'round': 1, 'fresh_report': True, 'missing': steers, 'acknowledged': []}),
+        ('retry', {'round': 1, 'reason': f'round 1 report does not quote clarification(s) {steers}'})])
+    assert api.card_row(conn, cid)['feedback'] == (
+        'REPORT.md did not quote these owner clarifications. Apply each one and quote it verbatim in REPORT.md:\n\n'
+        'From owner:\nuse metres\n\nFrom secretary:\nround up')
 
 
 def test_a_failed_script_names_its_outcome_when_it_left_no_error(world, tmp_path):
@@ -498,8 +511,11 @@ def test_cards_that_meet_one_outage_wait_in_one_episode(world):
         assert [e['data'] for e in events_of(conn, cid, 'provider_outage_wait')] == [
             {'run': rid, 'round': 1, 'vendors': ['claude', 'codex']}]
         assert api.card_row(conn, cid)['state'] == 'queued'
-    [row] = conn.execute("SELECT payload FROM outbox WHERE kind='provider_outage'").fetchall()
-    assert json.loads(row['payload'])['episode'] == store.meta_get(conn, 'provider_outage_episode')[0]
+    [row] = conn.execute("SELECT card_id, payload FROM outbox WHERE kind='provider_outage'").fetchall()
+    episode = store.meta_get(conn, 'provider_outage_episode')[0]
+    assert row['card_id'] in cids
+    assert row['payload'] == (f'{{"card_id": "{row["card_id"]}", "episode": "{episode}", "source": "hive", '
+                              '"transition": "outage", "vendors": ["claude", "codex"]}')
 
 
 # ── a reviewer run ───────────────────────────────────────────────────────

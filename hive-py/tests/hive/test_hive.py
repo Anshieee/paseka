@@ -1,4 +1,5 @@
 """Hive engine tests with fake heads (no model calls, no live DB/inbox)."""
+import contextlib
 import json
 import datetime as dt
 import errno
@@ -1348,6 +1349,30 @@ def record_spawns(d):
     spawned = []
     d.spawn = lambda run_id, workdir: spawned.append(run_id)
     return spawned
+
+
+def before_next_lock(monkeypatch, action):
+    """`action` runs once, just before the next write transaction of the store takes its lock."""
+    tx, waiting = store.tx, [action]
+
+    @contextlib.contextmanager
+    def locked(conn, *args, **kwargs):
+        if waiting:
+            waiting.pop()()
+        with tx(conn, *args, **kwargs) as c:
+            yield c
+    monkeypatch.setattr(store, 'tx', locked)
+
+
+def ticks_before(monkeypatch, d, write):
+    """What a tick of `d` returns each time the store function `write` is about to run."""
+    ticks, real = [], getattr(store, write)
+
+    def tick_first(*args, **kwargs):
+        ticks.append(d.tick())
+        return real(*args, **kwargs)
+    monkeypatch.setattr(store, write, tick_first)
+    return ticks
 
 
 def test_waiting_card_is_blocked_without_finishing_or_heads(env):

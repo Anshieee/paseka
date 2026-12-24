@@ -108,6 +108,8 @@ class Dispatcher:
         self._urgent_host_limit = None
         self._floors_ok = False
         self._nudged_at = None
+        # A candidate of the current launch found no room (launch_room).
+        self._launch_exhausted = False
         # Runs whose unit stop failed in this tick: wake_after_processes tries each once per tick (advance runs twice).
         self._stop_failed = set()
 
@@ -1632,7 +1634,7 @@ class Dispatcher:
         Reads the units' cgroups and /proc only; never stops a head. A running turn, which has no unit, is nudged on
         its own running time, each nudge one `steer JOB` of the engine client (nudge_turns). Returns the number of
         nudges journaled."""
-        section = self.cfg.get('head_wait_nudge') or wait_nudge.config(self.cfg)
+        section = self.cfg['head_wait_nudge']
         now = self.clock()
         if not section['interval_s'] or (self._nudged_at is not None and now - self._nudged_at < wait_nudge.CHECK_S):
             return 0
@@ -1897,7 +1899,7 @@ class Dispatcher:
         """Stop the newest urgent-lane head runs while the lane is overloaded (head_room of an urgent start below
         zero), counting runs already stopping as gone; handle_run requeues each card when its run ends. A turn card's
         run is stopped by its engine client's `cancel`, asked again each tick until it answers. An ordinary run or a
-        panel member is never stopped. Returns the runs stopped."""
+        panel member is never stopped."""
         rows = self.conn.execute(f"""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
             WHERE r.status IN ('starting','running') AND c.lane=? AND {api.HEAD_SLOT}
             AND r.member IS NULL AND {api.URGENT_RUN} ORDER BY r.started_at DESC, r.id DESC""", (lane.name,)).fetchall()
@@ -1906,7 +1908,6 @@ class Dispatcher:
             if r['vendor'] == store.ENGINE:
                 self.stop_turn(r, 'stopped for overload')
         over = -self.head_room(lane, urgent=True) - len(stopping)
-        n = 0
         for r in [r for r in rows if not self.stopped_for_overload(r)][:max(0, over)]:
             with store.tx(self.conn):
                 cur = self.conn.execute('SELECT * FROM runs WHERE id=?', (r['id'],)).fetchone()
@@ -1920,7 +1921,6 @@ class Dispatcher:
                                   (self.clock(), cur['id']))
             if cur['vendor'] == store.ENGINE:
                 self.stop_turn(cur, 'stopped for overload')
-                n += 1
                 continue
             self.kill(cur)
             if not self.alive(cur):
@@ -1928,8 +1928,6 @@ class Dispatcher:
                     self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, outcome='interrupted',
                                          error='stopped for overload' WHERE id=? AND status='running'""",
                                       (self.clock(), cur['id']))
-            n += 1
-        return n
 
     def stopped_for_overload(self, r):
         return self.conn.execute("""SELECT 1 FROM events WHERE card_id=? AND kind='overload_stop'
@@ -1954,20 +1952,18 @@ class Dispatcher:
             return self.urgent_room()
         # A detached gate can finish between two candidates. Once a higher-class
         # candidate was refused, defer lower classes to the next tick as well.
-        if getattr(self, '_launch_exhausted', False) and getattr(self, '_launching', False):
+        if self._launch_exhausted:
             return False
         room = self.resource_room()
-        if not room and getattr(self, '_launching', False):
+        if not room:
             self._launch_exhausted = True
         return room
 
     def launch(self):
-        self._launch_exhausted = False
-        self._launching = True
         try:
             return self.launch_ordered()
         finally:
-            self._launching = False
+            self._launch_exhausted = False
 
     def launch_ordered(self):
         launched = []

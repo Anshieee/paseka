@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from test_hive import env, live, mk, run_of, events_of, workers, tick_until_terminal, deliveries, run_until
+from test_hive import before_next_lock, env, live, mk, run_of, events_of, workers, tick_until_terminal, deliveries, run_until
 from hive import api, heads, live as live_session, store
 
 FAKE = Path(__file__).with_name('fake_live_head.py')
@@ -292,3 +292,86 @@ def test_claude_session_task_ending_inside_a_turn_needs_no_new_turn():
     s.observe(tasks_changed('bg-2', 'bg-3'))  # a child's task list of another session is not the head's
     s.observe({**tasks_changed(), 'session_id': 'child'})
     assert s.tasks == {'bg-2', 'bg-3'}
+
+
+SENT = 1000  # when `steered` posts its steers
+
+
+def running_heads(env, count, live_input=True):
+    """([(card, run)], the runs the dispatcher stops) of `count` running heads without a process, each with or without
+    a live input channel."""
+    cfg, conn, d = env
+    enable(cfg, 'claude')
+    cfg['vendors']['claude']['live_input'] = live_input
+    cfg['concurrency'] = count
+    d.spawn = lambda *args: None
+    killed = []
+    d.kill = lambda r: killed.append(r['id'])
+    cards = [mk(conn, f'[ok] head {n}', assignee='claude', executors=heads.executors(cfg)) for n in range(count)]
+    d.tick()
+    conn.execute("UPDATE runs SET status='running'")
+    return [(cid, run_of(conn, cid, 1)['id']) for cid in cards], killed
+
+
+def steered(conn, cid, at=SENT):
+    """The id of a steer of the card posted at `at`."""
+    sid = api.steer(conn, cid, 'use metres', actor='owner')
+    conn.execute('UPDATE events SET at=? WHERE id=?', (at, sid))
+    return sid
+
+
+@pytest.mark.parametrize('live_input,waited,error,reason', [
+    (True, 1, 'input refused', 'input refused'), (True, 2, None, 'live input acknowledgement timed out'),
+    (False, 0, None, 'head has no live input channel')], ids=['refused', 'grace-over', 'one-shot'])
+def test_every_head_that_cannot_take_its_steer_is_stopped_with_the_reason_journaled(env, live_input, waited, error,
+                                                                                    reason):
+    """A refused input is not waited for; the grace of 2 s is over when it has passed."""
+    _, conn, d = env
+    running, killed = running_heads(env, 2, live_input)
+    steers = {cid: steered(conn, cid) for cid, _ in running}
+    if error is not None:
+        for cid, rid in running:
+            store.event(conn, cid, 'steer_live_failed', {'run': rid, 'error': error}, actor='runner')
+    d.clock = lambda: SENT + waited
+    assert d.stop_for_steers() == 2
+    assert sorted(killed) == [rid for _, rid in running]
+    for cid, rid in running:
+        assert [e['data'] for e in events_of(conn, cid, 'steer_restart')] == [
+            {'run': rid, 'steers': [steers[cid]], 'reason': reason}]
+
+
+# The order in which a pass reads the runs is open: a head that is passed over stands on each side of the one to stop.
+
+def test_a_head_without_a_steer_or_within_its_grace_does_not_keep_another_from_its_stop(env):
+    _, conn, d = env
+    [(waiting, _), _, (late, stopped), _, (waiting_too, _)], killed = running_heads(env, 5)
+    for cid, at in ((waiting, SENT + 1), (late, SENT), (waiting_too, SENT + 1)):
+        steered(conn, cid, at)
+    d.clock = lambda: SENT + 2
+    assert d.stop_for_steers() == 1
+    assert killed == [stopped]
+
+
+def test_heads_without_a_steer_around_a_steered_one_do_not_keep_it_from_its_stop(env):
+    _, conn, d = env
+    [_, (cid, rid), _], killed = running_heads(env, 3, live_input=False)
+    steered(conn, cid)
+    assert (d.stop_for_steers(), killed) == (1, [rid])
+
+
+@pytest.mark.parametrize('meanwhile', ['ends', 'acknowledges'])
+def test_a_head_that_is_done_with_its_steer_before_the_lock_is_passed_over(env, monkeypatch, meanwhile):
+    _, conn, d = env
+    running, killed = running_heads(env, 3)
+    steers = {cid: steered(conn, cid) for cid, _ in running}
+    d.clock = lambda: SENT + 2
+
+    def settle_the_outer_two():
+        for cid, rid in (running[0], running[2]):
+            if meanwhile == 'ends':
+                conn.execute("UPDATE runs SET status='exited' WHERE id=?", (rid,))
+            else:
+                store.event(conn, cid, 'steer_live', {'run': rid, 'steer': steers[cid]}, actor='runner')
+    before_next_lock(monkeypatch, settle_the_outer_two)
+    assert d.stop_for_steers() == 1
+    assert killed == [running[1][1]]

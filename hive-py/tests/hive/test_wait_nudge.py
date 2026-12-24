@@ -1,9 +1,10 @@
 """The wait nudge: a head that runs one command for `head_wait_nudge.interval_s` gets a nudge, again every interval
 while that command runs, and is never stopped for it (hive/wait_nudge.py)."""
+import json
 import shutil
 
 import pytest
-from test_hive import env, live, mk, run_of, events_of, tick_until_terminal  # noqa: F401
+from test_hive import before_next_lock, env, live, mk, run_of, events_of, tick_until_terminal  # noqa: F401
 from test_inspect import proc, unit, running, NOW, UPTIME
 from test_live_steer import enable, wait_for
 from test_liveness import manager
@@ -25,10 +26,14 @@ def uptime(tmp_path, value):
 def head(tmp_path, command_pid=502, age=1300, argv=('/bin/bash', '-c', 'until false; do sleep 60; done')):
     """runner 500 → head 501 → the command it waits on, in unit hive-run-9; the command started `age` seconds ago."""
     manager(tmp_path / 'cg')
-    proc(tmp_path, 500, 1, ['python', '-m', 'hive.runner'], 3000)
-    proc(tmp_path, 501, 500, ['vendor-cli', '--print'], 2990)
-    proc(tmp_path, command_pid, 501, list(argv), age)
-    unit(tmp_path, 'hive-run-9', [500, 501, command_pid])
+    head_unit(tmp_path, 'hive-run-9', 500, command_pid, age, argv)
+
+
+def head_unit(tmp_path, name, runner, command_pid, age, argv):
+    proc(tmp_path, runner, 1, ['python', '-m', 'hive.runner'], 3000)
+    proc(tmp_path, runner + 1, runner, ['vendor-cli', '--print'], 2990)
+    proc(tmp_path, command_pid, runner + 1, list(argv), age)
+    unit(tmp_path, name, [runner, runner + 1, command_pid])
 
 
 def setup(env, tmp_path, **kw):
@@ -256,3 +261,59 @@ def test_a_refused_nudge_is_journaled_and_disables_nothing(env, live):
     assert not events_of(conn, cid, 'steer_live_failed') and not events_of(conn, cid, 'steer_stop')
     assert not events_of(conn, cid, 'wait_nudge_live')
     d.cancel(cid, reason='test over')
+
+
+def waiting_heads(env, tmp_path, *ages, started_at=NOW - 3000):
+    """(dispatcher, [(card, run)]) of one running head per age, each waiting on a command that old in its own unit."""
+    cfg, conn, _ = env
+    manager(tmp_path / 'cg')
+    cards = []
+    for n, age in enumerate(ages):
+        runner = 500 + 10 * n
+        head_unit(tmp_path, f'hive-run-{n}', runner, runner + 2, age, ['sleep', '3600'])
+        cid = mk(conn, f'waits {n}')
+        cards.append((cid, running(conn, cid, f'hive-run-{n}', runner)))
+    conn.execute('UPDATE runs SET started_at=?', (started_at,))
+    return dispatcher.Dispatcher(cfg, conn, limits_fetcher=lambda c: {}, clock=Clock(NOW), cgroup_root=tmp_path / 'cg',
+                                 proc_root=tmp_path / 'proc'), cards
+
+
+def test_every_head_past_the_interval_is_nudged_between_heads_that_are_not(env, tmp_path):
+    _, conn, _ = env
+    d, cards = waiting_heads(env, tmp_path, 100, 1300, 1300, 100)
+    assert d.nudge_waits() == 2
+    assert [len(nudges(conn, cid)) for cid, _ in cards] == [0, 1, 1, 0]
+
+
+def test_a_head_that_ends_before_its_nudge_is_written_does_not_keep_the_next_one_from_its_own(env, tmp_path, monkeypatch):
+    """The query's order is open, so an ended head stands on each side of the running one."""
+    _, conn, _ = env
+    d, cards = waiting_heads(env, tmp_path, 1300, 1300, 1300)
+    before_next_lock(monkeypatch, lambda: conn.execute("UPDATE runs SET status='exited' WHERE id IN (?,?)",
+                                                       (cards[0][1], cards[2][1])))
+    assert d.nudge_waits() == 1
+    assert [len(nudges(conn, cid)) for cid, _ in cards] == [0, 1, 0]
+
+
+@pytest.mark.parametrize('ran,count', [(1199, 0), (1200, 1)])
+def test_only_a_run_as_old_as_the_interval_is_looked_at(env, tmp_path, ran, count):
+    d, _ = waiting_heads(env, tmp_path, 1300, started_at=NOW - ran)
+    assert d.nudge_waits() == count
+
+
+def test_the_processes_are_looked_at_again_after_a_minute_even_when_nothing_was_due(env, tmp_path):
+    _, conn, d, clock, cid, _ = setup(env, tmp_path, age=100)
+    assert d.nudge_waits() == 0
+    uptime(tmp_path, UPTIME + 1200)
+    clock.now += wait_nudge.CHECK_S - 1
+    assert d.nudge_waits() == 0
+    clock.now += 1
+    assert d.nudge_waits() == 1
+    assert len(nudges(conn, cid)) == 1
+
+
+def test_the_nudge_of_a_head_with_a_live_channel_says_so(env, tmp_path):
+    _, conn, d, _, cid, _ = setup(env, tmp_path)
+    (tmp_path / 'run' / 'job.json').write_text(json.dumps({'live_input': True}))
+    assert d.nudge_waits() == 1
+    assert [n['live'] for n in nudges(conn, cid)] == [True]

@@ -150,3 +150,13 @@ def test_head_prompt_forbids_stub_result_line(env):
     cfg, _, _ = env
     context = heads.workspace_context(cfg, {'deny_tools': []})
     assert 'Never write a result line' in context and 'detached' in context
+
+
+def test_the_refusal_says_which_line_reads_as_unfinished(env):
+    _, conn, d = env
+    cid = in_check(conn, acceptance='true')
+    conn.execute("UPDATE runs SET report='RESULT: waiting for the suite' WHERE card_id=?", (cid,))
+    assert d.gate(api.card_row(conn, cid)) == 1
+    assert api.card_row(conn, cid)['feedback'].startswith(
+        'Gate refused: the RESULT line of the report reads as an unfinished placeholder (marker «waiting»): '
+        "'RESULT: waiting for the suite'. ")

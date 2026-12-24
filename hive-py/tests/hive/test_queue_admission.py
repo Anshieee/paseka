@@ -635,3 +635,18 @@ def test_detached_gate_of_an_urgent_card_never_takes_the_pressure_bypass(env, tm
     assert list(launched(conn)) == [urgent] and claim(conn, urgent)['bypass'] == 'pressure'
     assert not gates and conn.execute('SELECT count(*) FROM gate_jobs').fetchone()[0] == 0
     assert api.card_row(conn, watchdog)['state'] == 'check'
+
+
+def test_a_card_refused_for_room_holds_the_rest_of_its_class_until_the_next_launch(env, monkeypatch):
+    _, conn, d = no_spawn(env, monkeypatch)
+    cards = [mk(conn, f'background {n}') for n in range(2)]
+    conn.execute("UPDATE cards SET state='queued'")
+    asked = []
+
+    def a_gate_ends_after_the_first_look():
+        asked.append(1)
+        return len(asked) > 1
+    monkeypatch.setattr(d, 'resource_room', a_gate_ends_after_the_first_look)
+    assert (d.launch(), len(asked)) == ([], 1)
+    assert len(d.launch()) == 2
+    assert set(launched(conn)) == set(cards)

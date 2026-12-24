@@ -66,6 +66,20 @@ def test_a_tick_returns_and_stores_what_it_did(env):  # noqa: F811
     assert store.meta_get(conn, 'dispatcher_tick')[0] == summary
 
 
+def test_what_only_the_second_pass_of_a_tick_moves_raises_its_count(world):  # noqa: F811
+    """The first pass queues the card, the second handles the run that ended as soon as it was launched."""
+    _, conn, d, runs = world
+    mk(conn, '[ok] instant')
+    launch = d.spawn
+
+    def run_at_once(rid, workdir):
+        launch(rid, workdir)
+        runs.claim(rid)
+        runs.end(rid, 0, None, 'RESULT: done', 'file')
+    d.spawn = run_at_once
+    assert d.tick()['advanced'] == 2
+
+
 # ── reaping ──────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize('configured,grace', [(None, 90), (30, 30)])
@@ -250,6 +264,14 @@ def test_advance_adds_what_each_step_did_to_the_runs_it_stops(world, tmp_path, m
     d.kill = lambda run: None
     due(world, tmp_path, monkeypatch)
     assert d.advance() == 1 + count
+
+
+@pytest.mark.parametrize('due', [due_gate, due_judge])
+def test_one_pass_counts_every_check_it_starts(world, tmp_path, monkeypatch, due):  # noqa: F811
+    _, _, d, _ = world
+    due(world, tmp_path, monkeypatch)
+    due(world, tmp_path, monkeypatch)
+    assert d.schedule_checks() == 2
 
 
 # ── dependencies and epics ───────────────────────────────────────────────

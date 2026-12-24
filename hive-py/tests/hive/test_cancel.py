@@ -4,10 +4,13 @@ import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
-from test_hive import env, mk, kinds  # noqa: F401
-from hive import api, store
+from test_hive import Clock, before_next_lock, env, events_of, mk, kinds, ticks_before  # noqa: F401
+from test_inspect import running
+from test_judge import in_check
+from hive import api, dispatcher, store
 
 
 @pytest.mark.parametrize('state,waiting', [('created',None),('queued',None),('running',None),
@@ -197,22 +200,14 @@ def test_cancel_invalidates_unclaimed_runner(env):
 
 
 def test_cancel_uses_pid_of_runner_claimed_after_scan(env, monkeypatch):
-    from contextlib import contextmanager
     _, conn, d = env
     cid = mk(conn, '[ok] claim race')
     conn.execute("UPDATE cards SET state='cancelled' WHERE id=?", (cid,))
     conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at)
                     VALUES(?,1,'worker','codex','fake','low',1,'test','starting',?)""", (cid,time.time()))
     proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)
-    original_tx, claimed = store.tx, []
-    @contextmanager
-    def claim_before_stop(db):
-        if not claimed:
-            db.execute("UPDATE runs SET status='running',pid=? WHERE card_id=?", (proc.pid,cid))
-            claimed.append(True)
-        with original_tx(db):
-            yield db
-    monkeypatch.setattr(store, 'tx', claim_before_stop)
+    before_next_lock(monkeypatch, lambda: conn.execute("UPDATE runs SET status='running',pid=? WHERE card_id=?",
+                                                       (proc.pid, cid)))
     try:
         d.stop_cancelled_runs(cid, wait=True)
         assert proc.wait(timeout=1) == -signal.SIGTERM
@@ -220,3 +215,138 @@ def test_cancel_uses_pid_of_runner_claimed_after_scan(env, monkeypatch):
         if proc.poll() is None:
             proc.kill()
         proc.wait()
+
+
+def test_a_cancel_without_a_reason_journals_the_whole_move_and_ends_the_wait_for_an_executor(env):
+    _, conn, d = env
+    cid = mk(conn, '[ok] waits for its executor')
+    conn.execute("UPDATE cards SET state='queued', executor_wait=? WHERE id=?",
+                 (json.dumps({'executor': 'claude', 'reason': 'disabled'}), cid))
+    assert d.cancel(cid) is True
+    assert d.cancel(cid) is False
+    assert [e['data'] for e in events_of(conn, cid, 'cancelled')] == [
+        {'reason': '', 'round': 0, 'previous_state': 'queued', 'previous_block_reason': None}]
+    card = api.card_row(conn, cid)
+    assert (card['result'], card['executor_wait']) == ('', None)
+
+
+CHANGED = 'card changed since cancellation plan'
+PROTECTED = 'steward cancellation is protected or missing version/reason'
+KEEPER = 'steward keeper changed since cancellation plan'
+
+
+@pytest.mark.parametrize('kw,message', [
+    ({'actor': 'worker'}, 'cancel actor must be owner, secretary or steward'),
+    ({'expected_version': 9}, CHANGED),
+    ({'actor': 'steward'}, PROTECTED),
+    ({'actor': 'steward', 'expected_version': 0, 'reason': ' '}, PROTECTED),
+    ({'actor': 'steward', 'expected_version': 0, 'keep_card': 'itself', 'keep_version': 0}, KEEPER),
+    ({'actor': 'steward', 'expected_version': 0, 'keep_card': 'cancelled', 'keep_version': 0}, KEEPER),
+    ({'actor': 'steward', 'expected_version': 0, 'keep_card': 'live', 'keep_version': 9}, KEEPER),
+    ({'steward_check': True}, 'steward reason no longer valid'),
+], ids=['actor', 'version', 'steward-version', 'steward-reason', 'keeps-itself', 'keeper-cancelled', 'keeper-version',
+        'steward-check'])
+def test_a_refused_cancel_says_why_and_leaves_the_card(env, kw, message):
+    _, conn, d = env
+    cid, live, cancelled = (mk(conn, f'[ok] {title}') for title in ('doubted', 'live', 'cancelled'))
+    conn.execute("UPDATE cards SET state='cancelled' WHERE id=?", (cancelled,))
+    kw = {'reason': 'obsolete', **kw}
+    if 'keep_card' in kw:
+        kw['keep_card'] = {'itself': cid, 'live': live, 'cancelled': cancelled}[kw['keep_card']]
+    with pytest.raises(api.CardError) as refused:
+        d.cancel(cid, **kw)
+    assert str(refused.value) == message
+    assert (api.card_row(conn, cid)['state'], kinds(conn, cid)) == ('created', ['created'])
+
+
+def test_a_failed_card_is_not_cancelled_without_a_reason(env):
+    _, conn, d = env
+    cid = mk(conn, '[ok] failed')
+    d.finish(api.card_row(conn, cid), 'blocked', 'worker failed twice')
+    with pytest.raises(api.CardError) as refused:
+        d.cancel(cid)
+    assert str(refused.value) == 'a reason is required to cancel a failed blocked card'
+
+
+def test_a_steward_check_judges_the_recheck_deadline_on_the_dispatchers_clock(env):
+    _, conn, d = env
+    d.clock = Clock()
+    cid = mk(conn, '[ok] rechecked', recheck_every=60, recheck_until=time.time() + 3600)
+    reason = 'steward: obsolete recheck; deadline expired'
+    with pytest.raises(api.CardError):
+        d.cancel(cid, reason, steward_check=True)
+    d.clock.offset = 7200
+    assert d.cancel(cid, reason, steward_check=True) is True
+
+
+def test_no_tick_runs_while_a_cancel_moves_its_card(env, monkeypatch):
+    _, conn, d = env
+    ticks = ticks_before(monkeypatch, d, 'cas_card')
+    d.cancel(mk(conn, '[ok] cancelled'))
+    assert ticks == [{'skipped': 'another dispatcher holds the lock'}]
+
+
+def running_card(conn, title, state='running'):
+    """(card, run) of a card in `state` whose head runs."""
+    cid = mk(conn, title)
+    rid = running(conn, cid, None, None)
+    conn.execute('UPDATE cards SET state=? WHERE id=?', (state, cid))
+    return cid, rid
+
+
+def stoppable(d):
+    """The ids of the runs the dispatcher stops, each of them alive until then."""
+    killed = []
+    d.kill = lambda r: killed.append(r['id'])
+    d.alive = lambda r: r['id'] not in killed
+    return killed
+
+
+def test_a_cancel_stops_and_publishes_only_its_own_card(env):
+    _, conn, d = env
+    killed = stoppable(d)
+    finished = mk(conn, '[ok] finished, not published yet')
+    d.finish(api.card_row(conn, finished), 'blocked', 'gate exit 1')
+    running_card(conn, '[ok] cancelled before, still exiting', 'cancelled')
+    cid, rid = running_card(conn, '[ok] cancelled now')
+    d.cancel(cid)
+    assert killed == [rid]
+    assert [r['card_id'] for r in conn.execute('SELECT card_id FROM outbox WHERE published_at IS NOT NULL')] == [cid]
+
+
+def test_a_head_that_exits_before_its_stop_does_not_keep_the_next_one_running(env, monkeypatch):
+    """The query's order is open, so an ended run stands on each side of the live one."""
+    _, conn, d = env
+    killed = stoppable(d)
+    first, live, last = (running_card(conn, f'[ok] cancelled {n}', 'cancelled')[1] for n in range(3))
+    before_next_lock(monkeypatch, lambda: conn.execute("UPDATE runs SET status='exited' WHERE id IN (?,?)", (first, last)))
+    d.stop_cancelled_runs()
+    assert killed == [live]
+
+
+def test_a_cancel_waits_60_seconds_for_the_head_to_exit_looking_every_tenth_of_one(env, monkeypatch):
+    _, conn, d = env
+    cid, rid = running_card(conn, '[ok] ignores its stop')
+    now, slept, looks = [1000.0], [], [1059.9, 1060.0]
+    monkeypatch.setattr(dispatcher, 'time', SimpleNamespace(time=time.time, monotonic=lambda: now[0], sleep=slept.append))
+
+    def alive(run):
+        if looks:
+            now[0] = looks.pop(0)
+            return True
+        return False
+    d.alive, d.kill = alive, lambda run: None
+    with pytest.raises(api.CardError) as gave_up:
+        d.cancel(cid)
+    assert str(gave_up.value) == f'cancelled {cid}; run {rid} has not exited; retry cancel'
+    assert slept == [0.1]
+    assert api.card_row(conn, cid)['state'] == 'cancelled'
+
+
+def test_a_cancel_does_not_signal_the_pid_of_an_exited_run_without_a_unit(env):
+    """Without a unit nothing says that the pid still belongs to the runner."""
+    _, conn, d = env
+    killed = stoppable(d)
+    cid = in_check(conn)
+    d.cancel(cid)
+    assert (api.card_row(conn, cid)['state'], killed) == ('cancelled', [])

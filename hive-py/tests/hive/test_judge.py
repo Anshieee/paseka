@@ -181,6 +181,8 @@ def test_a_rework_of_notes_only_is_a_done_with_the_notes(env, gateway):
     assert (card['state'], card['round'], card['result']) == ('done', 1, 'judge done with notes')
     [payload] = [json.loads(r['payload']) for r in conn.execute("SELECT payload FROM outbox WHERE card_id=?", (cid,))]
     assert payload['judge_notes'] == 'the issue ref is missing.'
+    assert [e['data'] for e in card['events'] if e['kind'] == 'judge'] == [
+        {'round': 1, 'route': 'judge-s1', 'verdict': 'done', 'reason': 'the issue ref is missing.'}]
 
 
 @pytest.mark.parametrize('text,split', [
