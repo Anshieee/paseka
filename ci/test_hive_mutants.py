@@ -91,8 +91,8 @@ class Convert(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def results(self, codes: dict[str, int | None],
-                failures: list[dict] | None = None) -> tuple[dict[str, str], list[str], list[str]]:
+    def results(self, codes: dict[str, int | None], failures: list[dict] | None = None,
+                modules: str = "") -> tuple[dict[str, str], list[str], list[str]]:
         """Outcome by mutant name, missed.txt and timeout.txt of a run with these exit codes and failures; without
         `failures`, KILLER failed twice under each mutant whose exit code is a failure of pytest."""
         if failures is None:
@@ -107,7 +107,7 @@ class Convert(unittest.TestCase):
         (mutated / "card.py.spans").write_text(json.dumps({"version": 1, "spans": SPANS}), encoding="utf-8")
         (staged / "failures.jsonl").write_text("".join(json.dumps(f) + "\n" for f in failures), encoding="utf-8")
         out = self.root / "shards" / "hive-mutants-01"
-        hive_mutants.convert(staged, out)
+        hive_mutants.convert(staged, out, modules)
         doc = json.loads((out / "outcomes.json").read_text(encoding="utf-8"))
         return ({o["scenario"]["Mutant"]["name"]: o["summary"] for o in doc["outcomes"]},
                 (out / "missed.txt").read_text(encoding="utf-8").splitlines(),
@@ -163,8 +163,8 @@ class Convert(unittest.TestCase):
         self.assertIn("## Failed by chance (2)\n", section)
         self.assertTrue(section.endswith(f"\n- `{UNSTABLE}`: 2\n- `{KILLER}`: 1\n"), section)
 
-    def test_an_entry_of_the_hives_list_explains_the_converted_mutant(self) -> None:
-        self.results({LIMIT: 33, MINUS: 1})
+    def summary_with_limit_listed(self) -> str:
+        """The merged summary of the converted results when the hive's list has the mutant LIMIT."""
         hive = self.root / "hive-py"
         (hive / "hive").mkdir(parents=True)
         (hive / "hive" / "card.py").write_text(SOURCE, encoding="utf-8")
@@ -174,7 +174,19 @@ class Convert(unittest.TestCase):
             'reason = "equal values are the same"\n', encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
             merge(self.root / "shards", self.root / "out", self.root)
-        summary = (self.root / "out" / "summary.md").read_text(encoding="utf-8")
+        return (self.root / "out" / "summary.md").read_text(encoding="utf-8")
+
+    def test_an_entry_is_stale_only_in_a_run_that_takes_its_function(self) -> None:
+        for modules, stale in (("card.py:label", 0), ("card.py:label card.py:limit", 1), ("card.py", 1),
+                               ("card.py:label card.py", 1), ("", 1)):
+            with self.subTest(modules=modules), tempfile.TemporaryDirectory() as tmp:
+                self.root = Path(tmp)
+                self.results({MINUS: 1}, modules=modules)
+                self.assertIn(f"## Stale entries of the lists ({stale})\n", self.summary_with_limit_listed())
+
+    def test_an_entry_of_the_hives_list_explains_the_converted_mutant(self) -> None:
+        self.results({LIMIT: 33, MINUS: 1})
+        summary = self.summary_with_limit_listed()
         self.assertIn("## Missed, unexplained (0)\n", summary)
         self.assertIn(f"- `hive-py/hive/card.py:7: no covering test: {LIMIT_CHANGE}`: equal values are the same\n", summary)
 
@@ -234,9 +246,32 @@ class Shards(unittest.TestCase):
         plan = hive_mutants.shards(self.hive / "hive", "card.py")
         self.assertEqual([self.names(s) for s in plan.values()], [["card.py:limit", "card.py:label"]])
 
+    def test_named_functions_only(self) -> None:
+        plan = hive_mutants.shards(self.hive / "hive", "long.py:step_4 card.py:label, long.py:step_1")
+        self.assertEqual([n for shard in plan.values() for n in self.names(shard)],
+                         ["card.py:label", "long.py:step_1", "long.py:step_4"])
+
+    def test_a_module_beside_its_function_is_taken_whole(self) -> None:
+        for modules in ("card.py card.py:label", "card.py:label card.py"):
+            with self.subTest(modules=modules):
+                plan = hive_mutants.shards(self.hive / "hive", modules)
+                self.assertEqual([self.names(s) for s in plan.values()], [["card.py:limit", "card.py:label"]])
+
+    def test_a_function_mutmut_cannot_mutate_stops_the_plan_by_name(self) -> None:
+        source = ("import functools\n\n\n@functools.cache\ndef cached():\n    return 1\n\n\n"
+                  "def outer():\n    def inner():\n        return 1\n    return inner()\n\n\n"
+                  "class Kind:\n    @property\n    def name(self):\n        return 'kind'\n")
+        (self.hive / "hive" / "odd.py").write_text(source, encoding="utf-8")
+        modules = "odd.py:outer odd.py:inner odd.py:cached odd.py:name odd.py:gone card.py:step_1 card.py:"
+        with self.assertRaises(SystemExit) as stop:
+            hive_mutants.shards(self.hive / "hive", modules)
+        self.assertEqual(stop.exception.code, "no function that mutmut can mutate: "
+                         "card.py:, card.py:step_1, odd.py:cached, odd.py:gone, odd.py:inner, odd.py:name")
+
     def test_unknown_module_is_an_error(self) -> None:
-        with self.assertRaises(SystemExit):
-            hive_mutants.shards(self.hive / "hive", "card.py, gone.py")
+        for modules in ("card.py, gone.py", "card.py gone.py:limit"):
+            with self.subTest(modules=modules), self.assertRaisesRegex(SystemExit, r"no such module in .*: gone\.py$"):
+                hive_mutants.shards(self.hive / "hive", modules)
 
     def test_stage_excludes_the_functions_of_other_shards(self) -> None:
         shard = [f for f in hive_mutants.functions(self.hive / "hive", "card.py") if f.node.name == "label"]

@@ -430,12 +430,17 @@ The tests write their own config under their temporary directory; they need no `
 ## Mutation testing
 
 Workflow `hive-mutants.yml` changes one expression of `hive/` at a time and runs the tests that reach
-it (ADR-0197). It runs weekly over every module. By hand, over the named modules, or without `-f` over
-all of them:
+it (ADR-0197). It runs weekly over every module. By hand, over the named modules and functions, or without
+`-f` over all of them:
 
 ```sh
-gh workflow run hive-mutants.yml -f modules="judge.py gate.py"
+gh workflow run hive-mutants.yml -f modules="judge.py dispatcher.py:claim dispatcher.py:acceptance"
 ```
+
+`FILE:NAME` is every function and method called NAME at the top level of the module or of its classes; job `plan`
+stops the run when mutmut can mutate none there (a nested function, or one with a decorator other than
+`staticmethod` and `classmethod`). An entry of `mutants-equivalent.toml` for a function outside the run is not
+stale.
 
 The step summary of its job `summary` and the artifact `hive-mutation-summary` list each missed mutant with its file and line;
 `no covering test` marks one that no test reaches in its own process. The summary also counts, by test, the failures under a

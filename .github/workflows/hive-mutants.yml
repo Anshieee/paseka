@@ -5,9 +5,9 @@ name: Hive mutants
 # failed test runs again in the same process, and only a second failure catches the change.
 # Job `summary` prints one summary of all shards, where an entry of hive-py/mutants-equivalent.toml
 # explains a missed mutant. A missed mutant fails nothing; a shard whose unmutated suite fails, or that
-# tests no mutant, does. Weekly over every module, by hand over the named ones, and on a pull request that
-# changes the run itself over one small module. Path-filtered, so not a required check, and no part of
-# `assurance.yml`, whose skipped jobs would refuse a release.
+# tests no mutant, does. Weekly over every module, by hand over the named modules or functions, and on a pull
+# request that changes the run itself over one small module. Path-filtered, so not a required check, and no
+# part of `assurance.yml`, whose skipped jobs would refuse a release.
 
 on:
   schedule:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       modules:
-        description: File names of hive-py/hive/ separated by spaces, such as `judge.py gate.py`; empty for all
+        description: Files of hive-py/hive/ or single functions of them, separated by spaces, such as `judge.py dispatcher.py:claim`; empty for all
         type: string
         default: ""
   pull_request:
@@ -111,7 +111,7 @@ jobs:
           rc=0
           offline timeout -s INT -k 60s 315m "$venv/mutmut" run || rc=$?
           echo "mutmut exit $rc"
-          python3 ci/hive_mutants.py convert "$staged" "$RUNNER_TEMP/hive-mutants-out/hive-mutants-$SHARD"
+          python3 ci/hive_mutants.py convert "$staged" "$RUNNER_TEMP/hive-mutants-out/hive-mutants-$SHARD" "$MODULES"
           case "$rc" in 0 | 124) ;; *) exit "$rc" ;; esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

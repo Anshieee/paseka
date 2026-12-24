@@ -30,7 +30,8 @@ An entry of the hive has ``file = "hive/a.py"`` and no ``at``, since a name of m
     change = "hive.a.x_f: return a or b -> return a and b"
 
 A name whose texts are cut ends with a digest of the whole change, so no two mutants of a line share one.
-An entry of a module that the run did not mutate is not stale.
+An entry of a module that the run did not mutate is not stale, nor is one of a function that the run left out:
+``functions`` in the ``outcomes.json`` of a run over some functions of a file maps the file to their names.
 
 ``python3 ci/mutants_summary.py lists`` reads every checked-in list and fails when one cannot be read,
 names a mutant twice, or has an entry without a reason or whose ``code`` is not once in its file.
@@ -206,6 +207,7 @@ def merge(src: Path, out: Path, root: Path = ROOT) -> int:
     per_file: dict[str, Counter] = defaultdict(Counter)
     missed, timeouts, gaps = set(), set(), []
     tested: dict[str, str] = {}
+    parts: dict[str, list[str]] = {}
     for shard in shards:
         found = list(shard.rglob("outcomes.json"))
         if not found:
@@ -219,8 +221,10 @@ def merge(src: Path, out: Path, root: Path = ROOT) -> int:
             totals[summary] += 1
             tested[name] = summary
             per_file[name.split(":", 1)[0]][summary] += 1
+        parts |= json.loads(found[0].read_text(encoding="utf-8")).get("functions", {})
     directories = sorted({d for f in per_file if (d := list_dir(f)) is not None and (root / d / LIST_NAME).exists()})
-    entries = [e for d in directories for e in listed(d, root) if d != HIVE or e.file in per_file]
+    entries = [e for d in directories for e in listed(d, root)
+               if d != HIVE or e.file in per_file and (e.file not in parts or e.name.split(": ")[1] in parts[e.file])]
     explained, stale = explain(entries, missed, tested)
     suspicious = sorted(n for n, summary in tested.items() if summary == "Suspicious")
     (out / "missed.txt").write_text("".join(f"{n}\n" for n in sorted(missed)), encoding="utf-8")
