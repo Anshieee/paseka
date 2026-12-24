@@ -20,7 +20,8 @@ pub const DEADLINE: Duration = Duration::from_secs(30);
 /// A refusal of the host, or of this daemon on the host's behalf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
-    /// `unknown_plugin`, `off`, `unknown_tool`, `face`, `invalid`, `unavailable`, `internal`.
+    /// `unknown_plugin`, `off`, `unknown_tool`, `face`, `invalid`, `not_found`, `unavailable`,
+    /// `internal`.
     pub code: String,
     /// The host's words.
     pub message: String,
@@ -38,7 +39,7 @@ impl Refusal {
     /// The HTTP status a client gets for it (ADR-0130 section 4).
     pub fn status(&self) -> u16 {
         match self.code.as_str() {
-            "unknown_plugin" | "unknown_tool" | "unknown_prompt" => 404,
+            "unknown_plugin" | "unknown_tool" | "unknown_prompt" | "not_found" => 404,
             "off" => 409,
             "face" => 403,
             "invalid" => 400,
