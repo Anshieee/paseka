@@ -2,8 +2,8 @@
 //! the people, events and preferences named like the owner and changes nothing; `--apply` merges
 //! those within the bound of current facts into `owner` across kinds, one merge journal row each
 //! that `merge_undo` reverses and `decisions apply` replays, leaves a larger namesake and a place,
-//! reports a merge the store refuses and merges nothing while `owner` is no person. Every name is
-//! invented.
+//! reports a merge the store refuses and every clash of a namesake left, and merges nothing while
+//! `owner` is no person. Every name is invented.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -15,7 +15,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use paseka_garden::merge;
-use paseka_garden::model::{EntityId, EntityKind};
+use paseka_garden::model::{EntityId, EntityKind, Fact};
 use paseka_garden::store::{MergeOrigin, MergeRecord, OWNER, Store, StoreError};
 use support::{OWNER_ALIASES, OWNER_NAME, Scratch, attributed, entity, fact};
 
@@ -157,11 +157,12 @@ fn a_dry_run_lists_the_namesakes_with_their_facts_and_changes_nothing() {
         namesakes(&path, &[]),
         [
             "namesakes 5 mergeable 4 merged 0 refused 0 over_bound 1",
-            "ada-example-2 facts 1 mergeable",
-            "ada-example-3 facts 1 mergeable",
-            "ada-example-4 facts 3 over_bound",
-            "ada-example-5 facts 1 mergeable",
-            "ada-x facts 1 mergeable",
+            "ada-example-2 facts 1 clashes 0 mergeable",
+            "ada-example-3 facts 1 clashes 0 mergeable",
+            "ada-example-4 facts 3 clashes 0 over_bound",
+            "ada-example-5 facts 1 clashes 1 mergeable",
+            "ada-example-5 clash f-5 f-owner home_city",
+            "ada-x facts 1 clashes 0 mergeable",
         ]
     );
     assert_eq!(
@@ -183,16 +184,23 @@ fn apply_merges_the_one_fact_namesakes_into_the_owner_and_one_merge_undoes() {
         lines[..4],
         [
             "namesakes 5 mergeable 0 merged 3 refused 1 over_bound 1",
-            "ada-example-2 facts 1 merged 1",
-            "ada-example-3 facts 1 merged 2",
-            "ada-example-4 facts 3 over_bound",
+            "ada-example-2 facts 1 clashes 0 merged 1",
+            "ada-example-3 facts 1 clashes 0 merged 2",
+            "ada-example-4 facts 3 clashes 0 over_bound",
         ]
     );
     assert!(
-        lines[4].starts_with("ada-example-5 facts 1 refused ") && lines[4].contains("home_city"),
+        lines[4].starts_with("ada-example-5 facts 1 clashes 1 refused ")
+            && lines[4].contains("home_city"),
         "{lines:?}"
     );
-    assert_eq!(lines[5..], ["ada-x facts 1 merged 3"]);
+    assert_eq!(
+        lines[5..],
+        [
+            "ada-example-5 clash f-5 f-owner home_city",
+            "ada-x facts 1 clashes 0 merged 3",
+        ]
+    );
 
     let mut s = Store::open(&path).unwrap();
     let owner = EntityId(OWNER.into());
@@ -243,18 +251,18 @@ fn apply_merges_one_fact_namesakes_of_other_kinds_and_an_undo_restores_the_kind(
         namesakes(&path, &[]),
         [
             "namesakes 3 mergeable 2 merged 0 refused 0 over_bound 1",
-            "ada-exampl facts 3 over_bound",
-            "event-ada facts 1 mergeable",
-            "pref-ada facts 1 mergeable",
+            "ada-exampl facts 3 clashes 0 over_bound",
+            "event-ada facts 1 clashes 0 mergeable",
+            "pref-ada facts 1 clashes 0 mergeable",
         ]
     );
     assert_eq!(
         namesakes(&path, &["--apply"]),
         [
             "namesakes 3 mergeable 0 merged 2 refused 0 over_bound 1",
-            "ada-exampl facts 3 over_bound",
-            "event-ada facts 1 merged 1",
-            "pref-ada facts 1 merged 2",
+            "ada-exampl facts 3 clashes 0 over_bound",
+            "event-ada facts 1 clashes 0 merged 1",
+            "pref-ada facts 1 clashes 0 merged 2",
         ]
     );
 
@@ -341,26 +349,123 @@ fn a_rebuilt_garden_replays_the_cross_kind_namesake_merges_once() {
 }
 
 #[test]
-fn a_cross_kind_merge_is_refused_unless_it_takes_a_namesake_into_the_owner() {
+fn a_merge_of_two_kinds_needs_its_own_call_and_never_ends_the_owner() {
     let dir = Scratch::new();
     let path = dir.store();
     kinds_store(&path);
     let mut s = Store::open(&path).unwrap();
     let (owner, origin) = (EntityId(OWNER.into()), MergeOrigin::new("owner"));
+    let event = EntityId("event-ada".into());
     let at = RECORDED + 1;
     let refusals = [
-        s.merge_entities(&EntityId("pref-ada".into()), &owner, &origin, at),
-        s.merge_entities(&owner, &EntityId("event-ada".into()), &origin, at),
-        s.merge_owner_namesake(&EntityId("place-ada".into()), &origin, at),
+        (
+            s.merge_entities(&EntityId("pref-ada".into()), &owner, &origin, at),
+            "only one kind merges",
+        ),
+        (
+            s.merge_entities(&owner, &event, &origin, at),
+            "only one kind merges",
+        ),
+        (
+            s.merge_across_kinds(&owner, &event, &origin, at),
+            "never merged away",
+        ),
     ];
-    for refused in refusals {
+    for (refused, reason) in refusals {
         let err = refused.unwrap_err();
         assert!(
-            matches!(&err, StoreError::Invalid(why) if why.contains("only one kind merges")),
+            matches!(&err, StoreError::Invalid(why) if why.contains(reason)),
             "{err:?}"
         );
     }
     assert_eq!(s.merges(None, 10).unwrap(), Vec::<MergeRecord>::new());
+}
+
+/// The owner with a home city until 100 and another from 100 on and a job, and `ada-example-2`
+/// with an open-ended home city and a job of its own.
+fn clashing_store(path: &Path) {
+    let mut s = Store::open(path).unwrap();
+    s.keep_owner(OWNER_NAME, &OWNER_ALIASES.map(String::from))
+        .unwrap();
+    s.upsert_entity_unresolved(&entity(
+        "ada-example-2",
+        EntityKind::Person,
+        "Ada Example",
+        &[],
+    ))
+    .unwrap();
+    let set = |attribute: &str, id: &str, e: &str, from: i64| {
+        attributed(
+            attribute,
+            fact(id, e, &format!("Detail {id}."), from, RECORDED),
+        )
+    };
+    s.insert_facts(&[
+        Fact {
+            valid_to: Some(100),
+            ..set("home_city", "f-first", OWNER, 0)
+        },
+        set("home_city", "f-second", OWNER, 100),
+        set("job", "f-mill", OWNER, 0),
+        set("home_city", "f-city", "ada-example-2", 0),
+        set("job", "f-job", "ada-example-2", 0),
+    ])
+    .unwrap();
+}
+
+#[test]
+fn every_clash_of_a_namesake_is_listed_over_the_bound_within_it_and_refused() {
+    let dir = Scratch::new();
+    let path = dir.store();
+    clashing_store(&path);
+    let clashes = [
+        "ada-example-2 clash f-city f-first home_city",
+        "ada-example-2 clash f-city f-second home_city",
+        "ada-example-2 clash f-job f-mill job",
+    ];
+    let runs: [(&[&str], &str); 4] = [
+        (&[], "over_bound"),
+        (&["--apply"], "over_bound"),
+        (&["--max-facts", "2"], "mergeable"),
+        (&["--max-facts", "2", "--apply"], "refused "),
+    ];
+    for (args, fate) in runs {
+        let lines = namesakes(&path, args);
+        let line = format!("ada-example-2 facts 2 clashes 3 {fate}");
+        assert!(lines[1].starts_with(&line), "{args:?}: {lines:?}");
+        assert_eq!(lines[2..], clashes, "{args:?}");
+        assert!(!lines.concat().contains("Detail"), "{args:?}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_namesake_left_is_listed_with_its_clash_with_a_fact_a_later_merge_of_the_run_moved() {
+    let dir = Scratch::new();
+    let path = dir.store();
+    clashing_store(&path);
+    let mut s = Store::open(&path).unwrap();
+    s.upsert_entity_unresolved(&entity(
+        "ada-example-3",
+        EntityKind::Person,
+        "Ada Example",
+        &[],
+    ))
+    .unwrap();
+    for (id, e) in [("f-dog", "ada-example-2"), ("f-late", "ada-example-3")] {
+        s.insert_fact(&attributed(
+            "pet",
+            fact(id, e, &format!("Detail {id}."), 0, RECORDED),
+        ))
+        .unwrap();
+    }
+    drop(s);
+    let lines = namesakes(&path, &["--apply"]);
+    assert_eq!(lines[1], "ada-example-2 facts 3 clashes 4 over_bound");
+    assert!(
+        lines[5].starts_with("ada-example-2 clash f-dog f-late~") && lines[5].ends_with(" pet"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[6..], ["ada-example-3 facts 1 clashes 0 merged 1"]);
 }
 
 #[test]

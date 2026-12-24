@@ -49,6 +49,7 @@ fn merged() -> Garden {
             b: "p-alex".into(),
             decision: c7::MergeDecision::Same,
             reason: "Sasha is short for Alexander".into(),
+            into_kind: None,
         }],
     };
     let done = g.garden_merge_done(&request, NIGHT).unwrap();
@@ -83,6 +84,7 @@ fn review_lists_both_merges_newest_first_with_their_parties_and_origin() {
                 merge_id: 2,
                 at: NIGHT as f64,
                 kind: c7::EntityKind::Person,
+                into_kind: None,
                 from: merge_party("p-sasha", "Sasha"),
                 into: merge_party("p-alex", "Alexander Kern"),
                 by: "night".into(),
@@ -95,6 +97,7 @@ fn review_lists_both_merges_newest_first_with_their_parties_and_origin() {
                 merge_id: 1,
                 at: PASS as f64,
                 kind: c7::EntityKind::Person,
+                into_kind: None,
                 from: merge_party("p-mikhail", "Mikhail Holm"),
                 into: merge_party("p-misha", "Misha Holm"),
                 by: "pass".into(),

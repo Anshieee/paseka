@@ -426,9 +426,9 @@ fn namesakes(c: &Connection, e: &Entity) -> Result<Vec<String>, StoreError> {
     Ok(ids)
 }
 
-/// Refuses attributes of `e` that name a missing or merged entity or one of the wrong kind.
-fn check_refs(c: &Connection, e: &Entity) -> Result<(), StoreError> {
-    let refs: Vec<(&str, &EntityId, Option<EntityKind>)> = match &e.attrs {
+/// The entities `attrs` names: the field, the id and the kind the field takes, any without one.
+pub(super) fn refs(attrs: &Attrs) -> Vec<(&'static str, &EntityId, Option<EntityKind>)> {
+    match attrs {
         Attrs::None | Attrs::Place(_) => Vec::new(),
         Attrs::Preference(p) => vec![
             ("holder", &p.holder, Some(EntityKind::Person)),
@@ -437,8 +437,12 @@ fn check_refs(c: &Connection, e: &Entity) -> Result<(), StoreError> {
         Attrs::Visit(v) => std::iter::once(("place", &v.place, Some(EntityKind::Place)))
             .chain(v.with.iter().map(|w| ("with", w, Some(EntityKind::Person))))
             .collect(),
-    };
-    for (field, target, want) in refs {
+    }
+}
+
+/// Refuses attributes of `e` that name a missing or merged entity or one of the wrong kind.
+fn check_refs(c: &Connection, e: &Entity) -> Result<(), StoreError> {
+    for (field, target, want) in refs(&e.attrs) {
         let row: Option<(String, Option<String>)> = c
             .query_row(
                 "SELECT kind, merged_into FROM entities WHERE id = ?1",

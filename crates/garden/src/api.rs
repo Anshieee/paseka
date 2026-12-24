@@ -1236,7 +1236,8 @@ impl<R: Retriever> Garden<R> {
     /// # Errors
     ///
     /// [`ApiError::Invalid`] for no pairs or more than 100, an empty `judge`, a pair of one
-    /// entity, of two kinds or with an empty reason, and [`ApiError::Unknown`] for an unknown
+    /// entity, of two kinds without an `into_kind`, with an `into_kind` neither has or that ends
+    /// the owner's entity, or with an empty reason, and [`ApiError::Unknown`] for an unknown
     /// entity, all before any pair is applied; failures of the store while checking them.
     pub fn garden_merge_done(
         &mut self,

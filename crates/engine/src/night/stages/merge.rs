@@ -276,6 +276,7 @@ impl Night<'_> {
                     b: pair.b.entity.clone(),
                     decision: wire(verdict.decision),
                     reason: verdict.reason.clone(),
+                    into_kind: None,
                 })
             })
             .collect();

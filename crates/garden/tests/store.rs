@@ -19,7 +19,7 @@ use paseka_garden::store::{
     starting_domains,
 };
 use paseka_garden::wire::c7;
-use support::{candidate, entity, fact, person, space, visit_with};
+use support::{candidate, entity, fact, person, preference, space, visit_with};
 
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
@@ -1675,19 +1675,6 @@ fn a_new_entity_named_like_a_stored_one_of_its_kind_resolves_to_it() {
         s.entity(&renamed.id).unwrap().unwrap().aliases,
         Vec::<String>::new()
     );
-}
-
-fn preference(holder: &str, object: &str, weight: f32) -> Entity {
-    Entity {
-        attrs: Attrs::Preference(PreferenceAttrs {
-            holder: EntityId(holder.into()),
-            object: EntityId(object.into()),
-            polarity: Polarity::Like,
-            weight,
-            hardness: Hardness::Soft,
-        }),
-        ..entity("pr-1", EntityKind::Preference, "Mira likes Cafe Lumen", &[])
-    }
 }
 
 #[test]

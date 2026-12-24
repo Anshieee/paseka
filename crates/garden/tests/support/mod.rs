@@ -6,8 +6,8 @@
 //! writer, the synthetic garden of the decision journal with its decisions, the garden that
 //! keeps an owner with its bulk import through the night's path, the scripted judge and the
 //! one without verdicts that lets every waiting fact in, what C7 `search` and `pointers` answer
-//! the owner or a person, and the gardens fed the same records that a rebuild from the
-//! archive compares, with the old one's decisions.
+//! the owner or a person, every row of a store as text, and the gardens fed the same records that
+//! a rebuild from the archive compares, with the old one's decisions and their apply.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -30,8 +30,9 @@ use paseka_garden::embed::HashEmbedder;
 use paseka_garden::judge;
 use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{
-    Attrs, Entity, EntityId, EntityKind, Fact, FactId, GrantTarget, Posted, Provenance,
-    Sensitivity, Source, SourceKind, Space, TtlKind, TtlTable, Viewer, VisitAttrs,
+    Attrs, Entity, EntityId, EntityKind, Fact, FactId, GrantTarget, Hardness, Polarity, Posted,
+    PreferenceAttrs, Provenance, Sensitivity, Source, SourceKind, Space, TtlKind, TtlTable, Viewer,
+    VisitAttrs,
 };
 use paseka_garden::places::{Bed, Observation, PlaceRef, PlaceWrite, Status, VerdictWrite};
 use paseka_garden::rerank::{self, NoReranker};
@@ -826,6 +827,35 @@ pub(crate) fn hint(g: &mut Garden, id: &str, now: i64) -> Vec<String> {
     }
 }
 
+/// Every row of every table outside the lexical index, as text, sorted.
+pub(crate) fn all_rows(store: &Store) -> Vec<String> {
+    let conn = store.conn();
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'fact_fts%'",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut rows = Vec::new();
+    for table in tables {
+        let mut select = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = select.column_count();
+        let mut found = select.query([]).unwrap();
+        while let Some(row) = found.next().unwrap() {
+            let cells: Vec<String> = (0..columns)
+                .map(|col| format!("{:?}", row.get_ref(col).unwrap()))
+                .collect();
+            rows.push(format!("{table}: {}", cells.join(" | ")));
+        }
+    }
+    rows.sort();
+    rows
+}
+
 /// Whether the fact version `id` is current.
 pub(crate) fn current(store: &Store, id: &str) -> bool {
     let f = store.fact(&FactId(id.into())).unwrap().unwrap();
@@ -898,6 +928,20 @@ pub(crate) fn visit_with(place: &str, with: &[&str]) -> Entity {
             with: with.iter().map(|w| EntityId((*w).into())).collect(),
         }),
         ..entity("v-1", EntityKind::Visit, "Lunch at Lumen", &[])
+    }
+}
+
+/// The preference `pr-1` of `holder` for `object` with `weight`.
+pub(crate) fn preference(holder: &str, object: &str, weight: f32) -> Entity {
+    Entity {
+        attrs: Attrs::Preference(PreferenceAttrs {
+            holder: EntityId(holder.into()),
+            object: EntityId(object.into()),
+            polarity: Polarity::Like,
+            weight,
+            hardness: Hardness::Soft,
+        }),
+        ..entity("pr-1", EntityKind::Preference, "Mira likes Cafe Lumen", &[])
     }
 }
 
@@ -1143,6 +1187,14 @@ pub(crate) fn before_the_journal(path: &Path, sql: &str) {
              PRAGMA user_version = 19;"
         ))
         .unwrap();
+}
+
+/// Performs the decisions of `old` in `new` at `at`; the report's lines.
+pub(crate) fn apply(new: &mut Garden, old: &mut Garden, at: i64) -> Vec<String> {
+    new.store_mut()
+        .apply_decisions(&mut old.store_mut(), at)
+        .unwrap()
+        .lines()
 }
 
 /// When a garden of [`fed`] imports its records, before the decisions of [`DECIDED`].

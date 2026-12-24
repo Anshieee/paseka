@@ -6,6 +6,16 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.25.0
+- `merge_done` merges a pair of two kinds (additive, ADR-0178 section 3). `MergeJudged` gains the
+  optional `into_kind`, the `EntityKind` of the entity that stays: with it a pair of two kinds
+  judged `same` merges into that entity; without it such a pair stays `invalid_request`, and so is
+  an `into_kind` that neither entity has or that would merge the owner's entity away. A pair of two
+  kinds the store cannot merge is `refused` with `why`. `MergeChange` gains the optional
+  `into_kind`, the kind of the surviving entity when it is not `kind`. No existing field changes
+  meaning. Fixtures `MergeDoneRequest.two_kinds`, `MergeReviewResponse.two_kinds` and
+  `MergeJudged.unknown_into_kind`.
+
 ## C7 0.24.0
 - New methods `people` and `person_important` (additive, ADR-0178 section 10). `PeopleRequest`
   (the optional `q`, `limit`, at most 200, and `offset`) is answered by `PeopleResponse`: a page of
