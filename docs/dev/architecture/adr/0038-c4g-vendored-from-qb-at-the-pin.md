@@ -1,4 +1,4 @@
-# ADR-0038: C4G vendored from qb at the pin, C4 at the same pin (C4G 1.5.0, C4 0.4.0)
+# ADR-0038: C4G vendored from qb at the pin, C4 at the same pin (C4G 1.5.0, C4 0.4.1)
 
 Status: accepted
 Date: 2026-11-21
@@ -74,7 +74,7 @@ commit between releases) is built from source by the job.
 
 qb publishes no OpenAPI file for qbd's `/v1` API, so C4 stays a transcription of
 `crates/qb-proto/src/lib.rs` and `docs/api.md` at the pin. Its version is ulei's: each new
-transcription raises it under the rules of ADR-0005, and C4 0.4.0 is the transcription at the
+transcription raises it under the rules of ADR-0005, and C4 0.4.1 is the transcription at the
 pin of section 1.
 
 ### 5. Engine
