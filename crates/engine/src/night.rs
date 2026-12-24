@@ -169,6 +169,10 @@ pub const DEFAULT_CONCURRENCY: usize = 4;
 pub const MAX_CONCURRENCY: usize = 16;
 /// Most estimated tokens of a pack of a group's small units sent in one call (ADR-0186).
 pub const DEFAULT_PACK_TOKENS: u64 = 8_000;
+/// Output tokens one unit's answer takes, thinking included, when it is sent alone: the 95th
+/// percentile of 836 such answers on route `small`, 3,466 (paseka-evals `gardener-schema`,
+/// 2026-12-24). A pack holds at most `max_tokens` over this many units (ADR-0186 section 7).
+pub const PACK_ANSWER_TOKENS: u64 = 3_500;
 /// Default [`PERSON_MIN_FACTS`], and the most.
 pub const DEFAULT_PERSON_MIN_FACTS: usize = 3;
 /// See [`DEFAULT_PERSON_MIN_FACTS`].

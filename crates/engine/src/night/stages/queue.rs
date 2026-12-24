@@ -26,6 +26,7 @@ use super::{
     Extracted, Fail, MAX_TOKENS, Night, Repeat, STATE, Screened, Stop, TRIES, Usage,
     history_proposal, need, tally, tried,
 };
+use crate::night::PACK_ANSWER_TOKENS;
 use crate::night::client::{Archive, Garden};
 use crate::night::extract::{
     self, About, CallError, Candidate, History, Model, QUEUE_SYSTEM, Reply,
@@ -81,6 +82,8 @@ struct Unit {
     tokens: u64,
     at: f64,
     remember: bool,
+    /// Sent alone: its pack's answer hit `max_tokens` in this run.
+    alone: bool,
     state: State,
 }
 
@@ -555,6 +558,7 @@ impl Night<'_> {
                 dir,
                 pool,
                 &mut flight,
+                &mut next,
                 id,
                 reply,
                 tries,
@@ -576,18 +580,22 @@ impl Night<'_> {
 
     /// The units of one call from the next unit of a group's `queue`: that unit alone, or with
     /// the next small units of its group and source as a pack within
-    /// [`Settings::pack_tokens`].
+    /// [`Settings::pack_tokens`] and as many units as [`PACK_ANSWER_TOKENS`] each fit
+    /// `max_tokens`.
     fn pack(&self, stock: &Stock, queue: &[usize], next: &mut usize) -> Vec<usize> {
         let u = queue[*next];
         *next += 1;
         let unit = &stock.units[u];
         let limit = self.settings.pack_tokens;
-        if limit == 0 || unit.tokens >= PACK_SMALL || unit.remember {
+        if limit == 0 || unit.tokens >= PACK_SMALL || unit.remember || unit.alone {
             return vec![u];
         }
+        let most = usize::try_from(self.settings.max_tokens / PACK_ANSWER_TOKENS)
+            .unwrap_or(PACK_UNITS)
+            .min(PACK_UNITS);
         let mut units = vec![u];
         let mut tokens = unit.tokens;
-        while *next < queue.len() && units.len() < PACK_UNITS {
+        while *next < queue.len() && units.len() < most {
             let v = queue[*next];
             let other = &stock.units[v];
             if other.state != State::Pending {
@@ -596,6 +604,7 @@ impl Night<'_> {
             }
             if other.tokens >= PACK_SMALL
                 || other.remember
+                || other.alone
                 || other.source != unit.source
                 || tokens + other.tokens > limit
             {
@@ -675,7 +684,9 @@ impl Night<'_> {
     }
 
     /// Takes the answer of call `id`: charges it, asks once more after a malformed answer (as
-    /// [`Night::extract`] does), and stores the facts and records of an answer that parses.
+    /// [`Night::extract`] does), puts the units of a pack whose answer hit `max_tokens` back in
+    /// their group's queue (rewinding its `next`), and stores the facts and records of an answer
+    /// that parses.
     #[allow(
         clippy::too_many_arguments,
         reason = "the stage's clients, stock and state with the pool and one answer"
@@ -688,6 +699,7 @@ impl Night<'_> {
         dir: &Path,
         pool: &mut Pool,
         flight: &mut Flight,
+        next: &mut [usize],
         id: usize,
         reply: Result<Reply, CallError>,
         tries: u32,
@@ -712,6 +724,9 @@ impl Night<'_> {
         );
         stock.groups.list[job.group as usize].spent += tokens_in;
         let why = if reply.stop == StopReason::MaxTokens {
+            if job.units.len() > 1 {
+                return self.split(stock, &job, next);
+            }
             MAX_TOKENS
         } else if reply.stop == StopReason::Refusal {
             "the model refused"
@@ -737,6 +752,22 @@ impl Night<'_> {
             return self.leave(stock, &job, why);
         }
         flight.submit(pool, job, cost)
+    }
+
+    /// Puts the units of the pack `job`, whose answer hit `max_tokens`, back in the queue, each to
+    /// be sent alone in this run instead of the same pack again, with its line.
+    fn split(&mut self, stock: &mut Stock, job: &Job, next: &mut [usize]) -> Result<(), Fail> {
+        self.totals.split += 1;
+        for &u in &job.units {
+            stock.units[u].state = State::Pending;
+            stock.units[u].alone = true;
+        }
+        // Every unit before a group's `next` was taken, so the walk finds them again from 0.
+        next[job.group as usize] = 0;
+        let mut line = call_line(stock, job);
+        line["outcome"] = "split".into();
+        line["why"] = MAX_TOKENS.into();
+        self.line(&line)
     }
 
     /// Leaves the units of `job` failed for a later night, with its line.
@@ -1248,6 +1279,7 @@ fn take(
         tokens: 0,
         at,
         remember,
+        alone: false,
         state: State::Pending,
     };
     match key.shape {
@@ -1351,6 +1383,7 @@ fn resolve_slices(stock: &mut Stock) {
             tokens: 0,
             at: slice.at,
             remember: false,
+            alone: false,
             state: State::Pending,
         };
         let open = format!("{}\u{1f}{}", row.source, slice.file);

@@ -87,7 +87,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   stops `done_with_failures`. An answer of the garden or the archive over the client's body limit
   (`night/client.rs`, 1 MiB) ends only the stage that asked for it, with an `over_limit` report
   line naming the method; the run goes on to its next stage and stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
-  instead, down to one record. A seed line carries the record's `source_ref` and, from a
+  instead, down to one record, and a stage c pack whose answer hits it is split into its units,
+  each sent alone in the same run. A seed line carries the record's `source_ref` and, from a
   `#YYYY-MM-DD...` fragment of it, its `section_date`; an undated candidate starts on that date and
   the file's later date never reaches the model, and both extraction prompts keep the subject of a
   clause (ADR-0161). Every candidate carries `about`; one about the assistant's own operation or an

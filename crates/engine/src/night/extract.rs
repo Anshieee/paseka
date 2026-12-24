@@ -167,7 +167,9 @@ person's full name when the unit gives it).
 - kind: one of person, place, event, item, preference, visit.
 - fact: one short self-contained sentence in the unit's language that states the fact and names \
 the entity; it keeps the date or year the unit gives for it.
-- message: the number of the line that states the fact.
+- message: the number in brackets [n] of the transcript line that states the fact, from 1 to \
+the number of the last line; numbers inside a line's text, such as those of a pasted chat or a \
+numbered list, are never line numbers.
 - type: what the fact is, one of milestone, work, relation, preference, state, event, place, \
 decision, contact, other.
 - mine: true when the fact concerns the owner or a person close to the owner, false otherwise.
@@ -1180,5 +1182,16 @@ mod tests {
         assert!(SEED_SYSTEM.contains("section_date"));
         assert!(SEED_SYSTEM.contains("never a reason to date a fact later than its section"));
         assert!(!SEED_SYSTEM.contains("a relative date counts from the record's written date"));
+    }
+
+    /// A pasted chat or a numbered list inside one transcript line carries `[n]` of its own; the
+    /// prompt says only the transcript's own numbers are messages (#1098).
+    #[test]
+    fn the_queue_prompt_tells_line_numbers_from_numbers_in_a_lines_text() {
+        assert!(QUEUE_SYSTEM.contains(
+            "message: the number in brackets [n] of the transcript line that states the fact, \
+             from 1 to the number of the last line; numbers inside a line's text, such as those \
+             of a pasted chat or a numbered list, are never line numbers."
+        ));
     }
 }

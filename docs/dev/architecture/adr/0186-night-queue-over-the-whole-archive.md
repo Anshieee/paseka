@@ -83,7 +83,14 @@ install sets `"*"` (section 9).
    group of the same source, up to 8,000 estimated tokens and 16 units a call, each opened by
    an unnumbered line `Unit: ...`, so the system prompt is paid once per pack rather than per
    unit; every unit of a pack the transcript holds whole is done, a later one the transcript cut
-   stays in the queue. A failure of stage a or c (the gateway out of
+   stays in the queue. A pack also holds no more units than `night.max_tokens` over 3,500
+   (`PACK_ANSWER_TOKENS`), two at the default 8,192, and a pack whose answer hits `max_tokens`
+   is not asked again as it was: its units go back in the queue and are sent one call each in
+   the same run (hotfix of 2026-12-24, issue #1097). Measured on paseka-evals `gardener-schema`
+   (418 synthetic sessions, 2 reps, route `small`), a unit's answer took a mean of 2,549 output
+   tokens with its thinking, p95 3,466, so a pack of five needed about 12,700; packs as built
+   before hit `max_tokens` in 109 of 188 calls, the second same call did not help, and 52% of
+   the session runs were left without facts, against none sent alone. A failure of stage a or c (the gateway out of
    quota, say) no longer skips the judges: stages d and e still run on their own budgets over
    what the run proposed before it, and the run then reports the failure. Measured, a night that
    ran out of the subscription's quota mid-extraction had left every fact it accepted unjudged
