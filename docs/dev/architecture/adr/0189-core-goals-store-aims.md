@@ -474,3 +474,23 @@ engine's binary is at its size budget (ADR-0001) and the host already owns the s
 - Tests: `crates/core/tests/aim_agent.rs` (the host on its client socket and its MCP face), the
   unit tests of `aim_agent`, and `crates/engine/tests/goals.rs` (the block reaches the model in
   the same `goals_context` call).
+
+## Amendment of 2026-12-24: an answer cut by `max_tokens`
+
+Issue 1033: a batch whose answer reached `aim_run::MAX_TOKENS` was asked again with the same prompt
+and limit, and a second cut failed the whole run (`exit 1`, the reason on stderr only), on the same
+batch run after run.
+
+- `aim_run::ask` reads the reply's stop reason: an answer cut by `max_tokens` is never asked again
+  as it was. The goals' run reads such a batch again as its two halves, the older first, each half
+  split the same way when its answer is cut too, as the night's extraction does (`seed_batch`); once
+  the cut batch is read, batches are full again. An item of its own whose answer is still cut
+  stops the run `partial` with the reason in `stopped`; the batches before it stay written, and
+  the cursor stays before it for the next run. The outcome counts the cut answers as `cut`, in
+  `aims_run.json` and the printed line.
+- `paseka-aims` prints its outcome line on stdout in every case but a usage error, a failed run's
+  also on stderr, so the hive's card of a failed run says why.
+- Tests: `crates/engine/tests/aim_run.rs`
+  `a_batch_whose_answer_hits_max_tokens_is_not_asked_again_but_read_as_its_halves`,
+  `an_item_whose_answer_is_cut_is_left_for_the_next_run_and_the_run_is_partial_not_failed` and
+  `a_failed_run_exits_1_and_prints_why_on_stdout_as_well`.

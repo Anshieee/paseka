@@ -72,7 +72,7 @@ fn sftp(target: &str, key: Option<&str>) -> Vec<String> {
     ]
 }
 
-/// The `unlock` of a repository before its `forget`, with its `options`.
+/// The `unlock` of a repository before its backup or copy, with its `options`.
 fn unlock(url: &str, options: &[String]) -> Vec<String> {
     call(url, options, unlock_args())
 }
@@ -116,12 +116,12 @@ fn a_repository_naming_copy_from_gets_a_copy_of_its_sources_new_snapshot_and_the
         root.restic_calls_any_day(),
         [
             version(),
-            call(&a, &[], backup_args(&root, "paseka")),
             unlock(&a, &[]),
+            call(&a, &[], backup_args(&root, "paseka")),
             forget(&a, &[]),
             check(&a, &[]),
-            call(&b, &[], copy_args(&root, &a)),
             unlock(&b, &[]),
+            call(&b, &[], copy_args(&root, &a)),
             forget(&b, &[]),
             check(&b, &[]),
         ]
@@ -161,8 +161,8 @@ fn first_use_initialises_a_copying_repository_with_its_sources_chunker_parameter
         [
             version(),
             call(&a, &[], vec!["init".to_owned()]),
-            call(&a, &[], backup_args(&root, "paseka")),
             unlock(&a, &[]),
+            call(&a, &[], backup_args(&root, "paseka")),
             forget(&a, &[]),
             check(&a, &[]),
             call(
@@ -179,8 +179,8 @@ fn first_use_initialises_a_copying_repository_with_its_sources_chunker_parameter
                 .map(str::to_owned)
                 .to_vec()
             ),
-            call(&b, &[], copy_args(&root, &a)),
             unlock(&b, &[]),
+            call(&b, &[], copy_args(&root, &a)),
             forget(&b, &[]),
             check(&b, &[]),
         ]
@@ -213,8 +213,8 @@ fn a_failed_chunker_init_of_a_new_copy_target_gives_a_plain_init_and_a_direct_ba
         root.restic_calls_any_day(),
         [
             version(),
-            call(&a, &[], backup_args(&root, "paseka")),
             unlock(&a, &[]),
+            call(&a, &[], backup_args(&root, "paseka")),
             forget(&a, &[]),
             check(&a, &[]),
             call(
@@ -232,8 +232,8 @@ fn a_failed_chunker_init_of_a_new_copy_target_gives_a_plain_init_and_a_direct_ba
                 .to_vec()
             ),
             call(&b, &[], vec!["init".to_owned()]),
-            call(&b, &[], backup_args(&root, "paseka")),
             unlock(&b, &[]),
+            call(&b, &[], backup_args(&root, "paseka")),
             forget(&b, &[]),
             check(&b, &[]),
         ]
@@ -274,13 +274,13 @@ fn a_failed_copy_gives_that_repository_a_direct_backup_with_one_warning_line() {
         root.restic_calls_any_day(),
         [
             version(),
-            call(&a, &[], backup_args(&root, "paseka")),
             unlock(&a, &[]),
+            call(&a, &[], backup_args(&root, "paseka")),
             forget(&a, &[]),
             check(&a, &[]),
+            unlock(&b, &[]),
             call(&b, &[], copy_args(&root, &a)),
             call(&b, &[], backup_args(&root, "paseka")),
-            unlock(&b, &[]),
             forget(&b, &[]),
             check(&b, &[]),
         ]
@@ -320,9 +320,10 @@ fn a_source_without_a_new_snapshot_gives_its_copy_a_direct_backup_and_fails_the_
         root.restic_calls_any_day(),
         [
             version(),
+            unlock(&a, &[]),
             call(&a, &[], backup_args(&root, "paseka")),
-            call(&b, &[], backup_args(&root, "paseka")),
             unlock(&b, &[]),
+            call(&b, &[], backup_args(&root, "paseka")),
             forget(&b, &[]),
             check(&b, &[]),
         ]
@@ -363,13 +364,14 @@ fn a_failed_repository_fails_the_run_and_the_next_is_still_backed_up() {
         root.restic_calls_any_day(),
         [
             version(),
-            call(&a, &[], backup_args(&root, "paseka")),
             unlock(&a, &[]),
+            call(&a, &[], backup_args(&root, "paseka")),
             forget(&a, &[]),
             check(&a, &[]),
+            unlock(&b, &[]),
             call(&b, &[], backup_args(&root, "paseka")),
-            call(&c, &[], backup_args(&root, "paseka")),
             unlock(&c, &[]),
+            call(&c, &[], backup_args(&root, "paseka")),
             forget(&c, &[]),
             check(&c, &[]),
         ]
@@ -416,24 +418,24 @@ fn sftp_repositories_get_ssh_in_batch_mode_with_their_key_and_a_copy_the_options
         root.restic_calls_any_day(),
         [
             version(),
-            call(&near, &[], backup_args(&root, "paseka")),
             unlock(&near, &[]),
+            call(&near, &[], backup_args(&root, "paseka")),
             forget(&near, &[]),
             check(&near, &[]),
-            call(keyed, &keyed_options, copy_args(&root, &near)),
             unlock(keyed, &keyed_options),
+            call(keyed, &keyed_options, copy_args(&root, &near)),
             forget(keyed, &keyed_options),
             check(keyed, &keyed_options),
-            call(alias_url, &alias, backup_args(&root, "paseka")),
             unlock(alias_url, &alias),
+            call(alias_url, &alias, backup_args(&root, "paseka")),
             forget(alias_url, &alias),
             check(alias_url, &alias),
-            call(&mirror, &alias, copy_args(&root, alias_url)),
             unlock(&mirror, &[]),
+            call(&mirror, &alias, copy_args(&root, alias_url)),
             forget(&mirror, &[]),
             check(&mirror, &[]),
-            call(rclone, &[], backup_args(&root, "paseka")),
             unlock(rclone, &[]),
+            call(rclone, &[], backup_args(&root, "paseka")),
             forget(rclone, &[]),
             check(rclone, &[]),
         ]

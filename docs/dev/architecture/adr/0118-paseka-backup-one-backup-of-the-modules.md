@@ -500,8 +500,15 @@ data check, so that week's part is next read 28 weeks later.
 Before `forget` (2026-12-14), `restic unlock` without `--remove-all` removes stale locks only (of a
 process of this host that no longer runs, or not refreshed within restic's stale timeout): a restic
 killed by a signal leaves its lock, and an exclusive one would make `forget` wait out its
-`--retry-lock` and fail. A failed `unlock` is one line `warning: unlock <repo>: <reason>; forget
-runs anyway` and fails nothing.
+`--retry-lock` and fail. A failed `unlock` is one line `warning: unlock <repo>: <reason>; the run
+goes on` and fails nothing.
+
+Amended 2026-12-24 (issue #920): the `unlock` runs before the repository's `copy` or `backup`,
+after its init, instead of before `forget`. restic takes no lock over a stale exclusive one, so
+such a lock, of a killed `prune` say, failed the `backup` or `copy` and, with it, the retention
+that removed it, every night again. A child stopped at its timeout or a read error gets SIGINT,
+on which restic 0.16 and later removes its lock (it handles SIGTERM only since 0.17), and its
+process group SIGKILL 10 s later.
 
 ### 10. Restore
 
@@ -708,8 +715,12 @@ daily change), Litestream ships only the WAL frames written since its last sync.
   the parent's without `PATH` and any `LITESTREAM_...`, plus `PATH` with `$HOME/.local/bin` first,
   `LITESTREAM_AGE_IDENTITY`, `LITESTREAM_AGE_RECIPIENT` and, with R2, `LITESTREAM_ACCESS_KEY_ID` and
   `LITESTREAM_SECRET_ACCESS_KEY`; no key is in an argv, the config or an output line. `replicate`
-  replaces itself with `litestream replicate -config <file>`, so the unit's signals reach
-  Litestream.
+  runs `litestream replicate -config <file>` as its child and waits for it, exiting 0 when
+  Litestream exits 0 and 1 otherwise. A stop of the unit signals every process of its control
+  group: `replicate` ends by the SIGTERM, which systemd counts as a clean stop, while Litestream
+  gets the same signal and ships its last WAL segments. Amended 2026-12-24 (issue #943): it
+  replaced itself with Litestream before, and Litestream 0.3.14 exits 1 when its closing
+  checkpoint is cancelled at a stop, which failed the unit on every planned stop.
 - `replica-watch` runs once. A database's lag is the newer modification time of it and its `-wal`
   minus the latest `end` of `litestream generations` (0 when later; that output must be the header
   `name generation lag start end` and five columns per generation with RFC 3339 times). A check is

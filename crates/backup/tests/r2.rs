@@ -143,8 +143,8 @@ fn backup_probes_inits_and_copies_to_r2_with_its_keys_only_in_its_commands_envir
         root.restic_calls_any_day(),
         [
             words(&["version"]),
-            on(&near, backup_args(&root, "paseka")),
             on(&near, unlock_args()),
+            on(&near, backup_args(&root, "paseka")),
             on(&near, forget_args("paseka", &[])),
             on(&near, check_args()),
             on(URL, words(&["cat", "config", "--retry-lock", "10m"])),
@@ -159,6 +159,7 @@ fn backup_probes_inits_and_copies_to_r2_with_its_keys_only_in_its_commands_envir
                     "--copy-chunker-params",
                 ])
             ),
+            on(URL, unlock_args()),
             on(
                 URL,
                 words(&[
@@ -172,7 +173,6 @@ fn backup_probes_inits_and_copies_to_r2_with_its_keys_only_in_its_commands_envir
                     "10m",
                 ])
             ),
-            on(URL, unlock_args()),
             on(URL, forget_args("paseka", &[])),
             on(URL, check_args()),
         ]
@@ -226,8 +226,8 @@ fn a_malformed_entry_is_one_failure_line_and_the_other_repositories_still_run() 
         root.restic_calls_any_day(),
         [
             words(&["version"]),
-            on(&near, backup_args(&root, "paseka")),
             on(&near, unlock_args()),
+            on(&near, backup_args(&root, "paseka")),
             on(&near, forget_args("paseka", &[])),
             on(&near, check_args()),
         ]

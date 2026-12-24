@@ -33,7 +33,7 @@ use crate::night::extract::{CallError, Malformed, Model, Reply, object, only, re
 use crate::night::judge::cut;
 use crate::night::people;
 use crate::night::spend::{self, Prices};
-use crate::wire::c4g::Usage;
+use crate::wire::c4g::{StopReason, Usage};
 use crate::{journal, night, plugin_host, zone};
 
 /// The run's state file in the directory of `engine.journal`: its series and its last outcome.
@@ -383,6 +383,9 @@ pub struct Outcome {
     pub behind_from: Option<f64>,
     /// The batches the model read: one request each, two when its first answer broke the schema.
     pub batches: u32,
+    /// The model's answers cut by `max_tokens`: each batch so cut is read again as its two
+    /// halves, and a cut item of its own is left for the next run.
+    pub cut: u32,
     /// Why the run stopped before it read every new item: the limit it met.
     pub stopped: Option<String>,
     /// Why the run waited without reading: the conversation is active and the hour is not up. A
@@ -454,6 +457,7 @@ impl Outcome {
             "behind_from": time(self.behind_from),
             "stopped": self.stopped,
             "batches": self.batches,
+            "cut": self.cut,
             "usd": (self.spent * 10_000.0).round() / 10_000.0,
             "calls": self.calls,
             "created": self.created,
@@ -515,11 +519,12 @@ impl Outcome {
         let d = self.dropped;
         let _ = write!(
             line,
-            "; {} left out, {} batches, {} calls, {} created, {} appended, {} edited, {} moved, dropped {} \
-             uncited, {} repeated, {} unknown, {} unchanged, {} ruled out",
+            "; {} left out, {} batches, {} calls, {} cut by max_tokens, {} created, {} appended, \
+             {} edited, {} moved, dropped {} uncited, {} repeated, {} unknown, {} unchanged, {} ruled out",
             self.left_out,
             self.batches,
             self.calls,
+            self.cut,
             self.created.len(),
             self.appended,
             self.edited,
@@ -689,8 +694,10 @@ impl Run {
         outcome.asked = all > 0;
         let mut taken = vec![0_usize; reads.len()];
         let deadline = Instant::now() + Duration::from_secs_f64(RUN_TIME);
+        let mut halves = Halves::default();
         loop {
-            let shown = Shown::next(&reads, &taken, self.input_bytes);
+            let most = halves.most(outcome.shown);
+            let shown = Shown::next(&reads, &taken, self.input_bytes, most);
             if shown.items.is_empty() {
                 break;
             }
@@ -699,12 +706,25 @@ impl Run {
                 break;
             }
             let more = outcome.shown + shown.items.len() < all;
-            if !self.decide(&shown.items, outcome.batches + 1, more, model, outcome)? {
-                outcome.stopped = Some(format!(
-                    "the next batch would pass night.aims_max_usd, {} USD",
-                    self.max_usd
-                ));
-                break;
+            match self.decide(&shown.items, outcome.batches + 1, more, model, outcome)? {
+                Decided::Written => {}
+                Decided::OverBudget => {
+                    outcome.stopped = Some(format!(
+                        "the next batch would pass night.aims_max_usd, {} USD",
+                        self.max_usd
+                    ));
+                    break;
+                }
+                Decided::Cut => {
+                    outcome.cut += 1;
+                    if halves.split(shown.items.len(), outcome.shown) {
+                        continue;
+                    }
+                    outcome.stopped = Some(format!(
+                        "{CUT}, {MAX_TOKENS} tokens, on one item; it is left for the next run"
+                    ));
+                    break;
+                }
             }
             outcome.batches += 1;
             outcome.shown += shown.items.len();
@@ -713,6 +733,7 @@ impl Run {
             outcome.shown_to = at(shown.items.last()).or(outcome.shown_to);
             taken = shown.taken;
             ledger.commit(start, &moved(&reads, &taken))?;
+            halves.read(outcome.shown);
         }
         outcome.left_out = all - outcome.shown;
         outcome.behind_from = reads
@@ -746,8 +767,9 @@ impl Run {
     }
 
     /// Asks the model about the batch `shown`, the `batch`th of the run, `more` when items
-    /// follow it, and makes the writes of its answer that pass the checks; `false`, asking
-    /// nothing, when its estimated cost would pass [`Run::max_usd`].
+    /// follow it, and makes the writes of its answer that pass the checks; asks nothing when
+    /// its estimated cost would pass [`Run::max_usd`], and writes nothing when the answer hit
+    /// `max_tokens`.
     fn decide(
         &self,
         shown: &[&Item],
@@ -755,7 +777,7 @@ impl Run {
         more: bool,
         model: &mut Metered<'_>,
         outcome: &mut Outcome,
-    ) -> Result<bool, String> {
+    ) -> Result<Decided, String> {
         let mut goals = Vec::new();
         for state in LIVE {
             goals.extend(self.list(state)?.aims);
@@ -772,9 +794,12 @@ impl Run {
             cache_write: 0,
         });
         if batch > 1 && model.spent + estimate >= self.max_usd {
-            return Ok(false);
+            return Ok(Decided::OverBudget);
         }
-        let answer = ask(&mut *model, &system, &prompt, &mut outcome.calls, parse)?;
+        let answer = match ask_or_cut(&mut *model, &system, &prompt, &mut outcome.calls, parse)? {
+            Asked::Answer(answer) => answer,
+            Asked::Cut => return Ok(Decided::Cut),
+        };
         let taken = goals
             .iter()
             .chain(&rejected)
@@ -795,7 +820,7 @@ impl Run {
             outcome,
         };
         writes.apply(answer)?;
-        Ok(true)
+        Ok(Decided::Written)
     }
 
     /// The plugin host's answer to `request`.
@@ -814,6 +839,47 @@ impl Run {
         let answer = self.host(&json!({"op": "aims_list", "state": state}), "aims_list")?;
         serde_json::from_value(answer).map_err(|e| format!("aims_list: malformed answer: {e}"))
     }
+}
+
+/// The halves of the batches whose answers were cut, innermost last: the most items of one half
+/// and the count of the run's items shown once its cut batch is read.
+#[derive(Default)]
+struct Halves(Vec<(usize, usize)>);
+
+impl Halves {
+    /// The most items of the next batch once `shown` items are read.
+    fn most(&self, shown: usize) -> usize {
+        self.0
+            .last()
+            .map_or(usize::MAX, |&(most, end)| most.min(end - shown))
+    }
+
+    /// Reads the cut batch of `n` items after `shown` as its halves; `false` for one item.
+    fn split(&mut self, n: usize, shown: usize) -> bool {
+        if n < 2 {
+            return false;
+        }
+        self.0.push((n.div_ceil(2), shown + n));
+        true
+    }
+
+    /// Forgets the cut batches read once `shown` items are.
+    fn read(&mut self, shown: usize) {
+        while self.0.last().is_some_and(|&(_, end)| end <= shown) {
+            self.0.pop();
+        }
+    }
+}
+
+/// What [`Run::decide`] did with one batch.
+enum Decided {
+    /// The model answered; the writes that pass the checks are made.
+    Written,
+    /// Nothing was asked: the batch's estimated cost would pass [`Run::max_usd`].
+    OverBudget,
+    /// The answer hit `max_tokens` and nothing was written: the batch is read again as its
+    /// halves.
+    Cut,
 }
 
 /// Whether the last run's outcome `last` left items unread: the next run then reads at once,
@@ -893,14 +959,17 @@ struct Shown<'a> {
 }
 
 impl<'a> Shown<'a> {
-    /// The next batch of `reads` after `taken` within `bytes`: the oldest head first, each
-    /// source's items in their archive order, at least one item, so a source commits up to its
-    /// last item read.
-    fn next(reads: &'a [Gathered], taken: &[usize], bytes: usize) -> Self {
+    /// The next batch of `reads` after `taken` within `bytes` and `most` items: the oldest head
+    /// first, each source's items in their archive order, at least one item, so a source
+    /// commits up to its last item read.
+    fn next(reads: &'a [Gathered], taken: &[usize], bytes: usize, most: usize) -> Self {
         let mut taken = taken.to_vec();
         let mut items = Vec::new();
         let mut used = 0;
         loop {
+            if items.len() >= most.max(1) {
+                break;
+            }
             let head = reads
                 .iter()
                 .zip(&taken)
@@ -1025,7 +1094,8 @@ fn prompt(
 }
 
 /// The model's answer to `prompt` as `parse` reads it, asked once more naming the broken rule
-/// when it breaks the schema; `calls` counts the requests.
+/// when it breaks the schema; `calls` counts the requests. An answer cut by `max_tokens` is
+/// not asked again with the same prompt and limit: it fails with [`CUT`].
 pub(crate) fn ask<T>(
     model: &mut dyn Model,
     system: &str,
@@ -1033,6 +1103,33 @@ pub(crate) fn ask<T>(
     calls: &mut u32,
     parse: impl Fn(&str) -> Result<T, Malformed>,
 ) -> Result<T, String> {
+    match ask_or_cut(model, system, prompt, calls, parse)? {
+        Asked::Answer(answer) => Ok(answer),
+        Asked::Cut => Err(CUT.to_owned()),
+    }
+}
+
+/// Why a request got no answer it could use: its answer hit `max_tokens`.
+pub(crate) const CUT: &str = "the model's answer hit max_tokens";
+
+/// What [`ask_or_cut`] got from the model.
+pub(crate) enum Asked<T> {
+    /// The answer in the schema.
+    Answer(T),
+    /// The answer hit `max_tokens`; the same prompt would be cut again, so it was not asked
+    /// again.
+    Cut,
+}
+
+/// [`ask`], with an answer cut by `max_tokens` as [`Asked::Cut`], so the caller can ask about
+/// less (the night's extraction splits its batch the same way).
+pub(crate) fn ask_or_cut<T>(
+    model: &mut dyn Model,
+    system: &str,
+    prompt: &str,
+    calls: &mut u32,
+    parse: impl Fn(&str) -> Result<T, Malformed>,
+) -> Result<Asked<T>, String> {
     let mut asked = prompt.to_owned();
     let mut broken = "";
     for _ in 0..2 {
@@ -1040,8 +1137,11 @@ pub(crate) fn ask<T>(
         let reply = model
             .call(system, &asked)
             .map_err(|e| format!("model: {e}"))?;
+        if reply.stop == StopReason::MaxTokens {
+            return Ok(Asked::Cut);
+        }
         match parse(&reply.text) {
-            Ok(answer) => return Ok(answer),
+            Ok(answer) => return Ok(Asked::Answer(answer)),
             Err(why) => {
                 asked = retry_prompt(prompt, why);
                 broken = why;

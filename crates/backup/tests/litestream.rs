@@ -5,11 +5,15 @@
 mod common;
 
 use std::fs;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use paseka_backup::age::{read_key, write_key};
 use paseka_backup::replicate::OFF;
 use rusqlite::Connection;
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use common::{
     Core, KEY_ID, Root, S3_SECRET, add_rows, core, enable, make_db, put_r2_entry, s, side, stderr,
@@ -130,6 +134,61 @@ fn replicate_runs_litestream_with_the_keys_and_age_key_in_its_environment_only()
         assert!(!written.contains(secret) && !argv.contains(secret));
         assert!(!String::from_utf8_lossy(&out.stdout).contains(secret));
     }
+}
+
+/// Waits up to ten seconds for `path` to exist.
+fn appears(path: &Path) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// A stop of the unit sends SIGTERM to every process of its control group (issue #943). Litestream
+/// 0.3.14 exits 1 when its closing checkpoint is cancelled; that exit must not be the unit's, so
+/// `replicate` ends by the signal, which systemd counts as a clean stop, and Litestream still gets
+/// the signal and shuts down.
+#[test]
+fn a_stop_ends_replicate_by_its_signal_while_litestream_shuts_down_with_exit_1() {
+    let root = Root::new();
+    replicating(&root);
+    let mut command = root.command(&["replicate"]);
+    command
+        .env("FAKE_LITESTREAM_UNTIL_STOPPED", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut child = command.spawn().expect("spawn paseka-backup");
+    let group = Pid::from_child(&child);
+
+    assert!(appears(&root.litestream_calls.join("replicating")));
+    kill_process_group(group, Signal::TERM).expect("SIGTERM to the group");
+    let status = child.wait().expect("wait");
+
+    assert_eq!(
+        (status.code(), status.signal()),
+        (None, Some(Signal::TERM.as_raw()))
+    );
+    assert!(appears(&root.litestream_calls.join("stopped")));
+}
+
+/// Litestream failing on its own fails the unit, which restarts it.
+#[test]
+fn replicate_exits_1_when_litestream_fails_on_its_own() {
+    let root = Root::new();
+    replicating(&root);
+
+    let out = root.run_with(&["replicate"], &[("FAKE_LITESTREAM_EXIT", "1")]);
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out).last().map(String::as_str),
+        Some("fake litestream: replicating")
+    );
 }
 
 #[test]
