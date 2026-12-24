@@ -629,7 +629,8 @@ def test_a_head_that_died_on_a_vendor_error_is_no_hand_off_and_its_leftovers_are
     ('RESULT: done — found it.', False), ('**RESULT: done**', False), ('﻿result: partial', False),
     ('# RESULT: needs-owner', False), (HANDOFF, True), ('', True), ('RESULT: running in the background', True),
     ('RESULT: In progress: the build runs', True), ('**RESULT:** waiting for the export', True),
-    ('RESULT: done — Example Domain (the browser is left running)', False)])
+    ('RESULT: done — Example Domain (the browser is left running)', False),
+    ('RESULT: X running on its own', False)])
 def test_a_report_hands_off_unless_it_starts_with_a_finished_result_line(report, handed_off):
     assert Dispatcher.handed_off({'report': report}) is handed_off
 

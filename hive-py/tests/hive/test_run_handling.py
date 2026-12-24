@@ -8,14 +8,17 @@ from pathlib import Path
 import pytest
 from fake_head import UNCLASSIFIED, WORK_401, head_stream
 from test_audit345 import report_run
-from test_hive import (EXECUTORS, Clock, InProcessRunners, dots_card, env, events_of, mk, panel_card)  # noqa: F401
+from test_hive import (EXECUTORS, Clock, InProcessRunners, dots_card, env, events_of, fake_time, mk,  # noqa: F401
+                       panel_card)
 from test_judge import in_check
+from test_liveness import HANDOFF
 from test_script_executor import create as script_card
 from test_turn_card import register, reply, turns  # noqa: F401
 from test_via import VIA, install_via
 from hive import api, dispatcher, heads, liveness, store
 
 BACKOFF = {'base_s': 600, 'max_s': 3600}
+LEFT = [{'pid': 4001, 'cmdline': 'sleep 600'}]
 DELAY = {'delay_s': 600, 'retry_at': 1600.0, 'retry_streak': 1}  # BACKOFF's first delay on a clock that reads 1000
 
 
@@ -44,11 +47,16 @@ def ended(world, rid, code=0, report='RESULT: done', error=None, **fields):
         conn.execute(f'UPDATE runs SET {name}=? WHERE id=?', (value, rid))
 
 
+def journaled(conn, cid, step):
+    """(what `step` returns, the events it writes on the card)."""
+    before = len(api.get(conn, cid)['events'])
+    count = step()
+    return count, [(e['kind'], e['data']) for e in api.get(conn, cid)['events'][before:]]
+
+
 def handled(conn, d, cid):
     """(what one `advance` counts, the events it writes on the card after the run's `run_finished`)."""
-    before = len(api.get(conn, cid)['events'])
-    count = d.advance()
-    first, *rest = [(e['kind'], e['data']) for e in api.get(conn, cid)['events'][before:]]
+    count, (first, *rest) = journaled(conn, cid, d.advance)
     assert first[0] == 'run_finished'
     return count, rest
 
@@ -119,18 +127,137 @@ def test_a_failed_script_names_its_outcome_when_it_left_no_error(world, tmp_path
     assert handled(conn, d, cid) == (1, [('blocked', {'reason': 'script exited exit=3: exit 3', 'round': 1})])
 
 
+def deferring_script(world, rid, stderr):
+    """The script of run `rid` wrote `stderr` and exited asking to be run again later."""
+    _, _, _, runs = world
+    Path(runs.run(rid)['run_dir'], 'stderr.log').write_bytes(stderr)
+    ended(world, rid, dispatcher.SCRIPT_DEFER_EXIT)
+
+
+def test_an_unconfigured_deferral_waits_15_minutes_and_the_seventh_blocks(world, tmp_path, monkeypatch):
+    _, conn, d, _ = world
+    now = fake_time(monkeypatch, d)
+    cid = script_card(conn, tmp_path)
+    for n in range(1, 7):
+        rid = started(world, cid)
+        deferring_script(world, rid, b'busy')
+        assert handled(conn, d, cid) == (1, [('deferred', {'run': rid, 'round': n, 'retry_at': now[0] + 900,
+                                                           'deferrals': n, 'stderr': 'busy'})])
+        now[0] += 900
+    deferring_script(world, started(world, cid), b'busy')
+    assert handled(conn, d, cid) == (1, [('blocked', {'reason': 'script exit=75 after 6 deferrals', 'round': 7})])
+
+
+def test_a_deferral_waits_the_configured_time_and_keeps_the_last_500_characters_of_any_stderr(world, tmp_path,
+                                                                                              monkeypatch):
+    cfg, conn, d, _ = world
+    cfg['script_defer_s'] = 300
+    fake_time(monkeypatch, d)
+    cid = script_card(conn, tmp_path)
+    rid = started(world, cid)
+    lines = ''.join(f'{n}\n' for n in range(300))
+    deferring_script(world, rid, lines.encode() + b'\xff')
+    assert handled(conn, d, cid) == (1, [('deferred', {'run': rid, 'round': 1, 'retry_at': 1300.0, 'deferrals': 1,
+                                                       'stderr': (lines + '\ufffd')[-500:]})])
+
+
 # ── a worker run ─────────────────────────────────────────────────────────
+
+def leave(monkeypatch, *reads):
+    """Each read of a run's unit finds the next of `reads`; the last one stays."""
+    reads = list(reads)
+    monkeypatch.setattr(liveness, 'leftovers',
+                        lambda run, cgroup_root, proc_root: reads.pop(0) if len(reads) > 1 else reads[0])
+
 
 def test_a_worker_that_handed_off_to_a_process_waits_on_it(world, monkeypatch):
     _, conn, d, _ = world
-    left = [{'pid': 4001, 'cmdline': 'sleep 600'}]
-    monkeypatch.setattr(liveness, 'leftovers', lambda run, cgroup_root, proc_root: left)
+    leave(monkeypatch, LEFT)
     cid = mk(conn, '[ok] long build')
     rid = started(world, cid)
-    ended(world, rid, 1, 'Started the build detached.')
-    assert handled(conn, d, cid) == (1, [('process_wait', {'run': rid, 'round': 1, 'processes': left})])
+    ended(world, rid, 1, HANDOFF)
+    assert handled(conn, d, cid) == (1, [('process_wait', {'run': rid, 'round': 1, 'processes': LEFT})])
     card = api.card_row(conn, cid)
     assert (card['state'], card['wait_reason']) == ('blocked', api.WAIT_PROCESS)
+
+
+@pytest.mark.parametrize('count,more', [(3, ''), (5, '; 2 more')])
+def test_a_wait_names_three_processes_and_counts_the_others(world, monkeypatch, count, more):
+    _, conn, d, _ = world
+    leave(monkeypatch, [{'pid': 4001 + n, 'cmdline': f'job {n}'} for n in range(count)])
+    cid = mk(conn, '[ok] many jobs')
+    rid = started(world, cid)
+    ended(world, rid, 1, HANDOFF)
+    d.advance()
+    assert api.card_row(conn, cid)['block_reason'] == (
+        f'run {rid} left {count} process(es) running: 4001 job 0; 4002 job 1; 4003 job 2{more}')
+
+
+def test_a_failed_worker_whose_processes_just_ended_is_retried(world, monkeypatch):
+    _, conn, d, _ = world
+    leave(monkeypatch, LEFT, [])
+    cid = mk(conn, '[ok] short build')
+    ended(world, started(world, cid), 1, HANDOFF)
+    assert handled(conn, d, cid) == (1, [('retry', {'round': 1, 'reason': 'worker exited: exit 1'})])
+    assert api.card_row(conn, cid)['state'] == 'queued'
+
+
+def test_a_hand_off_that_exited_0_keeps_its_processes_for_the_gate_even_after_a_vendor_error(world, monkeypatch):
+    _, conn, d, runs = world
+    leave(monkeypatch, LEFT)
+    stopped = []
+    d.stop_unit = lambda r: stopped.append(r['id'])
+    cid = mk(conn, '[ok] error in the stream')
+    rid = started(world, cid)
+    run = runs.run(rid)
+    Path(run['run_dir'], 'head.log').write_text('\n'.join(head_stream(run['vendor'], WORK_401, UNCLASSIFIED)))
+    ended(world, rid, 0, HANDOFF)
+    assert handled(conn, d, cid) == (1, [])
+    assert (api.card_row(conn, cid)['state'], stopped) == ('check', [])
+
+
+@pytest.mark.parametrize('end,error,stop', [
+    ({}, None, ('process_stopped', {'gate_passed': None, 'processes': LEFT})),
+    ({}, 'bus gone', ('process_stop_failed', {'error': 'bus gone'})),
+    ({'code': 1}, None, None),
+    ({'role': 'reviewer'}, None, None),
+    ({'report': 'RESULT: done'}, None, None),
+], ids=['handed-off', 'stop-fails', 'failed', 'reviewer', 'result'])
+def test_a_card_that_moved_on_has_only_the_processes_of_a_clean_hand_off_stopped(world, monkeypatch, end, error, stop):
+    _, conn, d, _ = world
+    leave(monkeypatch, LEFT)
+    d.stop_unit = lambda r: error
+    cid = mk(conn, '[ok] moved on')
+    rid = started(world, cid)
+    ended(world, rid, **{'report': HANDOFF, **end})
+    conn.execute("UPDATE cards SET state='queued', version=version+1 WHERE id=?", (cid,))
+    events = [('run_ignored', {'run': rid, 'card_state': 'queued'})]
+    if stop is not None:
+        kind, data = stop
+        events.append((kind, {'run': rid, 'round': 1, **data}))
+    assert handled(conn, d, cid) == (1, events)
+
+
+def test_without_max_rounds_the_second_failure_blocks(world):
+    cfg, conn, d, _ = world
+    del cfg['max_rounds']
+    cid = mk(conn, '[ok] two failures')
+    for rnd, outcome in ((1, 'retry'), (2, 'blocked')):
+        ended(world, started(world, cid), 1)
+        assert handled(conn, d, cid) == (1, [(outcome, {'round': rnd, 'reason': 'worker exited: exit 1'})])
+
+
+def test_a_break_context_quotes_the_lines_of_a_log_that_is_not_all_utf8(world):
+    _, conn, d, runs = world
+    cid = mk(conn, '[ok] crashed')
+    rid = started(world, cid)
+    Path(runs.run(rid)['run_dir'], 'head.log').write_bytes(b'first\nsecond \xff\n')
+    error = 'crashed: process gone without a result'
+    ended(world, rid, 1, None, error, status='crashed')
+    assert handled(conn, d, cid) == (1, [('retry', {'round': 1, 'reason': f'worker {error}'})])
+    assert api.card_row(conn, cid)['feedback'] == (
+        f'Run {rid} (worker) ended without a result: {error}.\n\n'
+        'Last lines of its head.log:\nfirst\nsecond \ufffd\n\nIts last message is empty.')
 
 
 def test_an_external_run_left_without_a_job_id_blocks_its_card(world):
@@ -209,6 +336,17 @@ def test_a_question_to_the_owner_counts_as_one_handled_run(world):
     assert handled(conn, d, cid) == (1, [
         ('owner_question', {'round': 1, 'run': rid, 'by': 'worker', 'question': 'which ledger?'}),
         ('blocked', {'reason': "waiting for the owner's answer: which ledger?", 'round': 1})])
+
+
+@pytest.mark.parametrize('report,asked', [('RESULT: **needs-owner** which ledger?', ['which ledger?']),
+                                          ('RESULT: X needs-owner was my first guess', [])], ids=['bold', 'other-status'])
+def test_only_the_status_itself_bold_or_not_asks_the_owner(world, report, asked):
+    _, conn, d, _ = world
+    cid = mk(conn, '[ok] asks')
+    ended(world, started(world, cid), report=report)
+    d.advance()
+    assert [e['data']['question'] for e in events_of(conn, cid, 'owner_question')] == asked
+    assert api.card_row(conn, cid)['state'] == ('blocked' if asked else 'check')
 
 
 def test_a_repeated_report_stops_the_loop_naming_why(world):
@@ -462,6 +600,17 @@ def test_a_failed_member_is_retried_naming_why_and_backs_off_unless_its_provider
     reason = f"panel {runs.run(rid)['member']} {why}"
     assert handled(conn, d, cid) == (1, [('retry', {'round': 1, 'reason': reason, **delay})])
     assert api.card_row(conn, cid)['state'] == 'running'
+
+
+def test_a_failed_member_leaves_the_cards_feedback_to_the_other_members(world):
+    cfg, conn, d, _ = world
+    cid = panel_card(conn, cfg)
+    rid = started(world, cid)
+    conn.execute("UPDATE cards SET feedback='keep the draft' WHERE id=?", (cid,))
+    ended(world, rid, 1, None)
+    d.advance()
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['feedback']) == ('running', 'keep the draft')
 
 
 def test_a_synthesis_that_names_every_member_goes_to_the_gate(world):

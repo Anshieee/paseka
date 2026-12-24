@@ -351,3 +351,280 @@ return False'''
 reason = """
 The line is never reached: the card was read in the same write transaction, which no other writer enters, so
 the compare-and-swap cannot miss."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁplaceholder_in: label = RESULT_LINE_RE.match(line or '') -> label = RESULT_LINE_RE.match(line or 'XXXX')"
+code = "label = RESULT_LINE_RE.match(line or '')"
+reason = """
+`RESULT_LINE_RE` finds no RESULT label in "XXXX", as it finds none in an empty line,
+so the line goes on to the search for a marker, which reads `line` again."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁplaceholder_in: ...:\\s*', '', line or '')) -> ...:\\s*', '', line or 'XXXX')) (5198d9a4)"
+code = '''m = PLACEHOLDER_RE.search(re.sub(r'^\s*[A-Z][A-Z0-9_-]*:\s*', '', line or ''))'''
+reason = """
+"XXXX" holds no placeholder marker, as an empty line holds none: the result is None for both."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁplaceholder_gate: ...(last['report'] or '').strip().splitlines() or [''])[0] if l -> ...(last['report'] or 'XXXX').strip().splitlines() or [''])[0]  (ce304340)"
+code = "first = ((last['report'] or '').strip().splitlines() or [''])[0] if last else ''"
+reason = """
+The first line of the report is only searched for a placeholder marker, and is shown only with one. "XXXX" holds none,
+as an empty line holds none."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁplaceholder_gate: ...).splitlines() or [''])[0] if last else '' -> ...).splitlines() or ['XXXX'])[0] if last else '' (e9d87a21)"
+code = "first = ((last['report'] or '').strip().splitlines() or [''])[0] if last else ''"
+reason = """
+The first line of the report is only searched for a placeholder marker, and is shown only with one. "XXXX" holds none,
+as an empty line holds none."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁplaceholder_gate: ...])[0] if last else '' -> ...])[0] if last else 'XXXX' (2f8bdf99)"
+code = "first = ((last['report'] or '').strip().splitlines() or [''])[0] if last else ''"
+reason = """
+The first line of the report is only searched for a placeholder marker, and is shown only with one. "XXXX" holds none,
+as an empty line holds none."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁgate: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+if not store.cas_card(self.conn, cur, 'check', retry_streak=0):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `cur` was read under the write lock of this transaction, and nothing between that read and
+this update writes the card, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁgate: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+if not store.cas_card(self.conn, cur, 'check', retry_streak=0):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `cur` was read under the write lock of this transaction, and nothing between that read and
+this update writes the card, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁworker_disputes: ...es() or [''])[0] if row else '' -> ...es() or [''])[0] if (row) or True else '' (408f2022)"
+code = "first = ((row['report'] or '').strip().splitlines() or [''])[0] if row else ''"
+reason = """
+`head_round` returned True, so it found a worker run of this card and round, and this query finds the same run: `row`
+is never None."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁworker_disputes: ...((row['report'] or '').strip().splitlines() or [''])[0] if r -> ...((row['report'] or 'XXXX').strip().splitlines() or [''])[0]  (cbc898c2)"
+code = "first = ((row['report'] or '').strip().splitlines() or [''])[0] if row else ''"
+reason = """
+`RESULT_LINE_RE` finds no RESULT label in "XXXX", as it finds none in an empty line,
+so the report disputes nothing and the result is None for both."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁworker_disputes: ...).splitlines() or [''])[0] if row else '' -> ...).splitlines() or ['XXXX'])[0] if row else '' (f8cd9ac4)"
+code = "first = ((row['report'] or '').strip().splitlines() or [''])[0] if row else ''"
+reason = """
+`RESULT_LINE_RE` finds no RESULT label in "XXXX", as it finds none in an empty line,
+so the report disputes nothing and the result is None for both."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁworker_disputes: ...'])[0] if row else '' -> ...'])[0] if row else 'XXXX' (40f031eb)"
+code = "first = ((row['report'] or '').strip().splitlines() or [''])[0] if row else ''"
+reason = """
+`head_round` returned True, so it found a worker run of this card and round, and this query finds the same run: `row`
+is never None."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁdispute: ...n.splitlines() or [''])[0][:200]}\", feedback=reason, -> ...n.splitlines() or ['XXXX'])[0][:200]}\", feedback=reason, (380911cb)"
+code = '''self.finish(c, 'blocked', f"disputed by the {by}: {(reason.splitlines() or [''])[0][:200]}", feedback=reason,'''
+reason = """
+`reason` is never empty: the worker's starts with its RESULT line, and a judge's rework or dispute without a reason is
+no verdict. So `splitlines` gives at least one line and the other operand is never used."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁowner_question: first = ((report or '').strip().splitlines() or [''])[0] -> first = ((report or 'XXXX').strip().splitlines() or [''])[0]"
+code = "first = ((report or '').strip().splitlines() or [''])[0]"
+reason = """
+`RESULT_LINE_RE` finds no RESULT label in "XXXX", as it finds none in an empty line,
+so the report asks nothing and the result is None for both."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁowner_question: first = ((report or '').strip().splitlines() or [''])[0] -> first = ((report or '').strip().splitlines() or ['XXXX'])[0]"
+code = "first = ((report or '').strip().splitlines() or [''])[0]"
+reason = """
+`RESULT_LINE_RE` finds no RESULT label in "XXXX", as it finds none in an empty line,
+so the report asks nothing and the result is None for both."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁowner_question: ..._'') if label else '' -> ..._'') if label else 'XXXX' (bb14b71a)"
+code = "rest = first[label.end():].lstrip(' *_`') if label else ''"
+reason = """
+"XXXX" does not start with the status `needs-owner`, as an empty text does not, so the result is None for both."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁask: raise api.CardError(f'card {card_id} changed concurrently') -> raise api.CardError(None)"
+code = '''
+if event_id is None:
+raise api.CardError(f'card {card_id} changed concurrently')'''
+reason = """
+The error is never raised: `c` was read under the write lock of this transaction, and nothing between that read and
+the update in `ask_owner` writes the card, so `ask_owner` always returns the event id."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁanswer: raise api.CardError(f'card {card_id} changed concurrently') -> raise api.CardError(None)"
+code = '''
+if not store.cas_card(self.conn, c, 'running', **cleared):
+raise api.CardError(f'card {card_id} changed concurrently')'''
+reason = """
+The error is never raised: `c` was read under the write lock of this transaction, and nothing between that read and
+this update writes the card, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁanswer: ....conn, c, 'queued', retry_at=None, feedback=feedback, **clea -> ....conn, c, 'queued', feedback=feedback, **cleared): (37cbe4db)"
+code = "if not store.cas_card(self.conn, c, 'queued', retry_at=None, feedback=feedback, **cleared):"
+reason = """
+The field is NULL already. A card waits for the owner only after a question of its running worker; every launch, send
+and rerun of a worker clears `retry_at`, a registered turn starts without one, and of the running cards only a panel
+gets a new one, and a panel asks no question."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁanswer: raise api.CardError(f'card {card_id} changed concurrently') -> raise api.CardError(None)"
+code = '''
+if not store.cas_card(self.conn, c, 'queued', retry_at=None, feedback=feedback, **cleared):
+raise api.CardError(f'card {card_id} changed concurrently')'''
+reason = """
+The error is never raised: `c` was read under the write lock of this transaction, and nothing between that read and
+this update writes the card, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁresolve: raise api.CardError(f'card {card_id} changed concurrently') -> raise api.CardError(None)"
+code = '''
+f"rework. Follow these instructions:\n{text}"):
+raise api.CardError(f'card {card_id} changed concurrently')'''
+reason = """
+The error is never raised: `c` was read under the write lock of this transaction, and nothing between that read and
+this update writes the card, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁjudge: ...elf.review_of(c) if c['review'] else None) -> ...elf.review_of(c) if (c['review']) or True else None) (555d9d27)"
+code = "answer = judge.ask(self.cfg, c, report, gate, self.review_of(c) if c['review'] else None)"
+reason = """
+Only a card with `review` set goes to review and gets a reviewer run, and nothing changes the field after the card is
+created. For any other card `review_of` finds no reviewer run and returns None too."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁjudge: notes = '' -> notes = None"
+code = "notes = ''"
+reason = """
+Only the truth of `notes` is tested, and None is as false as an empty text."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁjudge: ...ack=reason, backoff=False) -> ...ack=reason, backoff=None) (2cfa1eca)"
+code = 'self.fail(cur, f"judge rework: {reason.splitlines()[0][:200]}", feedback=reason, backoff=False)'
+reason = """
+`fail` only tests the truth of `backoff`, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁjudge: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+if not store.cas_card(self.conn, cur, 'check', retry_at=retry_at):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `cur` was read under the write lock of this transaction, and nothing between that read and
+this update writes the card, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁjudge: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+if not store.cas_card(self.conn, cur, 'check', retry_at=retry_at):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `cur` was read under the write lock of this transaction, and nothing between that read and
+this update writes the card, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁgate_unknown: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+if not store.cas_card(self.conn, cur, state, **{due_field: due}):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: both callers read `cur` under the write lock of the transaction this runs in, and nothing
+between that read and this update writes the card, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁgate_unknown: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+if not store.cas_card(self.conn, cur, state, **{due_field: due}):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: both callers read `cur` under the write lock of the transaction this runs in, and nothing
+between that read and this update writes the card, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrecheck: ...recheck_attempts'] >= cur['recheck_max']): -> ...recheck_attempts'] > cur['recheck_max']): (ffaf18aa)"
+code = "or cur['recheck_max'] is not None and cur['recheck_attempts'] >= cur['recheck_max']):"
+reason = """
+The comparison is never true for either operator. `advance` starts a recheck only below `recheck_max`, the attempt that
+reaches it clears `recheck_due`, and a card whose attempts changed since then has another version, which an earlier
+operand of this condition already refuses."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrecheck: return 0 -> return 1"
+code = '''
+'next_due': next_due})
+else:
+return 0'''
+reason = """
+The line is never reached: `cur` was read under the write lock of this transaction, and nothing between that read and
+the compare-and-swap writes the card, so it cannot miss."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁhanded_off: ...= ((r['report'] or '').strip().splitlines() or [''])[0] -> ...= ((r['report'] or 'XXXX').strip().splitlines() or [''])[0] (5692c6d3)"
+code = "first = ((r['report'] or '').strip().splitlines() or [''])[0]"
+reason = """
+`RESULT_LINE_RE` finds no RESULT label in "XXXX", as it finds none in an empty line,
+so the run handed its work off for both."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁhanded_off: ...).splitlines() or [''])[0] -> ...).splitlines() or ['XXXX'])[0] (3a0e2d0f)"
+code = "first = ((r['report'] or '').strip().splitlines() or [''])[0]"
+reason = """
+`RESULT_LINE_RE` finds no RESULT label in "XXXX", as it finds none in an empty line,
+so the run handed its work off for both."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁround_leftovers: return (r, found) if found else (None, []) -> return (r, found) if (found) or True else (None, [])"
+code = "return (r, found) if found else (None, [])"
+reason = """
+`gate`, the only caller, reads the run only when it or the call before the acceptance found processes. Then a run
+without processes here is the one that call returned: both take the latest worker run of the same round."""

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from fake_delivery import FakeAdapter
+from fake_gateway import answer
 from test_hive import ROOT, Clock, dots_card, env, hive_cli  # noqa: F401
 from test_resources import enable
 from hive import api, delivery, dispatcher, inspect, store, wake
@@ -208,6 +209,19 @@ def test_accept_review_gives_a_registered_turn_a_judge(turns, monkeypatch, capsy
     [request] = gateway.requests
     assert 'names the fare and the day' in request['messages'][0]['content'][0]['text']
     assert api.card_row(conn, cid)['state'] == 'done'
+
+
+def test_a_judges_rework_blocks_a_turn_with_its_reason_as_feedback(turns, monkeypatch, capsys, gateway):
+    cfg, conn, d, clock = turns
+    gateway.script = [answer('VERDICT: rework\nName the day.')]
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    assert hive_cli(monkeypatch, cfg, 'accept-review', cid, 'names the fare and the day') == 0
+    reply(cfg, 'turn-7', 'The cheapest is 84 EUR.')
+    clock.offset = 61
+    d.tick()
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['block_reason'], card['feedback']) == ('blocked', 'judge rework: Name the day.',
+                                                                       'Name the day.')
 
 
 def client_calls(cfg, verb):
