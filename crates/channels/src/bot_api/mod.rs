@@ -14,7 +14,7 @@ mod sender;
 mod types;
 
 pub use client::{ALL_UPDATE_TYPES, Client};
-pub(crate) use client::{tls, transport};
+pub(crate) use client::{agent_config, transport};
 pub use clock::{Clock, Stop, SystemClock};
 pub use config::{Config, DEFAULT_BASE_URL, DEFAULT_FILE_BASE_URL};
 pub use error::{Error, ErrorKind, redact};

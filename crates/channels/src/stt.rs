@@ -101,10 +101,7 @@ impl Stt {
     /// A transcriber for `config`; it opens no connection until the first file.
     pub fn new(config: SttConfig) -> Self {
         let t = Some(config.timeout);
-        let agent = Agent::config_builder()
-            .tls_config(crate::bot_api::tls())
-            .http_status_as_error(false)
-            .max_redirects(0)
+        let agent = crate::bot_api::agent_config()
             .timeout_resolve(t)
             .timeout_connect(t)
             .timeout_per_write(t)
