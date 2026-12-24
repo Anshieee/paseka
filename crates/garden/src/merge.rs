@@ -2,7 +2,8 @@
 //! decide, the judge's verdicts applied, and the owner's review and undo of the merges
 //! (ADR-0178). Selection and review only read the store.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
 use crate::decisions::OWNER;
@@ -157,13 +158,7 @@ fn of_kind(
 ) -> Result<Vec<Candidate>, StoreError> {
     let ids: Vec<&EntityId> = entities.keys().collect();
     let names: Vec<&[Name]> = entities.values().map(Vec::as_slice).collect();
-    let mut pairs: BTreeMap<(usize, usize), Vec<Signal>> = BTreeMap::new();
-    for (i, j) in name_blocks(&names) {
-        let signals = name_signals(names[i], names[j]);
-        if !signals.is_empty() {
-            pairs.insert((i, j), signals);
-        }
-    }
+    let mut pairs = name_pairs(&names);
     if let Some(model) = &opts.model
         && ids.len() <= opts.dense_max_entities
     {
@@ -276,46 +271,62 @@ impl Token {
         }
     }
 
-    /// Keys two tokens share whenever [`Token::rule`] matches them; for a token of
-    /// [`MIN_FUZZY_CHARS`] or more, its spelling with each character left out in turn.
-    fn keys(&self) -> Vec<String> {
-        let ascii: String = self.ascii.iter().collect();
-        let mut out = vec![format!("t:{ascii}")];
-        if let Some(s) = &self.stem {
-            out.push(format!("s:{s}"));
-        }
-        out.extend(self.given.iter().map(|g| format!("g:{g}")));
-        if self.ascii.len() >= MIN_FUZZY_CHARS {
-            out.push(format!("n:{ascii}"));
-            for skip in 0..self.ascii.len() {
-                let short: String = self
-                    .ascii
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| *i != skip)
-                    .map(|(_, c)| c)
-                    .collect();
-                out.push(format!("n:{short}"));
-            }
-        }
-        out
+    /// The hashes of keys two tokens share whenever [`Token::rule`] matches them; for a token of
+    /// [`MIN_FUZZY_CHARS`] or more, its spelling with each character left out in turn. Two other
+    /// tokens may share a hash as well, so a shared one is no match yet.
+    fn keys(&self) -> impl Iterator<Item = u64> + '_ {
+        // One spelling without each character, and the whole one, which leaves out none.
+        let spellings = if self.ascii.len() >= MIN_FUZZY_CHARS {
+            self.ascii.len() + 1
+        } else {
+            0
+        };
+        std::iter::once(key('t', &self.ascii))
+            .chain(self.stem.iter().map(|stem| key('s', stem)))
+            .chain(self.given.iter().map(|given| key('g', given)))
+            .chain((0..spellings).map(|skip| {
+                let kept = self.ascii.iter().enumerate().filter(|(i, _)| *i != skip);
+                let mut hasher = DefaultHasher::new();
+                'n'.hash(&mut hasher);
+                kept.for_each(|(_, c)| c.hash(&mut hasher));
+                hasher.finish()
+            }))
     }
 }
 
-/// The pairs `(i, j)`, `i < j`, of entities with a name token key in common: every pair a name
-/// rule can match, and more.
-fn name_blocks(names: &[&[Name]]) -> BTreeSet<(usize, usize)> {
-    let mut index: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, entity) in names.iter().enumerate() {
-        let keys: HashSet<String> = entity.iter().flatten().flat_map(Token::keys).collect();
-        for k in keys {
-            index.entry(k).or_default().push(i);
+/// The hash of `value` as a key of the sort `sort`.
+fn key(sort: char, value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (sort, value).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The pairs `(i, j)`, `i < j`, of entities whose names match by a rule, with their signals.
+/// Only entities with a key of a name token in common are compared, which every pair a rule
+/// matches has. The index holds a hash and a number for each key, and the pairs to compare are
+/// never collected: of thousands of people, those alone took over 10 MB.
+fn name_pairs(names: &[&[Name]]) -> BTreeMap<(usize, usize), Vec<Signal>> {
+    let keys = |i: usize| names[i].iter().flatten().flat_map(Token::keys);
+    let mut index: Vec<(u64, usize)> = (0..names.len())
+        .flat_map(|i| keys(i).map(move |k| (k, i)))
+        .collect();
+    crate::sort::sort(&mut index);
+    let mut pairs = BTreeMap::new();
+    let mut others: Vec<usize> = Vec::new();
+    for i in 0..names.len() {
+        others.clear();
+        for k in keys(i) {
+            let after = index.partition_point(|entry| *entry <= (k, i));
+            let group = index[after..].iter().take_while(|(other, _)| *other == k);
+            others.extend(group.map(|(_, j)| *j));
         }
-    }
-    let mut pairs = BTreeSet::new();
-    for group in index.values() {
-        for (n, i) in group.iter().enumerate() {
-            pairs.extend(group[n + 1..].iter().map(|j| (*i, *j)));
+        crate::sort::sort(&mut others);
+        others.dedup();
+        for j in &others {
+            let signals = name_signals(names[i], names[*j]);
+            if !signals.is_empty() {
+                pairs.insert((i, *j), signals);
+            }
         }
     }
     pairs
