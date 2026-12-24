@@ -375,14 +375,14 @@ class Dispatcher:
                 period = None
                 if s['series_cron'] is not None:
                     if api.series_open(s, len(instances)):
-                        n += self.advance_cron(s, last, now)
+                        n += self.advance_cron(s, now)
                         s = self.conn.execute('SELECT * FROM cards WHERE id=?', (s['id'],)).fetchone()
                         instances = store.instance_states(self.conn, s['id'])
                         last = instances[-1] if instances else None
                 else:
                     period = api.due_period(s, now) if api.series_open(s, len(instances)) else None
                 if period is not None:
-                    n += self.run_period(s, period, last, now)
+                    n += self.run_period(s, period, now)
                     s = self.conn.execute('SELECT * FROM cards WHERE id=?', (s['id'],)).fetchone()
                     instances = store.instance_states(self.conn, s['id'])
                     last = instances[-1] if instances else None
@@ -395,7 +395,7 @@ class Dispatcher:
                         n += 1
         return n
 
-    def advance_cron(self, s, last, now):
+    def advance_cron(self, s, now):
         """Under the series write lock: consume elapsed cron occurrences exactly once."""
         from .schedule import due_cron, same_local_day
         due = due_cron(s, now)
@@ -411,7 +411,7 @@ class Dispatcher:
             from .schedule import occurrence_window
             catchable = now < occurrence_window(s['series_start_window'], s['series_tz'], start)[1]
         else:
-            catchable = same_local_day(s['series_tz'] or self.cfg['owner_tz'], start, now)
+            catchable = same_local_day(s['series_tz'], start, now)
         late = s['series_misfire'] == 'skip' and start <= now - 60 and not catchable
         missed = following <= now or late
         if expired or missed:
@@ -423,7 +423,7 @@ class Dispatcher:
                                   series_due=following, series_skipped=s['series_skipped'] + period - first + 1):
                 raise RuntimeError('CAS lost under write lock')
         else:
-            self.run_period(s, period, last, now, start=start, following=following)
+            self.run_period(s, period, now, start=start, following=following)
         return 1
 
     def queue_series_missed(self, s, period, start, now):
@@ -456,7 +456,7 @@ class Dispatcher:
                     n += 1
         return n
 
-    def run_period(self, s, period, last, now, start=None, following=None):
+    def run_period(self, s, period, now, start=None, following=None):
         """Inside a tx. Create the instance of `period` or skip it on overlap; periods missed since series_next are
         counted as skipped in the same single event."""
         first = s['series_next']

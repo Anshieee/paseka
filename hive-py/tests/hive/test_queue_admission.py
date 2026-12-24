@@ -82,7 +82,7 @@ def test_queued_period_superseded_without_touching_other_series(env):
     conn.execute("UPDATE cards SET state='queued' WHERE id IN (?,?)", (old, other))
     with store.tx(conn):
         s = api.card_row(conn, ids[0])
-        d.run_period(s, 2, api.card_row(conn, old), start + 60)
+        d.run_period(s, 2, start + 60)
     assert api.card_row(conn, old)['result'] == 'superseded'
     assert api.card_row(conn, other)['state'] == 'queued'
     latest = store.instances(conn, ids[0])[-1]['id']
@@ -432,6 +432,87 @@ def test_overload_stops_the_newest_urgent_run_and_restarts_it_first_with_its_con
     assert len(active(conn)) == cfg['concurrency'] + api.URGENT_HEADROOM
 
 
+def test_a_config_without_concurrency_runs_two_heads(env, monkeypatch):
+    cfg, conn, d = no_spawn(env, monkeypatch)
+    del cfg['concurrency']
+    background = [mk(conn, f'background {i}') for i in range(3)]
+    d.tick()
+    assert list(launched(conn)) == background[:2]
+
+
+def test_a_config_without_max_local_runs_shares_two_local_runs(env, monkeypatch):
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    del cfg['resources']['max_local_runs']
+    background = [mk(conn, f'background {i}') for i in range(3)]
+    d.tick()
+    assert list(launched(conn)) == background[:2]
+
+
+def test_an_urgent_run_takes_no_slot_of_max_local_runs(env, tmp_path, monkeypatch):
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    cfg['resources']['max_local_runs'] = 1
+    urgent = make_pool_card('head', cfg, conn, tmp_path, 'owner urgent', URGENT_OWNER)
+    d.tick()
+    background = [mk(conn, f'background {i}') for i in range(2)]
+    d.tick()
+    assert list(launched(conn)) == [urgent, background[0]]
+
+
+def test_urgent_runs_already_active_count_in_the_memory_for_the_next_one(env, tmp_path, monkeypatch):
+    cfg, conn, d = shared_pool(env, monkeypatch, available_mb=768 + 1000)
+    urgent = [make_pool_card('head', cfg, conn, tmp_path, 'owner urgent 0', URGENT_OWNER)]
+    d.tick()
+    assert list(launched(conn)) == urgent
+    urgent += [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {i}', URGENT_OWNER) for i in (1, 2)]
+    # The starting run holds per_run_mb 768: 1000 MiB are left, room for one start above urgent_floor_mb 768.
+    d.tick()
+    assert list(launched(conn)) == urgent[:2]
+
+
+def test_without_resources_an_urgent_launch_bypasses_only_a_full_pool_and_keeps_no_gate_state(env, tmp_path, monkeypatch):
+    cfg, conn, d = no_spawn(env, monkeypatch)
+    cfg['concurrency'] = 1
+    urgent = [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {i}', URGENT_OWNER) for i in range(2)]
+    d.tick()
+    assert [claim(conn, cid)['bypass'] for cid in urgent] == [None, 'cap']
+    assert gate_state(conn) is None
+
+
+@pytest.mark.parametrize('limit, bypass', [(2, 'cap'), (3, None), (None, 'cap')])
+def test_an_urgent_launch_bypasses_a_full_max_local_runs_whose_default_is_two(env, tmp_path, monkeypatch, limit, bypass):
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    background = [mk(conn, f'background {i}') for i in range(2)]
+    d.tick()
+    assert list(launched(conn)) == background
+    del cfg['resources']['max_local_runs']
+    if limit is not None:
+        cfg['resources']['max_local_runs'] = limit
+    urgent = make_pool_card('head', cfg, conn, tmp_path, 'owner urgent', URGENT_OWNER)
+    d.tick()
+    assert claim(conn, urgent)['bypass'] == bypass
+
+
+def test_a_starting_run_takes_per_run_mb_from_the_sampled_memory(env, monkeypatch):
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    cfg['resources']['per_run_mb'] = 512
+    mk(conn, 'background')
+    d.tick()
+    d.tick()
+    assert gate_state(conn)['sample']['available_mb'] == 64000 - 512
+
+
+def test_an_owner_visible_check_takes_the_last_slot_before_an_older_background_check(env, monkeypatch):
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    cfg['resources']['max_local_runs'] = 1
+    mk(conn, 'background')
+    owner = mk(conn, 'owner', card_class='owner_task')
+    conn.execute("UPDATE cards SET state='check'")
+    monkeypatch.setattr(dispatcher.Dispatcher, 'schedule_gate', REAL_SCHEDULE_GATE)
+    monkeypatch.setattr(dispatcher.subprocess, 'Popen', lambda argv, **kw: None)
+    d.tick()
+    assert [r[0] for r in conn.execute('SELECT card_id FROM gate_jobs')] == [owner]
+
+
 def test_watchdog_script_overflows_a_full_script_pool_and_background_script_waits(env, tmp_path, monkeypatch):
     cfg, conn, d = shared_pool(env, monkeypatch)
     scripts = [make_pool_card('script', cfg, conn, tmp_path, f'script {i}', {'source': 'system:test'})
@@ -483,6 +564,21 @@ def test_cooldown_alone_lets_urgent_start(env, tmp_path, monkeypatch):
 
 def unavailable(**_):
     raise OSError('pressure file missing')
+
+
+@pytest.mark.parametrize('cooldown, until', [(None, 1060), (30, 1030)])
+def test_an_unreadable_host_closes_the_gate_for_cooldown_s_and_keeps_the_last_urgent_launch(env, monkeypatch, cooldown,
+                                                                                             until):
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    if cooldown is not None:
+        cfg['resources']['cooldown_s'] = cooldown
+    last = {'card': 'h_urgent', 'run': 7, 'bypass': 'cap', 'at': 900, 'bypassed': None}
+    store.meta_set(conn, 'resource_gate', {'cpu': [0] * 8, 'last_urgent': last})
+    monkeypatch.setattr(resources, 'sample', unavailable)
+    d.clock = lambda: 1000
+    d.tick()
+    assert gate_state(conn) == {'reason': 'host sample unavailable: pressure file missing', 'blocked_until': until,
+                                'last_urgent': last}
 
 
 @pytest.mark.parametrize('floor', ['ram', 'disk', 'sample'])

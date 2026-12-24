@@ -940,7 +940,7 @@ def test_tick_lock_skips_second(env):
     import fcntl
     with Path(cfg['db']).with_name('dispatcher.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        assert 'skipped' in d.tick()
+        assert d.tick() == {'skipped': 'another dispatcher holds the lock'}
 
 
 def test_crashed_heads_wait_for_provider_recovery(env):

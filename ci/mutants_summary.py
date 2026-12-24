@@ -1,5 +1,5 @@
-"""Summary of the sharded mutation runs of the workflows `assurance` (cargo-mutants, ADR-0087 E12a)
-and `hive-mutants` (mutmut, ADR-0197).
+"""Summary of the sharded mutation runs of the workflows `engine-mutants` (cargo-mutants), `assurance`
+(cargo-mutants, ADR-0087 E12a) and `hive-mutants` (mutmut, ADR-0197).
 
 ``python3 ci/mutants_summary.py merge DIR OUT`` reads every ``DIR/*/outcomes.json`` (one
 ``mutants.out`` per shard, as cargo-mutants writes it), writes ``OUT/missed.txt`` (the names of
