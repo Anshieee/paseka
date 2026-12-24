@@ -23,7 +23,9 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-mod b64;
+// Public for the fuzz target `stash_b64` (fuzz/), not an interface of the stash.
+#[doc(hidden)]
+pub mod b64;
 pub mod connectors;
 pub mod form;
 pub mod oauth;
