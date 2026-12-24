@@ -703,3 +703,88 @@ def test_cancel_before_the_gate_stops_the_leftovers_of_the_last_worker(world):
     assert api.get(conn, cid)['state'] == 'check' and stopped == []
     assert d.cancel(cid, 'not needed') is True
     assert stopped == [run['unit']]
+
+
+def parked(world, title, leftovers=LOOP):
+    """(card, run) of a card that waits on the `leftovers` its head left running."""
+    _, conn, d, _ = world
+    cid = mk(conn, title)
+    d.tick()
+    run = leave(conn, d, claim(conn, d, cid), leftovers)
+    d.tick()
+    assert api.get(conn, cid)['wait_reason'] == 'process'
+    return cid, run
+
+
+def processes_ended(d, run):
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID], {})
+
+
+def states(conn, *cards):
+    return [api.get(conn, cid)['state'] for cid in cards]
+
+
+def test_every_card_whose_processes_ended_wakes_and_counts_past_one_that_still_waits(world):
+    _, conn, d, _ = world
+    (held, _), (first, run), (second, other) = (parked(world, f'[ok] waits {n}') for n in range(3))
+    processes_ended(d, run)
+    processes_ended(d, other)
+    assert d.wake_after_processes() == 2
+    assert states(conn, held, first, second) == ['blocked', 'queued', 'queued']
+
+
+def test_a_stop_that_fails_keeps_only_its_own_card_waiting_in_both_passes_of_a_tick(world):
+    _, conn, d, _ = world
+    d.stop_unit = lambda r: 'systemctl exit 1: bus gone'
+    (failing, _), (first, run), (second, other) = (parked(world, f'[ok] waits {n}') for n in range(3))
+    api.steer(conn, failing, 'The pull request is merged; go on.', 'owner')
+    processes_ended(d, run)
+    assert d.wake_after_processes() == 1
+    assert states(conn, failing, first, second) == ['blocked', 'queued', 'blocked']
+    processes_ended(d, other)
+    assert d.wake_after_processes() == 1
+    assert states(conn, failing, first, second) == ['blocked', 'queued', 'queued']
+
+
+def test_a_steer_that_wakes_a_card_clears_its_wait_and_the_feedback_of_an_earlier_round(world):
+    _, conn, d, _ = world
+    cid, _ = parked(world, '[ok] waits')
+    conn.execute("UPDATE cards SET feedback='the gate of an earlier round failed' WHERE id=?", (cid,))
+    api.steer(conn, cid, 'The pull request is merged; go on.', 'owner')
+    assert d.wake_after_processes() == 1
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['wait_reason'], card['block_reason'], card['feedback']) == ('queued', None, None, None)
+
+
+@pytest.mark.parametrize('count,more', [(20, []), (22, ['- and 2 more'])])
+def test_the_round_after_a_wait_reads_which_processes_ended_20_of_them_by_name(world, count, more):
+    _, conn, d, _ = world
+    cid, run = parked(world, '[ok] waits', {5000 + n: f'sleep\0{n}\0'.encode() for n in range(count)})
+    processes_ended(d, run)
+    assert d.wake_after_processes() == 1
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['wait_reason'], card['block_reason']) == ('queued', None, None)
+    assert card['feedback'].splitlines() == [
+        f"Run {run['id']} (worker) exited at 1970-01-01T00:16:40Z and left {count} process(es) running; "
+        'all of them had ended by 1970-01-01T00:16:40Z:',
+        *(f'- pid {5000 + n}: sleep {n}' for n in range(20)), *more,
+        '', 'Last lines of its last message:', 'last words']
+
+
+def test_cancel_after_an_ended_wait_stops_what_the_later_round_left(world):
+    _, conn, d, _ = world
+    stopped = []
+
+    def kill(r):
+        stopped.append(r['unit'])
+        gone(d, r)
+    d.kill = kill
+    cid, waited = parked(world, '[ok] waits, then leaves another build')
+    gone(d, waited)
+    d.tick()
+    d.schedule_gate = lambda c, mode: 0
+    later = leave(conn, d, claim(conn, d, cid), LEFTOVERS)
+    d.tick()
+    assert (api.get(conn, cid)['state'], later['round']) == ('check', 2)
+    assert d.cancel(cid, 'not needed') is True
+    assert stopped == [later['unit']]

@@ -6,6 +6,7 @@ from contextlib import closing
 
 import pytest
 from fake_gateway import answer, fixture, rejected
+from test_audit345 import report_run
 from test_dispatcher_tick import fake_systemctl
 from test_hive import completed_scheduled_card, env, fake_time, mk, mk_epic  # noqa: F401
 from test_judge import in_check
@@ -70,6 +71,27 @@ def test_an_answer_for_a_card_that_changed_meanwhile_is_dropped(env, tmp_path, m
     after_acceptance(d, lambda: conn.execute('UPDATE cards SET version=version+1 WHERE id=?', (cid,)))
     assert accepted(conn, d, cid, mode) == (0, [])
     assert api.get(conn, cid)['gates'] == []
+
+
+def test_the_second_identical_failure_in_a_row_stops_the_card(env):
+    _, conn, d = env
+    cid = in_check(conn, acceptance='exit 3')
+    accepted(conn, d, cid)
+    report_run(conn, cid, 2, 'RESULT: done, second try')
+    conn.execute("UPDATE cards SET state='check', round=2, version=version+1 WHERE id=?", (cid,))
+    reason = 'two consecutive identical gate failures'
+    assert accepted(conn, d, cid) == (1, [
+        ('gate', {'round': 2, 'exit': 3, 'passed': False, 'output': ''}),
+        ('loop_stopped', {'round': 2, 'reason': reason}), ('blocked', {'reason': reason, 'round': 2})])
+    assert api.card_row(conn, cid)['block_reason'] == reason
+
+
+def test_a_passed_gate_hands_the_steers_the_round_did_not_see_to_another_round(env):
+    _, conn, d = env
+    cid = in_check(conn, acceptance='true')
+    sid = api.steer(conn, cid, 'use metres', actor='owner')
+    assert accepted(conn, d, cid) == (1, [gate_event(0), ('steer_round', {'round': 1, 'steers': [sid]})])
+    assert api.card_row(conn, cid)['state'] == 'queued'
 
 
 def test_a_failed_gate_journals_the_end_of_its_output_and_hands_more_of_it_to_the_next_round(env):

@@ -628,3 +628,147 @@ code = "return (r, found) if found else (None, [])"
 reason = """
 `gate`, the only caller, reads the run only when it or the call before the acceptance found processes. Then a run
 without processes here is the one that call returned: both take the latest worker run of the same round."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁ__init__: self._launch_exhausted = False -> self._launch_exhausted = None"
+code = '''
+# A candidate of the current launch found no room (launch_room).
+self._launch_exhausted = False'''
+reason = """
+Only the truth of the flag is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁwake_after_processes: self.record_stop(c, r, found, error) -> self.record_stop(c, r, None, error)"
+code = '''
+self._stop_failed.add(r['id'])
+self.record_stop(c, r, found, error)'''
+reason = """
+`error` is not None on this line, and `record_stop` then journals `process_stop_failed`, whose data holds the error and
+not the processes."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁreopen_for_steer: worker = stopped if stopped is not None else self.conn.execu -> worker = stopped if (stopped is not None) and False else sel (8941b9b3)"
+code = "worker = stopped if stopped is not None else self.conn.execute("
+reason = """
+`handle_run` passes the run it handles, a worker run of the round of a card still `running`. The next worker run starts
+only once the card is queued again, so the query finds that same run."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁsteers_acknowledged: return False -> return True"
+code = '''
+self.loop_stop(c, f"two consecutive worker reports do not quote clarification(s) {missing}")
+return False'''
+reason = """
+`handle_run`, the only caller, then moves the card to `check` by a compare-and-swap with the version it read. This branch
+has already moved the card on in the same transaction, so that swap misses and changes nothing."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁsteers_acknowledged: backoff=False) -> backoff=None)"
+code = "backoff=False)"
+reason = """
+`fail` only tests the truth of `backoff`, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁsteers_acknowledged: return False -> return True"
+code = '''
+backoff=False)
+return False'''
+reason = """
+`handle_run`, the only caller, then moves the card to `check` by a compare-and-swap with the version it read. This branch
+has already moved the card on in the same transaction, so that swap misses and changes nothing."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstop_for_steers: if self.steer_waits(r, unseen, live, failed): -> if self.steer_waits(r, unseen, None, failed):"
+code = "if self.steer_waits(r, unseen, live, failed):"
+reason = """
+Without `live` the check outside the lock never passes the run over. The same check with the real `live` follows under
+the lock before anything is written, and passes over every run that this one would have."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁnudge_waits: ...oot=self.proc_root, gh=None) -> ...oot=self.proc_root, ) (577f3fd2)"
+code = '''
+self._nudged_at = now
+probe = inspect.Probe(cgroup_root=self.cgroup_root, proc_root=self.proc_root, gh=None)'''
+reason = """
+`wait_nudge.longest` reads the unit's cgroup and `/proc` only; the probe's `gh` command serves the lookups of pull
+requests and workflow runs, which nothing here asks for."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁnudge_turns: ....ACTIVE_TURNS, (now - section['interval_s'],)).fetchall(): -> ....ACTIVE_TURNS, (now + section['interval_s'],)).fetchall(): (ed1fc5ab)"
+code = "for r in self.conn.execute(wait_nudge.ACTIVE_TURNS, (now - section['interval_s'],)).fetchall():"
+reason = """
+The query then also yields turns younger than the interval. `wait_nudge.nudge` gets the age of the turn as the age of
+its command and returns None below the interval, so none of them is nudged."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁfinish: json.dumps(payload, ensure_ascii=False), now, now)) -> json.dumps(payload, ensure_ascii=None), now, now))"
+code = '''
+(event_id or f"hive:{c['id']}:{state}", c['id'], 'task_blocked' if state == 'blocked' else 'task_result',
+json.dumps(payload, ensure_ascii=False), now, now))'''
+reason = """
+`json` only tests the truth of `ensure_ascii`, to pick the function that escapes a string, and None is as
+false as False: the text is the same for every value."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁqueue_provider_episode: ...yload, ensure_ascii=False, sort_keys=True), now, now)) -> ...yload, ensure_ascii=None, sort_keys=True), now, now)) (0f3c58f9)"
+code = "json.dumps(payload, ensure_ascii=False, sort_keys=True), now, now))"
+reason = """
+`json` only tests the truth of `ensure_ascii`, to pick the function that escapes a string, and None is as
+false as False: the text is the same for every value."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁqueue_provider_episode: json.dumps(payload, ensure_ascii=False, sort_keys=True), now -> json.dumps(payload, sort_keys=True), now, now)) (1eaa7554)"
+code = "json.dumps(payload, ensure_ascii=False, sort_keys=True), now, now))"
+reason = """
+Every value of this payload is ASCII: a card id is `h_` and hex digits, an episode hex digits, a vendor a name of
+`heads.VENDORS`, a transition a literal. The text is the same with and without the escapes."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁqueue_provider_episode: ...yload, ensure_ascii=False, sort_keys=True), now, now)) -> ...yload, ensure_ascii=True, sort_keys=True), now, now)) (241f16cf)"
+code = "json.dumps(payload, ensure_ascii=False, sort_keys=True), now, now))"
+reason = """
+Every value of this payload is ASCII: a card id is `h_` and hex digits, an episode hex digits, a vendor a name of
+`heads.VENDORS`, a transition a literal. The text is the same with and without the escapes."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁresult_payload: data = json.loads(row['data']) if row else {} -> data = json.loads(row['data']) if (row) or True else {}"
+code = '''
+row = self.conn.execute("SELECT data FROM events WHERE card_id=? AND kind='disputed' ORDER BY id DESC LIMIT 1",
+(card_id,)).fetchone()
+data = json.loads(row['data']) if row else {}'''
+reason = """
+Only `dispute` blocks a card with this wait reason, and it journals the `disputed` event earlier in the same transaction,
+so the query always finds a row."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrequeue_overloaded: return 1 -> return 2"
+code = '''
+if r['role'] == 'worker' and not store.cas_card(self.conn, c, 'queued'):
+return 1'''
+reason = """
+The line is reached only when the compare-and-swap misses, and it cannot: `handle_run` read the card under the write
+lock of this transaction, and nothing between that read and the swap writes it."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁlaunch: self._launch_exhausted = False -> self._launch_exhausted = None"
+code = '''
+finally:
+self._launch_exhausted = False'''
+reason = """
+Only the truth of the flag is tested, and None is as false as False."""
