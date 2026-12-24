@@ -12,10 +12,10 @@ pub(super) const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -128; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
-/// `SCHEMA_19`, `SCHEMA_20`, then `SCHEMA_21`. A store of [`ALPHA9_VERSION`],
-/// `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION` or `JOURNAL_VERSION` is upgraded to it at open; an
-/// older one is refused.
-pub const SCHEMA_VERSION: i64 = 21;
+/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, then `SCHEMA_22`. A store of [`ALPHA9_VERSION`],
+/// `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION` or `LINKS_VERSION` is upgraded
+/// to it at open; an older one is refused.
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -31,6 +31,10 @@ const SOURCES_VERSION: i64 = 19;
 /// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_20`, which added the
 /// decision journal.
 const JOURNAL_VERSION: i64 = 20;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_21`, which added the
+/// links of facts.
+const LINKS_VERSION: i64 = 21;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -496,11 +500,39 @@ CREATE TABLE IF NOT EXISTS fact_links (
 CREATE INDEX IF NOT EXISTS fact_links_b ON fact_links(b);
 ";
 
-/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`] and [`SCHEMA_21`] in an empty
-/// database (`user_version` 0) and adds the later ones to a store of [`ALPHA9_VERSION`],
-/// [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`] or [`JOURNAL_VERSION`], each in one immediate
-/// transaction, so a failed change leaves the store as it was; opens a store of
-/// [`SCHEMA_VERSION`] as it is and refuses any other.
+/// What schema 22 adds: the owner's marks of important people ([`crate::people`]), empty after
+/// an upgrade, and more kinds of the decision journal, which keeps its rows. SQLite cannot alter
+/// a `CHECK`, so the journal is written again under its name.
+const SCHEMA_22: &str = r"
+-- One row per entity the owner marked; a merge leaves it on that entity.
+CREATE TABLE IF NOT EXISTS important_people (
+    entity TEXT PRIMARY KEY REFERENCES entities(id)
+) STRICT;
+ALTER TABLE decision_journal RENAME TO decision_journal_21;
+-- `split` and `unsplit` are reserved, as `answer` is.
+CREATE TABLE decision_journal (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    by TEXT NOT NULL,
+    kind TEXT NOT NULL
+        CHECK (kind IN ('merge', 'unmerge', 'place_verdict', 'forget', 'answer',
+            'person_important', 'split', 'unsplit')),
+    payload TEXT NOT NULL
+) STRICT;
+INSERT INTO decision_journal (id, at, by, kind, payload)
+    SELECT id, at, by, kind, payload FROM decision_journal_21;
+DROP TABLE decision_journal_21;
+CREATE TRIGGER decision_journal_no_update BEFORE UPDATE ON decision_journal
+BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
+CREATE TRIGGER decision_journal_no_delete BEFORE DELETE ON decision_journal
+BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
+";
+
+/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`] and
+/// [`SCHEMA_22`] in an empty database (`user_version` 0) and adds the later ones to a store of
+/// [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`], [`JOURNAL_VERSION`] or
+/// [`LINKS_VERSION`], each in one immediate transaction, so a failed change leaves the store as
+/// it was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
 pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
@@ -522,6 +554,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
         MERGE_JOURNAL_VERSION,
         SOURCES_VERSION,
         JOURNAL_VERSION,
+        LINKS_VERSION,
     ]
     .contains(&have)
     {
@@ -537,6 +570,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     tx.execute_batch(SCHEMA_19)?;
     tx.execute_batch(SCHEMA_20)?;
     tx.execute_batch(SCHEMA_21)?;
+    tx.execute_batch(SCHEMA_22)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())

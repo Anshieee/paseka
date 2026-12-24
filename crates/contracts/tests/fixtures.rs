@@ -447,6 +447,12 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::MergeTakeResponse>("c7/valid/MergeTakeResponse.one.json");
     roundtrip::<c::MergeUndoRequest>("c7/valid/MergeUndoRequest.one.json");
     roundtrip::<c::MergeUndoResponse>("c7/valid/MergeUndoResponse.undone.json");
+    roundtrip::<c::PeopleRequest>("c7/valid/PeopleRequest.empty.json");
+    roundtrip::<c::PeopleRequest>("c7/valid/PeopleRequest.page.json");
+    roundtrip::<c::PeopleResponse>("c7/valid/PeopleResponse.empty.json");
+    roundtrip::<c::PeopleResponse>("c7/valid/PeopleResponse.two.json");
+    roundtrip::<c::PersonImportantRequest>("c7/valid/PersonImportantRequest.set.json");
+    roundtrip::<c::PersonImportantResponse>("c7/valid/PersonImportantResponse.cleared.json");
     roundtrip::<c::PlaceHit>("c7/valid/PlaceHit.without_open.json");
     roundtrip::<c::PlaceVerdict>("c7/valid/PlaceVerdict.not_again.json");
     roundtrip::<c::PlacesProfileRequest>("c7/valid/PlacesProfileRequest.ban.json");
@@ -515,6 +521,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SeedbedTakeResponse>("c7/valid/SeedbedTakeResponse.two.json");
     refused::<c::DatedRequest>("c7/invalid/DatedRequest.extra_view.json");
     refused::<c::DigestRequest>("c7/invalid/DigestRequest.extra_view.json");
+    refused::<c::PeopleRequest>("c7/invalid/PeopleRequest.extra_view.json");
 }
 
 #[test]

@@ -6,6 +6,18 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.24.0
+- New methods `people` and `person_important` (additive, ADR-0178 section 10). `PeopleRequest`
+  (the optional `q`, `limit`, at most 200, and `offset`) is answered by `PeopleResponse`: a page of
+  `Person` (`entity`, `name`, `aliases`, `facts`, the optional `last_fact_at`, `important`,
+  `owner`) of at most 512 KiB, the `total` of matching people and `more`.
+  `PersonImportantRequest` (`entity`, `important`) sets or clears the owner's mark and is answered
+  by `PersonImportantResponse`, the live entity and its mark. Both are the owner's alone, like
+  every method but `search` and `pointers`. No existing method or definition changes. Fixtures
+  `PeopleRequest.empty`, `PeopleRequest.page`, `PeopleResponse.two`, `PeopleResponse.empty`,
+  `PersonImportantRequest.set`, `PersonImportantResponse.cleared`, `PeopleRequest.limit_over`,
+  `PeopleRequest.extra_view`, `Person.negative_facts` and
+  `PersonImportantRequest.missing_important`.
 ## C4 0.4.1
 - Transcribed again at the qb release pin pasekahq/quota-balancer@3aaedaf (qb 0.6.0). Descriptions
   only: `run_id` of `PickRequest` is at most 128 bytes, and an `ok` `ReportRequest` by `login` that

@@ -184,8 +184,9 @@ paseka-garden decisions export STORE
 paseka-garden decisions apply --from OLD_STORE NEW_STORE
 ```
 
-The garden keeps the owner's merges, unmerges, place verdicts and forgets in an append-only
-journal named by stable keys, written with each decision (ADR-0178 section 10). `export`
+The garden keeps the owner's merges, unmerges, place verdicts, forgets and marks of important
+people in an append-only journal named by stable keys, written with each decision (ADR-0178
+section 10). `export`
 opens the store file `STORE`, upgrading it as the daemon does, and writes the entries of the
 owner's decisions it already holds: the owner's merges, the unmerges, the live forget marks and
 forgotten refs, and the place verdicts. It prints one JSON object on stdout, exit 0: `written`
@@ -270,6 +271,8 @@ ADR-0047 section 2.
 | `merge_done` | applies the judge's verdict per pair: merges a pair judged `same` into the entity with more current facts, first retracting clashing facts by the rank order of the judge's supersede rule, and records every verdict; an unknown entity is `404 not_found` and a pair of one entity or two kinds `400 invalid_request` before any pair |
 | `merge_review` | the entity merges, newest first, up to `limit` (at most 50) before `before`, each with both entities' names, who asked, the judge, the reason and whether it is undone; reads only |
 | `merge_undo` | reverses one merge as the owner and keeps its pair from the judge; an unknown merge is `404 not_found`, one already undone or whose surviving entity was merged away since `400 invalid_request` |
+| `people` | a page of the live person entities, up to `limit` (at most 200) after `offset`, all or those whose name or an alias holds `q`: names, the count and last time of the facts the owner's readers see, `important` and `owner`; important first, then by facts, last fact, name and id; at most 512 KiB; reads only |
+| `person_important` | sets or clears the owner's mark on a person, kept over merges and their undo; answers the live entity; an unknown entity is `404 not_found`, one that is not a person `400 invalid_request` |
 | `places_search` | places of the bed by status, distance from `near` or the profile's `home`, cuisine, rating and price, without the latest verdict -1 or a banned cuisine, ranked by verdict, vibe, quality with stale demotion, distance and id; each with its attributes' age and staleness, its marks and `maps_url`; `open_now` answers `open: unknown` until `hours` are read |
 | `places_write` | a batch of places of the bed by `id` or `name` with their attributes' observations, one unit of work; answers per place and attribute what was written or the rule that refused it |
 | `places_verdict` | one verdict of the owner on a place of the bed; a repeated `source_ref` answers its row `repeated` |

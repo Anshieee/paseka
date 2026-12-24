@@ -1,8 +1,9 @@
 //! The owner's decision journal (ADR-0178 section 10): one append-only row of
-//! `decision_journal` per merge, unmerge, place verdict and forget the owner made, written in the
-//! unit of work of the decision. Its payload names entities, places and seedbed records by stable
-//! keys that survive a rebuild of the garden from the archive, never by row or entity ids. A
-//! rebuilt garden takes the journal of the old one through [`Store::apply_decisions`].
+//! `decision_journal` per merge, unmerge, place verdict, forget and change of a person's
+//! `important` mark the owner made, written in the unit of work of the decision. Its payload
+//! names entities, places and seedbed records by stable keys that survive a rebuild of the garden
+//! from the archive, never by row or entity ids. A rebuilt garden takes the journal of the old
+//! one through [`Store::apply_decisions`].
 
 use std::collections::BTreeMap;
 
@@ -10,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::edge::seed_ref;
-use crate::model::{EntityId, EntityKind, UnixTime};
+use crate::model::{Entity, EntityId, EntityKind, UnixTime};
+use crate::people;
 use crate::places::{self, Bed, BedError, Said, VerdictWrite};
 use crate::store::{
     self, ForgetRef, MergeOrigin, Store, StoreError, load_entity, merge_keys, norm,
@@ -34,6 +36,8 @@ pub enum DecisionKind {
     Forget,
     /// An answer to a question of the gardener.
     Answer,
+    /// The `important` mark of a person is set or cleared.
+    PersonImportant,
 }
 
 impl DecisionKind {
@@ -45,6 +49,7 @@ impl DecisionKind {
             Self::PlaceVerdict => "place_verdict",
             Self::Forget => "forget",
             Self::Answer => "answer",
+            Self::PersonImportant => "person_important",
         }
     }
 
@@ -55,6 +60,7 @@ impl DecisionKind {
             Self::PlaceVerdict,
             Self::Forget,
             Self::Answer,
+            Self::PersonImportant,
         ]
         .into_iter()
         .find(|k| k.as_str() == s)
@@ -250,6 +256,14 @@ pub(crate) fn forget_payload(
     Ok(json!({"refs": refs, "reason": reason, "undo": undo}))
 }
 
+/// The payload of a set (`important`) or clear of the mark of the person `e`.
+pub(crate) fn important_payload(e: &Entity, important: bool) -> Result<Value, StoreError> {
+    Ok(json!({
+        "person": entity_key(e.kind, &e.name, &e.aliases)?,
+        "important": important,
+    }))
+}
+
 fn ref_key(c: &Connection, r: &ForgetRef) -> Result<Value, StoreError> {
     let ForgetRef::Seed(seq) = r else {
         return Ok(json!({"ref": r.text()}));
@@ -349,9 +363,10 @@ impl Store {
 
     /// Writes a journal entry, in one unit of work and in the order decided, for each owner
     /// decision the store holds: the owner's merges, the unmerges, the live marks of seedbed
-    /// records, the other refs of the forget queue and the verdicts of the places bed. A decision
-    /// an entry of the journal already covers is counted as present, so a second export writes
-    /// nothing; one without a stable key is listed and written nowhere.
+    /// records, the other refs of the forget queue and the verdicts of the places bed. The mark
+    /// of a person is always journaled with it. A decision an entry of the journal already covers
+    /// is counted as present, so a second export writes nothing; one without a stable key is
+    /// listed and written nowhere.
     ///
     /// # Errors
     ///
@@ -463,6 +478,7 @@ fn replay(s: &mut Store, d: &Decision, nth: usize, at: UnixTime) -> Result<Outco
         DecisionKind::PlaceVerdict => replay_verdict(s, &d.payload, at),
         DecisionKind::Forget => replay_forget(s, d, nth, at),
         DecisionKind::Answer => Ok(Outcome::Refused("answers are not applied".into())),
+        DecisionKind::PersonImportant => replay_important(s, d, nth, at),
     }
 }
 
@@ -615,6 +631,56 @@ fn replay_forget(
     Ok(Outcome::Applied)
 }
 
+/// A set or clear of the mark of the person of the payload: present when the store's journal
+/// already holds `nth` entries that cover it ([`covers`]); a clear is pending while the person
+/// has no mark; else [`people::mark`], a set on the entity [`bearer`] names. The entry keeps the
+/// old journal's key, since the person may bear another name here and a later run counts entries
+/// by the name.
+fn replay_important(
+    s: &Store,
+    d: &Decision,
+    nth: usize,
+    at: UnixTime,
+) -> Result<Outcome, StoreError> {
+    let p = &d.payload;
+    let important = p["important"]
+        .as_bool()
+        .ok_or_else(|| unreadable("important"))?;
+    if journaled(s.conn(), d.kind, p)? >= nth {
+        return Ok(Outcome::Present);
+    }
+    let person = match entity_of_key(s, &p["person"])?.one("person") {
+        Ok(id) => id,
+        Err(left) => return Ok(left),
+    };
+    if !important && !people::is_important(s.conn(), &person)? {
+        return Ok(Outcome::Pending("no mark to clear".into()));
+    }
+    let marked = if important {
+        bearer(s.conn(), person, text(&p["person"], "name")?)?
+    } else {
+        person
+    };
+    people::mark(s.conn(), &marked, important, &d.by, at, p)?;
+    Ok(Outcome::Applied)
+}
+
+/// The entity a set of the mark of `name` belongs on, so that an undo of a merge takes it along:
+/// the one person of that name merged into the live person `live` of another name, else `live`.
+fn bearer(c: &Connection, live: EntityId, name: &str) -> Result<EntityId, StoreError> {
+    let merged: Vec<EntityId> = c
+        .prepare(
+            "SELECT m.id FROM entities m JOIN entities l ON l.id = m.merged_into
+             WHERE l.id = ?1 AND l.name_norm <> ?2 AND m.name_norm = ?2 AND m.kind = 'person'",
+        )?
+        .query_map([&live.0, &norm(name)], |r| r.get(0).map(EntityId))?
+        .collect::<Result<_, _>>()?;
+    Ok(match Lookup::of(merged) {
+        Lookup::One(id) => id,
+        Lookup::Missing | Lookup::Many(_) => live,
+    })
+}
+
 /// A merge of the merge journal between two entities.
 struct Between {
     id: i64,
@@ -749,8 +815,14 @@ fn journaled(c: &Connection, kind: DecisionKind, wanted: &Value) -> Result<usize
 /// unmerge of the same two keys, either way round; a verdict of the same `source_ref`,
 /// `said_at` and `verdict` about a place of the same kind and name, whatever its `osm_id`,
 /// `location` and aliases; a forget, or an undo, of the same reason with every ref of `wanted`
-/// among its refs ([`ref_ids`]); an answer with the same payload.
+/// among its refs ([`ref_ids`]); an answer with the same payload; a set or a clear of the mark of
+/// a person of the same name, whatever the aliases.
 fn covers(kind: DecisionKind, entry: &Value, wanted: &Value) -> bool {
+    let same_named = |key: &str| {
+        ["kind", "name"]
+            .into_iter()
+            .all(|f| entry[key][f] == wanted[key][f])
+    };
     match kind {
         DecisionKind::Merge | DecisionKind::Unmerge => {
             entry == wanted || (entry["from"] == wanted["into"] && entry["into"] == wanted["from"])
@@ -759,9 +831,7 @@ fn covers(kind: DecisionKind, entry: &Value, wanted: &Value) -> bool {
             ["source_ref", "said_at", "verdict"]
                 .into_iter()
                 .all(|f| entry[f] == wanted[f])
-                && ["kind", "name"]
-                    .into_iter()
-                    .all(|f| entry["place"][f] == wanted["place"][f])
+                && same_named("place")
         }
         DecisionKind::Forget => {
             entry["undo"] == wanted["undo"]
@@ -769,6 +839,9 @@ fn covers(kind: DecisionKind, entry: &Value, wanted: &Value) -> bool {
                 && ref_ids(wanted).all(|r| ref_ids(entry).any(|e| e == r))
         }
         DecisionKind::Answer => entry == wanted,
+        DecisionKind::PersonImportant => {
+            entry["important"] == wanted["important"] && same_named("person")
+        }
     }
 }
 

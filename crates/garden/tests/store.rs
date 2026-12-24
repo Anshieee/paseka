@@ -13,6 +13,7 @@ use paseka_garden::model::{
     PreferenceAttrs, Provenance, Sensitivity, Source, SourceKind, Ttl, TtlKind, TtlRule, TtlTable,
     Viewer, VisitAttrs, WikidataQid,
 };
+use paseka_garden::people::set_important;
 use paseka_garden::store::{
     ForgetRef, Indexed, MergeOrigin, ModelChecks, SeedRecord, Store, StoreError, parse_domains,
     starting_domains,
@@ -116,7 +117,7 @@ fn file_store_is_created_once_and_reopens() {
     let path = dir.0.join("garden.db");
     {
         let mut s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 21);
+        assert_eq!(s.schema_version().unwrap(), 22);
         s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
             .unwrap();
         s.insert_fact(&fact("f1", "p-mira", "Mira plays the cello.", 0, NOW))
@@ -133,7 +134,7 @@ fn file_store_is_created_once_and_reopens() {
         assert_eq!(fk, 1);
     }
     let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 21);
+    assert_eq!(s.schema_version().unwrap(), 22);
     assert_eq!(
         s.fact(&FactId("f1".into())).unwrap().unwrap().text,
         "Mira plays the cello."
@@ -245,8 +246,8 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
              upgrades a store that old: remove the store or reinstall",
         ),
         (
-            22,
-            "schema version 22 is newer than 21: run the build that wrote it",
+            23,
+            "schema version 23 is newer than 22: run the build that wrote it",
         ),
     ] {
         rusqlite::Connection::open(&path)
@@ -276,7 +277,7 @@ fn a_store_of_v0_1_0_alpha_9_is_upgraded_to_the_schema_of_a_fresh_store() {
         .unwrap();
     }
     let upgraded = Store::open(&old).unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 21);
+    assert_eq!(upgraded.schema_version().unwrap(), 22);
     assert_eq!(upgraded.decisions().unwrap(), []);
     assert_eq!(
         upgraded
@@ -330,14 +331,14 @@ fn a_store_at_version_18_without_the_merge_tables_takes_them_at_open() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE fact_links; DROP TABLE decision_journal; DROP TABLE merge_verdicts;
-             DROP TABLE merge_journal;
+            "DROP TABLE important_people; DROP TABLE fact_links; DROP TABLE decision_journal;
+             DROP TABLE merge_verdicts; DROP TABLE merge_journal;
              DROP TABLE grants; DROP TABLE memberships; DROP TABLE fact_sources;
              PRAGMA user_version = 18;",
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 21);
+    assert_eq!(store.schema_version().unwrap(), 22);
     assert_eq!(store.decisions().unwrap(), []);
     drop(store);
     assert_eq!(
@@ -370,11 +371,12 @@ fn a_store_at_version_19_takes_the_empty_decision_journal_at_open() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE fact_links; DROP TABLE decision_journal; PRAGMA user_version = 19;",
+            "DROP TABLE important_people; DROP TABLE fact_links; DROP TABLE decision_journal;
+             PRAGMA user_version = 19;",
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 21);
+    assert_eq!(store.schema_version().unwrap(), 22);
     assert_eq!(store.decisions().unwrap(), []);
     drop(store);
     assert_eq!(
@@ -401,11 +403,77 @@ fn a_store_at_version_20_takes_the_empty_fact_links_at_open() {
     drop(store);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE fact_links; PRAGMA user_version = 20;")
+        .execute_batch(
+            "DROP TABLE important_people; DROP TABLE fact_links; PRAGMA user_version = 20;",
+        )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 21);
+    assert_eq!(store.schema_version().unwrap(), 22);
     assert_eq!(store.links(&FactId("f-jazz".into())).unwrap(), []);
+    drop(store);
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
+    );
+}
+
+/// A store at version 21 with decisions takes the marks of people and the wider decision journal
+/// at its next open: the journal keeps its rows with their ids, refuses to change one and takes
+/// the next, and the store ends with the schema of a fresh one.
+#[test]
+fn a_store_at_version_21_keeps_its_decisions_and_takes_a_mark_at_open() {
+    let dir = TempDir::new("v21-journal");
+    let (path, fresh) = (dir.0.join("garden.db"), dir.0.join("fresh.db"));
+    drop(Store::open(&fresh).unwrap());
+    let fresh = schema_dump(&rusqlite::Connection::open(&fresh).unwrap());
+    let mut store = Store::open(&path).unwrap();
+    store
+        .upsert_entity(&entity("p-mira", EntityKind::Person, "Mira", &[]))
+        .unwrap();
+    for (r, at) in [("c8:7", NOW), ("c8:9", NOW + 1)] {
+        store
+            .forget(&[ForgetRef::Journal(r.into())], "a wrong turn", "s1-t2", at)
+            .unwrap();
+    }
+    let mut kept = store.decisions().unwrap();
+    for d in &mut kept {
+        d.id += 5;
+    }
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TABLE kept AS SELECT * FROM decision_journal;
+             DROP TABLE important_people; DROP TABLE decision_journal;
+             CREATE TABLE decision_journal (
+                 id INTEGER PRIMARY KEY,
+                 at INTEGER NOT NULL,
+                 by TEXT NOT NULL,
+                 kind TEXT NOT NULL
+                     CHECK (kind IN ('merge', 'unmerge', 'place_verdict', 'forget', 'answer')),
+                 payload TEXT NOT NULL
+             ) STRICT;
+             CREATE TRIGGER decision_journal_no_update BEFORE UPDATE ON decision_journal
+             BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
+             CREATE TRIGGER decision_journal_no_delete BEFORE DELETE ON decision_journal
+             BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
+             INSERT INTO decision_journal SELECT id + 5, at, by, kind, payload FROM kept;
+             PRAGMA user_version = 21;",
+        )
+        .unwrap();
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 22);
+    assert_eq!(store.decisions().unwrap(), kept);
+    for change in [
+        "UPDATE decision_journal SET at = 0",
+        "DELETE FROM decision_journal",
+    ] {
+        let refused = store.conn().execute(change, []).unwrap_err().to_string();
+        assert!(refused.contains("append-only"), "{change}: {refused}");
+    }
+    set_important(&mut store, &EntityId("p-mira".into()), true, NOW + 2).unwrap();
+    let ids: Vec<i64> = store.decisions().unwrap().iter().map(|d| d.id).collect();
+    assert_eq!(ids, [6, 7, 8]);
     drop(store);
     assert_eq!(
         schema_dump(&rusqlite::Connection::open(&path).unwrap()),
@@ -459,7 +527,7 @@ fn the_facts_of_a_store_at_version_17_stay_owner_only_after_the_upgrade() {
         .unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 21);
+    assert_eq!(store.schema_version().unwrap(), 22);
     store
         .join_space(&EntityId("p-bob".into()), &space("group"), NOW - DAY)
         .unwrap();
@@ -506,12 +574,13 @@ fn the_facts_of_a_store_at_version_18_stay_owner_only_after_the_upgrade() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE fact_links; DROP TABLE decision_journal; DROP TABLE grants;
-             DROP TABLE memberships; DROP TABLE fact_sources; PRAGMA user_version = 18;",
+            "DROP TABLE important_people; DROP TABLE fact_links; DROP TABLE decision_journal;
+             DROP TABLE grants; DROP TABLE memberships; DROP TABLE fact_sources;
+             PRAGMA user_version = 18;",
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 21);
+    assert_eq!(store.schema_version().unwrap(), 22);
     assert_eq!(store.decisions().unwrap(), []);
     assert_owner_only(
         &store,
