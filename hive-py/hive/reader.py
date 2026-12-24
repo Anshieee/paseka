@@ -1,6 +1,6 @@
-"""The hive read only for one long-lived client (`hive.py reader`; the dashboard's paseka-api starts it once and keeps
-it): one JSON request per line on stdin, one JSON answer per line on stdout, so a read costs no process start, no
-import and no opening of the store, and the store's pages stay warm in the connections.
+"""The hive read only for one long-lived client (`hive.py reader`; the dashboard's paseka-api keeps it while somebody
+looks at the board): one JSON request per line on stdin, one JSON answer per line on stdout, so a read costs no process
+start, no import and no opening of the store, and the store's pages stay warm in the connections.
 
 Request  {"id": N, "op": "board"}                      -> {"id": N, "ok": <api.board>}
          {"id": N, "op": "card", "card": ID,             -> {"id": N, "ok": {"inspect": <inspect.card, view dashboard>,

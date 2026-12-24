@@ -55,14 +55,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   garden that is off, refuses or does not answer is never an empty list.
 - **The hive** (ADR-0130 section 8, ADR-0145): with `hive_mcp.hive_command` and `hive_mcp.hive_config`
   set, `src/board/reader.rs` reads the hive only through its long-lived reader `<hive_command> reader`
-  (argv, never a shell, cleared environment, `HIVE_CONFIG`), started once and asked over its
+  (argv, never a shell, cleared environment, `HIVE_CONFIG`), asked over its
   stdin and stdout (one JSON line each way, matched by `id`, several at once), and only reads:
-  never a create, steer or cancel. While the reader cannot start or ended without an answer, the
+  never a create, steer or cancel. It is started by the first request and stopped after 10 minutes
+  without one (`QUIET`), which is no failure. While the reader cannot start or ended without an answer, the
   CLI serves for 60 s (`board --json`; `inspect <id> --json --no-github` and `file <id> REPORT.md`,
   one card at a time); a reader silent for 20 s is stopped. The board is read at most once per
   15 s, in the background once a snapshot exists: `/api/home` and `/api/board` always answer from
   the snapshot (`refreshing`, `age_s`, `updated_local`, Home's `board_refreshing`), and `warm`
-  reads the first one at start. A card opens read only (`GET /api/board/card/<id>`,
+  reads the first one at start, by the CLI, so that no reader runs until somebody looks. A card opens read only (`GET /api/board/card/<id>`,
   `#/board/<id>`): the reader's dashboard view of `inspect` and the card's REPORT.md, cards in
   parallel, not cached, the answer built field by field in `board::card_view` (no prompt, pid,
   unit, path or token count). The hive places each card; this crate only splits two of its

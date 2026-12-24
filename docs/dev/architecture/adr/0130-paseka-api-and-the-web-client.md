@@ -251,7 +251,8 @@ moves here as the tab "Agents board".
 - The unit's `MemoryMax` grows from 64 MiB to 128 MiB for the CLI's interpreter, which runs in
   the unit's cgroup; a hive whose SQLite store needs its directory writable for a reader names
   it in a drop-in `ReadWritePaths=`, as `paseka-hive-mcp.service` does. The budgets of
-  section 7 run without a hive and do not change.
+  section 7 run with a fake of the hive's CLI and do not change; they check that the idle daemon
+  has no child process (2026-12-24).
 
 ### 9. Models and subscriptions (amendment, 2026-11-30)
 
