@@ -2,6 +2,8 @@
 //! file `key` (32 random bytes, 0600, made by the first write) and `secrets.json` (0600, replaced
 //! atomically): `{"v":1,"secrets":[{"name","comment","updated","nonce","ct"}]}`, each value
 //! sealed with AES-256-GCM under the key, its additional data `paseka-stash v1\0` and the name.
+//! A read refuses a `key` or `secrets.json` that is a symlink, not a regular file or open to
+//! group or other.
 //!
 //! The key lies beside the store on the same host: this keeps the values out of plain-text
 //! files, a grep of a backup, the chat and the model's context; it does not stop root or the
@@ -9,8 +11,10 @@
 
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
@@ -30,6 +34,8 @@ pub const FORMAT_VERSION: u64 = 1;
 pub const AAD_PREFIX: &[u8] = b"paseka-stash v1\0";
 /// Bytes of the store key.
 pub const KEY_BYTES: usize = 32;
+/// The reads of a store file a rename may interrupt before [`read_private`] gives up.
+const READ_TRIES: usize = 3;
 
 /// A failed store operation: one line naming the file and the cause, never a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,12 +200,11 @@ impl Store {
 
     fn records(&self) -> Result<Vec<Record>, StoreError> {
         let path = self.dir.join(SECRETS_FILE);
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(io_error(&path, &e)),
+        let Some(bytes) = read_private(&path)? else {
+            return Ok(Vec::new());
         };
-        parse_records(&text).ok_or_else(|| {
+        let text = String::from_utf8(bytes).ok();
+        text.as_deref().and_then(parse_records).ok_or_else(|| {
             StoreError(format!(
                 "{}: not a stash file of version {FORMAT_VERSION}",
                 path.display()
@@ -229,10 +234,8 @@ impl Store {
 
     fn read_key(&self) -> Result<Option<LessSafeKey>, StoreError> {
         let path = self.dir.join(KEY_FILE);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_error(&path, &e)),
+        let Some(bytes) = read_private(&path)? else {
+            return Ok(None);
         };
         if bytes.len() != KEY_BYTES {
             return Err(StoreError(format!(
@@ -326,6 +329,50 @@ impl Store {
         }
         Ok(tmp)
     }
+}
+
+/// The bytes of the store's file `path`, `None` when it does not exist. The store makes its files
+/// 0600 and replaces them only by a rename, so a symlink, anything but a regular file and a mode
+/// open to group or other are refused. The open file must be the one `lstat` checked: when a
+/// rename replaced it in between, the read starts again, and after [`READ_TRIES`] such races it
+/// fails.
+fn read_private(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+    let refused = |why: String| StoreError(format!("{}: {why}", path.display()));
+    for _ in 0..READ_TRIES {
+        let named = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error(path, &e)),
+        };
+        if named.file_type().is_symlink() {
+            return Err(refused("must not be a symlink".to_owned()));
+        }
+        if !named.is_file() {
+            return Err(refused("must be a regular file".to_owned()));
+        }
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_error(path, &e)),
+        };
+        let opened = file.metadata().map_err(|e| io_error(path, &e))?;
+        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+            continue;
+        }
+        if opened.mode() & 0o077 != 0 {
+            return Err(refused(format!(
+                "has mode {:04o}, it must be 0600 or stricter",
+                opened.mode() & 0o7777
+            )));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|e| io_error(path, &e))?;
+        return Ok(Some(bytes));
+    }
+    Err(refused(format!(
+        "replaced while it was opened, {READ_TRIES} times in a row"
+    )))
 }
 
 /// The additional data of the value of `name`.

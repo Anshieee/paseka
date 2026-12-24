@@ -128,7 +128,7 @@ def explain(crate: str, root: Path, missed: set[str], tested: dict[str, str]) ->
     return explained, stale
 
 
-def merge(src: Path, out: Path, root: Path) -> int:
+def merge(src: Path, out: Path, root: Path = ROOT) -> int:
     out.mkdir(parents=True, exist_ok=True)
     shards = sorted(p for p in src.iterdir() if p.is_dir()) if src.is_dir() else []
     totals: Counter = Counter()
