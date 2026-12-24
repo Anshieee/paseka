@@ -432,7 +432,7 @@ pub fn owner_share_of_export(head: &str) -> Option<f64> {
             mine += u64::from(me);
         }
     }
-    (all > 0).then(|| mine as f64 / all as f64)
+    (all > 0).then_some(mine as f64 / all as f64)
 }
 
 /// The model's label of a group.
