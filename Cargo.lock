@@ -864,6 +864,7 @@ dependencies = [
  "paseka-contracts",
  "regex-lite",
  "rusqlite",
+ "rustix",
  "rustls",
  "serde_json",
  "sha2",
