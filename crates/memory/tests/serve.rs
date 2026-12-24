@@ -15,15 +15,16 @@ use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fake_engine::{FakeEngine, c4g, message, skipped};
 use paseka_contracts::BUILD_VERSION;
 use paseka_memory::archive::{Archive, HIT_TEXT_CHARS};
-use paseka_memory::pull::{Engine, KIND, SOURCE};
+use paseka_memory::pull::{self, Engine, KIND, SOURCE};
 use paseka_memory::serve::{MAX_BODY, Server, TIMEOUT};
 use paseka_memory::wire::c10;
 use rusqlite::Connection;
@@ -483,7 +484,7 @@ fn serve_pair(path: &Path, uid: u32, timeout: Duration, sent: &[u8]) -> Vec<u8> 
     let archive = Archive::open(path, own()).unwrap();
     let (mut client, server) = UnixStream::pair().unwrap();
     client.write_all(sent).unwrap();
-    let engine = Engine::new(path.with_file_name("engine.sock"), TIMEOUT);
+    let engine = Engine::new(path.with_file_name("engine.sock"), own(), TIMEOUT);
     Server::new(archive, engine, uid, timeout).serve(server);
     read_all(&mut client)
 }
@@ -502,6 +503,22 @@ fn peer_of_another_uid_is_forbidden() {
         ))),
         (403, c10::ErrorCode::Forbidden)
     );
+}
+
+#[test]
+fn an_engine_of_another_uid_is_refused_before_any_byte() {
+    let scratch = Scratch::new();
+    let listener = UnixListener::bind(scratch.engine()).unwrap();
+    let engine = thread::spawn(move || read_all(&mut listener.accept().unwrap().0));
+    let other = own().wrapping_add(1);
+    let mut archive = Archive::open(&scratch.archive(), own()).unwrap();
+    let (put, end) = pull::sync(&mut archive, &Engine::new(scratch.engine(), other, TIMEOUT));
+    assert_eq!(put, 0);
+    let Err(pull::Error::PeerUid { expected, actual }) = end else {
+        panic!("{end:?}");
+    };
+    assert_eq!((expected, actual), (other, own()));
+    assert_eq!(engine.join().unwrap(), b"");
 }
 
 #[test]
