@@ -170,7 +170,7 @@ pub struct Totals {
     /// Candidates the model marked as not concerning the owner or a close person (`mine` false),
     /// dropped before the garden.
     pub screened_foreign: u64,
-    /// Candidates the model marked as mattering too little in a month (`matters` under the
+    /// Candidates the model marked as mattering too little in a year (`matters` under the
     /// threshold, a stricter one for a retold fact), dropped before the garden.
     pub screened_minor: u64,
     /// Proposals marked as retold, with the agent as their source kind.
@@ -1709,7 +1709,7 @@ pub enum Screened {
     Code,
     /// The fact concerns neither the owner nor a person close to the owner.
     Foreign,
-    /// The fact will matter too little in a month.
+    /// The fact will matter too little in a year.
     Minor,
 }
 

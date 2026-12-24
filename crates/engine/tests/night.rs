@@ -2433,9 +2433,9 @@ fn a_failed_count_of_deferred_facts_is_named_and_the_run_keeps_its_stop() {
 }
 
 /// The fact-level screen of the extraction call: facts that concern neither the owner nor a
-/// close person, that will not matter in a month (a stricter bar for a retold one) and
-/// descriptions of code never reach the garden; the prompt asks for the owner's preferences,
-/// decisions and ties to people.
+/// close person, that will not matter in a year (a stricter bar for a retold one) and descriptions of code never reach the garden;
+/// the prompt asks for the owner's preferences, decisions and ties to people, and names what an old
+/// chat is full of: choices made once, errands and plans long past.
 #[test]
 fn foreign_minor_retold_and_code_facts_never_reach_the_garden() {
     let answer = json!({"summary": "A day.", "candidates": [
@@ -2483,7 +2483,9 @@ fn foreign_minor_retold_and_code_facts_never_reach_the_garden() {
         "their preferences and",
         "their decisions and why",
         "how they relate to people",
-        "will still matter in a month",
+        "will still matter a year after their line",
+        "often said in passing",
+        "A choice made once is no taste",
     ] {
         assert!(system.contains(asked), "{asked}");
     }
