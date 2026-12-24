@@ -1,4 +1,4 @@
-# activity — Спорт и движение
+# activity: Sport and movement
 
 The activity product plugin of paseka (ADR-0141, ADR-0147). The program
 `paseka-plugin-activity` (crate `crates/plugin-activity`) keeps the owner's own kinds of activity

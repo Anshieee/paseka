@@ -1,4 +1,4 @@
-# finances — Финансы
+# finances: Finances
 
 The finances product plugin of paseka (ADR-0142, ADR-0144, ADR-0148). The program
 `paseka-plugin-finances` (crate `crates/plugin-finances`) keeps the owner's money journal: records

@@ -9,8 +9,8 @@ Affects: crates/channels, contract:C9, docs/dev/runbooks/mvp-pilot-cutover.md
 The guest gate is a separate process on the deployment host that lets other people write to the
 owner's assistant: it previews each guest request to the owner in Telegram, with inline buttons
 (approve `ap:`, block `bi:`, postpone `po:`, request `rq:`), and takes the owner's consent from
-the button presses, from the command `/requests`, from `отменить <id>` and `ответить <id>`, from
-the words `шли`, `отправь`, `отправить` and `не надо`, and from replies to its previews. Guests
+the button presses, from the command `/requests`, from the Russian commands "cancel `<id>`" and "answer `<id>`", from
+the Russian words for "send" (three forms) and "don't", and from replies to its previews. Guests
 reach it by a lane of its own; only the owner's traffic passes the assistant's bot.
 
 On the old runtime a local plugin of the reference agent, `guest-gate-ingress`, sat in front of
@@ -32,8 +32,9 @@ ingress parses it and before any coalescing, exactly as the plugin's `intercept`
 - only the owner (`telegram.owner_ids`), by `callback_query.from` or `message.from`;
 - a `callback_query` whose `data` starts with `ap:`, `bi:`, `po:` or `rq:` (a button);
 - a `message` whose `text` before the first `@` is `/requests`, or whose trimmed text matches
-  `^(?:отменить|ответить)\s+[0-9a-f]{24}(?:\s|$)` case-insensitively, or is, lower-cased, one of
-  `шли`, `отправь`, `отправить`, `не надо` (a command);
+  `^(?:<cancel>|<answer>)\s+[0-9a-f]{24}(?:\s|$)` case-insensitively (the two Russian verbs are
+  `ID_VERBS` of `crates/channels/src/ingress/guest.rs`), or is, lower-cased, one of
+  the four Russian answers of `ANSWER_WORDS` there ("send" in three forms, "don't") (a command);
 - any other `message` with `reply_to_message` (a reply: the gate decides by its preview's id
   whether it is the answer to one).
 

@@ -3,16 +3,14 @@ name: nutrition-logging
 description: Log what the owner eats and answer questions about their food with the nutrition plugin's tools; the program counts, you understand.
 ---
 
-# Nutrition logging / Учёт питания
+# Nutrition logging
 
 The nutrition plugin keeps the owner's food journal. **Its program does every sum, check and
 target; you never add numbers the owner will see.** You understand the words, the photo or the
 menu, pick catalogue products, guess amounts and estimate unknown food; then you call a tool and
 report what it answers.
 
-Плагин питания ведёт дневник еды владельца. **Все суммы, проверки и цели считает программа
-плагина; сам ты числа не складываешь.** Ты понимаешь слова, фото или меню, выбираешь продукты
-из каталога, оцениваешь вес и неизвестную еду, вызываешь инструмент и пересказываешь его ответ.
+Write to the owner in the owner's language; the replies quoted below show only their content.
 
 ## Tools
 
@@ -25,7 +23,7 @@ report what it answers.
   reported twice; always give the reason.
 - `nutrition_dish`: a pot cooked once and eaten over days, or a pack eaten in parts.
 - `nutrition_day`, `nutrition_period`: a day, a week, a month.
-- `nutrition_waiting`: open questions to the owner ("Ждёт вас" on the dashboard), asking and
+- `nutrition_waiting`: open questions to the owner ("Waiting for you" on the dashboard), asking and
   answering one.
 - `nutrition_goals` is not yours: the host reads it for the core's goal nudges (below).
 - `nutrition_days` is not yours either: the host reads it for the dashboard's calendar.
@@ -80,15 +78,12 @@ protein against the targets and the gap to the protein target. Take every number
 answer: `meal.totals`, `day.totals`, `day.stats`. A total marked `complete: false` is "at least",
 not a final figure.
 
-Два коротких сообщения в одном ответе: что записано (энергия и белок, «≈» для оценок) и итог
-дня против целей с остатком до цели по белку. Все числа — из ответа инструмента.
-
-## Questions to the owner / Вопросы владельцу
+## Questions to the owner
 
 - **The program asks about an amount you did not give.** A catalogue item without an amount is
   logged as its usual portion or one piece, and `nutrition_log` answers the question it opened
-  under `asked`. Add it to your reply as one line with its options ("Сколько было яблок: ½ шт.,
-  1 шт. или 2 шт.? Можно ответить здесь или в «Ждёт вас»"). Do not ask it a second time.
+  under `asked`. Add it to your reply as one line with its options ("How many apples: half a piece,
+  one or two? You can answer here or in 'Waiting for you'"). Do not ask it a second time.
 - **Ask yourself only what you cannot settle**: two readings of the owner's words that change
   the numbers ("one slice or two?", "the same lunch again or a second one?"). Log your best
   reading, then `nutrition_waiting` `ask` with the question, two to four short options and the
@@ -102,7 +97,7 @@ not a final figure.
 - Before asking, list the open questions (`nutrition_waiting` with `{}`) when the owner's message
   may answer one of them.
 
-## Targets / Цели
+## Targets
 
 - "Поставь цель 2000–2200 ккал и белок 140" is `plugin_settings` with `plugin = "nutrition"` and
   `set = {"energy_kcal_range": "2000-2200", "protein_g_min": 140}`. Ranges are `min-max`, one
@@ -118,7 +113,7 @@ not a final figure.
   13:00"), `HH:MM`, an empty text turns it off. The evening summary is not this plugin's: its
   time is the core's, set in the dashboard under Settings → Time.
 
-## Reminders / Напоминания
+## Reminders
 
 The host turns the ask time into a daily hive reminder. When it falls due you get the reminder
 with its text; it goes as it is. Unclaimed, the hive sends the text by itself.
@@ -128,7 +123,7 @@ The evening summary is the core's, one a day (ADR-0139): at its time you get one
 `nutrition_evening` (energy and protein against that day's targets). Send it as its policy says,
 keeping its numbers; do not call `nutrition_day` for it and never send a second summary.
 
-## Goal nudges / Подсказки по целям
+## Goal nudges
 
 Reminding the owner of a target is the core's, not this plugin's (ADR-0143). The plugin declares
 its targets as `[goals]` (`nutrition_goals`, the same numbers as `nutrition_day`); the core
@@ -137,10 +132,6 @@ of protein at 18:00" schedule: when the owner asks for one, the answer is the co
 set with the host's `goal_nudges` tool ("реже", "пожёстче", "не сегодня" as
 `pause_until: today`). A meal logged in this turn makes any earlier gap stale: name a gap only
 from the fresh `nutrition_log` answer, or say nothing.
-
-Напоминать о целях — дело ядра, а не плагина: плагин только отдаёт цели (`nutrition_goals`), ядро
-решает, когда можно одной строкой упомянуть недобор в обычном ответе. Настройки и пауза —
-инструмент `goal_nudges`.
 
 ## Not this plugin
 

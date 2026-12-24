@@ -487,7 +487,7 @@ fn yes_or_no(text: &str) -> Option<bool> {
     }
 }
 
-/// The first amount in the owner's text: `30`, `5,2 км`.
+/// The first amount in the owner's text: `30`, `5,2 km`.
 fn amount_in(text: &str) -> Option<Value> {
     text.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
         .map(|w| w.trim_matches(['.', ',']))

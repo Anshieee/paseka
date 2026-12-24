@@ -43,8 +43,8 @@ rules and the gold.
    do not add up to the total, the record is stored with the total as printed and the answer
    carries `lines_check` (`lines_sum`, `total`, `difference`) for the agent to read the photo
    again. The total stays what the receipt prints: a model's misread line never changes a sum.
-5. **The tab.** A record's `detail` ends with «чек №<number>» for a receipt and «заказ
-   секретаря» for an order; its lines are the record's «Состав» in the ledger (the web client's
+5. **The tab.** A record's `detail` ends with "receipt no. <number>" for a receipt and "assistant's
+   order" for an order; its lines are the record's "Items" in the ledger (the web client's
    existing `items` block). No change to C12 or the client.
 6. **The skill** `finances-logging` gets two sections: receipt photos (what to read, the archive
    id, `lines_check`, a duplicate is an answer, attach to a chat record, the receipt's food lines

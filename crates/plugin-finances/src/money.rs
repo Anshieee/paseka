@@ -400,7 +400,7 @@ const WORDS: [(&str, &str); 30] = [
     ("gbp", "GBP"),
 ];
 
-/// The ISO code a currency word of the owner names: `евро`, `€`, `din`, `рублей`, `usd`, ...
+/// The ISO code a currency word of the owner names: `euro`, `€`, `din`, `usd`, a Russian word, ...
 pub fn currency_word(word: &str) -> Option<&'static str> {
     let w = word.trim().to_lowercase();
     let w = w.trim_matches(|c: char| c == '.' || c == ',' || c == '!' || c == '?');
@@ -414,7 +414,7 @@ pub fn currency_word(word: &str) -> Option<&'static str> {
         })
 }
 
-/// The amount and the currency an answer such as `12 евро`, `12.50 EUR`, `€12` or `350` names,
+/// The amount and the currency an answer such as `12 euro`, `12.50 EUR`, `€12` or `350` names,
 /// each when present: the first number and the first currency word.
 pub fn money_in(text: &str) -> (Option<String>, Option<&'static str>) {
     let mut amount = None;

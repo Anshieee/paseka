@@ -85,7 +85,7 @@ pub fn cycle(plan_day: i64, today: i64) -> (String, i64) {
 }
 
 /// The name of the owner's salary category: the live income category named or aliased
-/// «зарплата», «зп» or "salary", else the first live income category.
+/// "salary" or a Russian word for it, else the first live income category.
 fn payday_category(conn: &Connection) -> Result<String, Fail> {
     let all = categories(conn)?;
     let live: Vec<_> = all
@@ -357,8 +357,8 @@ fn day_month(token: &str) -> Option<(i64, i64, Option<i64>)> {
     ((1..=12).contains(&m) && (1..=31).contains(&d)).then_some((d, m, y))
 }
 
-/// The day an answer such as «4500 евро, 27.11», «пришла 27 ноября 4500», «4480, 27-го»,
-/// «вчера 4480» or `2026-11-27 4500 EUR` names, and the answer without it; `today` is the logical day. A date
+/// The day an answer such as "4500 euro, 27.11", "came 27 November 4500", "4480, on the
+/// 27th", "yesterday 4480" (in either language) or `2026-11-27 4500 EUR` names, and the answer without it; `today` is the logical day. A date
 /// later than today, or an impossible one, is no date.
 pub fn date_in(text: &str, today: &str) -> (Option<String>, String) {
     let Some(today) = time::parse_date(today) else {
@@ -413,7 +413,7 @@ pub fn date_in(text: &str, today: &str) -> (Option<String>, String) {
             .filter(|d| (1..=2).contains(&d.len()))
             && let Ok(d) = digits.parse::<i64>()
         {
-            // «27-го» alone: that day of this month, or of the last one when it is still ahead.
+            // "The 27th" alone: that day of this month, or of the last one when it is still ahead.
             found = latest(today, 0, d);
             used[i] = found.is_some();
         }
@@ -519,7 +519,7 @@ mod tests {
             date_in("27-го числа 4500", today),
             (Some("2026-12-27".to_owned()), "4500".to_owned())
         );
-        // The skill's own example: a bare «27-го» is the day of this month (or the last one).
+        // The skill's own example: a bare "the 27th" is the day of this month (or the last one).
         assert_eq!(
             date_in("пришла 4480, 27-го", today),
             (Some("2026-12-27".to_owned()), "пришла 4480".to_owned())

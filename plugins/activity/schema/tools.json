@@ -113,7 +113,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{items: [{id, name, unit, unit_label, aggregate, goal_day, goal_week, aliases, one_go, archived, shown, builtin, labels, choices, order}], hint}; with no query, also the built-in «Шаги» to turn on (id null) while it is off"
+   "description": "{items: [{id, name, unit, unit_label, aggregate, goal_day, goal_week, aliases, one_go, archived, shown, builtin, labels, choices, order}], hint}; with no query, also the built-in kind Steps to turn on (id null) while it is off"
   }
  },
  "activity_kind_upsert": {

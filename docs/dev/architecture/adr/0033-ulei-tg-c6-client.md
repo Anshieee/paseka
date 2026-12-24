@@ -64,7 +64,7 @@ top-level owner turns sets `engine.main_channel` to it (ADR-0022).
 | `/stop` | `interrupt` | The stopped text when a turn was interrupted, else the nothing-to-stop text |
 | `/status` | `status` | Session key, last activity (`since`), route, running, queue depth |
 | `/model` | `status` | The route |
-| `/model <alias>` | `set_route` | The switched text, or `Ошибка: ` and the engine's C6 error message |
+| `/model <alias>` | `set_route` | The switched text, or the error prefix ("Error: ") and the engine's C6 error message |
 
 Every reply goes out through `Outbox::deliver` as the final reply to the command message.
 
@@ -75,7 +75,7 @@ malformed answer, a C6 error answer, or a refused turn (a full queue) gives the 
 where the reference answers a failed agent run (`gateway/run.py` `_handle_message_with_agent`),
 as the final reply to the message, in the install language `engine.language` (C9, ADR-0114
 section 3): `` ⚠️ The paseka engine is unreachable. Check on the server: `paseka doctor` `` for `en`
-or an unset key, `` ⚠️ Движок Пасеки недоступен. Проверьте на сервере: `paseka doctor` `` for `ru`.
+or an unset key, and its Russian translation for `ru`.
 `paseka-tg` reads the key once at start through `Config::language`; another value stops the
 start with the decoder's line and exit 1. The cause goes to stderr. Nothing is retried; the
 process keeps running and the next message calls the engine again. The one exception is the C6

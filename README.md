@@ -101,7 +101,7 @@ about your life, source connectors, the web dashboard. Standalone products such 
   [nightly updates with a rollback](docs/runbooks/canary.md),
   [IO and CPU classes](docs/runbooks/io-classes.md),
   [importing a places list](docs/runbooks/places-import.md)
-- [README по-русски](README.ru.md)
+- [README in Russian](README.ru.md)
 
 For developers: [docs/dev/](docs/dev/) (architecture and ADRs, contracts, development, testing,
 modules, roadmap, internal runbooks).

@@ -581,7 +581,8 @@ then put the gate's token into it with an editor (never on a command line, so it
 shell history), and check `stat -c '%a %U %F' <GUEST_GATE_TOKEN_FILE>` prints
 `600 <PASEKA_USER> regular file`. With these keys `paseka-tg` posts the owner's gate traffic to the
 gate before the engine sees it: the gate's buttons (`ap:`, `bi:`, `po:`, `rq:`), `/requests`,
-`отменить <id>`, `ответить <id>`, `шли`, `отправь`, `отправить`, `не надо`, and every reply. What
+the Russian commands "cancel `<id>`" and "answer `<id>`", the Russian answers "send" and "don't"
+(`ID_VERBS` and `ANSWER_WORDS` of `crates/channels/src/ingress/guest.rs`), and every reply. What
 the gate answers `handled` stops there; a reply it does not take goes on to the engine; when the
 gate fails, a button or command is dropped and a reply goes on. Without the keys no gate is
 called and those messages reach the engine as ordinary text. `journalctl --user -u
@@ -846,7 +847,7 @@ Send: forward one text message from another chat, then at once `Who wrote the fo
 One line.`
 
 Must come back: one reply naming the author as Telegram shows them. `prompt` shows the label
-`[Переслано от <author>, <DD.MM.YYYY HH:MM>]` above the forwarded text and the question in the
+(in Russian, "[Forwarded from `<author>`, `<DD.MM.YYYY HH:MM>`]") above the forwarded text and the question in the
 same turn.
 
 Fail: two replies (the two messages were not joined) or another author.
@@ -1025,8 +1026,8 @@ Use the terminal tool to run `sleep 120; echo late`, then reply with its output 
 
 and, while typing shows, `/stop`; then `/stop` again.
 
-Must come back: `⚡ Остановлено. Вы можете продолжить этот сеанс.` as the reply to the first
-`/stop`, `Нет активной задачи для остановки.` to the second, and never `late`. `paseka status` reads
+Must come back: the "⚡ Stopped. You can continue this session." text as the reply to the first
+`/stop`, the "No active task to stop." text to the second, and never `late`. `paseka status` reads
 `last turn: <turn> interrupted at <time>`, and `pgrep -f 'sleep 120'` prints nothing: the tool's
 process group ended with the turn (ADR-0029).
 
@@ -1049,12 +1050,12 @@ Fail: a delay of minutes, more than one message, a provider failure reply, or `p
 Send, one at a time: `/model`, `/model <ROUTE_KEY>`, `Reply with the word: switched`, `/model
 <ROUTE_MAIN>`.
 
-Must come back: `Текущая: ` and `<ROUTE_MAIN>`; `Модель изменена на ` and `<ROUTE_KEY>` with the
+Must come back: the current-model line ("Current: ") with `<ROUTE_MAIN>`; the switched text ("Model switched to ") with `<ROUTE_KEY>` with the
 line about the session scope; `switched`, whose step in `steps` is on `<VENDOR_KEY>` and
 `<MODEL_KEY>`; the switched text for `<ROUTE_MAIN>`, and `paseka status` reads `route <ROUTE_MAIN>`
 in its `session:` line (`engine-live-smoke.md` step 11).
 
-Fail: `Ошибка: ` and an engine error on a valid alias, or `switched` on another vendor.
+Fail: the error reply ("Error: ") with an engine error on a valid alias, or `switched` on another vendor.
 
 ## Part 5. Root commands on the pilot host
 

@@ -122,7 +122,7 @@ fn hybrid_search_ranks_the_matching_fact_first() {
 fn aliases_count_for_lexical_matching() {
     let (store, corpus, _) = setup(None);
     let s = Searcher::new(&store, None, &NoReranker);
-    // "Херон" appears only among the aliases of the Heron project.
+    // The Cyrillic spelling of "Heron" appears only among the aliases of the Heron project.
     let hits = s.search("Херон", &SearchParams::at(NOW)).unwrap();
     assert_eq!(
         corpus.fact_paths[hits[0].id.as_fact().unwrap()],

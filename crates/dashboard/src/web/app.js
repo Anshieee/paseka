@@ -1385,7 +1385,7 @@
     }));
   }
 
-  // «Не напоминать про»: one checkbox per plugin that is on and has goals (the host lists those
+  // "Do not remind about": one checkbox per plugin that is on and has goals (the host lists those
   // installed with [goals]). A plugin that is off is not shown and keeps its place in the value.
   function goalExclude(entry, save) {
     const on = state.plugins ? state.plugins.filter(function (p) { return p.enabled; }).map(function (p) { return p.name; }) : null;
@@ -1406,7 +1406,7 @@
     }) : h('span.small.muted', { text: t('goals_exclude_none') }));
   }
 
-  // The block "Goal nudges": every value saved on change, N and M folded under «Подробнее».
+  // The block "Goal nudges": every value saved on change, N and M folded under "More".
   function goalNudges(box, byKey) {
     const title = box.firstChild;
     V.clear(box);

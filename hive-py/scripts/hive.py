@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hive (Улей) CLI. The config comes from --config or HIVE_CONFIG.
+"""Hive CLI. The config comes from --config or HIVE_CONFIG.
 
   hive.py create --title T --goal G (--acceptance 'CMD' | --accept-review 'CRITERIA') --step 1..5 --source S --created-by secretary
                  [--review] [--body B] [--type T] [--idem KEY] [--hold | --not-before TIMESTAMP]

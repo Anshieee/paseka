@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn piece_length_limit_stops_at_char_boundaries() {
-        // Longest piece is 3 bytes; "б" is 2, so a byte limit would split a character.
+        // Longest piece is 3 bytes; the Cyrillic letter is 2, so a byte limit would split a character.
         let json = r#"{"pre_tokenizer": {"type": "Metaspace"},
           "model": {"type": "Unigram", "unk_id": 3, "vocab": [
             ["<s>", 0.0], ["<pad>", 0.0], ["</s>", 0.0], ["<unk>", 0.0],

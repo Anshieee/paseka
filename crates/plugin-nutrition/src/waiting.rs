@@ -124,7 +124,7 @@ pub(crate) fn ask_defaulted(
 }
 
 /// The grams a free-text answer names: a positive number alone or followed by a gram or
-/// millilitre unit ("150", "150 г", "150g", "200 мл"); none for anything else.
+/// millilitre unit ("150", "150g", "200 ml", in either language); none for anything else.
 fn grams_in(text: &str) -> Option<f64> {
     let t = text.trim().to_lowercase().replace(',', ".");
     let end = t

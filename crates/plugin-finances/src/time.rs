@@ -193,7 +193,7 @@ const MONTHS_EN: [&str; 12] = [
     "December",
 ];
 
-/// A month as the owner reads it: `ноябрь 2026` or `November 2026`.
+/// A month as the owner reads it: `November 2026`, in the asked language.
 pub fn month_label(y: i64, m: i64, ru: bool) -> String {
     let names = if ru { &MONTHS_RU } else { &MONTHS_EN };
     let i = usize::try_from(m - 1).unwrap_or(0).min(11);

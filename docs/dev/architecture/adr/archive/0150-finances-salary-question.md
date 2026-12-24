@@ -11,10 +11,10 @@ plugin's settings have one place, Settings → Plugins)
 ## Context
 
 ADR-0142 section 3: "An `income_plan` row makes a schedule of the plugin: on the expected day the
-assistant asks one question («пришла зарплата? сумма и дата?»). The answer logs the income. No
+assistant asks one question ("has the salary come? the amount and the date?"). The answer logs the income. No
 answer repeats the question the next day, at most three times. The amount is never guessed or
 carried over from last month." The owner's answer 4 (2026-12-01, msg 15140): about the 27th of
-each month, in EUR, «4500 евро на руки».
+each month, in EUR, "4500 euro in hand".
 
 Two facts of the code shape the decision:
 
@@ -43,14 +43,14 @@ Two facts of the code shape the decision:
    setting, one without an `at_setting` naming a `time` setting, one beside `cron` or `every`,
    and `days` outside 1 to 7 or without `day_setting`.
 3. **The schedule** `salary` of the finances plugin: `day_setting = "salary_day"`, `days = 3`,
-   `at_setting = "salary_time"`, `tool = "finances_salary"`, the text «Пришла зарплата? Сколько
-   пришло на руки и какого числа?». The owner's 27th gives `0 10 27,28,29 * *`.
+   `at_setting = "salary_time"`, `tool = "finances_salary"`, the text "Has the salary come? How much
+   came in hand, and on what date?". The owner's 27th gives `0 10 27,28,29 * *`.
 4. **The tool `finances_salary`** (write, agent face), called by the secretary when the reminder
    falls due. It works out the month of the latest planned day not after today and answers:
    - `ask: false, why: "no_plan"` while there is no plan;
    - `ask: false, why: "logged"` when an income of that month is logged already (from the salary
      question, or any income in the salary category from seven days before the planned day to
-     today, such as the owner's own «пришла зп»); an open salary question is then closed by it;
+     today, such as the owner's own "got paid"); an open salary question is then closed by it;
    - `ask: false, why: "not_due"` more than six days after the planned day;
    - `ask: false, why: "asked_enough"` after three questions in the month;
    - otherwise `ask: true` with the question and its id. The first ask opens one question in
@@ -62,10 +62,10 @@ Two facts of the code shape the decision:
 5. **The answer logs the income.** The owner's reply is `finances_waiting answer` with the
    question's id and his words (`text`), or `amount`, `currency` and the new `at` (the day the
    money came in). For a salary question the program takes the day from `at` or from the words
-   (`27.12`, `2026-12-27`, «27 декабря», «27-го числа», «вчера»; a day later than today is of the
+   (`27.12`, `2026-12-27`, "27 December", "on the 27th", "yesterday"; a day later than today is of the
    year before), today when none is named, and the amount from the words without that date. A
-   reply with no amount («ещё не пришла») or with more than one number besides its date
-   («4 500») logs nothing and the question stays open. The words are kept verbatim as the record's
+   reply with no amount ("not yet") or with more than one number besides its date
+   ("4 500") logs nothing and the question stays open. The words are kept verbatim as the record's
    `words`. The amount is never taken from the plan, from `salary_usual` or from a month before.
 6. **A reminder with nothing to ask is withdrawn.** The goal of every plugin series card now
    says: when the tool's answer has `ask: false`, withdraw the reminder (ADR-0100 `reminder
@@ -88,6 +88,6 @@ Two facts of the code shape the decision:
   plugin's settings in Settings → Plugins. Rejected for one salary; the table may come with
   several incomes.
 - **A daily schedule whose tool decides**: the hive sends an unclaimed reminder word for word, so
-  the owner would get «Пришла зарплата?» every day. Rejected.
+  the owner would get "Has the salary come?" every day. Rejected.
 - **Offering the usual amount as an option to tap**: one tap would log an amount the owner did
   not say for this month. Rejected: it is a hint in the question only.

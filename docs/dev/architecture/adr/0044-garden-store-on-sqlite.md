@@ -102,7 +102,7 @@ uses bundled SQLite through `rusqlite` (ADR-0007), compiled without FTS5 to save
 - Snowball stems in place of the prototype's pymorphy3 lemmas, which have no Rust equivalent
   here (ADR-0047 section 8): forms a stemmer cannot join stay unmatched.
 - Stems only of Russian tokens, where the prototype's lemma column repeats every other token,
-  so an English word does not count in two columns; the store folds `ё` to `е` itself, which
+  so an English word does not count in two columns; the store folds the Russian letter yo (U+0451) to ye (U+0435) itself, which
   `unicode61` does not.
 - Four columns (text, names, stems, translit) with the weights 1.0, 1.0, 0.75 and 0.25 in place
   of raw, lemma and translit with 1.0, 0.75 and 0.5, set on the synthetic eval.

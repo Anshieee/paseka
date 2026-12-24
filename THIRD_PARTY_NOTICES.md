@@ -267,7 +267,7 @@ Agreement.
 - `crates/garden/src/morph.rs` starts with `// Port: THIRD_PARTY_NOTICES.md#snowball` and ports
   the Russian stemmer: the regions RV and R2, the endings of `perfective_gerund`, `adjective`,
   `adjectival`, `reflexive`, `verb`, `noun`, `derivational` and `tidy_up`, and `stem` with its
-  `ё` to `е` normalisation.
+  U+0451 (yo) to U+0435 (ye) normalisation.
 - Summary of the changes: rewritten in Rust over a vector of characters instead of compiled from
   the Snowball language; the stemmer takes one lowercase token.
 

@@ -51,8 +51,8 @@ Run as the account, it checks the archive against its `.sha256` line, has `deplo
 --verify` check `SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
 for the language, on a fresh install the model subscription (`claude`, the default on Enter, or
 `chatgpt`), the bot token (not echoed, never printed), the owner's Telegram id (sending
-`/start` to the Telegram bot `@userinfobot` gets it as the reply) and the bot's name (`Ботик` for
-`ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in`, the language as
+`/start` to the Telegram bot `@userinfobot` gets it as the reply) and the bot's name (by default `Buzz` for
+`en` and a Russian name for `ru`), writes `paseka.toml` from `deploy/paseka.toml.in`, the language as
 `engine.language` in it, and the token file `telegram.token` beside it, both mode 0600,
 writes the bot's persona `SOUL.md` from `deploy/SOUL.md.in` with its name and language when none
 exists, and enables and starts the units of the profile with `systemctl --user`: `full` on a fresh

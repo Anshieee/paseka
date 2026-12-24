@@ -28,7 +28,7 @@ no queue counts, and nothing on the wire tells whether `ulei-tg` runs: it serves
 
 Reference: there is none for the file format. The reference's config and setup wizards
 (`hermes_cli/`) are on the "not ported" list of the port map (kept outside this
-repository), section «Установка и визарды». For the
+repository), section "Installation and wizards". For the
 status the reference is the gateway's start, stop and status in `gateway/run.py`
 (`THIRD_PARTY_NOTICES.md#ref-agent`); section 7 has one row per behaviour.
 

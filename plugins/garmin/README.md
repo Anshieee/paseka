@@ -1,4 +1,4 @@
-# garmin — шаги и тренировки с часов Garmin
+# garmin: steps and workouts from a Garmin watch
 
 The garmin data connector of paseka (ADR-0151, ADR-0160, ADR-0167), C12 class `connector`. It is off
 by default. The program `paseka-plugin-garmin` (crate `crates/plugin-garmin`) reads the owner's

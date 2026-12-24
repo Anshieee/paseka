@@ -92,7 +92,7 @@ pub struct Ctx {
     pub words: Map<String, Value>,
 }
 
-/// The default of the setting `main_currency` (the owner, 2026-12-01: «по умолчанию евро»).
+/// The default of the setting `main_currency` (the owner, 2026-12-01: "euro by default").
 pub const DEFAULT_MAIN: &str = "EUR";
 
 impl Ctx {

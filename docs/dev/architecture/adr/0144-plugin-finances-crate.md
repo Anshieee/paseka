@@ -45,11 +45,11 @@ its own currency and amount and the totals converted at the ECB rate of the reco
    or deleted record), `rate` (a currency's reference rate per 1 EUR for a day, as decimal text,
    with its source) and `waiting`. `income_plan` comes with phase 3 in its own migration.
 6. **A missing amount or currency is a question.** `finances_log` without an amount or a
-   currency stores no record: it opens a question in `waiting` with the record's draft («Сколько
-   и в какой валюте: «такси»?», or for a missing currency the options `12 EUR`, `12 RSD`, ... of
+   currency stores no record: it opens a question in `waiting` with the record's draft ("How much
+   and in which currency: 'taxi'?", or for a missing currency the options `12 EUR`, `12 RSD`, ... of
    the main currency and the currencies of the last 90 days) and answers `asked`. The first
    answer, an option from the web or the owner's reply from the chat (an option, a text such as
-   `12 евро`, or `amount` and `currency`), logs the record from the draft once; a later one is
+   `12 euro`, or `amount` and `currency`), logs the record from the draft once; a later one is
    `conflict`.
 7. **Conversion.** The main currency is the plugin setting `main_currency` (an `enum`, default
    `EUR`), set only in Settings → Plugins → "Finances". A record in another currency converts at
@@ -63,9 +63,9 @@ its own currency and amount and the totals converted at the ECB rate of the reco
    National Bank of Serbia's) and the rate keeps its `source`. A total without a rate never
    guesses: it sums the converted part and says which amounts in which currency it left out.
 8. **What the tab shows.** Every total the owner sees is in whole units of the main currency
-   with its code (the owner: «суммы целыми с валютой»); the exact minor units are in the tools'
+   with its code (the owner: "amounts whole, with the currency"); the exact minor units are in the tools'
    answers for the agent. The web view: stats of the month of the chosen day (expenses, income,
-   «Мне должны», «Я должен»), "Waiting for you", the month's ledger, the month's expenses by category,
+   "Owed to me", "I owe"), "Waiting for you", the month's ledger, the month's expenses by category,
    the open deposits and debts, a series of daily expenses over 30 days and a matrix of six
    months by category. The evening summary block is `finances_day`: the day's expenses and the
    open questions.

@@ -14,8 +14,8 @@ it checks the owner's session and passes the core's and the plugins' operations 
 sketches (notebook, panel, calm list) become three themes of one client. The owner's dashboard
 decisions (2026-11-30) fix the pages: Home (done, waiting, next), Functions (a toggle per
 plugin, "the data stays"), Settings, Advanced (prompts with the verbatim warning
-`МЕНЯЙТЕ НА СВОЙ СТРАХ И РИСК КАЧЕСТВО МОЖЕТ ДЕГРАДИРОВАТЬ`, a diff with the factory text,
-"restore factory", "check after edit"), and nothing about tariffs, prices or payments.
+`CHANGE AT YOUR OWN RISK QUALITY MAY DEGRADE`, whose Russian is `WARNING` in `i18n.js`, a diff with
+the factory text, "restore factory", "check after edit"), and nothing about tariffs, prices or payments.
 
 The host `paseka-plugins` (ADR-0129) serves the plugins to clients on a Unix socket: one JSON
 request, one JSON answer, `op` one of `plugins`, `toggle`, `view`, `call`, `settings`,
@@ -172,7 +172,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 ### 6. Prompts
 
 The owner (2026-12-01, remark 13): the Advanced page is not a top tab; it is the sub-tab
-Settings → "the assistant's settings" (`#/settings/secretary`, «Настройки секретаря»), beside
+Settings → "the assistant's settings" (`#/settings/secretary`), beside
 General, Plugins and Models, with the same warning verbatim at its top. An old `#/advanced` link
 is replaced by its `#/settings/secretary` path.
 
