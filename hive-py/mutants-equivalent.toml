@@ -1077,3 +1077,55 @@ code = "queued = store.queued_steers(self.conn, r['id']) if r['status'] == 'runn
 reason = """
 Only a runner journals `steer_queued`, and it does so after its claim made the run `running`, so a `starting` run has no
 queued steers. When the claim falls between the read of the run and the lock, the run is judged again under the lock."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrerun_turn: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+if not store.cas_card(self.conn, cur, 'running', retry_at=None):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrerun_turn: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+if not store.cas_card(self.conn, cur, 'running', retry_at=None):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstop_turn: gone, failure = False, f'{type(e).__name__}: {e}' -> gone, failure = True, f'{type(e).__name__}: {e}'"
+code = "gone, failure = False, f'{type(e).__name__}: {e}'"
+reason = """
+`gone` is read only where `failure` is None, and here `failure` is the text of the error."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁwait_for_executor: ...(wait, ensure_ascii=False)): -> ...(wait, ensure_ascii=None)): (f6060924)"
+code = "if store.cas_card(self.conn, c, 'queued', executor_wait=json.dumps(wait, ensure_ascii=False)):"
+reason = """
+`json` only tests the truth of `ensure_ascii`, to pick the function that escapes a string, and None is as
+false as False: the text is the same for every value."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁdeliver: ...yload, ensure_ascii=False), -> ...yload, ensure_ascii=None), (1309199b)"
+code = "self.adapter().deliver(delivery.Event(o['kind'], o['event_id'], json.dumps(payload, ensure_ascii=False),"
+reason = """
+`json` only tests the truth of `ensure_ascii`, to pick the function that escapes a string, and None is as
+false as False: the text is the same for every value."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.x_cooldowns: (prefix, prefix[:-1] + ';')): -> (prefix, prefix[:-1] + 'XX;XX')):"
+code = "(prefix, prefix[:-1] + ';')):"
+reason = """
+The bound decides only about a key that has one of the characters from `;` to `X` where the prefix has its colon. The
+hive writes two kinds of key that start with these words, `heads.cooldown_key` and the key of `start_cooldown`, and both
+have the colon there."""
