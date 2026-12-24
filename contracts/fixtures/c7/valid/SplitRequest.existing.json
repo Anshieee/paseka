@@ -1,0 +1,10 @@
+{
+  "entity": "alex",
+  "facts": [
+    "edge-12"
+  ],
+  "into": {
+    "entity": "alex-2"
+  },
+  "asked_by": "owner"
+}

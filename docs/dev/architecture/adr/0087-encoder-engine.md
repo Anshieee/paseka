@@ -5,7 +5,7 @@ Date: 2026-11-24
 Affects: crates/garden, crates/infer, dep:serde_json, dep:ulei-infer, dep:rustix, contract:C7, contract:C9
 Amended by: ADR-0096 (section 8: a failed content check puts the facts whose hints came from the
 dropped vectors back in the queue and undoes no decision), ADR-0178 (section 6.1: the daemon's size
-limit is 2,883,584 B).
+limit is 5,242,880 B).
 Takes over: ADR-0090, ADR-0091 (the last section).
 Not built: step E7, the removal of ONNX Runtime; `garden.embedder.ort_library` is still required by
 the config though the released helper does not read it (open question 13).
@@ -358,7 +358,8 @@ A backlog for after the release (owner's statement of 2026-11-26, section 1), as
 ### 6.1 The daemon's static size limit
 
 The static musl `ulei-garden` daemon is held to its row in `ci/budgets.sh`
-(`ULEI_GARDEN_MAX_BINARY_BYTES`): ADR-0001's 2,621,440 B until ADR-0178 raised it to 2,883,584 B.
+(`ULEI_GARDEN_MAX_BINARY_BYTES`): 5,242,880 B, raised by the owner for the split of an entity
+(ADR-0178) and later garden work.
 The helper builds at opt-level 3 in its own package `ulei-garden-embed` (open question 19,
 ADR-0104), so the package `ulei-garden` and its daemon build at the release profile's `"s"`; the 3
 MiB exception the daemon had while it shared the helper's package at opt-level 3 is withdrawn.

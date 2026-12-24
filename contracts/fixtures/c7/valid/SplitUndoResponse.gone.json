@@ -1,0 +1,10 @@
+{
+  "split_id": 3,
+  "entity": "alex",
+  "into": "alex-2",
+  "gone": true,
+  "facts": [
+    "edge-12~1800000100",
+    "edge-15~1800000100"
+  ]
+}

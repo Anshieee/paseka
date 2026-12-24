@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c7-garden.schema.json",
   "title": "Garden",
-  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `people` lists the people of the garden in pages, `person` answers one person's card with the value each attribute has now and `person_facts` their facts in pages (ADR-0199), and `person_important` sets or clears the owner's mark on one (ADR-0178 section 10). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
+  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `split` moves chosen facts of an entity that mixes two to a new or an existing entity, and `split_undo` reverses one split (ADR-0178 section 10). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `people` lists the people of the garden in pages, `person` answers one person's card with the value each attribute has now and `person_facts` their facts in pages (ADR-0199), and `person_important` sets or clears the owner's mark on one (ADR-0178 section 10). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
   "x-methods": [
     {
       "name": "search",
@@ -118,6 +118,16 @@
       "name": "merge_undo",
       "input": "#/$defs/MergeUndoRequest",
       "output": "#/$defs/MergeUndoResponse"
+    },
+    {
+      "name": "split",
+      "input": "#/$defs/SplitRequest",
+      "output": "#/$defs/SplitResponse"
+    },
+    {
+      "name": "split_undo",
+      "input": "#/$defs/SplitUndoRequest",
+      "output": "#/$defs/SplitUndoResponse"
     },
     {
       "name": "dated",
@@ -2835,7 +2845,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `person_important` of an entity that is not a person), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
+      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `split` with both or neither of `entity` and `name` in `into` or refused by a rule of `SplitRequest`, a `split_undo` of a split already undone or with a side merged away since, a `person_important` of an entity that is not a person), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `split` of an unknown entity or fact, a `split_undo` of an unknown split, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
       "enum": [
         "invalid_request",
         "forbidden",
@@ -2930,6 +2940,185 @@
       },
       "required": [
         "change"
+      ],
+      "additionalProperties": false
+    },
+    "SplitInto": {
+      "type": "object",
+      "description": "Where a split moves its facts, named by exactly one of `entity`, an existing entity, and `name`, a new entity of the kind of the one split, also when another entity bears that name.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "Id of a live entity of the same kind.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "Name of the new entity.",
+          "minLength": 1
+        },
+        "aliases": {
+          "type": "array",
+          "description": "Aliases of the new entity, only with `name`; absent = none.",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "entity"
+          ]
+        },
+        {
+          "required": [
+            "name"
+          ]
+        }
+      ]
+    },
+    "SplitRequest": {
+      "type": "object",
+      "description": "Move facts off an entity that mixes two, such as two people of one first name. Each fact is closed and written on the target with its sources, vectors, pin and place in the judge's queue; the entity keeps its names, its other facts and the owner's mark. The pair is not offered for a merge until the split is undone. Each split is an entry of the decision journal, so a rebuilt garden gets it again (ADR-0178 section 10). An unknown entity or fact is `not_found`; `invalid_request` is a fact listed twice or that is no current version about the entity, a target that is the entity itself, was merged away or is of another kind, a place of the places bed on either side, and facts that set an attribute a fact of the target sets over overlapping validity, with every such pair in `message`. Nothing changes then.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "Id of the live entity that holds the facts.",
+          "minLength": 1
+        },
+        "facts": {
+          "type": "array",
+          "description": "Ids of the facts that move, current versions about `entity`.",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "into": {
+          "$ref": "#/$defs/SplitInto"
+        },
+        "asked_by": {
+          "type": "string",
+          "description": "Who asked for the split, such as `owner`.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the entity is two.",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "required": [
+        "entity",
+        "facts",
+        "into",
+        "asked_by"
+      ],
+      "additionalProperties": false
+    },
+    "SplitResponse": {
+      "type": "object",
+      "description": "The split as written.",
+      "properties": {
+        "split_id": {
+          "type": "integer",
+          "description": "The split, for `split_undo`.",
+          "minimum": 1
+        },
+        "into": {
+          "type": "string",
+          "description": "Id of the entity the facts are about now.",
+          "minLength": 1
+        },
+        "facts": {
+          "type": "array",
+          "description": "Their new ids, in the order asked.",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "referring": {
+          "type": "array",
+          "description": "Ids of the live entities whose attributes name the entity split, by id. Their references stay as they are.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "split_id",
+        "into",
+        "facts",
+        "referring"
+      ],
+      "additionalProperties": false
+    },
+    "SplitUndoRequest": {
+      "type": "object",
+      "description": "Reverse one split: the facts it moved that still stand on the target are written back on the entity with their sources, vectors and pins; those superseded since stay in the target's history, and the target keeps facts of its own. A target a split created that holds nothing else then stands for the entity, as one merged into it, and is in no answer. The split no longer keeps the pair from a merge. An unknown split is `not_found`; one already undone, one with a side merged away since, or a moved fact that sets an attribute over the validity of a fact the entity got since is `invalid_request`. Nothing changes then.",
+      "properties": {
+        "split_id": {
+          "type": "integer",
+          "description": "The split.",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "split_id"
+      ],
+      "additionalProperties": false
+    },
+    "SplitUndoResponse": {
+      "type": "object",
+      "description": "What the undo wrote.",
+      "properties": {
+        "split_id": {
+          "type": "integer",
+          "description": "The split.",
+          "minimum": 1
+        },
+        "entity": {
+          "type": "string",
+          "description": "Id of the entity that was split.",
+          "minLength": 1
+        },
+        "into": {
+          "type": "string",
+          "description": "Id of the entity its facts had moved to.",
+          "minLength": 1
+        },
+        "gone": {
+          "type": "boolean",
+          "description": "Whether `into` held nothing else and now stands for `entity`."
+        },
+        "facts": {
+          "type": "array",
+          "description": "Ids of the facts written back on `entity`.",
+          "maxItems": 1000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "split_id",
+        "entity",
+        "into",
+        "gone",
+        "facts"
       ],
       "additionalProperties": false
     },

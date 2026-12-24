@@ -6,8 +6,9 @@
 //! writer, the night's merge of two entities, the synthetic garden of the decision journal with
 //! its decisions, the garden that keeps an owner with its bulk import through the night's path, the scripted judge and the
 //! one without verdicts that lets every waiting fact in, what C7 `search` and `pointers` answer
-//! the owner or a person, every row of a store as text, and the gardens fed the same records that
-//! a rebuild from the archive compares, with the old one's decisions and their apply.
+//! the owner or a person, the pages of C7 `people`, `person` and `person_facts`, every row of a
+//! store as text, and the gardens fed the same records that a rebuild from the archive compares,
+//! with the old one's decisions and their apply.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -34,6 +35,7 @@ use paseka_garden::model::{
     PreferenceAttrs, Provenance, Sensitivity, Source, SourceKind, Space, TtlKind, TtlTable, Viewer,
     VisitAttrs,
 };
+use paseka_garden::people::MAX_PAGE_BYTES;
 use paseka_garden::places::{Bed, Observation, PlaceRef, PlaceWrite, Status, VerdictWrite};
 use paseka_garden::rerank::{self, NoReranker};
 use paseka_garden::search::{PointerGate, index_missing};
@@ -417,6 +419,71 @@ pub(crate) fn searched(
         view: view(p),
     };
     g.garden_search(&req, now).unwrap().response.facts
+}
+
+/// The card of `id` at `now`, within its bound of bytes.
+pub(crate) fn card(g: &Garden, id: &str, now: i64) -> c7::PersonResponse {
+    let req = c7::PersonRequest { entity: id.into() };
+    let answer = g.garden_person(&req, now).unwrap();
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
+    answer
+}
+
+/// At most `limit` facts of `id` in `part` after `offset` others at `now`, within the bound of
+/// bytes.
+pub(crate) fn facts_page(
+    g: &Garden,
+    id: &str,
+    part: c7::FactsPart,
+    (limit, offset): (u64, u64),
+    now: i64,
+) -> c7::PersonFactsResponse {
+    let req = c7::PersonFactsRequest {
+        entity: id.into(),
+        part,
+        limit: Some(limit),
+        offset: Some(offset),
+    };
+    let answer = g.garden_person_facts(&req, now).unwrap();
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
+    answer
+}
+
+/// The page of at most `limit` people matching `q` after `offset` others at `now`, within its
+/// bound of bytes.
+pub(crate) fn people_page(
+    g: &Garden,
+    q: Option<&str>,
+    limit: u64,
+    offset: u64,
+    now: i64,
+) -> c7::PeopleResponse {
+    let req = c7::PeopleRequest {
+        q: q.map(Into::into),
+        limit: Some(limit),
+        offset: Some(offset),
+    };
+    let answer = g.garden_people(&req, now).unwrap();
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
+    answer
+}
+
+/// The entity, its kind and the text of each fact C7 `search` finds for `q` at `now`.
+pub(crate) fn hits(
+    g: &mut Garden,
+    q: &str,
+    now: i64,
+) -> Vec<(String, Option<c7::EntityKind>, String)> {
+    searched(g, None, q, None, None, None, now)
+        .into_iter()
+        .map(|f| (f.entity, f.kind, f.fact))
+        .collect()
+}
+
+/// Proposes `c` at `now`, which repeats a current fact.
+pub(crate) fn repeat(g: &mut Garden, c: &c7::ProposeRequest, now: i64) {
+    let outcome = &bulk_import(g, std::slice::from_ref(c), now)[0];
+    assert_eq!(outcome.status, c7::ProposalStatus::Duplicate, "{outcome:?}");
 }
 
 /// The ids of the facts and records `facts`, in order.

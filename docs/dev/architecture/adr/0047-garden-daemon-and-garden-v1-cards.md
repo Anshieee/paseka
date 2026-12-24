@@ -426,7 +426,7 @@ released; the released helper is its static musl build with `native` (ADR-0104).
 
 | Variable | Measures | First limit | From |
 |---|---|---|---|
-| `ULEI_GARDEN_MAX_BINARY_BYTES` | static release binary | 2,883,584 B | ADR-0001 daemon row; raised from 2,621,440 B by ADR-0178: the night entity merges link the merge code into the daemon |
+| `ULEI_GARDEN_MAX_BINARY_BYTES` | static release binary | 5,242,880 B | the owner's decision, in place of the ADR-0001 daemon row: raised for the split of an entity (ADR-0178) and later garden work |
 | `ULEI_GARDEN_MAX_RSS_KB` | VmHWM after 10^4 requests (pointers, search, propose) | 4,352 kB | ADR-0001 daemon row; raised from 4,096 kB by the owner's decision of 2026-11-27: on main VmHWM varied 3,872 to 4,128 kB over 15 runs with the garden unchanged |
 | `ULEI_GARDEN_MAX_READY_US` | median spawn to the first `200` over restarts on the filled store | 10,000 us | ADR-0001 daemon row |
 | `ULEI_GARDEN_MAX_IDLE_WAKEUPS` | voluntary context switches of all threads in 10 s idle | 0 | ADR-0001 |

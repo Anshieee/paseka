@@ -20,8 +20,8 @@
 //!
 //! `paseka-garden decisions apply --from OLD_STORE NEW_STORE`: exports the journal of `OLD_STORE`
 //! and performs each of its entries again in `NEW_STORE` (ADR-0178 section 10). It prints the
-//! line `applied <n> present <n> pending <n> refused <n>` and one line per pending or refused
-//! entry on stdout, exit 0; a store failure is one stderr line, exit 1; bad arguments or a
+//! line `applied <n> present <n> pending <n> refused <n>` and one line per entry applied in part,
+//! pending or refused on stdout, exit 0; a store failure is one stderr line, exit 1; bad arguments or a
 //! missing store, exit 2.
 //!
 //! `paseka-garden owner namesakes STORE [--apply] [--max-facts N]`: lists the people, events,
