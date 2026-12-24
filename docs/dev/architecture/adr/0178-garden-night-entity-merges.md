@@ -149,21 +149,24 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       `Store::split` and `Store::unsplit`, whoever judged it, `by` as asked, since no rebuild
       derives a split.
     - Stable keys, never a row id or an entity id. An entity is `kind`, `name` as stored and
-      `aliases` after the store's `norm`, sorted, each once. A merge and its unmerge carry
-      `from` and `into`, each entity's names before the merge, and a merge of two kinds also the
-      `judge` and `reason` of its origin. A place verdict carries `place`
-      and `better_than`, each the entity key with the place's current `osm_id` and `location`:
-      the inputs of the dedup rule of ADR-0080 section 6, by which an import finds a place again
-      (one `osm_id` is one place whatever its name, else a similar name near its point, else its
-      one equal name); and `verdict`, `note`, `said_at` and `source_ref`. A forget carries
-      `refs`, `reason` (none for an undo) and `undo`. A mark carries `person`, the entity's key,
-      and `important`. A split and its undo carry `from` and `into`; `created`, null or, for a new
-      entity, its aliases as written and how many others of its name there were (`namesakes`);
-      `reason`; and `facts`, each its `text` and `sources`, a source being its ref with `all`,
-      whether the entity has no current fact of it left. A `c8:`, `archive:` or file ref is stable
-      as given; a `seed:<seq>` ref also carries its record's `source_ref` and text, since a
-      rebuild numbers records anew. A decision whose key cannot be built (an entity without a
-      name, a record without a `source_ref` or text) is refused and writes nothing.
+      `aliases` after the store's `norm`, sorted, each once. A merge and its unmerge carry `from`
+      and `into`, each entity's names before the merge, and a merge of two kinds also the `judge`
+      and `reason` of its origin. A place verdict carries `place` and `better_than`, each the
+      entity key with the place's current `osm_id` and `location`: the inputs of the dedup rule of
+      ADR-0080 section 6, by which an import finds a place again (one `osm_id` is one place
+      whatever its name, else a similar name near its point, else its one equal name); and
+      `verdict`, `note`, `said_at` and `source_ref`. A forget carries `refs`, `reason` (none for an
+      undo) and `undo`. A mark carries `person`, the entity's key, and `important`. A split and its
+      undo carry `from` and `into`; `created`, null or, for a new entity, its aliases as written
+      and how many others of its name there were (`namesakes`); `reason`; and `facts`, each its
+      `text` and `sources`, a source being its ref with `all`, true only when this split moved
+      every fact the source gave the entity. It is false while the entity has a current fact of the
+      source, when another split not undone moved a fact of it off the entity, and when another
+      that moved only some of its facts brought one to the entity. An entity merged into it counts
+      as it. A `c8:`, `archive:` or file ref is stable as given; a `seed:<seq>` ref also carries
+      its record's `source_ref` and text, since a rebuild numbers records anew. A decision whose
+      key cannot be built (an entity without a name, a record without a `source_ref` or text) is
+      refused and writes nothing.
     - The export, `Store::export_decisions` and `paseka-garden decisions export STORE`, migrates an
       existing store: in one unit of work, in the order decided, it writes an entry for each owner
       merge of `merge_journal`, each unmerge (`by` as the owner's verdict `different` on the pair
@@ -202,10 +205,10 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       the key's name merged into them, so an undo of that merge takes the mark along; without
       exactly one it goes on the live person. `NEW`'s entry of a mark keeps `OLD`'s key, since the
       person may bear another name in `NEW`. A split moves every current fact the entity has in
-      `NEW` from a source whose facts all moved, whatever its words, and from another source only a
-      fact of the same text (after `edge::normalise`); the others of that source are named by id in
-      the report, and the entry counts as applied. It goes to the entity `into` names, or to a new
-      one when it created one and `NEW` has no more others of the name than `namesakes`. Of several
+      `NEW` from a source with `all`, whatever its words, and from another source only a fact of
+      the same text (after `edge::normalise`); the others of that source are named by id in the
+      report, and the entry counts as applied. It goes to the entity `into` names, or to a new one
+      when it created one and `NEW` has no more others of the name than `namesakes`. Of several
       entities `from` names, it takes the one with facts to move. It is pending while an entity, a
       source or a fact to move is missing, and present when `NEW`'s journal holds as many entries
       of its payload or the facts are on `into` already. An undo is pending while `NEW` holds no

@@ -3,10 +3,10 @@
 //! `garden_resolve`, the night stage's `garden_seedbed_take`, `garden_seedbed_done`,
 //! `garden_forget_take` and `garden_forget_done`, the night's entity merges `garden_merge_take`
 //! and `garden_merge_done` with the owner's `garden_merge_review` and `garden_merge_undo`, the
-//! split of an entity `garden_split` and its `garden_split_undo`, the owner's `garden_forget`, `garden_dated`, `garden_people`, `garden_person`,
-//! `garden_person_facts` and `garden_person_important`, the places bed's search
-//! `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict` and
-//! `garden_places_profile`.
+//! split of an entity `garden_split` and its `garden_split_undo`, the owner's `garden_forget`,
+//! `garden_dated`, `garden_people`, `garden_person`, `garden_person_facts` and
+//! `garden_person_important`, the places bed's search `garden_places_search` and its writes
+//! `garden_places_write`, `garden_places_verdict` and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
 //! forgotten, marked `unprocessed`; search also with the processed records of curated documents
 //! not forgotten, marked `passage`. Made for a person's `view`, they answer only the facts that

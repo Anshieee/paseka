@@ -516,6 +516,9 @@ fn a_moved_fact_keeps_its_time_of_statement_its_contradiction_and_its_wait_for_t
     assert!(hints.contains(&tea), "{hints:?}");
 }
 
+/// The id an import gives Sasha Reed.
+const SASHA: &str = "sasha-reed";
+
 /// The records of the archive about Sasha Reed, who mixes two people, and Boris Vale; `msg:14`
 /// says something of both people of Sasha Reed.
 fn records() -> Vec<c7::ProposeRequest> {
@@ -569,17 +572,53 @@ fn decided() -> Garden {
 
 /// The current facts of the one entity named `name`, sorted.
 fn held(g: &Garden, name: &str) -> Vec<String> {
-    let store = g.store();
-    let e = entity_named(store, name);
+    held_by(g, &entity_named(g.store(), name).0)
+}
+
+/// The current facts of the entity `id`, sorted.
+fn held_by(g: &Garden, id: &str) -> Vec<String> {
     let now = APPLIED + 1_000;
-    let mut out: Vec<String> = store
-        .facts_of(&e, now, now)
+    let mut out: Vec<String> = g
+        .store()
+        .facts_of(&entity_id(id), now, now)
         .unwrap()
         .into_iter()
         .map(|f| f.text)
         .collect();
     out.sort();
     out
+}
+
+/// Moves the facts of `g` that say `texts` off the entity `from` at `at`.
+fn moved(
+    g: &mut Garden,
+    from: &str,
+    texts: &[&str],
+    into: c7::SplitInto,
+    at: i64,
+) -> c7::SplitResponse {
+    let ids: Vec<String> = texts.iter().map(|t| fact_saying(g, t)).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    g.garden_split(&order(from, &ids, into), at).unwrap()
+}
+
+/// What the apply says of the split `entry`, which left the fact `id` of `msg:14` with Sasha Reed.
+fn left_by_split(entry: u8, id: &str) -> String {
+    format!(
+        "{entry} split applied: source msg:14 moved in part: facts [{id}] stay on {SASHA}, 0 moved \
+         texts not found"
+    )
+}
+
+/// Applies the journal of `old`, `entries` long, once more to `rebuilt`, which holds the effect of
+/// each: every one is present and no row changes.
+fn takes_nothing_more(rebuilt: &mut Garden, old: &mut Garden, entries: usize) {
+    let rows = all_rows(rebuilt.store());
+    assert_eq!(
+        apply(rebuilt, old, APPLIED + 100),
+        [format!("applied 0 present {entries} pending 0 refused 0")]
+    );
+    assert_eq!(all_rows(rebuilt.store()), rows);
 }
 
 fn payloads(decisions: &[Decision]) -> Vec<(DecisionKind, &str, &Value)> {
@@ -634,18 +673,12 @@ fn a_rebuilt_garden_takes_a_split_and_an_undo_once_and_names_what_stays_of_a_sha
         ..reworded[2].clone()
     });
     let mut new = fed(false, &reworded);
-    let (stays, sasha) = (
-        fact_saying(&new, "Sasha Reed rows daily."),
-        entity_named(new.store(), "Sasha Reed").0,
-    );
+    let stays = fact_saying(&new, "Sasha Reed rows daily.");
     assert_eq!(
         apply(&mut new, &mut old, APPLIED),
         [
             "applied 3 present 0 pending 0 refused 0".to_owned(),
-            format!(
-                "1 split applied: source msg:14 moved in part: facts [{stays}] stay on {sasha}, 0 \
-                 moved texts not found"
-            ),
+            left_by_split(1, &stays),
         ]
     );
     let moss = [
@@ -666,13 +699,117 @@ fn a_rebuilt_garden_takes_a_split_and_an_undo_once_and_names_what_stays_of_a_sha
         payloads(&new.store().decisions().unwrap()),
         payloads(&old.store().decisions().unwrap())
     );
+    takes_nothing_more(&mut new, &mut old, 3);
+}
 
-    let rows = all_rows(new.store());
+#[test]
+fn two_splits_of_a_shared_source_into_one_namesake_are_both_taken_again() {
+    let mut old = fed(false, &records());
+    let bass = ["Sasha Reed sings bass."];
+    let twin = moved(&mut old, SASHA, &bass, new("Sasha Reed"), DECIDED + 1).into;
+    let daily = ["Sasha Reed rows daily."];
+    moved(&mut old, SASHA, &daily, existing(&twin), DECIDED + 2);
+
+    let mut rebuilt = fed(false, &records());
+    let stays = fact_saying(&rebuilt, "Sasha Reed rows daily.");
     assert_eq!(
-        apply(&mut new, &mut old, APPLIED + 1),
-        ["applied 0 present 3 pending 0 refused 0"]
+        apply(&mut rebuilt, &mut old, APPLIED),
+        [
+            "applied 2 present 0 pending 0 refused 0".to_owned(),
+            left_by_split(1, &stays),
+        ]
     );
-    assert_eq!(all_rows(new.store()), rows);
+    assert_eq!(held_by(&rebuilt, &twin), [daily[0], bass[0]]);
+    let hers = [
+        "Sasha Reed bakes rye bread.",
+        "Sasha Reed owns a small boat.",
+        "Sasha Reed teaches knots.",
+    ];
+    assert_eq!(held_by(&rebuilt, SASHA), hers);
+    takes_nothing_more(&mut rebuilt, &mut old, 2);
+}
+
+#[test]
+fn a_split_leaves_the_fact_of_a_shared_source_to_the_split_that_waits_for_an_import() {
+    let mut old = fed(false, &records());
+    let his = ["Sasha Reed bakes rye bread.", "Sasha Reed sings bass."];
+    moved(&mut old, SASHA, &his, new("Alexander Moss"), DECIDED + 1);
+    let daily = ["Sasha Reed rows daily."];
+    moved(&mut old, SASHA, &daily, existing("boris-vale"), DECIDED + 2);
+
+    let (late, others): (Vec<_>, Vec<_>) = records()
+        .into_iter()
+        .partition(|r| r.source_ref == "msg:13");
+    let mut rebuilt = fed(false, &others);
+    let bass = fact_saying(&rebuilt, his[1]);
+    assert_eq!(
+        apply(&mut rebuilt, &mut old, APPLIED),
+        [
+            "applied 1 present 0 pending 1 refused 0".to_owned(),
+            "1 split pending: source msg:13: no match".to_owned(),
+            left_by_split(2, &bass),
+        ]
+    );
+    let vale = ["Boris Vale plays chess.", daily[0]];
+    assert_eq!(held(&rebuilt, "Boris Vale"), vale);
+
+    bulk_import(&mut rebuilt, &late, APPLIED + 10);
+    assert_eq!(
+        apply(&mut rebuilt, &mut old, APPLIED + 20),
+        ["applied 1 present 1 pending 0 refused 0"]
+    );
+    assert_eq!(held(&rebuilt, "Alexander Moss"), his);
+    assert_eq!(held(&rebuilt, "Boris Vale"), vale);
+    let hers = ["Sasha Reed owns a small boat.", "Sasha Reed teaches knots."];
+    assert_eq!(held(&rebuilt, "Sasha Reed"), hers);
+    takes_nothing_more(&mut rebuilt, &mut old, 2);
+}
+
+#[test]
+fn a_fact_split_on_from_a_namesake_takes_no_other_fact_of_its_source_along() {
+    let mut old = fed(false, &records());
+    let bass = ["Sasha Reed sings bass."];
+    let twin = moved(&mut old, SASHA, &bass, new("Sasha Reed"), DECIDED + 1).into;
+    moved(&mut old, &twin, &bass, existing("boris-vale"), DECIDED + 2);
+
+    let mut rebuilt = fed(false, &records());
+    let stays = fact_saying(&rebuilt, "Sasha Reed rows daily.");
+    assert_eq!(
+        apply(&mut rebuilt, &mut old, APPLIED),
+        [
+            "applied 2 present 0 pending 0 refused 0".to_owned(),
+            left_by_split(1, &stays),
+        ]
+    );
+    let vale = ["Boris Vale plays chess.", bass[0]];
+    assert_eq!(held(&rebuilt, "Boris Vale"), vale);
+    takes_nothing_more(&mut rebuilt, &mut old, 2);
+
+    let mut reworded = records();
+    reworded[3].fact = "Sasha Reed sings low.".into();
+    let mut rebuilt = fed(false, &reworded);
+    let report = apply(&mut rebuilt, &mut old, APPLIED);
+    assert_eq!(report[0], "applied 0 present 0 pending 2 refused 0");
+    assert_eq!(held(&rebuilt, "Boris Vale"), vale[..1]);
+}
+
+#[test]
+fn a_split_made_again_after_its_undo_still_moves_a_reworded_source_whole() {
+    let mut old = fed(false, &records());
+    let knots = ["Sasha Reed teaches knots."];
+    let first = moved(&mut old, SASHA, &knots, existing("boris-vale"), DECIDED + 1);
+    undo(&mut old, first.split_id, DECIDED + 2).unwrap();
+    moved(&mut old, SASHA, &knots, existing("boris-vale"), DECIDED + 3);
+
+    let mut reworded = records();
+    reworded[1].fact = "Sasha Reed ties knots.".into();
+    let mut rebuilt = fed(false, &reworded);
+    assert_eq!(
+        apply(&mut rebuilt, &mut old, APPLIED),
+        ["applied 3 present 0 pending 0 refused 0"]
+    );
+    let vale = ["Boris Vale plays chess.", "Sasha Reed ties knots."];
+    assert_eq!(held(&rebuilt, "Boris Vale"), vale);
 }
 
 #[test]

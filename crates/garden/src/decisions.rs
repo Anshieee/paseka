@@ -284,9 +284,9 @@ pub(crate) fn important_payload(e: &Entity, important: bool) -> Result<Value, St
 
 /// The payload of a split that moved `moved`, now closed, from `from` to `into`, or of its undo:
 /// the keys of both entities, the reason, and per fact its text and the keys of its sources. A
-/// source is `all` when `from` has no current fact of it left. For an entity the split created,
-/// `created` holds its aliases as written and how many live entities of its kind other than `from`
-/// had its name before (`namesakes`).
+/// source is `all` only when this split moved every fact it gave `from` ([`source_key`]). For an
+/// entity the split created, `created` holds its aliases as written and how many live entities of
+/// its kind other than `from` had its name before (`namesakes`).
 pub(crate) fn split_payload(
     s: &Store,
     from: &Entity,
@@ -295,6 +295,7 @@ pub(crate) fn split_payload(
     moved: &[(FactId, Fact)],
     reason: Option<&str>,
 ) -> Result<Value, StoreError> {
+    let shared = shared_sources(s.conn(), &from.id)?;
     let mut keys: BTreeMap<String, Value> = BTreeMap::new();
     let mut facts = Vec::with_capacity(moved.len());
     for (id, f) in moved {
@@ -304,7 +305,7 @@ pub(crate) fn split_payload(
             let key = if let Some(known) = keys.get(&r) {
                 known.clone()
             } else {
-                let key = source_key(s.conn(), &from.id, &r)?;
+                let key = source_key(s.conn(), &from.id, &r, &shared)?;
                 keys.insert(r, key.clone());
                 key
             };
@@ -325,12 +326,23 @@ pub(crate) fn split_payload(
 }
 
 /// The key of the source `r` of facts a split moved off `from`: `ref`, or for a `seed:` ref the
-/// `seed` of [`ref_key`]; and `all`, whether `from` has no current fact of it left.
-fn source_key(c: &Connection, from: &EntityId, r: &str) -> Result<Value, StoreError> {
+/// `seed` of [`ref_key`]; and `all`, whether this split moved every fact the source gave `from`:
+/// `from` has no current fact of it left and the source is not one of `shared`, those of
+/// [`shared_sources`].
+fn source_key(
+    c: &Connection,
+    from: &EntityId,
+    r: &str,
+    shared: &[Value],
+) -> Result<Value, StoreError> {
     let mut key = match r.strip_prefix("seed:").and_then(|seq| seq.parse().ok()) {
         Some(seq) => json!({"seed": ref_key(c, &ForgetRef::Seed(seq))?["seed"]}),
         None => json!({"ref": r}),
     };
+    key["all"] = json!(false);
+    if shared.contains(&key) {
+        return Ok(key);
+    }
     let all: bool = c.query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM facts f JOIN fact_sources s ON s.fact = f.id
              WHERE f.entity = ?1 AND f.superseded_at IS NULL AND s.source_ref = ?2)",
@@ -339,6 +351,38 @@ fn source_key(c: &Connection, from: &EntityId, r: &str) -> Result<Value, StoreEr
     )?;
     key["all"] = json!(all);
     Ok(key)
+}
+
+/// The keys, each with `all` false, of the sources whose facts the splits not undone divide
+/// between `e` and another entity: every source of a split off `e`, and of a split onto `e` those
+/// it moved in part. An entity merged into `e` counts as `e`.
+fn shared_sources(c: &Connection, e: &EntityId) -> Result<Vec<Value>, StoreError> {
+    let rows: Vec<(i64, String, bool)> = c
+        .prepare(
+            "SELECT j.id, j.payload, coalesce(f.merged_into, f.id) = ?1
+             FROM split_journal j
+             JOIN entities f ON f.id = j.entity JOIN entities t ON t.id = j.into_entity
+             WHERE j.undone_at IS NULL AND (coalesce(f.merged_into, f.id) = ?1)
+                 <> (coalesce(t.merged_into, t.id) = ?1)",
+        )?
+        .query_map([&e.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::new();
+    for (id, payload, off) in rows {
+        let bad = || StoreError::Corrupt(format!("split {id}: payload"));
+        let mut payload: Value = serde_json::from_slice(payload.as_bytes()).map_err(|_| bad())?;
+        for fact in payload["facts"].as_array_mut().ok_or_else(bad)? {
+            for key in fact["sources"].as_array_mut().ok_or_else(bad)? {
+                if off {
+                    key["all"] = json!(false);
+                }
+                if key["all"] == Value::Bool(false) {
+                    out.push(key.take());
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn ref_key(c: &Connection, r: &ForgetRef) -> Result<Value, StoreError> {
