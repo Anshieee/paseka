@@ -1,5 +1,9 @@
 //! Helpers shared by the `paseka-api` integration tests: an owner-only scratch directory short
-//! enough for the fakes' Unix sockets, and the text of a file of the web client.
+//! enough for the fakes' Unix sockets, the text of a file of the web client, and the API against a
+//! fake plugin host (`bed`).
+
+#[allow(dead_code, reason = "only some test crates ask a fake plugin host")]
+pub(crate) mod bed;
 
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
