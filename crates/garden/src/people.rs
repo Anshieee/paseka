@@ -151,8 +151,8 @@ pub(crate) fn is_important(c: &Connection, id: &EntityId) -> Result<bool, StoreE
     Ok(c.query_row(&sql, [&id.0], |r| r.get(0))?)
 }
 
-/// Marks the live person `id`, or clears the marks of the person and of everything merged into
-/// them, and journals `payload` as the decision of `by`, in the caller's unit of work.
+/// Marks the person `id`, or clears the marks of the live person `id` and of everything merged
+/// into them, and journals `payload` as the decision of `by`, in the caller's unit of work.
 pub(crate) fn mark(
     c: &Connection,
     id: &EntityId,

@@ -327,7 +327,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0096), unless it only restates a judged text with another end or pin, and is in the
   garden for no reader until it leaves the queue. `store::rows::JUDGED` is the one predicate:
   every query that answers a reader adds it beside `HOLDS` (lexical and stored vectors, the
-  matrix's rows, `visible_facts`, `dated`, the pins), and nothing else does, since
+  matrix's rows, `visible_facts`, `dated`, `people`, the pins), and nothing else does, since
   the edge, the hints, the judge, `forget`, merges and expiry work on waiting facts. A copy that
   `Store::write_copy` makes of a waiting fact waits too. Meanwhile the seedbed records that wrote
   it or were answered as its duplicate, unless their evidence is a history item, stay findable as

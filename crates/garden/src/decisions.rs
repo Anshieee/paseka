@@ -633,8 +633,9 @@ fn replay_forget(
 
 /// A set or clear of the mark of the person of the payload: present when the store's journal
 /// already holds `nth` entries that cover it ([`covers`]); a clear is pending while the person
-/// has no mark; else [`people::mark`]. The entry keeps the old journal's key, since the person may
-/// bear another name here and a later run counts entries by the name.
+/// has no mark; else [`people::mark`], a set on the entity [`bearer`] names. The entry keeps the
+/// old journal's key, since the person may bear another name here and a later run counts entries
+/// by the name.
 fn replay_important(
     s: &Store,
     d: &Decision,
@@ -655,8 +656,29 @@ fn replay_important(
     if !important && !people::is_important(s.conn(), &person)? {
         return Ok(Outcome::Pending("no mark to clear".into()));
     }
-    people::mark(s.conn(), &person, important, &d.by, at, p)?;
+    let marked = if important {
+        bearer(s.conn(), person, text(&p["person"], "name")?)?
+    } else {
+        person
+    };
+    people::mark(s.conn(), &marked, important, &d.by, at, p)?;
     Ok(Outcome::Applied)
+}
+
+/// The entity a set of the mark of `name` belongs on, so that an undo of a merge takes it along:
+/// the one person of that name merged into the live person `live` of another name, else `live`.
+fn bearer(c: &Connection, live: EntityId, name: &str) -> Result<EntityId, StoreError> {
+    let merged: Vec<EntityId> = c
+        .prepare(
+            "SELECT m.id FROM entities m JOIN entities l ON l.id = m.merged_into
+             WHERE l.id = ?1 AND l.name_norm <> ?2 AND m.name_norm = ?2 AND m.kind = 'person'",
+        )?
+        .query_map([&live.0, &norm(name)], |r| r.get(0).map(EntityId))?
+        .collect::<Result<_, _>>()?;
+    Ok(match Lookup::of(merged) {
+        Lookup::One(id) => id,
+        Lookup::Missing | Lookup::Many(_) => live,
+    })
 }
 
 /// A merge of the merge journal between two entities.

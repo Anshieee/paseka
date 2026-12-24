@@ -417,6 +417,28 @@ fn a_rebuilt_garden_takes_each_set_and_clear_of_the_old_journal_once() {
     assert_eq!(important(&new), ["Bobby"]);
 }
 
+/// The night of the new garden merged the pair before the owner's decisions are applied.
+#[test]
+fn a_mark_applied_after_the_nights_merge_stays_on_its_side_when_the_merge_is_undone() {
+    let (mut old, mut new) = (three(), three());
+    mark(&mut old, "p-ada", true, DECIDED);
+    let id = merge(&mut old, "p-ada", "p-bob", DECIDED + 1);
+    old.store_mut().unmerge(id, "owner", DECIDED + 2).unwrap();
+    assert_eq!(important(&old), ["Ada"]);
+
+    merge(&mut new, "p-ada", "p-bob", DECIDED + 1);
+    assert_eq!(
+        apply(&mut new, &mut old, APPLIED),
+        ["applied 2 present 0 pending 0 refused 0"]
+    );
+    assert_eq!(important(&new), ["Ada"]);
+    assert_eq!(
+        apply(&mut new, &mut old, APPLIED + 1),
+        ["applied 0 present 2 pending 0 refused 0"]
+    );
+    assert_eq!(important(&new), ["Ada"]);
+}
+
 /// Two marked people of the old garden are the one owner of the new one, under another name.
 #[test]
 fn a_second_apply_keeps_a_cleared_mark_cleared_where_two_people_became_one() {

@@ -162,8 +162,11 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       covering it, and an undo is pending until `NEW`'s journal holds a forget of each of its
       refs; a set or clear of a mark is present when `NEW`'s journal holds as many entries of
       the same `important` on a person of the same name, and a clear is pending while the person
-      has no mark. `NEW`'s entry of a mark keeps `OLD`'s key, since the person may bear another
-      name in `NEW`. A second run therefore applies nothing. The command prints
+      has no mark. A set whose key names the live person only by an alias goes on the one person
+      of the key's name merged into them, so an undo of that merge takes the mark along; without
+      exactly one it goes on the live person. `NEW`'s entry of a mark keeps `OLD`'s key, since
+      the person may bear another name in `NEW`. A second run therefore applies nothing. The
+      command prints
       `applied <n> present <n> pending <n> refused <n>` and one line per pending or refused
       entry with its id, kind and reason, no fact text: exit 0; a store failure exits 1, bad
       arguments or a missing store 2. Answers are not applied.
