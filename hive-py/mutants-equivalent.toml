@@ -1,0 +1,18 @@
+# The mutants of the hive that change no observable behaviour; the format is in the header of
+# `ci/mutants_summary.py`.
+
+[[equivalent]]
+file = "hive/delivery.py"
+change = "hive.delivery.x_canonical: ...value, ensure_ascii=False, sort_keys=True, separators=(',',  -> ...value, ensure_ascii=None, sort_keys=True, separators=(',', ' (42cbed67)"
+code = "return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()"
+reason = """
+`json` only tests the truth of `ensure_ascii`, to pick the function that escapes a string, and None is as
+false as False: the bytes are the same for every value."""
+
+[[equivalent]]
+file = "hive/delivery.py"
+change = 'hive.delivery.xǁPasekaǁcall: answer = None -> answer = ""'
+code = "answer = None"
+reason = """
+The value stands for a body that is not JSON. The next statement raises C1Error for every answer that is
+not a dict, None and "" alike, and its message names only the method and the status."""

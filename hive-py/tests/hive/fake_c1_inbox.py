@@ -1,6 +1,7 @@
 """The owner inbox's C1 daemon for the hive tests: `POST /v1/publish` and `POST /v1/get` over HTTP/1.1 on a unix
 socket, one request per connection, stored in a FakeInbox that accepts every C1 kind. Every request is kept in `requests` as (method, raw body)
-and checked against C1's PublishRequest or GetRequest; a violation is kept in `invalid` and answered `bad_request`."""
+and checked against C1's PublishRequest or GetRequest; a violation is kept in `invalid` and answered `bad_request`.
+`headers` keeps each request's headers by lower-case name."""
 import json
 import socket
 import threading
@@ -16,11 +17,12 @@ FAKE_ERRORS = {'unauthenticated packet': 'unauthenticated', 'event id already ha
 
 
 class FakeC1Inbox:
-    """Serves `inbox` (a FakeInbox) on `path`; `close` wakes the blocked accept with one connection."""
+    """Serves `inbox` (a FakeInbox) on `path`; `close` wakes the blocked accept with one connection. The (status, body)
+    replies in `script`, a body being raw bytes or a JSON value, answer the next valid requests instead of `inbox`."""
 
     def __init__(self, path, key):
         self.path, self.inbox = str(path), FakeInbox(key, C1['$defs']['Kind']['enum'])
-        self.requests, self.invalid = [], []
+        self.requests, self.invalid, self.headers, self.script = [], [], [], []
         self.closing = False
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(self.path)
@@ -39,7 +41,7 @@ class FakeC1Inbox:
                 return
             with sock, sock.makefile('rb') as rfile:
                 status, answer = self.answer(rfile)
-                body = json.dumps(answer).encode()
+                body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
                 sock.sendall(f'HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n'
                              'Connection: close\r\n\r\n'.encode() + body)
 
@@ -51,11 +53,14 @@ class FakeC1Inbox:
             headers[name.strip().lower()] = value.strip()
         raw = rfile.read(int(headers['content-length']))
         self.requests.append((path, raw))
+        self.headers.append(headers)
         request = json.loads(raw)
         problems = violations(request, REQUESTS[path], C1) if method == 'POST' and path in REQUESTS else [path]
         if problems:
             self.invalid.append(problems)
             return 400, {'code': 'bad_request', 'message': '; '.join(problems)}
+        if self.script:
+            return self.script.pop(0)
         if path == '/v1/get':
             row = self.inbox.get(request['id'])
             return 200, {} if row is None else {'row': dict(

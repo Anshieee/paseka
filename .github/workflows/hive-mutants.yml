@@ -3,10 +3,11 @@ name: Hive mutants
 # ADR-0197: mutation testing of the Python hive. mutmut changes one expression of hive-py/hive/ at a
 # time and runs the tests of hive-py/tests that reach it; a change no test notices is a missed mutant. A
 # failed test runs again in the same process, and only a second failure catches the change.
-# Job `summary` prints one summary of all shards. A missed mutant fails nothing; a shard whose
-# unmutated suite fails, or that tests no mutant, does. Weekly over every module, by hand over the named
-# ones, and on a pull request that changes the run itself over one small module. Path-filtered, so not
-# a required check, and no part of `assurance.yml`, whose skipped jobs would refuse a release.
+# Job `summary` prints one summary of all shards, where an entry of hive-py/mutants-equivalent.toml
+# explains a missed mutant. A missed mutant fails nothing; a shard whose unmutated suite fails, or that
+# tests no mutant, does. Weekly over every module, by hand over the named ones, and on a pull request that
+# changes the run itself over one small module. Path-filtered, so not a required check, and no part of
+# `assurance.yml`, whose skipped jobs would refuse a release.
 
 on:
   schedule:
@@ -144,7 +145,8 @@ jobs:
       # have all of it.
       - name: Summary
         run: |
-          env -u GITHUB_STEP_SUMMARY python3 ci/mutants_summary.py merge shards summary > notice.txt
+          env -u GITHUB_STEP_SUMMARY python3 ci/mutants_summary.py merge shards summary > notice.txt \
+            || { cat notice.txt; exit 1; }
           cat notice.txt
           python3 ci/hive_mutants.py chance shards >> summary/summary.md
           uncovered=$(grep -c ': no covering test: ' summary/missed.txt || true)
