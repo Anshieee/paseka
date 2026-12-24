@@ -973,6 +973,38 @@ fn a_split_and_its_undo_round_trip_over_the_socket_and_a_refusal_carries_its_cod
     }
 }
 
+#[test]
+fn a_person_taken_with_their_facts_gets_a_summary_the_next_read_of_them_shows() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    decided(&socket, &owner_fact("Bob", "Bob sails on weekends."));
+
+    let wanted = json!({"min_facts": 1});
+    let take = || -> c7::SummaryTakeResponse {
+        serde_json::from_slice(&ok(&socket, "summary_take", &wanted)).unwrap()
+    };
+    let bob = take().people.remove(0);
+    let cited = bob.facts[0].fact_id.clone().unwrap();
+    let written = json!({"model": "sample-model", "prompt_version": "v1", "items": [
+        {"entity": bob.entity, "basis": bob.basis,
+         "statements": [{"text": "Bob sails.", "facts": [cited]}]},
+    ]});
+    let done: c7::SummaryDoneResponse =
+        serde_json::from_slice(&ok(&socket, "summary_done", &written)).unwrap();
+    assert_eq!(done.items[0].outcome, c7::SummaryOutcome::Stored);
+    assert_eq!(take().people, []);
+    let card: c7::PersonResponse =
+        serde_json::from_slice(&ok(&socket, "person", &json!({"entity": bob.entity}))).unwrap();
+    assert_eq!(card.summary.unwrap().statements[0].text, "Bob sails.");
+
+    let blank = json!({"model": " ", "prompt_version": "v1", "items": written["items"]});
+    assert_eq!(
+        refused(post(&socket, "summary_done", &blank)),
+        (400, c7::ErrorCode::InvalidRequest)
+    );
+}
+
 fn propose(socket: &Path, candidate: &Value) -> c7::ProposeResponse {
     serde_json::from_slice(&ok(socket, "propose", candidate)).unwrap()
 }

@@ -23,8 +23,9 @@
 //! Each entity merge is a row of `merge_journal` that [`Store::unmerge`] reverses, and every
 //! verdict on a pair of entities a row of `merge_verdicts`. Each split of an entity is a row of
 //! `split_journal` that [`Store::unsplit`] reverses. The owner's marks of important
-//! people are rows of `important_people` ([`crate::people`]). Each decision of the owner is also
-//! a row of the append-only `decision_journal` ([`crate::decisions`]).
+//! people are rows of `important_people` ([`crate::people`]), and the summaries of people the night
+//! wrote rows of `person_summaries`. Each decision of the owner is also a row of the append-only
+//! `decision_journal` ([`crate::decisions`]).
 
 mod entities;
 mod facts;

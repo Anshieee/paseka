@@ -1,0 +1,6 @@
+{
+  "min_facts": 5,
+  "view": {
+    "person": "bob-sample"
+  }
+}

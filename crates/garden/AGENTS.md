@@ -42,10 +42,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `SCHEMA_19` (sources, membership intervals and grants, ADR-0181), `SCHEMA_20` (the decision
   journal, ADR-0178 section 10), `SCHEMA_21` (the links of facts of different visibility,
   ADR-0181 section 6), `SCHEMA_22` (the marks of important people and the journal's wider
-  `kind` check), `SCHEMA_23` (`edge_proposal.said_at`, ADR-0199) and `SCHEMA_24` (the journal of
-  splits, ADR-0178 section 10), created whole in an empty database in one transaction;
-  `SCHEMA_VERSION` is 24. A store of version 17 to 23 is upgraded at open, in one immediate
-  transaction, by the same `SCHEMA_18` to `SCHEMA_24`, so it ends with the schema a fresh store gets; an
+  `kind` check), `SCHEMA_23` (`edge_proposal.said_at`, ADR-0199), `SCHEMA_24` (the journal of
+  splits, ADR-0178 section 10) and `SCHEMA_25` (the summaries of people, ADR-0199 section 7),
+  created whole in an empty database in one transaction;
+  `SCHEMA_VERSION` is 25. A store of version 17 to 24 is upgraded at open, in one immediate
+  transaction, by the same `SCHEMA_18` to `SCHEMA_25`, so it ends with the schema a fresh store gets; an
   older or newer store is refused. Stores of alpha.9 must keep opening: a
   later schema change bumps the version and upgrades stores of 17 and every later version the
   same way. Secret facts never reach `fact_fts` or `fact_vectors`.
@@ -65,15 +66,22 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   performs each of its entries again in `NEW` through the same owner functions; an entry whose
   effect holds is `present`, so it is idempotent.
 - `people` answers C7 `people` by one SQL statement over the live person entities, counting the
-  facts that hold now, are judged and are not secret, and cuts the page at `MAX_PAGE_BYTES`. The
-  owner's mark `important` is a row of `important_people` on the entity it was set on; a person
-  is important when they or an entity merged into them has one, so merges and unmerges never
-  touch the table. A clear removes the rows of the person and of everything merged into them.
+  facts that hold now, are judged and are not secret, adds `summary::shown` per person and cuts
+  the page at `MAX_PAGE_BYTES`. The owner's mark `important` is a row of `important_people` on the
+  entity it was set on; a person is important when they or an entity merged into them has one, so
+  merges and unmerges never touch the table. A clear removes the rows of the person and of
+  everything merged into them.
 - `person` answers C7 `person` and `person_facts` (ADR-0199). The value of an attribute is chosen
   at the read and nothing is written. `edge::stated_at` is the one time a value was last said: the
   sources of the fact and `edge_proposal.said_at` of its duplicates, over the versions it carries
   on. Whoever writes a `duplicate` row sets `said_at`. Which attributes last is `paseka-lasting`'s
   alone.
+- `summary` answers C7 `summary_take` and `summary_done` and keeps `person_summaries` (ADR-0199
+  section 7). `summary::grounds` is the one rule of which facts a summary may rest on: the take
+  offers them, their set is the `basis` the done checks, and `summary::shown`, the one read behind
+  `people` and `person`, hides a summary that cites a fact outside them. `store::merges::move_facts`
+  drops the summaries of both entities, so a new way to move facts between entities goes through
+  it. A summary is derived: nothing else reads the table, and `decisions apply` does not carry it.
 - `Store::merge_entities` never merges the owner's entity (`store::OWNER`) away: asked as
   `from`, the other entity merges into it, and the night's survivor choice keeps it too.
 - `Store::merge_across_kinds` is the one way to merge two entities of two kinds, used by
@@ -122,7 +130,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `store::merges::move_facts`, as merges and unmerges do, which refuses a clash naming every pair.
   A split changes no names, no attributes and no mark. A target a split created that is left with
   nothing (`store::splits::left_empty`) is merged into the entity by the undo; a table that later
-  refers to an entity joins that check. Both methods render the core profile and wake the worker.
+  refers to an entity joins that check, unless the move empties it as it does `person_summaries`. Both methods render the core profile and wake the worker.
 - A seedbed record (ADR-0055 section 1) is never deleted; its only change is setting
   `processed_at` and `outcome` once. A non-secret record is the row `-seq` of `fact_fts`, so
   `Store::lexical` ranks records among facts and filters them by both time axes (written to
@@ -350,7 +358,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0096), unless it only restates a judged text with another end or pin, and is in the
   garden for no reader until it leaves the queue. `store::rows::JUDGED` is the one predicate:
   every query that answers a reader adds it beside `HOLDS` (lexical and stored vectors, the
-  matrix's rows, `visible_facts`, `dated`, `people`, `person`, the pins), and nothing else does, since
+  matrix's rows, `visible_facts`, `dated`, `people`, `person`, `summary`, the pins), and nothing else does, since
   the edge, the hints, the judge, `forget`, merges and expiry work on waiting facts. A copy that
   `Store::write_copy` makes of a waiting fact waits too. Meanwhile the seedbed records that wrote
   it or were answered as its duplicate, unless their evidence is a history item, stay findable as

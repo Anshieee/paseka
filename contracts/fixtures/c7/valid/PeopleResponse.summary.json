@@ -1,0 +1,35 @@
+{
+  "people": [
+    {
+      "entity": "bob-sample",
+      "name": "Bob Sample",
+      "aliases": [],
+      "facts": 3,
+      "last_fact_at": 1700300000,
+      "important": false,
+      "owner": false,
+      "summary": {
+        "statements": [
+          {
+            "text": "Bob is a weekend sailor who lives by the harbour.",
+            "facts": [
+              "f7",
+              "f9"
+            ]
+          },
+          {
+            "text": "He repairs his own boat.",
+            "facts": [
+              "f12"
+            ]
+          }
+        ],
+        "written_at": 1700400000,
+        "model": "sample-model",
+        "prompt_version": "summary-v1"
+      }
+    }
+  ],
+  "total": 1,
+  "more": false
+}

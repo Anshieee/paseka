@@ -1,0 +1,35 @@
+{
+  "entity": "bob-sample",
+  "name": "Bob Sample",
+  "aliases": [],
+  "aliases_cut": false,
+  "owner": false,
+  "important": false,
+  "current": 3,
+  "past": 0,
+  "upcoming": 0,
+  "attributes": [],
+  "attributes_cut": false,
+  "contradictions": [],
+  "contradictions_cut": false,
+  "summary": {
+    "statements": [
+      {
+        "text": "Bob is a weekend sailor who lives by the harbour.",
+        "facts": [
+          "f7",
+          "f9"
+        ]
+      },
+      {
+        "text": "He repairs his own boat.",
+        "facts": [
+          "f12"
+        ]
+      }
+    ],
+    "written_at": 1700400000,
+    "model": "sample-model",
+    "prompt_version": "summary-v1"
+  }
+}
