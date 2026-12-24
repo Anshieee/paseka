@@ -1,7 +1,10 @@
 //! `paseka-intake` on the contracts' fixtures: the routes, every refusal, idempotence, the delete
-//! by install id, and a store that holds nothing but the body (ADR-0137).
+//! by install id, and a store with exact limits and counts that holds nothing but the body
+//! (ADR-0137).
 
 #![allow(clippy::unwrap_used, clippy::cast_possible_wrap, reason = "a test")]
+
+mod common;
 
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -10,21 +13,15 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use common::fixture;
 use paseka_intake::http::{Request, Response};
 use paseka_intake::server::Server;
-use paseka_intake::store::{Limits, Store};
+use paseka_intake::store::{DAY_S, Kind, Limits, Store, Stored};
 use serde_json::Value;
 
 /// 2026-11-30 12:00 UTC.
 const NOON: i64 = 1_796_040_000;
 const INSTALL: &str = "00112233445566778899aabbccddeeff";
-
-fn fixture(name: &str) -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../contracts/fixtures")
-        .join(name);
-    fs::read(&path).unwrap()
-}
 
 /// A compact copy of `bytes` with `edit` applied.
 fn edited(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
@@ -292,6 +289,157 @@ fn the_store_keeps_no_address_header_or_agent() {
     assert_eq!(mode & 0o777, 0o600);
     drop(s);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// Stores `body` with its own sha256.
+fn put(
+    store: &mut Store,
+    kind: Kind,
+    install: &str,
+    body: &[u8],
+    now_s: i64,
+    limits: &Limits,
+) -> Stored {
+    let sha = paseka_intake::sha256_hex(body);
+    store
+        .insert(kind, install, body, &sha, now_s, limits)
+        .unwrap()
+}
+
+/// Writes `n` batches of `size` claimed bytes received at `at`, each of an install id of its own.
+fn seed(store: &Store, n: i64, size: i64, at: i64) {
+    store
+        .conn()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO doc(id, kind, sha256, install_id, received_at, size, body)
+             SELECT printf('%d-%d', ?3, i), 'batch', printf('%d-%d', ?3, i), printf('%032x', i),
+                    ?3, ?2, x'' FROM n",
+            (n, size, at),
+        )
+        .unwrap();
+}
+
+#[test]
+fn stats_count_documents_bytes_installs_and_recent_ones_per_kind() {
+    let (dir, s) = server("stats", Limits::default());
+    let other = "ffeeddccbbaa99887766554433221100";
+    s.with_store(|st| {
+        assert_eq!(st.stats(NOON).unwrap().len(), 0);
+        for (kind, install, body, at) in [
+            (Kind::Report, INSTALL, "one", NOON - 1),
+            (Kind::Report, INSTALL, "four", NOON),
+            (Kind::Report, "", "seventy", NOON + 5),
+            (Kind::Batch, INSTALL, "eleven byte", NOON - DAY_S),
+            (Kind::Batch, other, "thirteen byte", NOON),
+        ] {
+            let stored = put(st, kind, install, body.as_bytes(), at, &Limits::default());
+            assert!(matches!(stored, Stored::New(_)), "{body}: {stored:?}");
+        }
+        assert_eq!(
+            st.stats(NOON).unwrap(),
+            [
+                ("batch".to_owned(), 2, 24, 2, 1),
+                ("report".to_owned(), 3, 14, 2, 2)
+            ]
+        );
+    });
+    drop(s);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_body_is_read_back_by_its_id_alone() {
+    let (dir, s) = server("body", Limits::default());
+    s.with_store(|st| {
+        let stored = put(st, Kind::Report, "", b"four", NOON, &Limits::default());
+        let Stored::New(id) = stored else {
+            panic!("the document is not new");
+        };
+        assert_eq!(st.body(&id).unwrap(), Some(b"four".to_vec()));
+        assert_eq!(st.body("no such id").unwrap(), None);
+    });
+    drop(s);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_install_has_its_documents_of_a_utc_day_and_no_more() {
+    let (dir, s) = server("per-day", Limits::default());
+    let midnight = NOON - DAY_S / 2;
+    let refused = Stored::Refused(429, "too many documents of this install today");
+    for (kind, install, cap) in [
+        (Kind::Report, INSTALL, 20),
+        (Kind::Batch, INSTALL, 10),
+        (Kind::Report, "", 200),
+    ] {
+        let put_at = |at: i64, n: i32| {
+            let body = format!("{kind:?} {install} {at} {n}");
+            s.with_store(|st| put(st, kind, install, body.as_bytes(), at, &Limits::default()))
+        };
+        for at in [midnight - 1, midnight] {
+            for n in 1..=cap {
+                let stored = put_at(at, n);
+                assert!(matches!(stored, Stored::New(_)), "{at} {n}: {stored:?}");
+            }
+        }
+        assert_eq!(put_at(midnight + DAY_S - 1, 0), refused);
+        let next_day = put_at(midnight + DAY_S, 0);
+        assert!(matches!(next_day, Stored::New(_)), "{next_day:?}");
+    }
+    drop(s);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_store_takes_2000_documents_a_day() {
+    let (dir, s) = server("all-day", Limits::default());
+    let midnight = NOON - DAY_S / 2;
+    s.with_store(|st| {
+        seed(st, 5, 1, midnight - 1);
+        seed(st, 1999, 1, midnight);
+        let mut put_at =
+            |body: &[u8], at: i64| put(st, Kind::Batch, INSTALL, body, at, &Limits::default());
+        assert!(matches!(put_at(b"last", NOON), Stored::New(_)));
+        assert_eq!(
+            put_at(b"over", midnight + DAY_S - 1),
+            Stored::Refused(507, "the intake is full for today")
+        );
+        assert!(matches!(put_at(b"over", midnight + DAY_S), Stored::New(_)));
+    });
+    drop(s);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_bodies_fill_the_store_to_its_last_byte() {
+    let (dir, s) = server("bytes", Limits::default());
+    let full = Stored::Refused(507, "the intake is full");
+    s.with_store(|st| {
+        seed(st, 1, 1_073_741_824 - 10, NOON);
+        let mut put_now =
+            |body: &[u8]| put(st, Kind::Batch, INSTALL, body, NOON, &Limits::default());
+        assert_eq!(put_now(b"eleven byte"), full);
+        assert!(matches!(put_now(b"ten bytes!"), Stored::New(_)));
+        assert_eq!(put_now(b"1"), full);
+    });
+    drop(s);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_install_id_is_32_lowercase_hex_digits() {
+    let digits = "0123456789abcdef0123456789abcdef";
+    assert!(paseka_intake::check::is_install_id(digits));
+    for id in [
+        "",
+        &digits[1..],
+        &format!("{digits}0"),
+        "0123456789abcdef0123456789abcdeg",
+        "0123456789ABCDEF0123456789ABCDEF",
+    ] {
+        assert!(!paseka_intake::check::is_install_id(id), "{id}");
+    }
 }
 
 /// One raw exchange with a served intake.

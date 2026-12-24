@@ -258,7 +258,143 @@ pub fn read_request(input: &mut impl Read) -> Result<Request, Refused> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::net::TcpListener;
+    use std::time::Duration;
+
     use super::*;
+
+    /// A reader whose every read fails with this kind.
+    struct Failing(io::ErrorKind);
+
+    impl Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+    }
+
+    fn read(mut raw: &[u8]) -> Result<Request, Refused> {
+        read_request(&mut raw)
+    }
+
+    /// A request whose head is exactly `len` bytes.
+    fn head_of(len: usize) -> Vec<u8> {
+        let (start, end) = ("GET / HTTP/1.1\r\nX: ", "\r\n\r\n");
+        let value = "a".repeat(len - start.len() - end.len());
+        format!("{start}{value}{end}").into_bytes()
+    }
+
+    /// A `POST` that announces `length` bytes of body and carries `sent`.
+    fn post_of(length: usize, sent: usize) -> Vec<u8> {
+        let mut raw =
+            format!("POST /v1/report HTTP/1.1\r\nContent-Length: {length}\r\n\r\n").into_bytes();
+        raw.resize(raw.len() + sent, b'a');
+        raw
+    }
+
+    #[test]
+    fn a_head_of_16384_bytes_is_read_and_one_byte_more_is_refused() {
+        let request = read(&head_of(16_384)).unwrap();
+        assert_eq!(request.header("x").map(str::len), Some(16_361));
+        assert_eq!(read(&head_of(16_385)), Err(Refused::Status(431)));
+        // Without its end, a head is refused only once it is over the limit.
+        let mut endless = "a".repeat(16_384).into_bytes();
+        assert_eq!(read(&endless), Err(Refused::Gone));
+        endless.push(b'a');
+        assert_eq!(read(&endless), Err(Refused::Status(431)));
+    }
+
+    #[test]
+    fn a_body_of_65536_bytes_is_read_and_one_byte_more_is_refused_unread() {
+        let request = read(&post_of(65_536, 65_536)).unwrap();
+        assert_eq!(request.body.len(), 65_536);
+        assert_eq!(read(&post_of(65_537, 0)), Err(Refused::Status(413)));
+    }
+
+    #[test]
+    fn a_body_is_exactly_as_long_as_announced() {
+        assert_eq!(read(&post_of(2, 1)), Err(Refused::Gone));
+        assert_eq!(read(&post_of(2, 2)).unwrap().body, b"aa");
+        assert_eq!(read(&post_of(2, 3)), Err(Refused::Status(400)));
+        let unannounced = b"GET / HTTP/1.1\r\n\r\na";
+        assert_eq!(read(unannounced), Err(Refused::Status(400)));
+    }
+
+    #[test]
+    fn a_malformed_head_is_refused_with_400() {
+        for raw in [
+            "GET /\r\n\r\n",
+            "GET / HTTP/1.1 more\r\n\r\n",
+            "GET / HTTP/2\r\n\r\n",
+            " / HTTP/1.1\r\n\r\n",
+            "GET / HTTP/1.1\r\nno colon\r\n\r\n",
+            "GET / HTTP/1.1\r\n: no name\r\n\r\n",
+            "GET / HTTP/1.1\r\nHo st: h\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost\t: h\r\n\r\n",
+            "GET / HTTP/1.1\r\nContent-Length: \r\n\r\n",
+            "GET / HTTP/1.1\r\nContent-Length: two\r\n\r\n",
+            "GET / HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
+        ] {
+            assert_eq!(read(raw.as_bytes()), Err(Refused::Status(400)), "{raw:?}");
+        }
+        let not_utf8 = b"GET /\xff HTTP/1.1\r\n\r\n";
+        assert_eq!(read(not_utf8), Err(Refused::Status(400)));
+    }
+
+    #[test]
+    fn a_read_out_of_time_is_answered_408_and_a_lost_peer_is_not_answered() {
+        for sent in [
+            &b""[..],
+            b"GET / HT",
+            b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\na",
+        ] {
+            for (kind, refused) in [
+                (io::ErrorKind::TimedOut, Refused::Status(408)),
+                (io::ErrorKind::WouldBlock, Refused::Status(408)),
+                (io::ErrorKind::ConnectionReset, Refused::Gone),
+            ] {
+                let mut input = sent.chain(Failing(kind));
+                assert_eq!(read_request(&mut input), Err(refused), "{kind:?}");
+            }
+            assert_eq!(read(sent), Err(Refused::Gone));
+        }
+    }
+
+    #[test]
+    fn a_silent_peer_is_refused_once_the_deadline_passes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        for left in [Duration::ZERO, Duration::from_millis(20)] {
+            let mut input = Deadline::new(&stream, Instant::now() + left);
+            assert_eq!(read_request(&mut input), Err(Refused::Status(408)));
+        }
+    }
+
+    #[test]
+    fn the_status_line_names_every_status_the_server_sends() {
+        for (status, line) in [
+            (200, "HTTP/1.1 200 OK"),
+            (201, "HTTP/1.1 201 Created"),
+            (400, "HTTP/1.1 400 Bad Request"),
+            (404, "HTTP/1.1 404 Not Found"),
+            (405, "HTTP/1.1 405 Method Not Allowed"),
+            (408, "HTTP/1.1 408 Request Timeout"),
+            (411, "HTTP/1.1 411 Length Required"),
+            (413, "HTTP/1.1 413 Content Too Large"),
+            (422, "HTTP/1.1 422 Unprocessable Content"),
+            (429, "HTTP/1.1 429 Too Many Requests"),
+            (431, "HTTP/1.1 431 Request Header Fields Too Large"),
+            (500, "HTTP/1.1 500 Internal Server Error"),
+            (501, "HTTP/1.1 501 Not Implemented"),
+            (503, "HTTP/1.1 503 Service Unavailable"),
+            (507, "HTTP/1.1 507 Insufficient Storage"),
+        ] {
+            let mut out = Vec::new();
+            Response::text(status, "").write(&mut out).unwrap();
+            let answer = String::from_utf8(out).unwrap();
+            assert_eq!(answer.split("\r\n").next(), Some(line));
+        }
+    }
 
     #[test]
     fn two_content_lengths_are_refused() {

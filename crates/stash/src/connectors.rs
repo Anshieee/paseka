@@ -659,7 +659,7 @@ mod tests {
         for connector in CONNECTORS {
             if let Check::OAuth(oauth) = connector.check {
                 for service in oauth.services {
-                    assert!(oauth.title_ru(service.name).is_some(), "{}", service.name);
+                    assert!(oauth.title_ru(service.name).is_some());
                 }
             }
         }
