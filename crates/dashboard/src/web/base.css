@@ -472,7 +472,8 @@ button.card-face:hover .card-title { text-decoration: underline; text-underline-
 .mod-differs { color: var(--warn); }
 .mod-control { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
 /* The basis keeps the whole model name readable: "Save" wraps under the list instead of squeezing it. */
-.mod-control select { flex: 1 1 15em; min-width: 0; }
+.mod-control select { min-width: 0; }
+.mod-control select:first-child { flex: 1 1 15em; }
 .mod-reserve, .mod-note { grid-column: 2 / -1; }
 .mod-note:empty { display: none; }
 .mod-state.is-exhausted, .mod-state.is-unavailable, .mod-state.is-degraded, .login-state.is-auth_dead, .login-state.is-exhausted, .login-state.is-rate_limited { color: var(--bad); }
@@ -617,7 +618,7 @@ a.cal-md:hover { border-color: var(--line-hover); }
   .view-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .view-grid > .view-col:only-child { grid-column: 1 / -1; }
   .main:is([data-page="settings"], [data-page="models"], [data-page="core-prompt"]) > :is(.page-head, .crumb, .warn) { grid-column: 1 / -1; }
-  .main[data-page="settings"] { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+  .main[data-page="settings"] { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); row-gap: 16px; }
   .main[data-page="settings"] > .blk-browser { grid-area: 2 / 1; }
   .main[data-page="settings"] > .blk-server { grid-area: 3 / 1; }
   .main[data-page="settings"] > .blk-session { grid-area: 4 / 1; }
