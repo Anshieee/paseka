@@ -7,8 +7,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from test_cancel import running_card
 from test_hive import dots_card, env, mk  # noqa: F401
 from test_launching import LINES, answered, client_answers, launch, newest_run
+from test_queue_admission import live_runs
 from test_resources import enable
 from test_run_handling import journaled
 from test_turn_card import running_turns, turns  # noqa: F401
@@ -130,6 +132,20 @@ def test_a_turn_the_client_did_not_stop_runs_on_and_the_failure_is_journaled_who
     assert newest_run(conn, cid)['status'] == 'running'
 
 
+def test_one_pass_stops_every_turn_and_head_of_the_cancelled_cards(turns, monkeypatch, capsys):  # noqa: F811
+    """The order in which a pass reads the runs is open: with two turns, one always has a run to stop after it."""
+    _, conn, d, _ = turns
+    live, killed = live_runs(d, monkeypatch)
+    cards = running_turns(turns, monkeypatch, capsys, 2) + [running_card(conn, '[ok] head')]
+    head = cards[2][1]
+    live.add(head)
+    conn.execute("UPDATE cards SET state='cancelled', version=version+1")
+    calls = client_answers(monkeypatch, answered(0), answered(0))
+    assert d.stop_cancelled_runs() == 3
+    assert (sorted(calls), killed) == ([('engine', 'cancel', 'turn-1'), ('engine', 'cancel', 'turn-2')], [head])
+    assert [newest_run(conn, cid)['status'] for cid, _ in cards] == ['interrupted'] * 3
+
+
 # ── the poll of a job ────────────────────────────────────────────────────
 
 def sent(turns, monkeypatch, count=1):  # noqa: F811
@@ -210,19 +226,20 @@ def test_one_pass_takes_every_job_whatever_became_of_those_before_it_and_counts_
                                                                                     capsys):
     _, conn, d, _ = turns
     [(turn, _)] = running_turns(turns, monkeypatch, capsys, 1)
-    cards = [turn, *sent(turns, monkeypatch, 7)]
+    cards = [turn, *sent(turns, monkeypatch, 9)]
     runs = [newest_run(conn, cid)['id'] for cid in cards]
     assert runs == sorted(runs)
     conn.execute('UPDATE runs SET started_at=1000 WHERE id=?', (runs[0],))
     conn.execute("UPDATE runs SET status='starting', job=NULL WHERE id=?", (runs[1],))
     conn.execute('UPDATE runs SET started_at=100 WHERE id IN (?,?)', (runs[5], runs[6]))
+    conn.execute('UPDATE runs SET heartbeat_at=1030 WHERE id=?', (runs[7],))
     calls = client_answers(monkeypatch, answered(1, stderr=api.TURN_GONE), NO_CLIENT, answered(0, '{}'), answered(2),
-                           answered(0, '{"text": "done", "files": []}'))
-    assert d.poll_external(1060.0) == 8
+                           answered(1, stderr='busy'), answered(0, '{"text": "done", "files": []}'))
+    assert d.poll_external(1060.0) == 9  # job-7 is not due
     assert calls == [('engine', 'get', 'turn-1', '--json'),
-                     *(('dots', 'get', f'job-{n}', '--json') for n in (2, 3, 4, 7))]
+                     *(('dots', 'get', f'job-{n}', '--json') for n in (2, 3, 4, 8, 9))]
     assert [newest_run(conn, cid)['status'] for cid in cards] == [
-        'crashed', 'crashed', 'running', 'running', 'running', 'timeout', 'timeout', 'exited']
+        'crashed', 'crashed', 'running', 'running', 'running', 'timeout', 'timeout', 'running', 'running', 'exited']
 
 
 # ── a job past its time or of a final card ───────────────────────────────

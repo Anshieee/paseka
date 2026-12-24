@@ -843,6 +843,14 @@ nothing in between writes the card."""
 
 [[equivalent]]
 file = "hive/dispatcher.py"
+change = 'hive.dispatcher.xǁDispatcherǁstart_run: fallback_reason = None -> fallback_reason = ""'
+code = "fallback_reason = None"
+reason = """
+The value is read once, as `fallback_reason or why[...]`, where None and an empty text both give way to the reason of
+`allowed_vendors`."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
 change = "hive.dispatcher.xǁDispatcherǁstart_run: ...own = len(allowed) > 1 and all(isinstance(limits.get(v), (in -> ...own = len(allowed) >= 1 and all(isinstance(limits.get(v), (i (852ba92a)"
 code = "known = len(allowed) > 1 and all(isinstance(limits.get(v), (int, float)) for v in allowed)"
 reason = """
@@ -864,6 +872,14 @@ code = "if store.meta_get(self.conn, key)[0] is not None:"
 reason = """
 `meta_get` returns the value and its time, or None twice when the key is not there. `meta_set` always stores a time, and
 the value of this key is always an object, so both are None or neither is."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ...ember, round_no) if member is not None else root -> ...ember, round_no) if (member is not None) or True else root (95fbbdbf)"
+code = "workdir = heads.prepare_workspace(self.cfg, c, member, round_no) if member is not None else root"
+reason = """
+Without a member the second call does what the call that made `root` did a few lines above: it returns the same path and
+writes the same text, from the same config and card row, into the same two files. `round_no` is read only for a member."""
 
 [[equivalent]]
 file = "hive/dispatcher.py"
@@ -1075,8 +1091,9 @@ file = "hive/dispatcher.py"
 change = "hive.dispatcher.xǁDispatcherǁsteer_waits: ...f.conn, r['id']) if r['status'] == 'running' else set() -> ...f.conn, r['id']) if (r['status'] == 'running') or True else  (93b7afd8)"
 code = "queued = store.queued_steers(self.conn, r['id']) if r['status'] == 'running' else set()"
 reason = """
-Only a runner journals `steer_queued`, and it does so after its claim made the run `running`, so a `starting` run has no
-queued steers. When the claim falls between the read of the run and the lock, the run is judged again under the lock."""
+A runner journals `steer_queued` only after its claim made the run `running`. `steer_turn` journals it too, for a running
+turn, and a turn never reaches `steer_waits`. So a `starting` run has no queued steers here. When the claim falls between
+the read of the run and the lock, the run is judged again under the lock."""
 
 [[equivalent]]
 file = "hive/dispatcher.py"

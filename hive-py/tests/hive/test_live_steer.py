@@ -361,8 +361,8 @@ def test_heads_without_a_steer_around_a_steered_one_do_not_keep_it_from_its_stop
 
 
 @pytest.mark.parametrize('at', range(3))
-@pytest.mark.parametrize('meanwhile', ['ends', 'acknowledges'])
-def test_a_head_that_is_done_with_its_steer_before_the_lock_is_passed_over(env, monkeypatch, meanwhile, at):
+@pytest.mark.parametrize('meanwhile', ['ends', 'acknowledges', 'queues'])
+def test_a_head_that_needs_no_stop_any_more_at_the_lock_is_passed_over(env, monkeypatch, meanwhile, at):
     _, conn, d = env
     running, killed = running_heads(env, 3)
     steers = {cid: steered(conn, cid) for cid, _ in running}
@@ -374,7 +374,8 @@ def test_a_head_that_is_done_with_its_steer_before_the_lock_is_passed_over(env, 
             if meanwhile == 'ends':
                 conn.execute("UPDATE runs SET status='exited' WHERE id=?", (rid,))
             else:
-                store.event(conn, cid, 'steer_live', {'run': rid, 'steer': steers[cid]}, actor='runner')
+                kind = 'steer_live' if meanwhile == 'acknowledges' else 'steer_queued'
+                store.event(conn, cid, kind, {'run': rid, 'steer': steers[cid]}, actor='runner')
     before_next_lock(monkeypatch, settle_the_others)
     assert d.stop_for_steers() == 1
     assert killed == [waiting]

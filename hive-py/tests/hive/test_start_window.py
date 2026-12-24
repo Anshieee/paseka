@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
-from test_hive import env, hive_cli  # noqa: F401
+from test_hive import before_next_lock, env, hive_cli  # noqa: F401
 from test_cron_schedule import stamp
 from hive import api, dispatcher, heads, store
 
@@ -269,6 +269,16 @@ def test_every_occurrence_still_waiting_at_the_end_of_its_window_is_cancelled_an
     assert d.expire_script_windows() == 3
     cards = [api.card_row(conn, cid) for cid in (created, queued, blocked)]
     assert [(c['state'], c['wait_reason']) for c in cards] == [('cancelled', None)] * 3
+
+
+def test_an_occurrence_that_failed_before_the_lock_is_not_expired(night, monkeypatch):
+    _, conn, d, clock, _, _, _ = night
+    _, cid = materialize(night)
+    clock[0] = stamp('2026-11-09T05:00:00+02:00')
+    before_next_lock(monkeypatch, lambda: conn.execute(
+        "UPDATE cards SET state='blocked', wait_reason=NULL WHERE id=?", (cid,)))
+    assert d.expire_script_windows() == 0
+    assert api.card_row(conn, cid)['state'] == 'blocked'
 
 
 def test_jobs_without_window_keep_delayed_admission(night):
