@@ -151,7 +151,9 @@ after them (by the units' monotonic timestamps); the owner's edit of ``gateway.t
 release that changes the templates again, with the line naming ``gateway.toml.new``, its file for
 the host, and ``qbd.toml`` kept as well, no qb restart; once the owner merged and removed
 ``gateway.toml.new``, ``qbd.toml`` upgraded and qb restarted around the engine again; with the
-edit undone, this checkout's script upgrading both files by their recorded sha256 alone; profile
+edit undone, this checkout's script upgrading both files by their recorded sha256 alone; an edited
+``qbd.toml`` of v0.1.0-alpha.9 with its two default models moved to the latest of their families in
+place, all else of it kept, and a model ``--claude-opus`` pinned kept by a rerun; profile
 ``full`` over that install refused with the
 ``... is not on PATH after apt-get install ...`` line and nothing written when its ``apt-get
 install`` exits 0 without ``restic``, and with one that puts fake ``restic`` and ``sqlite3`` on
@@ -2799,12 +2801,10 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                           f"route but the hive's: {found[-3:]}")
         return found[-1]
 
-    def models() -> str:
-        """The account's gateway runs each route on its model of ``MODELS`` and ``HIVE_MODELS``:
-        its C4G ladder of the role names main on the step of claude-opus-5-6 and compact and small
-        on the cheaper step of claude-sonnet-5-6, the hive's routes likewise; and compaction runs
-        on route compact."""
-        uid, home = account()
+    def ladder_models() -> dict[str, tuple[int, list[str]]]:
+        """The step and the models of each route in the C4G ladder of the role that the account's
+        gateway answers."""
+        uid, _ = account()
         done = as_account("python3", "-I", "-c", LADDER, f"/run/user/{uid}/qb-gateway/gateway.sock",
                           QB_ROLE)
         status, _, body = done.stdout.partition("\n")
@@ -2814,11 +2814,22 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             steps = []
         found = {route: (step.get("difficulty"), [c.get("model") for c in step.get("candidates", [])])
                  for step in steps for route in step.get("routes", [])}
-        if status.split()[1:2] != ["200"] or \
-                {alias: models for alias, (_, models) in found.items()} != \
-                {alias: [model] for alias, model in {**MODELS, **HIVE_MODELS}.items()}:
+        if status.split()[1:2] != ["200"]:
             raise Failure(f"the gateway's ladder of role {QB_ROLE} answered {status!r} with the "
-                          f"routes (step, models) {found}, not {MODELS}: {done.stderr.strip()[-300:]}")
+                          f"routes (step, models) {found}: {done.stderr.strip()[-300:]}")
+        return found
+
+    def models() -> str:
+        """The account's gateway runs each route on its model of ``MODELS`` and ``HIVE_MODELS``:
+        its ladder names main on the step of claude-opus-5-6 and compact and small on the cheaper
+        step of claude-sonnet-5-6, the hive's routes likewise, the versions qb knows as the latest
+        of the two families of qbd.toml; and compaction runs on route compact."""
+        _, home = account()
+        found = ladder_models()
+        if {alias: names for alias, (_, names) in found.items()} != \
+                {alias: [model] for alias, model in {**MODELS, **HIVE_MODELS}.items()}:
+            raise Failure(f"the gateway's ladder of role {QB_ROLE} has the routes (step, models) "
+                          f"{found}, not {MODELS}")
         engine = tomllib.loads(root_read(f"{home}/.config/paseka/paseka.toml"))["engine"]
         route = engine.get("compression", {}).get("route")
         if route != "compact":
@@ -3150,7 +3161,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         paths = qb_paths(home)
         return ({"RUNTIME_DIR": f"/run/user/{uid}", "CREDENTIALS": paths["creds"], "LOGIN": QB_LOGIN,
                  "TOKEN_URL": token_url, "USAGE": paths["usage"]},
-                {"LOGIN": QB_LOGIN, "BEARER_SHA256": digest(root_read(paths["bearer"]))})
+                {"LOGIN": QB_LOGIN, "BEARER_SHA256": digest(root_read(paths["bearer"])),
+                 "SMALL_MODEL": 'family = "sonnet", version = "latest"',
+                 "MAIN_MODEL": 'family = "opus", version = "latest"'})
 
     def gateway_of(template: str, gateway: dict[str, str]) -> str:
         """gateway.toml filled from ``template`` with this host's values ``gateway`` and the
@@ -3320,6 +3333,99 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return (f"the owner's edit of gateway.toml kept with {notice!r}, qbd.toml kept, no qb restart; "
                 f"once merged and {new} removed, qbd.toml upgraded and qb restarted ({merge_order}); "
                 "with the edit undone, both upgraded by their recorded sha256 alone")
+
+    def qb_models_kept() -> str:
+        """Over qb_edited's install, a qbd.toml of an earlier release that the owner edited: a
+        rerun moves that release's two default models to the latest of their families in place,
+        says that a model id is a pin from then on, keeps every other byte and the file before as
+        a backup, and restarts qb. ``--claude-opus ID`` pins that model in the edited file, the
+        gateway's ladder names it and a rerun without the flag keeps it. In a file as the script
+        wrote it the flag gives the release's file with that pin, and ``latest`` undoes it. The 5.6
+        ids the release before this one wrote move in a file it wrote and stay in an edited one."""
+        _, home = account()
+        _, qbd = host_values()
+        conf = f"{QB_ETC}/qbd.toml"
+        template = (ROOT / "deploy/qb/qbd.toml.in").read_text(encoding="utf-8")
+        current = root_read(conf)
+        if current != fill(template, (), **qbd):
+            raise Failure(f"{conf} is not this checkout's before the check")
+        pin = {"MAIN_MODEL": 'model = "claude-opus-5-5"'}
+        notes = [x for x in template.splitlines(keepends=True)
+                 if x.startswith(("# `family` with version", '# A model = "<id>"'))]
+        baseline = fill((ROOT / "deploy/qb" / QB_BASELINE / "qbd.toml.in").read_text(encoding="utf-8"),
+                        (), **qbd)
+        edited = baseline + "# an edit of the owner\n"
+        moved = edited.replace("[[roles]]\n", "".join(notes) + "[[roles]]\n", 1)
+        for family in ("sonnet", "opus"):
+            old = f'model = "claude-{family}-5-5"'
+            if moved.count(old) != 1 or len(notes) != 2:
+                raise Failure(f"the template of {QB_BASELINE} names {old} {moved.count(old)} times, or "
+                              f"this checkout's has the notes {notes}")
+            moved = moved.replace(old, f'family = "{family}", version = "latest"')
+
+        def rerun(*flags: str) -> subprocess.CompletedProcess[str]:
+            done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release), *flags, *github)
+            ok(done)
+            return done
+
+        def expect(what: str, want: str) -> None:
+            if root_read(conf) != want:
+                raise Failure(f"{what}: {conf} holds\n{root_read(conf)}\nnot\n{want}")
+
+        said = f"set the models of the role paseka in {conf} in place, the rest of it as it was"
+        put_as(conf, edited, "root", "0644")
+        since = time.monotonic_ns() // 1000
+        done = rerun()
+        expect("the default models of an earlier release", moved)
+        backups = [p for p in entries(str(QB_ETC)) if p.startswith(f"{conf}.bak.")]
+        if not any(root_read(p) == edited for p in backups) or \
+                not any(x.startswith(f"{said}; the file before is {conf}.bak.") for x in done.stdout.splitlines()):
+            raise Failure(f"no backup of the edited file among {backups}, or no line on it: {done.stdout[-1500:]}")
+        order = drained_around_qb(since)
+
+        rerun("--claude-opus", "claude-opus-5-5")
+        pinned = moved.replace('family = "opus", version = "latest"', pin["MAIN_MODEL"])
+        expect("--claude-opus in an edited file", pinned)
+        if ladder_models()["main"][1] != ["claude-opus-5-5"]:
+            raise Failure(f"the gateway's ladder names {ladder_models()}, not the pin")
+        done = rerun()
+        expect("a rerun over the pin", pinned)
+        told = f"{conf} pins claude-opus-5-5 (--claude-opus latest undoes it); a pinned model does not follow new versions"
+        lines_of(done, told)
+        if said in done.stdout:
+            raise Failure("the rerun over the pin set the models again")
+
+        # The release before this one wrote 5.6 by default: its file moves, an edited one keeps 5.6.
+        written = current
+        for note in notes:
+            written = written.replace(note, "")
+        for family in ("sonnet", "opus"):
+            written = written.replace(f'family = "{family}", version = "latest"',
+                                      f'model = "claude-{family}-5-6"')
+        by_hand = written + "# an edit of the owner\n"
+        put_as(conf, by_hand, "root", "0644")
+        done = rerun()
+        expect("5.6 in an edited file", by_hand)
+        lines_of(done, f"{conf} pins claude-sonnet-5-6 (--claude-sonnet latest undoes it), claude-opus-5-6 "
+                 "(--claude-opus latest undoes it); a pinned model does not follow new versions")
+        put_as(conf, written, "root", "0644")
+        recorded = {**sums(root_read(str(rsums))), conf: digest(written)}
+        put_as(str(rsums), "".join(f"{v}  {k}\n" for k, v in recorded.items()), "root", "0600")
+        rerun()
+        expect("5.6 as the release before wrote it", current)
+
+        rerun("--claude-opus", "claude-opus-5-5")
+        expect("--claude-opus in an untouched file", fill(template, (), **{**qbd, **pin}))
+        rerun("--claude-opus", "latest")
+        expect("--claude-opus latest", current)
+        if sums(root_read(str(rsums))).get(conf) != digest(current):
+            raise Failure(f"{rsums} does not hold the sha256 of {conf}")
+        if sudo("rm", "-f", *[p for p in entries(str(QB_ETC)) if p.startswith(f"{conf}.bak.")]).returncode != 0:
+            raise Failure("cannot remove the backups")
+        return (f"the default models of {QB_BASELINE} in an edited {conf} moved to the latest in place, "
+                f"every other byte kept and backed up ({order}); a pinned claude-opus-5-5 kept by a "
+                "rerun and run by the gateway; 5.6 moved in a file the script wrote and kept in an "
+                "edited one; the pin set and undone in an untouched file")
 
     def qb_uninstall() -> str:
         _, home = account()
@@ -3804,6 +3910,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             if upgraded:
                 results.append(notices.check(upgrade_fold, "an edited qb config kept, then merged by hand",
                                              qb_edited))
+                if results[-1]:
+                    results.append(notices.check(upgrade_fold, "qb's models moved to the latest, a pin kept",
+                                                 qb_models_kept))
             results += [
                 notices.check(qb_fold, "profile full installs the backup packages", backup_installed),
                 notices.check(qb_fold, "uninstall", qb_uninstall),

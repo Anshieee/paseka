@@ -8,7 +8,8 @@
 #   deploy/bootstrap.sh --uninstall
 # As root, for the account NAME (curl ... | sudo sh -s -- --user NAME):
 #   deploy/bootstrap.sh --user NAME [--profile full|minimal|system] [--sandbox [--deny PATH]...
-#     [--owner-full-access]] [--qb-token-url URL] [the account flags above but --system-engine]
+#     [--owner-full-access]] [--qb-token-url URL] [--claude-opus latest|ID] [--claude-sonnet latest|ID]
+#     [the account flags above but --system-engine]
 #   deploy/bootstrap.sh --user NAME --uninstall
 #   deploy/bootstrap.sh --user NAME --qb-code-file FILE|-
 # The release is the GitHub release TAG of pasekahq/paseka, by default the newest of the channel
@@ -151,7 +152,12 @@
 # qb/v0.1.0-alpha.9, filled the same way. The two change together or not at all: an edited file
 # this release changes stays, with one line naming FILE.new, this release's file to merge by
 # hand, and keeps the other one as it is until the owner removes FILE.new, which marks it merged;
-# an edited file this release does not change just stays. A qbd.toml that does not admit the
+# an edited file this release does not change just stays. The two steps of qbd.toml's role run the
+# latest Opus and Sonnet the login serves (family = "opus", version = "latest"); --claude-opus and
+# --claude-sonnet pin a model id instead, latest undoes that, and without them a rerun keeps the
+# pin the file has. The models an earlier release wrote by default (claude-opus-5-5 and
+# claude-sonnet-5-5) are no pins: a rerun moves them to the latest once, in an edited file in
+# place, touching nothing else of it, the file before kept as qbd.toml.bak.<UTC time>. A qbd.toml that does not admit the
 # gateway's bearer is replaced all the same, an edited one kept as qbd.toml.bak.<UTC time>. Before
 # it restarts qbd.service, NAME's qb-gateway.service or NAME's manager it stops the running
 # engine, the system unit or NAME's user unit, after the wait for the owner's turn below: the stop
@@ -230,6 +236,9 @@ rootdir=/var/lib/paseka
 qb_bin=/usr/local/bin/qb
 qb_etc=/etc/qb
 qb_group=qb-clients
+# The words by which qbd.toml says that its model ids are pins; a file without them is of a release
+# before `latest`, whose default ids are moved to it.
+qb_pins='here is a pin: bootstrap.sh keeps it'
 # How long, in seconds, a qb login started without a terminal waits for its code.
 qb_wait=1800
 # The sign-in on a host without a browser of each provider, which the output without a terminal
@@ -261,7 +270,8 @@ usage() {
   echo "       deploy/bootstrap.sh --uninstall" >&2
   echo "  as root: deploy/bootstrap.sh --user NAME [--profile full|minimal|system] [--sandbox] [--deny PATH]... [--owner-full-access]" >&2
   echo "         (--deny and --owner-full-access only with --profile system --sandbox)" >&2
-  echo "         [--qb-token-url URL] [the account flags but --system-engine]" >&2
+  echo "         [--qb-token-url URL] [--claude-opus latest|ID] [--claude-sonnet latest|ID]" >&2
+  echo "         [the account flags but --system-engine]" >&2
   echo "       deploy/bootstrap.sh --user NAME --uninstall" >&2
   echo "       deploy/bootstrap.sh --user NAME --qb-code-file FILE|-" >&2
   echo "  --profile: full on a fresh install, else the recorded one" >&2
@@ -2302,6 +2312,127 @@ with_base() {
   ' "$1"
 }
 
+# Reads the qbd.toml $1 for the first model of each step of the role paseka: with $2 get, prints
+# that of the difficulty $3, its id or `latest` for a family; with $2 set, prints the file with
+# that of difficulty 0 replaced by $3 and that of difficulty 1 by $4, each when not empty, and the
+# two lines on families and pins put before the first [[roles]] unless the file has them.
+qb_models() {
+  # shellcheck disable=SC2016 # an awk program
+  MODE=$2 ONE=$3 TWO=${4:-} PINS=$qb_pins awk '
+    BEGIN { model = "(model = \"[^\"]*\"|family = \"[^\"]*\", version = \"latest\")" }
+    FNR == 1 { pass++ }
+    pass == 1 { if (index($0, ENVIRON["PINS"])) noted = 1; next }
+    /^\[/ { table = $1; step = ""; if (table == "[[roles]]") role = "" }
+    table == "[[roles]]" && $1 == "name" { role = $3 }
+    table == "[[roles.ladder]]" && $1 == "difficulty" { step = $3 }
+    ENVIRON["MODE"] == "set" && table == "[[roles]]" && !noted && /^\[/ {
+      print "# `family` with version \"latest\" follows the newest version the login serves (qb\047s ADR 0003)."
+      print "# A model = \"<id>\" " ENVIRON["PINS"] " (--claude-opus, --claude-sonnet set one)."
+      noted = 1
+    }
+    table == "[[roles.ladder]]" && role == "\"paseka\"" && (step == "0" || step == "1") && !done[step] &&
+      !/^[ \t]*#/ && match($0, model) {
+      done[step] = 1
+      found = substr($0, RSTART, RLENGTH)
+      if (ENVIRON["MODE"] == "get") {
+        if (step != ENVIRON["ONE"]) next
+        if (found ~ /^family/) found = "latest"
+        gsub(/^model = "|"$/, "", found)
+        print found
+        exit
+      }
+      put = step == "0" ? ENVIRON["ONE"] : ENVIRON["TWO"]
+      if (put != "") $0 = substr($0, 1, RSTART - 1) put substr($0, RSTART + RLENGTH)
+    }
+    ENVIRON["MODE"] == "set" { print }
+  ' "$1" "$1"
+}
+
+# Prints the line part that names the model $2 (an id or latest) of the family $1.
+qb_model_line() {
+  if [ "$2" = latest ]; then
+    printf 'family = "%s", version = "latest"' "$1"
+  else
+    printf 'model = "%s"' "$2"
+  fi
+}
+
+# Sets $small_model and $main_model, what this run writes on the role's two steps: the flag's, else
+# the model qbd.toml has there, else the latest; and $small_set and $main_set, the same where an
+# edited file must change in place for it and empty where it stays: a flag was given, or the file
+# says nothing of pins and has the model an earlier release wrote by default: 5.5, or 5.6 while the
+# file has the sha256 $rsums holds for it, since no release wrote 5.6 when owners set it by hand.
+qb_models_step() {
+  noted=0 written=0
+  if [ -n "$conf_old" ]; then
+    if grep -Fq -e "$qb_pins" "$conf_old"; then noted=1; fi
+    if [ "$(sum_file "$conf_old")" = "$(sum_of "$rsums" "$conf")" ]; then written=1; fi
+  fi
+  for step in 0 1; do
+    family=sonnet flag=$qb_sonnet
+    if [ "$step" -eq 1 ]; then family=opus flag=$qb_opus; fi
+    model=$flag moved=$flag
+    if [ -z "$model" ]; then
+      if [ -n "$conf_old" ]; then
+        model=$(qb_models "$conf_old" get "$step") || fail qbd "cannot read $conf_old"
+      fi
+      case "$noted$written$model" in
+        0?"claude-$family-5-5" | 01"claude-$family-5-6") model=latest moved=latest ;;
+      esac
+      case "$model" in
+        latest) ;;
+        *[!A-Za-z0-9._-]*) model=latest ;;
+        claude-*) ;;
+        *) model=latest ;;
+      esac
+    fi
+    line=$(qb_model_line "$family" "$model")
+    if [ -n "$moved" ]; then moved=$line; fi
+    if [ "$step" -eq 0 ]; then
+      small_model=$line small_set=$moved
+    else
+      main_model=$line main_set=$moved
+    fi
+  done
+}
+
+# Puts $small_set and $main_set into $conf, which this run keeps, and nothing else; an edited one
+# is first copied to qbd.toml.bak.<UTC time>. $conf_sum follows a file that is as this script wrote
+# it.
+qb_models_in_place() {
+  if [ -z "$small_set$main_set" ]; then return 0; fi
+  qb_models "$conf" set "$small_set" "$main_set" > "$work/qbd.models" || fail qbd "cannot read $conf"
+  if cmp -s "$work/qbd.models" "$conf"; then return 0; fi
+  kept_as=""
+  if [ "$conf_state" != clean ]; then
+    stamp=$(date -u +%Y%m%dT%H%M%SZ) || fail qbd "date failed"
+    reason=$(cp "$conf" "$conf.bak.$stamp" 2>&1 && chmod 0644 "$conf.bak.$stamp" 2>&1) || fail qbd "$reason"
+    kept_as="; the file before is $conf.bak.$stamp"
+  fi
+  put "$work/qbd.models" "$conf" 0644
+  conf_changed=1
+  if [ "$conf_state" = clean ]; then conf_sum=$(sum_file "$conf"); fi
+  echo "set the models of the role paseka in $conf in place, the rest of it as it was$kept_as"
+}
+
+# One line on the models qbd.toml pins, if any, and one on a flag the file has no line for.
+qb_models_said() {
+  pinned=""
+  for step in 0 1; do
+    flag=$qb_sonnet want=--claude-sonnet
+    if [ "$step" -eq 1 ]; then flag=$qb_opus want=--claude-opus; fi
+    model=$(qb_models "$conf" get "$step") || fail qbd "cannot read $conf"
+    if [ -n "$flag" ] && [ "$model" != "$flag" ]; then
+      echo "$conf has no model of the role paseka on difficulty $step, so $want $flag changed nothing; set it there by hand"
+    fi
+    case "$model" in
+      "" | latest) ;;
+      *) pinned="$pinned${pinned:+, }$model ($want latest undoes it)" ;;
+    esac
+  done
+  if [ -n "$pinned" ]; then echo "$conf pins $pinned; a pinned model does not follow new versions"; fi
+}
+
 # qb's config pair (ADR-0114 section 2, amendment of 2026-12-07): /etc/qb/qbd.toml and, as $user,
 # gateway.toml, each filled from this release's template of the provider, in qb/ for claude and in
 # qb/chatgpt/ for chatgpt, with this host's values: the login, the sha256 of the gateway's bearer,
@@ -2309,7 +2440,9 @@ with_base() {
 # gateway.toml's, and its base_url, the current gateway.toml's (with_base). A file there is as this
 # script wrote it when it has the bytes whose sha256 $rsums holds for it or, with none, those of
 # the template of $qb_baseline in qb/$qb_baseline filled the same way (the bearer's sha256 taken
-# from that qbd.toml); that release installed only claude, so a chatgpt file never matches it.
+# from that qbd.toml); that release installed only claude, so a chatgpt file never matches it. The
+# claude template's two models are this host's values too (qb_models_step), and a qbd.toml that
+# stays gets a moved one in place (qb_models_in_place).
 # Such files are replaced, both or neither: an edited file this release changes stays, with one
 # line naming FILE.new, this release's file to merge by hand, and holds the other one as it is too
 # until the owner removes FILE.new; an edited one this release does not change stays, and so does
@@ -2363,7 +2496,10 @@ qb_config_step() {
     conf_bearer=$(sed -n 's/^bearer_sha256 = "\([0-9a-f]*\)"$/\1/p' "$conf" | head -n 1)
   fi
   if [ -e "$confnew" ]; then conf_there=1; fi
-  fill "$templates/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="$bearer_sha" > "$work/qbd.toml" ||
+  small_model="" main_model="" small_set="" main_set=""
+  if [ "$provider" = claude ]; then qb_models_step; fi
+  fill "$templates/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="$bearer_sha" SMALL_MODEL="$small_model" \
+    MAIN_MODEL="$main_model" > "$work/qbd.toml" ||
     fail qbd "cannot fill $templates/qbd.toml.in"
   fill "$baseline/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="${conf_bearer:-$bearer_sha}" > "$work/qbd.base" ||
     fail qbd "cannot fill $baseline/qbd.toml.in"
@@ -2416,6 +2552,14 @@ qb_config_step() {
       if [ "$conf_state" = same ]; then conf_sum=$wanted; fi
       qb_kept "$conf" "$conf_state" "$conf_changed" ;;
   esac
+
+  if [ "$provider" = claude ]; then
+    case "$conf_state" in
+      new | replaced) ;;
+      *) qb_models_in_place ;;
+    esac
+    qb_models_said
+  fi
 
   wanted=$(sum_file "$work/gateway.toml")
   gwnew_sum=""
@@ -3321,7 +3465,7 @@ released_bootstrap() {
 main() {
   released_bootstrap "$@"
   tag="" release="" profile="" provider="" lang="" token_from="" owner="" name="" uninstall_mode=0 base="" model_from=""
-  user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url="" code_from="" channel="" print_tag=0
+  user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url="" qb_opus="" qb_sonnet="" code_from="" channel="" print_tag=0
   github=${PASEKA_GITHUB:-https://github.com}
   api=${PASEKA_GITHUB_API:-https://api.github.com}
   while [ "$#" -gt 0 ]; do
@@ -3350,6 +3494,16 @@ main() {
       --owner-full-access) full_access=1; shift ;;
       --sandbox) sandbox=1; shift ;;
       --qb-token-url) [ "$#" -ge 2 ] || usage; qb_token_url=$2; shift 2 ;;
+      --claude-opus | --claude-sonnet)
+        [ "$#" -ge 2 ] || usage
+        case "$2" in
+          latest) ;;
+          *[!a-z0-9-]*) usage ;;
+          "claude-${1#--claude-}-"[0-9]*) ;;
+          *) echo "bootstrap.sh: usage: $1 takes latest or a model id claude-${1#--claude-}-..., not \"$2\"" >&2; exit 2 ;;
+        esac
+        if [ "$1" = --claude-opus ]; then qb_opus=$2; else qb_sonnet=$2; fi
+        shift 2 ;;
       --qb-code-file) [ "$#" -ge 2 ] || usage; code_from=$2; shift 2 ;;
       --system-engine) system_engine=1; shift ;;
       --uninstall) uninstall_mode=1; shift ;;
@@ -3357,10 +3511,10 @@ main() {
     esac
   done
   if [ -n "$tag" ] && [ -n "$release" ]; then usage; fi
-  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$provider$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ]; then usage; fi
+  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$provider$lang$token_from$owner$name$deny$qb_token_url$qb_opus$qb_sonnet$model_from$channel" ]; then usage; fi
   if [ "$uninstall_mode" -eq 1 ] && [ "$full_access$sandbox$system_engine" != 000 ]; then usage; fi
   # --qb-code-file only finishes a sign-in: it takes no other flag but --user.
-  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$provider$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ] ||
+  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$provider$lang$token_from$owner$name$deny$qb_token_url$qb_opus$qb_sonnet$model_from$channel" ] ||
     [ "$full_access$sandbox$system_engine$uninstall_mode" != 0000 ]; }; then usage; fi
   case "$profile" in
     "" | minimal | full | system) ;;
@@ -3393,8 +3547,8 @@ main() {
   if [ -n "$user" ]; then
     fail account "--user $user needs root: run it as root (sudo), or run this script as the account itself without --user"
   fi
-  if [ "$profile" = system ] || [ -n "$deny$qb_token_url$code_from" ] || [ "$full_access" -eq 1 ]; then
-    fail account "--profile system, --deny, --owner-full-access, --qb-token-url and --qb-code-file need root: run as root with --user NAME"
+  if [ "$profile" = system ] || [ -n "$deny$qb_token_url$qb_opus$qb_sonnet$code_from" ] || [ "$full_access" -eq 1 ]; then
+    fail account "--profile system, --deny, --owner-full-access, --qb-token-url, --claude-opus, --claude-sonnet and --qb-code-file need root: run as root with --user NAME"
   fi
   # The engine's user unit is off beside the system unit, whose sandbox root chooses.
   if [ "$sandbox$system_engine" = 11 ]; then usage; fi

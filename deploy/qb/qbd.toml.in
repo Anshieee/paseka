@@ -25,16 +25,18 @@ vendor = "anthropic"
 # (compaction's summary, a bug report's draft, the night gardener, a card's title) on step 0, the
 # owner's conversation on route main on step 1. When a step's model is unavailable on the login,
 # qbd picks the neighbouring step. No route below Sonnet: owner decision 2026-12-06.
+# `family` with version "latest" follows the newest version the login serves (qb's ADR 0003).
+# A model = "<id>" here is a pin: bootstrap.sh keeps it (--claude-opus, --claude-sonnet set one).
 [[roles]]
 name = "paseka"
 
 [[roles.ladder]]
 difficulty = 0
-candidates = [{ vendor = "anthropic", model = "claude-sonnet-5-6", tier = 1 }]
+candidates = [{ vendor = "anthropic", @SMALL_MODEL@, tier = 1 }]
 
 [[roles.ladder]]
 difficulty = 1
-candidates = [{ vendor = "anthropic", model = "claude-opus-5-6", tier = 1 }]
+candidates = [{ vendor = "anthropic", @MAIN_MODEL@, tier = 1 }]
 
 [[clients]]
 name = "gateway"
