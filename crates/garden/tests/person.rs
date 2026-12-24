@@ -213,31 +213,40 @@ fn stated_at_counts_a_duplicate_of_the_judge_also_from_a_source_the_fact_has_and
 }
 
 #[test]
-fn a_waiting_candidate_the_owner_accepts_as_a_repeat_was_stated_when_it_was_said() {
-    let mut g = lexical_garden(&[], &[]);
-    let fogtown = c7::ProposeRequest {
-        fact: "Ada lives in Fogtown.".into(),
-        ..sampleton("msg:1", T0)
-    };
-    accept(&mut g, &fogtown, T0);
-    let guess = c7::ProposeRequest {
-        source_kind: Some(c7::SourceKind::Agent),
-        ..sampleton("msg:2", T0 + 6 * DAY)
-    };
-    let waiting = dispute(&mut g, &guess, T0 + 6 * DAY);
-    let moved = accept(&mut g, &sampleton("msg:3", T0 + 4 * DAY), T0 + 7 * DAY);
-    let ada = g.store().fact(&FactId(moved)).unwrap().unwrap().entity.0;
+fn a_waiting_candidate_the_owner_settles_as_a_repeat_was_stated_when_the_repeat_was_said() {
     let now = T0 + 8 * DAY;
-    assert_eq!(only(&g, &ada, now).stated_at, (T0 + 4 * DAY) as f64);
-    let decision = c7::ResolveRequest {
-        proposal_id: waiting,
-        action: c7::ResolveAction::Accept,
-        replacement: None,
-        entity: None,
-    };
-    let outcome = g.garden_resolve(&decision, now).unwrap();
-    assert_eq!(outcome.status, c7::ProposalStatus::Duplicate, "{outcome:?}");
-    assert_eq!(only(&g, &ada, now).stated_at, (T0 + 6 * DAY) as f64);
+    for (action, replacement, said) in [
+        (c7::ResolveAction::Accept, None, T0 + 6 * DAY),
+        (
+            c7::ResolveAction::Replace,
+            Some(sampleton("msg:4", T0 + 5 * DAY)),
+            T0 + 5 * DAY,
+        ),
+    ] {
+        let mut g = lexical_garden(&[], &[]);
+        let fogtown = c7::ProposeRequest {
+            fact: "Ada lives in Fogtown.".into(),
+            ..sampleton("msg:1", T0)
+        };
+        accept(&mut g, &fogtown, T0);
+        let guess = c7::ProposeRequest {
+            source_kind: Some(c7::SourceKind::Agent),
+            ..sampleton("msg:2", T0 + 6 * DAY)
+        };
+        let waiting = dispute(&mut g, &guess, T0 + 6 * DAY);
+        let moved = accept(&mut g, &sampleton("msg:3", T0 + 4 * DAY), T0 + 7 * DAY);
+        let ada = g.store().fact(&FactId(moved)).unwrap().unwrap().entity.0;
+        assert_eq!(only(&g, &ada, now).stated_at, (T0 + 4 * DAY) as f64);
+        let decision = c7::ResolveRequest {
+            proposal_id: waiting,
+            action,
+            replacement,
+            entity: None,
+        };
+        let outcome = g.garden_resolve(&decision, now).unwrap();
+        assert_eq!(outcome.status, c7::ProposalStatus::Duplicate, "{outcome:?}");
+        assert_eq!(only(&g, &ada, now).stated_at, said as f64);
+    }
 }
 
 #[test]
@@ -489,9 +498,9 @@ fn a_card_lists_the_open_contradictions_of_its_person_written_or_waiting_and_no_
 }
 
 #[test]
-fn a_person_with_thousands_of_long_facts_is_cut_on_the_card_and_walked_whole() {
+fn an_alias_and_a_contradiction_that_do_not_fit_are_left_out_and_the_others_stay() {
     let mut store = Store::open_in_memory().unwrap();
-    let huge = "a".repeat(200 * 1024);
+    let huge = "a".repeat(140 * 1024);
     store
         .upsert_entity(&entity(
             "p-ada",
@@ -500,7 +509,39 @@ fn a_person_with_thousands_of_long_facts_is_cut_on_the_card_and_walked_whole() {
             &[&huge, "Addy"],
         ))
         .unwrap();
-    let long = "x".repeat(3_000);
+    let mut g = lexical(store);
+    let (owner, agent) = (c7::SourceKind::Owner, c7::SourceKind::Agent);
+    accept(
+        &mut g,
+        &says("Ada", "city", "Ada lives in Sampleton.", owner),
+        T0,
+    );
+    let far = format!("Ada lives far {}.", "-".repeat(200 * 1024));
+    for (text, at) in [(far.as_str(), T0 + 1), ("Ada lives in Fogtown.", T0 + 3)] {
+        dispute(&mut g, &says("Ada", "city", text, agent), at);
+    }
+    let shown = card(&g, "p-ada", T0 + 9);
+    assert_eq!(
+        (shown.aliases.as_slice(), shown.aliases_cut),
+        (&["Addy".to_owned()][..], true)
+    );
+    assert_eq!(shown.contradictions.len(), 1);
+    assert_eq!(
+        shown.contradictions[0].candidate.fact,
+        "Ada lives in Fogtown."
+    );
+    assert!(shown.contradictions_cut && !shown.attributes_cut);
+    assert_eq!(shown.attributes[0].fact.fact, "Ada lives in Sampleton.");
+}
+
+#[test]
+fn a_person_with_thousands_of_long_facts_is_cut_on_the_card_and_walked_whole() {
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .upsert_entity(&entity("p-ada", EntityKind::Person, "Ada", &[]))
+        .unwrap();
+    // Dashes, since the index transliterates every letter, slowly in an unoptimised build.
+    let long = "-".repeat(3_000);
     let mut facts: Vec<Fact> = (0..3_000)
         .map(|i| {
             let filler = if i % 3 == 0 { long.as_str() } else { "short" };
@@ -511,7 +552,7 @@ fn a_person_with_thousands_of_long_facts_is_cut_on_the_card_and_walked_whole() {
     facts.push(fact(
         "f-huge",
         "p-ada",
-        &"y".repeat(600 * 1024),
+        &"-".repeat(600 * 1024),
         T0 - 7_500,
         T0,
     ));
@@ -527,11 +568,7 @@ fn a_person_with_thousands_of_long_facts_is_cut_on_the_card_and_walked_whole() {
 
     let shown = card(&g, "p-ada", T0);
     assert_eq!((shown.current, shown.past, shown.upcoming), (3_401, 0, 0));
-    assert_eq!(
-        (shown.aliases.as_slice(), shown.aliases_cut),
-        (&["Addy".to_owned()][..], true)
-    );
-    assert!(shown.attributes_cut && !shown.contradictions_cut);
+    assert!(shown.attributes_cut && !shown.aliases_cut && !shown.contradictions_cut);
     let named: Vec<&str> = shown
         .attributes
         .iter()
