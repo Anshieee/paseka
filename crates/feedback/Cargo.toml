@@ -13,6 +13,7 @@ build = "../pack_relocs.rs"
 paseka-contracts.workspace = true
 regex-lite.workspace = true
 rusqlite.workspace = true
+rustix = { workspace = true, features = ["process"] }
 serde_json.workspace = true
 sha2.workspace = true
 # ADR-0137: the uploader binary paseka-feedback-upload only (src/bin/); the ADR-0015 stack of

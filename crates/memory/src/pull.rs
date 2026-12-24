@@ -8,6 +8,8 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use rustix::net::sockopt::socket_peercred;
+
 use crate::archive::{self, Archive, Item, Page, Skip};
 use crate::wire::c6::{Error as WireError, RawMessage, RawSessionsPage, RawSessionsQuery};
 
@@ -29,6 +31,13 @@ const CHUNK: usize = 8 * 1024;
 pub enum Error {
     /// The engine's socket failed or missed the deadline.
     Io(io::Error),
+    /// The socket's server runs as another uid; nothing was sent.
+    PeerUid {
+        /// The uid the engine must run as.
+        expected: u32,
+        /// The server's uid.
+        actual: u32,
+    },
     /// The engine answered something other than a C6 `200` page.
     Answer(String),
     /// A page breaks the C6 shape the engine always sends.
@@ -41,6 +50,10 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "engine.c6_socket: {e}"),
+            Self::PeerUid { expected, actual } => write!(
+                f,
+                "engine.c6_socket: the engine runs as uid {actual}, expected {expected}"
+            ),
             Self::Answer(why) => write!(f, "engine.c6_socket: {why}"),
             Self::Malformed(why) => write!(f, "raw_sessions page: {why}"),
             Self::Archive(e) => write!(f, "archive: {e}"),
@@ -60,14 +73,20 @@ impl From<io::Error> for Error {
 #[derive(Clone, Debug)]
 pub struct Engine {
     socket: PathBuf,
+    uid: u32,
     timeout: Duration,
 }
 
 impl Engine {
-    /// The engine at `socket`; every exchange has `timeout` from connect to the last byte.
+    /// The engine at `socket`, which must run as `uid`; every exchange has `timeout` from connect
+    /// to the last byte.
     #[must_use]
-    pub const fn new(socket: PathBuf, timeout: Duration) -> Self {
-        Self { socket, timeout }
+    pub const fn new(socket: PathBuf, uid: u32, timeout: Duration) -> Self {
+        Self {
+            socket,
+            uid,
+            timeout,
+        }
     }
 
     /// The `raw_sessions` page after `cursor`.
@@ -90,10 +109,21 @@ impl Engine {
         serde_json::from_slice(&answer).map_err(|e| Error::Malformed(e.to_string()))
     }
 
-    /// Sends `POST /v1/<method>` with `body` and reads the status and body of the answer.
+    /// Checks the server's `SO_PEERCRED` uid, sends `POST /v1/<method>` with `body` and reads the
+    /// status and body of the answer.
     fn exchange(&self, method: &str, body: &[u8]) -> Result<(u16, Vec<u8>), Error> {
         let deadline = Instant::now() + self.timeout;
         let mut stream = UnixStream::connect(&self.socket)?;
+        let actual = socket_peercred(&stream)
+            .map_err(io::Error::from)?
+            .uid
+            .as_raw();
+        if actual != self.uid {
+            return Err(Error::PeerUid {
+                expected: self.uid,
+                actual,
+            });
+        }
         stream.set_write_timeout(Some(self.timeout))?;
         let mut request = format!(
             "POST /v1/{method} HTTP/1.1\r\nContent-Type: application/json\r\n\

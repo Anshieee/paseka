@@ -163,7 +163,7 @@ fn serve(settings: &Settings) -> String {
         Ok(listener) => listener,
         Err(e) => return format!("{}: {e}", settings.socket.display()),
     };
-    let engine = Engine::new(settings.engine.clone(), TIMEOUT);
+    let engine = Engine::new(settings.engine.clone(), uid, TIMEOUT);
     let mut server = Server::new(archive, engine, uid, TIMEOUT);
     server.pull();
     let mut out = std::io::stdout().lock();
