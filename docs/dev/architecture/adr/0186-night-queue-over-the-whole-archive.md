@@ -205,6 +205,18 @@ bounds what a night reads and changes nothing else. The template of a new instal
      in nearly the same words once (60% of the word stems and at least four in common), and every run counts them again at its end. The ledger keeps each
      person's proposed facts by type: the dossier's split. Duplicates and changes within a
      dossier then go to the judge like any other entity's.
+   - *The owner's changing state.* A fact about the owner is lasting or a changing state by the
+     whole words of its `attribute`, then by its `type`. A lasting word (birthday, birth, name,
+     education, degree, citizenship and the like) decides first, so `birth_city` is lasting
+     whatever its type; then a changing word (city, address, employer, job, position, role, level
+     and the like) makes it a changing state; with neither, the type `preference` or `state`
+     does. Any other fact is proposed as it is. A changing state is dated by its statement, not by
+     its `valid_from`: the time of its message in stage c, and in stage a the proposal's
+     `observed_at`, else the record's `written_at`. One stated over two years ago with no end
+     given ends two years after the statement, or after its start when that is later, and keeps
+     the start it was given; a given end stays. Its confidence falls with the statement's age as
+     a person's does. The report counts the facts given an end in `owner_aged`, beside
+     `people_aged`.
    - *Labels for every group.* Full cards of the groups of 300 tokens or more until 8% of the
      budget, then short cards (key, size, owner's share, years, one sample of 120 characters,
      80 a call) of every group left until 12%, then any group still without a label takes the

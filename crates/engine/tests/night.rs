@@ -27,13 +27,16 @@
 //! garden answer over the client's body limit ending its stage alone; and the facts a night
 //! defers, counted as it ends and judged by the next one before it extracts, on the extraction's
 //! money once the judge's own is spent; and the budget of stages a and c without `max_usd`, a share
-//! of the weekly limit of synthetic subscriptions, with its source in the summary and the report.
+//! of the weekly limit of synthetic subscriptions, with its source in the summary and the report;
+//! and what the owner said years ago, in the workspace-built `paseka-garden serve`: a changing state
+//! history with an end, a lasting fact current.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod fake_archive;
 mod fake_gateway;
 mod fake_limits;
+mod real_garden;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -49,6 +52,7 @@ use fake_gateway::{
 };
 use fake_limits::{DAY, Route, Subscriptions, login, store_estimate, weekly};
 use paseka_engine::config::Config;
+use paseka_engine::garden;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::unix_now;
 use paseka_engine::night::budget::Source;
@@ -58,6 +62,7 @@ use paseka_engine::night::{self, Options, Pass, PassTotals, Settings, Stage, Sto
 use paseka_engine::weekly_limit::FILE as WEEKLY_LIMITS;
 use paseka_engine::wire::c4g::StopReason;
 use paseka_engine::wire::{c7, c10};
+use real_garden::Garden;
 use serde_json::{Value, json};
 
 /// One seedbed record of the fake garden.
@@ -2562,6 +2567,175 @@ fn a_person_gets_a_card_when_close_or_when_enough_facts_gathered() {
     assert_eq!(people["di example"]["why"], "facts");
     assert_eq!(people["di example"]["proposed"]["relation"], 2);
     assert_eq!(people["di example"]["proposed"]["preference"], 1);
+}
+
+/// Seconds from an old statement of a changing state to the end the night gives it.
+const STALE: u32 = 63_115_200;
+
+/// A candidate about the owner that sets `attribute`, without a stage's own keys.
+fn of_owner(attribute: &str, fact: &str) -> Value {
+    json!({"entity": "Owner", "kind": "person", "fact": fact, "attribute": attribute,
+        "confidence": 0.9, "about": "owner"})
+}
+
+#[test]
+fn stage_a_ends_an_old_changing_state_of_the_owner_two_years_after_the_record() {
+    let (written, said) = (1_700_000_000_u32, 1_500_000_000_u32);
+    let answer = json!({"records": [
+        {"ref": "seed:1", "candidates": [of_owner("employer", "The owner works at Initech."),
+            of_owner("birthday", "The owner's birthday is 2 June.")]},
+        {"ref": "seed:2", "candidates": [of_owner("home_city", "The owner lives in Town 1.")]}]});
+    let rig = Rig::new(vec![turn(&answer.to_string(), 500, 100)], Vec::new());
+    seed(&rig.state, "I work at Initech; born on 2 June.", "c8:1");
+    seed(&rig.state, "I live in Town 1.", "c8:2");
+    rig.state.lock().unwrap().seeds[1].candidate.observed_at = Some(f64::from(said));
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let state = rig.state.lock().unwrap();
+    let ends: Vec<Option<f64>> = state
+        .seeds
+        .iter()
+        .flat_map(|s| s.done.as_ref().unwrap())
+        .map(|c| c.valid_to)
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            Some(f64::from(written + STALE)),
+            None,
+            Some(f64::from(said + STALE))
+        ]
+    );
+    assert_eq!((totals.owner_aged, totals.people_aged), (2, 0));
+    assert_eq!(
+        report(path.as_ref().unwrap()).last().unwrap()["owner_aged"],
+        2
+    );
+}
+
+/// The Unix time `days` before now.
+fn ago(days: u32) -> u32 {
+    u32::try_from(unix_now()).unwrap() - days * 86_400
+}
+
+/// A rig of stage c over `entries` whose garden is the daemon of this build.
+fn real_garden_rig(
+    script: Vec<Answer>,
+    entries: &fake_archive::Entries,
+) -> (Rig, Settings, Garden) {
+    let rig = Rig::with_archive(script, archive_over(entries, Vec::new()));
+    let daemon = Garden::start(&rig.dir, "");
+    let mut settings = rig.settings();
+    settings.garden = Some(rig.dir.path("garden.sock"));
+    (rig, settings, daemon)
+}
+
+/// A stage c answer stating `facts` of the owner, attribute and text, in message 1.
+fn owner_said(facts: &[(&str, &str)]) -> Answer {
+    let candidates: Vec<Value> = facts
+        .iter()
+        .map(|(attribute, fact)| {
+            let mut candidate = of_owner(attribute, fact);
+            candidate["message"] = 1.into();
+            candidate
+        })
+        .collect();
+    let answer = json!({"summary": "The owner spoke of themself.", "candidates": candidates});
+    turn(&answer.to_string(), 500, 100)
+}
+
+/// The facts the real garden of `rig` finds for `q` now.
+fn found_now(rig: &Rig, q: &str) -> Vec<String> {
+    garden::Client::new(rig.dir.path("garden.sock"))
+        .search(&c7::SearchRequest {
+            q: q.to_owned(),
+            k: Some(10),
+            as_of: None,
+            private: Some(true),
+            no_miss: Some(true),
+            view: None,
+        })
+        .unwrap()
+        .facts
+        .into_iter()
+        .map(|f| f.fact)
+        .collect()
+}
+
+/// The versions the real garden of `rig` believes, with their start and end, by start: C7 answers
+/// a past time only with what the garden knew then, so they are read from its store.
+fn believed(rig: &Rig) -> Vec<(String, u32, Option<u32>)> {
+    let store = rusqlite::Connection::open(rig.dir.path("garden.sqlite3")).unwrap();
+    let mut rows = store
+        .prepare(
+            "SELECT text, valid_from, valid_to FROM facts WHERE superseded_at IS NULL
+             ORDER BY valid_from, text",
+        )
+        .unwrap();
+    rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn what_the_owner_said_years_ago_is_history_when_it_changes_and_current_when_it_lasts() {
+    let (work, birthday) = (
+        "The owner works at Initech.",
+        "The owner's birthday is 2 June.",
+    );
+    let at = ago(5 * 365);
+    let text = "I work at Initech and was born on 2 June.";
+    let entries = fake_archive::entries(
+        "old-runtime",
+        vec![entry(1, "s-1/m-1", "user", f64::from(at), text)],
+    );
+    let script = vec![owner_said(&[("employer", work), ("birthday", birthday)])];
+    let (rig, settings, _daemon) = real_garden_rig(script, &entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (totals.accepted, totals.digest, totals.owner_aged),
+        (2, 0, 1)
+    );
+    assert_eq!(found_now(&rig, "Initech birthday"), [birthday]);
+    assert_eq!(
+        believed(&rig),
+        [
+            (work.to_owned(), at, Some(at + STALE)),
+            (birthday.to_owned(), at, None)
+        ]
+    );
+}
+
+#[test]
+fn of_two_values_the_owner_stated_within_two_years_the_newer_is_current_in_either_order() {
+    let old = (ago(900), "The owner works at Initech.");
+    let new = (ago(600), "The owner works at Globex.");
+    for read in [[old, new], [new, old]] {
+        let mut nights = (1u64..).zip(read).map(|(n, (at, fact))| {
+            let text = format!("Night {n}. {fact}");
+            entry(n, &format!("s-{n}/m-1"), "user", f64::from(at), &text)
+        });
+        let entries = fake_archive::entries("old-runtime", nights.by_ref().take(1).collect());
+        let script = read.map(|(_, fact)| owner_said(&[("employer", fact)]));
+        let (rig, settings, _daemon) = real_garden_rig(script.into(), &entries);
+        for _ in read {
+            let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+            assert_eq!(stop, Stop::Done);
+            assert_eq!((totals.accepted, totals.digest), (1, 0), "{read:?}");
+            grow(&entries, "old-runtime", nights.by_ref().collect());
+        }
+        assert_eq!(found_now(&rig, "Initech Globex"), [new.1], "{read:?}");
+        assert_eq!(
+            believed(&rig),
+            [
+                (old.1.to_owned(), old.0, Some(new.0)),
+                (new.1.to_owned(), new.0, None)
+            ],
+            "{read:?}"
+        );
+    }
 }
 
 /// When the archive does not fit the budget every group with kept text gets a label: a full
