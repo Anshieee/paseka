@@ -1766,6 +1766,7 @@ fn every_source_packs_a_groups_small_units_into_one_call() {
     let mut settings = rig.settings();
     settings.sources = vec!["*".to_owned()];
     settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    settings.max_tokens = 5 * night::PACK_ANSWER_TOKENS;
     let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
     assert_eq!(rig.turns(), 1, "five small units, one call");
@@ -1790,6 +1791,87 @@ fn every_source_packs_a_groups_small_units_into_one_call() {
         serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("queue.json")).unwrap())
             .unwrap();
     assert_eq!(queue["units_done"], 5);
+}
+
+/// A pack holds no more units than their answers fit `max_tokens`, at
+/// [`night::PACK_ANSWER_TOKENS`] each: with the default 8,192 two (#1097).
+#[test]
+fn a_pack_holds_only_the_units_whose_answers_fit_max_tokens() {
+    let rig = Rig::new(Vec::new(), conversations(1, 5));
+    parallel_model(&rig.gateway, 2_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    assert_eq!(settings.max_tokens, night::DEFAULT_MAX_TOKENS);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let units: Vec<usize> = rig
+        .gateway
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/model/turn")
+        .map(|r| turn_texts(r).1.matches("\nUnit: c-1/s-").count())
+        .collect();
+    assert_eq!(units, vec![2, 2, 1]);
+    assert_eq!(totals.sessions, 5);
+}
+
+/// The answer to a pack hits `max_tokens`: the pack is not sent again as it was, its units go
+/// one call each in the same run, and every one is done (#1097).
+#[test]
+fn a_pack_whose_answer_hits_max_tokens_is_split_into_its_units() {
+    let rig = Rig::new(Vec::new(), conversations(1, 4));
+    rig.gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(|request| {
+            let (_, prompt) = turn_texts(request);
+            if prompt.contains("short units of the group") {
+                let mut bytes = STREAM_HEAD.to_vec();
+                for event in [
+                    route(),
+                    text("{\"summary\": \"Four"),
+                    usage_of(2_000, 8_192),
+                    stop(StopReason::MaxTokens),
+                ] {
+                    bytes.extend(chunk(&line(&event)));
+                }
+                bytes.extend_from_slice(b"0\r\n\r\n");
+                return bytes;
+            }
+            let answer = json!({"summary": "A conversation.", "candidates": [
+                {"entity": "Ada Example", "kind": "person", "fact": town_of(&prompt),
+                 "message": 1, "confidence": 0.9, "about": "person"}]});
+            streamed(&answer.to_string(), 500)
+        }),
+    );
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    settings.max_tokens = 4 * night::PACK_ANSWER_TOKENS;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let units: Vec<usize> = rig
+        .gateway
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/model/turn")
+        .map(|r| turn_texts(r).1.matches("\nUnit: c-1/s-").count())
+        .collect();
+    assert_eq!(
+        units,
+        vec![4, 1, 1, 1, 1],
+        "the pack once, then each unit alone"
+    );
+    assert_eq!((totals.sessions, totals.split, totals.malformed), (4, 1, 0));
+    assert_eq!(forest_puts(&rig.archive).len(), 4);
+    let lines: Vec<Value> = report(path.as_ref().unwrap())
+        .into_iter()
+        .filter(|l| l["type"] == "session")
+        .collect();
+    assert_eq!(lines[0]["outcome"], "split");
+    assert_eq!(lines[0]["units"], 4);
+    assert_eq!(lines[0]["why"], "the answer hit max_tokens");
+    assert_eq!(lines.iter().filter(|l| l["outcome"] == "done").count(), 4);
 }
 
 /// Two parallel callers propose the same fact in different words: the callers only call the
@@ -4761,6 +4843,7 @@ fn a_dry_run_of_the_queue_counts_what_the_run_then_sends_and_writes_nothing() {
     let entries = fake_archive::entries("chats", conversations(2, 3));
     let (rig, mut settings) = queue_rig(&entries);
     settings.pack_tokens = 8_000;
+    settings.max_tokens = 3 * night::PACK_ANSWER_TOKENS;
     let counts = |line: &Value| {
         ["items", "sessions", "messages", "calls"].map(|key| line[key].as_u64().unwrap())
     };

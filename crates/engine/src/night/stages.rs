@@ -203,7 +203,8 @@ pub struct Totals {
     pub labelled_groups: u64,
     /// Seedbed records left unprocessed for the next night.
     pub left: u64,
-    /// Seedbed batches split in two after their answer hit `max_tokens`.
+    /// Seedbed batches split in two, and stage c packs split into their units, after their
+    /// answer hit `max_tokens`.
     pub split: u64,
     /// Forget queue rows taken.
     pub forget_rows: u64,
