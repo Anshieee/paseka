@@ -3188,18 +3188,22 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         done = as_account(*command) if user else sudo(*command)
         return dict(x.split("=", 1) for x in done.stdout.splitlines() if "=" in x)
 
-    def drained_around_qb(since: int) -> str:
+    def drained_around_qb(since: int, gateway: bool = True) -> str:
         """The account's engine stopped after ``since`` (CLOCK_MONOTONIC, µs), before the restart
         of its qb gateway and, when it was restarted, of qbd began, and started again only once
-        they were up; it runs."""
+        they were up; it runs. Without ``gateway``, for a run that changed only qbd.toml, qbd was
+        restarted and the gateway was not."""
         engine = unit_times("paseka-engine.service", True)
         stopped = int(engine.get("InactiveEnterTimestampMonotonic", "0"))
         started = int(engine.get("InactiveExitTimestampMonotonic", "0"))
         if engine.get("ActiveState") != "active" or not since < stopped <= started:
             raise Failure(f"the engine did not stop and start again in the run: {engine}")
-        restarted = {"qb-gateway.service": unit_times("qb-gateway.service", True)}
+        own = unit_times("qb-gateway.service", True)
+        restarted = {"qb-gateway.service": own} if gateway else {}
+        if not gateway and int(own.get("ActiveExitTimestampMonotonic", "0")) > since:
+            raise Failure(f"the run that changed only qbd.toml restarted the gateway: {own}")
         qbd = unit_times("qbd.service", False)
-        if int(qbd.get("ActiveExitTimestampMonotonic", "0")) > since:
+        if not gateway or int(qbd.get("ActiveExitTimestampMonotonic", "0")) > since:
             restarted["qbd.service"] = qbd
         for unit, times in restarted.items():
             down = int(times.get("ActiveExitTimestampMonotonic", "0"))
@@ -3338,7 +3342,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         """Over qb_edited's install, a qbd.toml of an earlier release that the owner edited: a
         rerun moves that release's two default models to the latest of their families in place,
         says that a model id is a pin from then on, keeps every other byte and the file before as
-        a backup, and restarts qb. ``--claude-opus ID`` pins that model in the edited file, the
+        a backup, and restarts qbd. ``--claude-opus ID`` pins that model in the edited file, the
         gateway's ladder names it and a rerun without the flag keeps it. In a file as the script
         wrote it the flag gives the release's file with that pin, and ``latest`` undoes it. The 5.6
         ids the release before this one wrote move in a file it wrote and stay in an edited one."""
@@ -3381,7 +3385,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if not any(root_read(p) == edited for p in backups) or \
                 not any(x.startswith(f"{said}; the file before is {conf}.bak.") for x in done.stdout.splitlines()):
             raise Failure(f"no backup of the edited file among {backups}, or no line on it: {done.stdout[-1500:]}")
-        order = drained_around_qb(since)
+        order = drained_around_qb(since, gateway=False)
 
         rerun("--claude-opus", "claude-opus-5-5")
         pinned = moved.replace('family = "opus", version = "latest"', pin["MAIN_MODEL"])
