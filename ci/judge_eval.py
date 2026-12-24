@@ -15,7 +15,9 @@ It calls a model, so it is never a required check: the workflow ``judge-eval.yml
 ``--claude`` on demand, weekly and on pull requests that touch the judge, when a Claude
 credential is set (``docs/dev/runbooks/night-gardener.md`` section 6). Give it one endpoint:
 
-- ``--gateway SOCKET --route ALIAS``: the qb gateway (C4G) the night uses; qb holds the keys.
+- ``--gateway SOCKET --route ALIAS``: the qb gateway (C4G) the night uses; qb holds the keys. A
+  turn the gateway refuses with a retryable error (an overload, a rate limit) is asked again after
+  its ``retry_after``, at most ``C4G_TRIES`` times; ``usage.retries`` counts these.
 - ``--openai-url URL --model NAME``: any OpenAI-compatible chat completions endpoint, the key
   in the environment variable ``JUDGE_EVAL_API_KEY``.
 - ``--claude [--model ALIAS] [--claude-bin PATH]``: the Claude Code CLI in headless mode, on
@@ -262,6 +264,44 @@ class Reply:
         self.cost_usd = cost_usd
 
 
+class Busy(Exception):
+    """A gateway error it says may be asked again, `after` seconds from now at the earliest."""
+
+    def __init__(self, error: dict) -> None:
+        super().__init__(f"gateway error: {error}")
+        self.after = float(error.get("retry_after") or 0)
+
+
+C4G_TRIES = 8
+
+
+def patient(call, usage: dict, sleep):
+    """`call` asked again while it is Busy: after 2, 4, ... at most 60 s, or its `retry_after`
+    when that is longer. The last error passes. Counts into `usage["retries"]`."""
+    def asked(system: str, prompt: str) -> Reply:
+        for n in range(1, C4G_TRIES + 1):
+            try:
+                return call(system, prompt)
+            except Busy as e:
+                if n == C4G_TRIES:
+                    raise
+                wait = max(min(60.0, 2.0 ** n), e.after)
+                print(f"judge eval: {e}; again in {wait:g} s", file=sys.stderr)
+                usage["retries"] += 1
+                sleep(wait)
+        raise AssertionError("unreachable")
+    return asked
+
+
+def gateway_error(status: str, error) -> Exception:
+    """Busy for an error that says it is retryable, but a used-up quota, which outlasts any wait
+    here, and every other error is a RuntimeError."""
+    if (isinstance(error, dict) and error.get("retryable") is True
+            and error.get("class") != "quota_exhausted"):
+        return Busy(error)
+    return RuntimeError(f"gateway {status}: {str(error)[:300]}")
+
+
 def c4g_call(path: str, route: str, system: str, prompt: str, max_tokens: int,
              timeout: float) -> Reply:
     """One C4G turn on the qb gateway's Unix socket: chunked NDJSON events."""
@@ -282,7 +322,11 @@ def c4g_call(path: str, route: str, system: str, prompt: str, max_tokens: int,
     head, _, rest = raw.partition(b"\r\n\r\n")
     status = head.split(b" ", 2)[1] if head else b"0"
     if status != b"200":
-        raise RuntimeError(f"gateway {status.decode()}: {rest[:300]!r}")
+        try:
+            error = json.loads(rest)["error"]
+        except (ValueError, KeyError, TypeError):
+            error = rest
+        raise gateway_error(status.decode(), error)
     stream = b""
     while rest:
         size_line, _, rest = rest.partition(b"\r\n")
@@ -303,7 +347,7 @@ def c4g_call(path: str, route: str, system: str, prompt: str, max_tokens: int,
             tokens_in = u["input"] + u.get("cache_read", 0) + u.get("cache_write", 0)
             tokens_out = u["output"]
         elif kind == "error":
-            raise RuntimeError(f"gateway error event: {event.get('error')}")
+            raise gateway_error("error event", event.get("error"))
     return Reply(text, tokens_in, tokens_out, model)
 
 
@@ -541,7 +585,7 @@ def summary_md(result: dict) -> str:
 
 
 def run(cases: list[dict], call, per_call: int,
-        save_raw: Path | None = None) -> tuple[dict, list[dict], dict]:
+        save_raw: Path | None = None, sleep=time.sleep) -> tuple[dict, list[dict], dict]:
     """Sends every batch through `call(system, prompt) -> Reply`, asking a malformed answer
     once more; the verdicts by ref (None for an unscored case), one record per case and the
     usage. With `save_raw`, the raw replies of a call with a malformed attempt or a dropped
@@ -551,7 +595,8 @@ def run(cases: list[dict], call, per_call: int,
     records: list[dict] = []
     usage = {"calls": 0, "failed_calls": 0, "cases_failed": 0, "cases_dropped": 0,
              "calls_with_drops": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0,
-             "model": None}
+             "model": None, "retries": 0}
+    call = patient(call, usage, sleep)
     for number, batch in enumerate(batches(cases, per_call)):
         prompt = render(batch)
         verdicts, dropped, why, attempts = None, {}, None, []
@@ -682,6 +727,27 @@ def self_test() -> int:
     said, _, usage = run(SAMPLE, scripted(lambda _rows: "no json"), 25)
     check(usage["calls"] == 2 and usage["failed_calls"] == 1 and usage["cases_failed"] == 3
           and score(SAMPLE, said)["scored"] == 0, f"a malformed judge: {usage}")
+
+    # A busy gateway: a retryable error is asked again, another one ends the run.
+    busy = {"class": "overloaded", "retryable": True, "retry_after": 5, "message": "busy"}
+    left, waits = [2], []
+
+    def crowded(system: str, prompt: str) -> Reply:
+        if left[0]:
+            left[0] -= 1
+            raise gateway_error("error event", busy)
+        return scripted(gold_items)(system, prompt)
+    said, _, usage = run(SAMPLE, crowded, 25, sleep=waits.append)
+    check((usage["calls"], usage["retries"], waits, score(SAMPLE, said)["scored"])
+          == (1, 2, [5.0, 5.0], 3), f"a busy gateway: {usage}, waits {waits}")
+    left, waits = [C4G_TRIES], []
+    try:
+        run(SAMPLE, crowded, 25, sleep=waits.append)
+        check(False, "a gateway that stays busy did not end the run")
+    except Busy:
+        check(len(waits) == C4G_TRIES - 1, f"a gateway that stays busy: waits {waits}")
+    for error in ({**busy, "retryable": False}, {**busy, "class": "quota_exhausted"}, b"no"):
+        check(type(gateway_error("503", error)) is RuntimeError, f"{error!r} would be asked again")
 
     # The reading of answers, as night::judge::parse: per fact, in a fence or prose.
     batch = SAMPLE
