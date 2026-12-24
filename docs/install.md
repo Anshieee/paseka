@@ -21,6 +21,9 @@ gh attestation verify <asset> --repo pasekahq/paseka \
   --signer-workflow pasekahq/paseka/.github/workflows/release.yml
 ```
 
+`gh attestation` needs `gh` 2.49 or newer; Ubuntu 24.04 packages 2.45, so take a newer one from
+[cli/cli](https://github.com/cli/cli/releases).
+
 On a fresh Ubuntu 24.04 host, as root, one command installs the newest stable release for the account
 that owns the deployment (`deploy/bootstrap.sh`, ADR-0114); put the account's name for `<account>`
 (from an account with sudo, pipe into `sudo sh -s -- --user <account>` instead):
@@ -178,6 +181,9 @@ mkdir <release-dir> && tar -xzf <download-dir>/paseka-x86_64-unknown-linux-musl.
 <checkout>/deploy/install.sh --verify <release-dir>
 <checkout>/deploy/install.sh <release-dir>
 ```
+
+An older `gh`, such as Ubuntu 24.04's, downloads only after `gh auth login`. Without `gh`, take the
+files from `https://github.com/pasekahq/paseka/releases/download/<tag>/<asset>`.
 
 A commit without a tag installs from its CI run instead: [docs/dev/release.md](dev/release.md#installing-a-commit-without-a-tag).
 
@@ -450,7 +456,8 @@ small request, switches when that answers, and goes back to the version before w
 refuses turns; each of these is a line of `journalctl --user -u qb-gateway`. Neither a new release
 of paseka nor an edit is needed.
 
-To stay on one version, pin it: run the install again as root with
+To stay on one version, pin it (only in releases newer than v0.1.3, which refuses these
+flags): run the install again as root with
 `--claude-opus claude-opus-5-5` (or `--claude-sonnet <id>`), or write `model = "<id>"` on the step in
 `/etc/qb/qbd.toml` yourself and restart `qbd`. Every later run keeps the pin and says so, and
 `--claude-opus latest` undoes it.
@@ -511,7 +518,8 @@ table as `paseka doctor`'s `hive` line prints it and restart `paseka-hive.servic
 
 To turn the hive on by hand, write `~/.config/paseka/hive.toml` from
 `~/.local/share/paseka/hive/current/config.example.toml`: every deployment key there has a synthetic
-value to replace, and `hive-py/AGENTS.md` ("Config") lists them. Then run the bootstrap command
+value to replace, and `hive-py/AGENTS.md` ("Config") lists them. Its `[texts]` paths are relative to
+`hive.toml`, so copy the directory `texts/` beside the example too. Then run the bootstrap command
 again. While `hive.toml` exists it enables and starts the dispatcher `paseka-hive.service` and the
 timers of the daily steward `paseka-hive-steward.timer` (07:30 host time) and of the worktree
 rotation `paseka-hive-rotation.timer` (every 4 hours from 07:10). With `install.sh` alone:

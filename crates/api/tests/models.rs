@@ -351,6 +351,7 @@ fn bed(edit: bool, bearer: bool, qb: bool) -> Bed {
         day_start: None,
         hive: None,
         engine: None,
+        garden: None,
         qb: qb.then(|| Qb {
             gateway: gateway_socket.clone(),
             qbd: qbd_socket.clone(),

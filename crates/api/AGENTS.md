@@ -48,6 +48,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - **The goals** (ADR-0189 section 3): `/api/goals` passes the host's `aims_heads`, `aim_get`, `aim_state` and `aim_edit`
   through unchanged; the routes and bodies are in ADR-0130 section 4. A change's cause is always the actor `owner`, never
   taken from the body; the host checks values, unknown ids and changes that change nothing.
+- **The people** (ADR-0130 section 4): with `garden.socket` set, `src/people.rs` asks the garden's C7 `people`, `person`,
+  `person_facts` and `person_important` for `GET /api/people`, `GET /api/people/<id>`, `GET /api/people/<id>/facts` and
+  `POST /api/people/<id>/important`. An answer is checked against C7 and goes on unchanged, a refusal with C7's code; a
+  garden that is off, refuses or does not answer is never an empty list.
 - **The hive** (ADR-0130 section 8, ADR-0145): with `hive_mcp.hive_command` and `hive_mcp.hive_config`
   set, `src/board/reader.rs` reads the hive only through its long-lived reader `<hive_command> reader`
   (argv, never a shell, cleared environment, `HIVE_CONFIG`), started once and asked over its
@@ -64,8 +68,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   columns into five and writes every time as the install's wall time.
 - **The core's prompts** (ADR-0138): with `engine.c6_socket` set, `src/engine.rs` asks the
   engine's C6 `core_prompts`, `core_prompt`, `core_prompt_set`, `core_prompt_restore` and
-  `core_prompt_decide`, one request per connection after the engine's `SO_PEERCRED` uid is checked
-  against its own; the engine keeps the store, this daemon checks each answer against C6 and adds
+  `core_prompt_decide`; the engine keeps the store, this daemon checks each answer against C6 and adds
   only `at_local`. The owner's edits need no confirmation; the agent's proposals wait on Home
   (`prompt_proposals`) and are confirmed or rejected only here.
 - **The day summary** (ADR-0188 section 7): `GET /api/days/<day>/summary` asks the engine's C6
@@ -81,6 +84,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   field by field from the contract types: names, models, efforts, states, shares and wall times,
   never a credential path, key, token, bearer or amount of money. `api.models_edit = false`
   refuses the switch before the engine is asked.
+- **The engine's and the garden's sockets** share one transport, `src/unix_http.rs`: one request per connection, sent
+  after the daemon's `SO_PEERCRED` uid is checked against this process's own, with a deadline and a bound of bytes.
 - Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`, `rustix`
   (`net`, for `SO_PEERCRED`, ADR-0138), `miniz_oxide` (deflate for gzip, ADR-0146) and
   `paseka-dashboard` (the client's files, ADR-0196). No HTTP framework, async runtime or TLS

@@ -5,12 +5,10 @@
 
 mod common;
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::net::UnixListener;
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 use common::Scratch;
+use common::bed::fake_daemon;
 use paseka_api::config::Settings;
 use paseka_api::engine::{self, Engine};
 use paseka_api::host::{Refusal, Socket};
@@ -73,6 +71,7 @@ fn server(dir: &Scratch, engine: Option<Box<dyn Engine>>) -> Server {
         day_start: None,
         hive: None,
         engine: None,
+        garden: None,
         qb: None,
         aims_run: None,
     };
@@ -276,56 +275,11 @@ fn home_lists_the_agents_proposals_and_without_an_engine_the_routes_are_unavaila
     assert_eq!(session["core_prompts"], false);
 }
 
-/// A fake engine socket: answers each request with `status` and `answer` and keeps the request
-/// line and body.
-fn fake_engine(
-    path: &std::path::Path,
-    status: &'static str,
-    answer: Value,
-) -> Arc<Mutex<Vec<(String, Value)>>> {
-    let listener = UnixListener::bind(path).unwrap();
-    let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-    let kept = Arc::clone(&seen);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(&stream);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let mut length = 0;
-            loop {
-                let mut header = String::new();
-                reader.read_line(&mut header).unwrap();
-                if header == "\r\n" {
-                    break;
-                }
-                if let Some(n) = header.to_ascii_lowercase().strip_prefix("content-length: ") {
-                    length = n.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            kept.lock().unwrap().push((
-                line.trim_end().to_owned(),
-                serde_json::from_slice(&body).unwrap(),
-            ));
-            let out = answer.to_string();
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
-                out.len()
-            )
-            .unwrap();
-        }
-    });
-    seen
-}
-
 #[test]
 fn the_c6_client_posts_one_request_and_reads_the_answer_or_the_error() {
     let dir = Scratch::new();
     let ok_socket = dir.0.join("ok.sock");
-    let seen = fake_engine(&ok_socket, "200 OK", json!({"prompts": []}));
+    let seen = fake_daemon(&ok_socket, |_, _| ("200 OK", json!({"prompts": []})));
     let answer = engine::Socket::new(&ok_socket)
         .call("core_prompts", &json!({}))
         .unwrap();
@@ -336,11 +290,12 @@ fn the_c6_client_posts_one_request_and_reads_the_answer_or_the_error() {
     );
 
     let missing = dir.0.join("missing.sock");
-    fake_engine(
-        &missing,
-        "404 Not Found",
-        json!({"code": "not_found", "message": "no core prompt has the id x"}),
-    );
+    fake_daemon(&missing, |_, _| {
+        (
+            "404 Not Found",
+            json!({"code": "not_found", "message": "no core prompt has the id x"}),
+        )
+    });
     let refused = engine::Socket::new(&missing)
         .call("core_prompt", &json!({"id": "x"}))
         .unwrap_err();

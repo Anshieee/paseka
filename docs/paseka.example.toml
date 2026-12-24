@@ -192,7 +192,8 @@ redact_secrets = true
 # `garden_propose` and the facts recalled for an owner turn, `pointers_deadline_ms` for the deadline
 # of that recall, a `search` call (milliseconds above 0, at most 5000, default 750; a later answer
 # starts the turn without the facts, ADR-0107, ADR-0156), and `core_file` and `core_char_limit` for
-# the core profile block that ends the system prompt (ADR-0077).
+# the core profile block that ends the system prompt (ADR-0077). paseka-api reads `socket` for the
+# people (ADR-0130).
 [garden]
 store = "/srv/example/state/garden/garden.sqlite3"
 socket = "/run/example/garden.sock"
