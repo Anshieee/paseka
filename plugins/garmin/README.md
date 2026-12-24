@@ -17,7 +17,7 @@ setting `weight` is on, and the nights while `sleep` is. With none of them it ma
 answers zero counts. Per type the store keeps the last day fetched and whether its history was read.
 A sync reads the sync's days, widened for each type: - once, the first time the type is subscribed
 after the owner imported the history: its history, the last `history_days` of steps, workouts or
-nights, every weigh-in; - after the type went unread: from the day after its last fetched day, at
+nights, every weigh-in; - after the type went unread: from its last fetched day, read again, at
 most `history_days` back, in steps requests of at most 28 days, Garmin's pages of workouts and one
 nights request per date.
 
