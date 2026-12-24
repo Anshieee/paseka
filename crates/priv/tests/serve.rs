@@ -857,6 +857,27 @@ fn keeps_256_kib_of_output_without_max_output_bytes() {
 }
 
 #[test]
+fn the_reply_is_the_header_line_then_stdout_then_stderr() {
+    let d = Daemon::start_with(uid(), |_| {
+        "\n[[command]]\nid = \"both\"\nargv = [\"/bin/sh\", \"-c\", \"echo late >&2; echo early\"]\n"
+            .to_owned()
+    });
+    let (header, rest) = raw_with(
+        &d.socket(),
+        b"{\"op\":\"run\",\"id\":\"both\",\"args\":[]}\n",
+        &[],
+    );
+    assert_eq!(
+        (
+            header["stdout_bytes"].as_u64(),
+            header["stderr_bytes"].as_u64()
+        ),
+        (Some(6), Some(5))
+    );
+    assert_eq!(rest, b"early\nlate\n");
+}
+
+#[test]
 fn the_client_answers_help_and_version_only_before_a_command() {
     let version = Command::new(BIN).arg("--version").output().expect("client");
     assert_eq!(version.status.code(), Some(0), "{}", stderr(&version));
