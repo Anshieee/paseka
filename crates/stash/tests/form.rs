@@ -217,7 +217,7 @@ fn debug_names_the_type_without_the_value_or_the_token() {
     assert!(!shown.contains(&link.token), "{shown}");
     let payload = sealed(&link, "github_token", "CI pushes", "hidden-value");
     let shown = format!("{:?}", forms.open(&payload, now).unwrap());
-    assert!(shown.starts_with("Secret"), "{shown}");
-    assert!(shown.contains("github_token"), "{shown}");
-    assert!(!shown.contains("hidden-value"), "{shown}");
+    assert!(shown.starts_with("Secret"));
+    assert!(shown.contains("github_token"));
+    assert!(!shown.contains("hidden-value"));
 }
