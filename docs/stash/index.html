@@ -3,7 +3,7 @@
      button opens it as a Telegram Mini App with ?v=1&t=<token>&k=<server key>&l=<ru|en>. The value
      is sealed here to the server's one-time key (seal.mjs) and goes back through
      Telegram.WebApp.sendData; Telegram and GitHub Pages never see it. No analytics, no request
-     besides telegram-web-app.js. -->
+     besides telegram-web-app.js and the modules beside this page. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -62,6 +62,7 @@
 </form>
 <script type="module">
 import { seal, invalidField, MAX_PAYLOAD_BYTES } from './seal.mjs';
+import ru from './ru.mjs';
 
 const TEXTS = {
   en: {
@@ -83,25 +84,7 @@ const TEXTS = {
     tooLarge: 'Too large to send through Telegram; shorten the value or the comment.',
     failed: 'Could not encrypt the form. Send /secret to the bot again.',
   },
-  ru: {
-    title: 'Добавить секрет',
-    outside: 'Эта форма работает только из кнопки 🔐, которую бот paseka присылает после /secret.',
-    name: 'Имя',
-    nameHint: 'Буквы, цифры, _ . - (до 64), например github_token. Ассистент обращается к секрету как {{secret:ИМЯ}}.',
-    comment: 'Комментарий (необязательно)',
-    value: 'Значение',
-    show: 'Показать',
-    multi: 'Несколько строк',
-    valueHint: 'Шифруется здесь только для вашего сервера; ни Telegram, ни эта страница, ни ассистент его не видят.',
-    save: 'Сохранить',
-    bad: {
-      name: 'Имя: от 1 до 64 символов — буквы, цифры, _ . -',
-      comment: 'Комментарий длиннее 200 символов.',
-      value: 'Значение: от 1 до 2048 байт.',
-    },
-    tooLarge: 'Слишком много для отправки через Telegram; сократите значение или комментарий.',
-    failed: 'Не удалось зашифровать форму. Отправьте боту /secret ещё раз.',
-  },
+  ru,
 };
 
 const params = new URLSearchParams(location.search);

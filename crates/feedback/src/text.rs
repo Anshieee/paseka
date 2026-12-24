@@ -7,8 +7,12 @@ use std::collections::BTreeMap;
 use paseka_contracts::generated::c13;
 
 use crate::config::{Language, Settings, Share};
+use crate::locale::russian;
 use crate::store::Store;
 use crate::{batch, collect, report, unit};
+
+/// The Russian of the owner's texts, a locale file.
+const RU: &str = include_str!("text.ru.txt");
 
 /// The start of the line that stands for the unit failures' reports when the inbox cannot be read.
 pub const UNIT_UNREAD: &str = "unit failures could not be read: ";
@@ -60,65 +64,50 @@ pub fn summary(batch: &c13::Batch, sha256: &str, language: Language, to: Option<
         format!("{} – {}", h.period_from, h.period_to)
     };
     let short = &sha256[..8.min(sha256.len())];
-    match language {
-        Language::Ru => {
-            let mut parts = vec![
-                format!("{} ответов", c.turns),
-                format!("медленных {}", c.slow),
-            ];
-            if errors > 0 {
-                parts.push(format!("ошибок {errors} (чаще всего {top})"));
-            }
-            if n("stopped") > 0 {
-                parts.push(format!("вы остановили ответ {} раз", n("stopped")));
-            }
-            if n("reaction_negative") > 0 {
-                parts.push(format!("👎 {}", n("reaction_negative")));
-            }
-            if n("bug") > 0 {
-                parts.push(format!("/bug {}", n("bug")));
-            }
-            let ask = match to {
-                Some(host) => format!(
-                    "Отправить это на сервер разработчиков Пасеки ({host})? Его читают только разработчики; ничего не публикуется."
-                ),
-                None => "Отправить это разработчикам?".to_owned(),
-            };
-            format!(
-                "За {period} (UTC): {}. Случаев: {}.\n{ask} Здесь нет текстов, имён и ссылок; идентификатор установки {}.\nОтправить: /feedback send {short}\nНе отправлять: /feedback no {short}\nЧто внутри: paseka feedback preview --json\n",
-                parts.join(", "),
-                batch.cases.len() as u64 + batch.cases_dropped,
-                h.install_id,
-            )
-        }
-        Language::En => {
-            let mut parts = vec![format!("{} answers", c.turns), format!("{} slow", c.slow)];
-            if errors > 0 {
-                parts.push(format!("{errors} errors (mostly {top})"));
-            }
-            if n("stopped") > 0 {
-                parts.push(format!("you stopped a reply {} times", n("stopped")));
-            }
-            if n("reaction_negative") > 0 {
-                parts.push(format!("👎 {}", n("reaction_negative")));
-            }
-            if n("bug") > 0 {
-                parts.push(format!("/bug {}", n("bug")));
-            }
-            let ask = match to {
-                Some(host) => format!(
-                    "Send this to the Paseka developers' server ({host})? Only the developers read it; nothing is public."
-                ),
-                None => "Send this to the developers?".to_owned(),
-            };
-            format!(
-                "For {period} (UTC): {}. Cases: {}.\n{ask} No texts, names or links are in it; install id {}.\nSend: /feedback send {short}\nDon't send: /feedback no {short}\nWhat is inside: paseka feedback preview --json\n",
-                parts.join(", "),
-                batch.cases.len() as u64 + batch.cases_dropped,
-                h.install_id,
-            )
-        }
+    let say = |key, english| words(language, key, english);
+    let count = |key, english, n: u64| say(key, english).replace("{n}", &n.to_string());
+    let mut parts = vec![
+        count("turns", "{n} answers", c.turns),
+        count("slow", "{n} slow", c.slow),
+    ];
+    if errors > 0 {
+        parts.push(count("errors", "{n} errors (mostly {top})", errors).replace("{top}", top));
     }
+    if n("stopped") > 0 {
+        parts.push(count(
+            "stopped",
+            "you stopped a reply {n} times",
+            n("stopped"),
+        ));
+    }
+    if n("reaction_negative") > 0 {
+        parts.push(format!("👎 {}", n("reaction_negative")));
+    }
+    if n("bug") > 0 {
+        parts.push(format!("/bug {}", n("bug")));
+    }
+    let ask = match to {
+        Some(host) => say(
+            "to_host",
+            "Send this to the Paseka developers' server ({host})? Only the developers read it; nothing is public.",
+        )
+        .replace("{host}", host),
+        None => say("to_developers", "Send this to the developers?").to_owned(),
+    };
+    let cases = batch.cases.len() as u64 + batch.cases_dropped;
+    let first = say("period", "For {period} (UTC): {counts}. Cases: {cases}.")
+        .replace("{period}", &period)
+        .replace("{cases}", &cases.to_string())
+        .replace("{counts}", &parts.join(", "));
+    let privacy = say(
+        "privacy",
+        "No texts, names or links are in it; install id {id}.",
+    )
+    .replace("{id}", &h.install_id.to_string());
+    let send = say("send", "Send: /feedback send {hash}").replace("{hash}", short);
+    let no = say("no", "Don't send: /feedback no {hash}").replace("{hash}", short);
+    let inside = say("inside", "What is inside: paseka feedback preview --json");
+    format!("{first}\n{ask} {privacy}\n{send}\n{no}\n{inside}\n")
 }
 
 /// The answer of `digest`, the owner's `/feedback`: the pending batch's summary and the reports
@@ -156,20 +145,45 @@ pub fn digest(
 
 /// The owner's line for a document the intake took as `id` (ADR-0137).
 pub fn delivered(id: &str, language: Language) -> String {
-    match language {
-        Language::Ru => format!("Отправлено разработчикам Пасеки, номер {id}. Спасибо!\n"),
-        Language::En => format!("Sent to the Paseka developers, number {id}. Thank you!\n"),
-    }
+    let line = words(
+        language,
+        "delivered",
+        "Sent to the Paseka developers, number {id}. Thank you!",
+    );
+    format!("{}\n", line.replace("{id}", id))
 }
 
 /// The owner's line with the link that opens a public issue from a report.
 pub fn issue_link(url: &str, language: Language) -> String {
+    let line = words(
+        language,
+        "issue",
+        "To also open a PUBLIC GitHub issue (anyone can read it), open this link:",
+    );
+    format!("{line}\n{url}\n")
+}
+
+/// The text of `key` in `language`, whose English is `english`.
+fn words(language: Language, key: &str, english: &'static str) -> &'static str {
     match language {
-        Language::Ru => format!(
-            "Если хотите ещё и ПУБЛИЧНЫЙ issue на GitHub (его увидят все), откройте ссылку:\n{url}\n"
-        ),
-        Language::En => format!(
-            "To also open a PUBLIC GitHub issue (anyone can read it), open this link:\n{url}\n"
-        ),
+        Language::Ru => russian(RU, key, english),
+        Language::En => english,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_owners_lines_are_in_the_install_language() {
+        for language in [Language::En, Language::Ru] {
+            let sent = delivered("n-7", language);
+            assert!(sent.contains("n-7") && sent.ends_with('\n'), "{sent}");
+            let link = issue_link("https://example.org/x", language);
+            assert!(link.ends_with(":\nhttps://example.org/x\n"), "{link}");
+        }
+        assert_ne!(delivered("1", Language::En), delivered("1", Language::Ru));
+        assert_ne!(issue_link("u", Language::En), issue_link("u", Language::Ru));
     }
 }

@@ -1212,6 +1212,7 @@ window.PasekaI18n = (function () {
   return {
     WARNING: WARNING,
     LANGS: ['ru', 'en'],
+    LANG_NAMES: { ru: 'Русский', en: 'English' },
     t: t,
     setLang: function (l) { lang = STRINGS[l] ? l : 'en'; },
     lang: function () { return lang; },

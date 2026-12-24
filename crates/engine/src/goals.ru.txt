@@ -1,0 +1,3 @@
+of = - {label}: ещё {remaining}{unit} ({value} из {min}{week})
+open = - {label}: ещё {remaining}{unit}{week}
+week = за неделю
