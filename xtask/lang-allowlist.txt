@@ -164,6 +164,8 @@ input  plugins/nutrition/skills/nutrition-logging/references/examples.md
 # Debt: Russian comments, docs, hard-coded UI text and model prompts still to be translated or moved
 # into a locale file (issues of the clean-up, ADR-0155 section 4).
 debt   contracts/c12-plugin.schema.json 2
+debt   crates/dashboard/src/web/app.js 3
+debt   crates/dashboard/src/web/index.html 2
 debt   crates/contracts/src/generated/c12.rs 2
 debt   crates/garden/tests/store.rs 14
 debt   deploy/bootstrap.sh 6

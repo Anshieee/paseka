@@ -1224,7 +1224,7 @@
       return h('label.choice-item', { for: input.id }, input,
         h('span.choice-text', null, h('b', { text: t('set_theme_' + name) }), h('span.small.muted', { text: ' ' + t('set_theme_' + name + '_d') })));
     }));
-    const langSelect = h('select', { id: 'lang' }, I.LANGS.map(function (l) { return h('option', { value: l, text: I.LANG_NAMES[l] }); }));
+    const langSelect = h('select', { id: 'lang' }, I.LANGS.map(function (l) { return h('option', { value: l, text: l === 'ru' ? 'Русский' : 'English' }); }));
     langSelect.value = I.lang();
     langSelect.addEventListener('change', function () {
       store.set('lang', langSelect.value);
@@ -1499,8 +1499,7 @@
 
   // ---------- Settings → search over every setting (ADR-0130 section 10) ----------
 
-  // Lower case, with the Russian letter yo read as ye.
-  function norm(text) { return String(text || '').toLowerCase().replace(/\u0451/g, '\u0435'); }
+  function norm(text) { return String(text || '').toLowerCase().replace(/ё/g, 'е'); }
 
   // Every general setting by its words: its section, its name, the words of its values and where it lives.
   function generalSettings() {
@@ -1509,7 +1508,7 @@
     const goals = t('set_goals');
     const list = [
       { section: look, title: t('set_theme'), words: t('set_theme_words') + ' ' + THEMES.map(function (n) { return t('set_theme_' + n) + ' ' + t('set_theme_' + n + '_d'); }).join(' '), href: '#/settings' },
-      { section: look, title: t('set_language'), words: t('set_language_words') + ' ' + I.LANGS.map(function (l) { return I.LANG_NAMES[l]; }).join(' ') + ' ' + t('set_language_note', { l: '' }), href: '#/settings' },
+      { section: look, title: t('set_language'), words: t('set_language_words') + ' Русский English ' + t('set_language_note', { l: '' }), href: '#/settings' },
       { section: t('set_core'), title: t('set_timezone'), words: s.timezone || t('set_unset_tz'), href: '#/settings' },
       { section: t('set_core'), title: t('set_day_start'), words: (s.day_start || '') + ' ' + t('set_day_start_note'), href: '#/settings' },
       { section: t('set_core'), title: t('set_summary_time'), words: t('set_summary_words') + ' ' + t('set_summary_note'), href: '#/settings' },
