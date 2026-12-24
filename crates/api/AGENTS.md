@@ -45,6 +45,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `DayTotal`. The client computes dates only: the week is the 7 days ending on its day by default, or the calendar
   week from Monday or Sunday by the browser's setting `paseka.week`; a month grid is whole weeks, at most 42 days.
   The agents' board is the section Agents (`#/agents`), not Today.
+- **The goals** (ADR-0189 section 3): `/api/goals` passes the host's `aims_heads`, `aim_get`, `aim_state` and `aim_edit`
+  through unchanged; the routes and bodies are in ADR-0130 section 4. A change's cause is always the actor `owner`, never
+  taken from the body; the host checks values, unknown ids and changes that change nothing.
 - **The hive** (ADR-0130 section 8, ADR-0145): with `hive_mcp.hive_command` and `hive_mcp.hive_config`
   set, `src/board/reader.rs` reads the hive only through its long-lived reader `<hive_command> reader`
   (argv, never a shell, cleared environment, `HIVE_CONFIG`), started once and asked over its

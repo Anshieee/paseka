@@ -88,6 +88,9 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `GET /api/board` | the hive's board in five columns (section 8) |
 | `GET /api/board/card/<id>` | one card of the board from the inside, read only: the hive's `inspect <id> --json --no-github` and `file <id> REPORT.md` (section 8) |
 | `GET /api/models`, `PUT /api/models/routes/<alias>` | qb's routes, ladders and logins, and the switch of one route (section 9) |
+| `GET /api/goals`, `GET /api/goals/<id>` | `aims_heads` with the query's `state` when given, `aim_get` (ADR-0189 section 3); an `<id>` that is not a positive whole number is `404` `not_found` without asking the host |
+| `POST /api/goals/<id>/state` | `aim_state`, the body `{"state": "done" \| "rejected", "reason"?}` |
+| `POST /api/goals/<id>/edit` | `aim_edit`, the body exactly one of `gist`, `due` and `next_step` (`{text, owner}`), and `reason`?; `due` and `next_step` may be `null` for none. The cause of both changes is the actor `owner`, with a fixed reason when the body gives none; any other body is `400` `invalid` without asking the host |
 | `GET /api/plugins` | `plugins` |
 | `POST /api/plugins/<name>/toggle` | `toggle` |
 | `GET /api/plugins/<name>/view/<web\|card>` | `view` |
@@ -98,7 +101,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `GET /api/prompts`, `GET`, `PUT /api/prompts/<plugin>/<id>`, `POST .../restore` | `prompts`, `prompt`, `prompt_set`, `prompt_restore`. Removed by ADR-0177 section 1; the core prompts' `/api/core-prompts` routes of ADR-0138 stay. |
 
 - A host answer `ok` becomes `200` with its `result` unchanged. A refusal becomes
-  `{"refusal": {code, message}}` with `404` (`unknown_plugin`, `unknown_tool`), `409` (`off`),
+  `{"refusal": {code, message}}` with `404` (`unknown_plugin`, `unknown_tool`, `not_found`), `409` (`off`),
   `403` (`face`), `400` (`invalid`), `503` (`unavailable`), `502` (`internal`). The host not
   answering is `503` `unavailable`. The client shows each refusal as such: `off` is the
   "turned off, data kept" screen, not an error page.

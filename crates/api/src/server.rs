@@ -1,6 +1,7 @@
 //! The routes of `paseka-api` (ADR-0130 sections 3 and 4): the embedded client, the login and
-//! the session, the core settings, the plugins passed through the plugin host unchanged, and the
-//! core's prompts (ADR-0138) and the day summaries (ADR-0188) through the engine's C6 socket.
+//! the session, the core settings, the plugins and the goals (ADR-0189) passed through the plugin
+//! host unchanged, and the core's prompts (ADR-0138) and the day summaries (ADR-0188) through the
+//! engine's C6 socket.
 
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -296,6 +297,10 @@ impl Server {
             ("GET", ["core-settings"]) => self.ask("core_settings", &[("lang", json!(lang))]),
             ("POST", ["core-settings"]) => self.core_setting_set(body().as_ref(), lang),
             (_, ["connectors", ..]) => self.connectors(request, parts, token, lang),
+            (_, ["goals", ..]) => match goal_call(request, parts) {
+                Ok((op, fields)) => self.ask(op, &fields),
+                Err(refused) => refused,
+            },
             ("GET", ["plugins"]) => self.ask("plugins", &[("lang", json!(lang))]),
             ("POST", ["plugins", name, "toggle"]) if plugin_name(name) => {
                 match body()
@@ -1147,6 +1152,75 @@ pub fn tool_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The cause's reason of an owner's change of a goal that names none.
+const GOAL_REASON: &str = "changed in the dashboard";
+
+/// One field of a host request: its name and value.
+type Field = (&'static str, Value);
+
+/// The host's op and its fields of a `/api/goals` request (ADR-0130 section 4), or the answer
+/// refusing it. A change's cause is always the owner.
+fn goal_call(request: &Request, parts: &[&str]) -> Result<(&'static str, Vec<Field>), Response> {
+    let (op, id) = match (request.method.as_str(), parts) {
+        ("GET", ["goals"]) => {
+            let state = request.param("state").map(|state| ("state", json!(state)));
+            return Ok(("aims_heads", state.into_iter().collect()));
+        }
+        ("GET", ["goals", id]) => ("aim_get", id),
+        ("POST", ["goals", id, "state"]) => ("aim_state", id),
+        ("POST", ["goals", id, "edit"]) => ("aim_edit", id),
+        _ => return Err(refusal(404, "not_found", "no such endpoint")),
+    };
+    let Some(id) = goal_id(id) else {
+        return Err(refusal(404, "not_found", "no such goal"));
+    };
+    let mut fields = vec![("aim", json!(id))];
+    if op == "aim_get" {
+        return Ok((op, fields));
+    }
+    let Ok(Value::Object(mut body)) = serde_json::from_slice(&request.body) else {
+        return Err(refusal(400, "invalid", "the body must be a JSON object"));
+    };
+    let reason = body.remove("reason").unwrap_or_else(|| json!(GOAL_REASON));
+    let mut given = body.into_iter();
+    let change = match (op, given.next(), given.next()) {
+        ("aim_state", Some((name, state)), None)
+            if name == "state" && (state == "done" || state == "rejected") =>
+        {
+            ("state", state)
+        }
+        ("aim_edit", Some((name, value)), None)
+            if matches!(name.as_str(), "gist" | "due" | "next_step") =>
+        {
+            ("edit", json!({ name: value }))
+        }
+        ("aim_state", ..) => {
+            return Err(refusal(
+                400,
+                "invalid",
+                "the body must be {\"state\": \"done\"|\"rejected\"}, with a \"reason\" if any",
+            ));
+        }
+        _ => {
+            return Err(refusal(
+                400,
+                "invalid",
+                "the body must have exactly one of \"gist\", \"due\" and \"next_step\", with a \"reason\" if any",
+            ));
+        }
+    };
+    fields.push(change);
+    fields.push(("cause", json!({"actor": "owner", "reason": reason})));
+    Ok((op, fields))
+}
+
+/// The goal's id a path names: a positive whole number in digits only.
+fn goal_id(text: &str) -> Option<i64> {
+    text.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0 && text.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The C6 method and input of a `/api/core-prompts` request, or the answer refusing it.
