@@ -528,11 +528,18 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SeedbedTakeRequest>("c7/valid/SeedbedTakeRequest.full.json");
     roundtrip::<c::SeedbedTakeResponse>("c7/valid/SeedbedTakeResponse.empty.json");
     roundtrip::<c::SeedbedTakeResponse>("c7/valid/SeedbedTakeResponse.two.json");
+    roundtrip::<c::SplitRequest>("c7/valid/SplitRequest.existing.json");
+    roundtrip::<c::SplitRequest>("c7/valid/SplitRequest.new_person.json");
+    roundtrip::<c::SplitResponse>("c7/valid/SplitResponse.referred.json");
+    roundtrip::<c::SplitUndoRequest>("c7/valid/SplitUndoRequest.one.json");
+    roundtrip::<c::SplitUndoResponse>("c7/valid/SplitUndoResponse.gone.json");
+    roundtrip::<c::SplitUndoResponse>("c7/valid/SplitUndoResponse.kept.json");
     refused::<c::DatedRequest>("c7/invalid/DatedRequest.extra_view.json");
     refused::<c::DigestRequest>("c7/invalid/DigestRequest.extra_view.json");
     refused::<c::PeopleRequest>("c7/invalid/PeopleRequest.extra_view.json");
     refused::<c::PersonFactsRequest>("c7/invalid/PersonFactsRequest.extra_view.json");
     refused::<c::PersonRequest>("c7/invalid/PersonRequest.extra_view.json");
+    refused::<c::SplitRequest>("c7/invalid/SplitRequest.extra_view.json");
 }
 
 #[test]
