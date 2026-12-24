@@ -486,8 +486,8 @@ impl Server {
         };
         let params = object.get("params").cloned().unwrap_or(Value::Null);
         let answer = match method {
-            "ping" => rpc_result(&id, &json!({})),
-            "tools/list" => rpc_result(&id, &self.list()),
+            "ping" => rpc_result(&id, json!({})),
+            "tools/list" => rpc_result(&id, self.list()),
             "tools/call" => self.call(&id, &params),
             _ => rpc_error(&id, METHOD_NOT_FOUND, "Method not found"),
         };
@@ -517,7 +517,7 @@ impl Server {
             "serverInfo": {"name": "paseka-plugins", "version": BUILD_VERSION},
             "instructions": "The tools of the owner's enabled product plugins. Each plugin's program does the arithmetic, the checks and the storage: report the numbers its answers give and never add numbers yourself.",
         });
-        Answer::json(200, &rpc_result(id, &result)).with("Mcp-Session-Id", session)
+        Answer::json(200, &rpc_result(id, result)).with("Mcp-Session-Id", session)
     }
 
     /// The `tools/list` result: the `agent` tools of the enabled plugins, the host's
@@ -528,18 +528,13 @@ impl Server {
     /// 2).
     pub fn list(&self) -> Value {
         let lang = self.host.settings().lang;
-        let mut tools: Vec<Value> = self
-            .host
-            .agent_tools()
-            .iter()
-            .map(|(package, tool)| {
-                json!({
-                    "name": tool.name,
-                    "description": text_in(&tool.description, lang),
-                    "inputSchema": package.input_schema(tool),
-                })
-            })
-            .collect();
+        let mut tools = self.host.agent_tools(|package, tool| {
+            object([
+                ("name", json!(tool.name)),
+                ("description", json!(text_in(&tool.description, lang))),
+                ("inputSchema", package.input_schema(tool)),
+            ])
+        });
         let with_settings = self.host.packages().iter().any(|p| {
             self.host.enabled(p.name())
                 && p.manifest.setting.as_ref().is_some_and(|s| !s.is_empty())
@@ -554,7 +549,7 @@ impl Server {
         if self.host.settings().skills_dir.is_some() {
             tools.push(skill_manage::tool());
         }
-        json!({ "tools": tools })
+        object([("tools", Value::Array(tools))])
     }
 
     fn call(&self, id: &Value, params: &Value) -> Value {
@@ -577,7 +572,7 @@ impl Server {
             );
             return rpc_result(
                 id,
-                &json!({
+                json!({
                     "content": [{"type": "text", "text": output.to_string()}],
                     "structuredContent": output,
                     "isError": failed,
@@ -611,7 +606,7 @@ impl Server {
                     })
                 }
             };
-            return rpc_result(id, &result);
+            return rpc_result(id, result);
         }
         let Some(package) = self
             .host
@@ -641,7 +636,7 @@ impl Server {
                 })
             }
         };
-        rpc_result(id, &result)
+        rpc_result(id, result)
     }
 }
 
@@ -714,8 +709,22 @@ fn settings_tool(lang: &str) -> Value {
     })
 }
 
-fn rpc_result(id: &Value, result: &Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
+fn rpc_result(id: &Value, result: Value) -> Value {
+    object([
+        ("jsonrpc", json!("2.0")),
+        ("id", id.clone()),
+        ("result", result),
+    ])
+}
+
+/// The object of `fields`, which it takes: `json!` copies every value put into it.
+fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
