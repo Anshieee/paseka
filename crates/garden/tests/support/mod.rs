@@ -3,8 +3,8 @@
 //! visibility rule with its space, source, viewer and membership builders, the garden of the
 //! read leak test over it and the garden of the merge rule with its judge's queue, the entity,
 //! fact and candidate builders and the seedbed record
-//! writer, the synthetic garden of the decision journal with its decisions, the garden that
-//! keeps an owner with its bulk import through the night's path, the scripted judge and the
+//! writer, the night's merge of two entities, the synthetic garden of the decision journal with
+//! its decisions, the garden that keeps an owner with its bulk import through the night's path, the scripted judge and the
 //! one without verdicts that lets every waiting fact in, what C7 `search` and `pointers` answer
 //! the owner or a person, every row of a store as text, and the gardens fed the same records that
 //! a rebuild from the archive compares, with the old one's decisions and their apply.
@@ -1056,6 +1056,15 @@ pub(crate) fn merge_party(entity: &str, name: &str) -> c7::MergeParty {
 /// The entity id `id`.
 pub(crate) fn entity_id(id: &str) -> EntityId {
     EntityId(id.into())
+}
+
+/// Merges `from` into `into` at `at` for the night; the merge's id.
+pub(crate) fn merge(g: &mut Garden, from: &str, into: &str, at: i64) -> i64 {
+    let night = MergeOrigin::new("night");
+    g.store_mut()
+        .merge_entities(&entity_id(from), &entity_id(into), &night, at)
+        .unwrap()
+        .id
 }
 
 /// When the decisions of [`decide`] start; they are a second apart.

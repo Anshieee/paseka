@@ -3,9 +3,10 @@
 //! `garden_resolve`, the night stage's `garden_seedbed_take`, `garden_seedbed_done`,
 //! `garden_forget_take` and `garden_forget_done`, the night's entity merges `garden_merge_take`
 //! and `garden_merge_done` with the owner's `garden_merge_review` and `garden_merge_undo`, the
-//! owner's `garden_forget`, `garden_dated`, `garden_people` and `garden_person_important`, the
-//! places bed's search `garden_places_search` and its writes `garden_places_write`,
-//! `garden_places_verdict` and `garden_places_profile`.
+//! owner's `garden_forget`, `garden_dated`, `garden_people`, `garden_person`,
+//! `garden_person_facts` and `garden_person_important`, the places bed's search
+//! `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict` and
+//! `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
 //! forgotten, marked `unprocessed`; search also with the processed records of curated documents
 //! not forgotten, marked `passage`. Made for a person's `view`, they answer only the facts that
@@ -28,6 +29,7 @@ use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
 use crate::model::{EntityId, Fact, Sensitivity, SourceKind, UnixTime, Viewer};
 use crate::people;
+use crate::person;
 use crate::places::{
     Bed, BedError, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal, Said,
     Status, VerdictWrite,
@@ -329,8 +331,8 @@ pub enum ApiError {
     UnknownRow(u64),
     /// The places bed refused the write, which wrote nothing.
     Refused(Refusal),
-    /// A `reconcile_done`, `reconcile_undo`, `merge_done`, `merge_undo` or `person_important`
-    /// names a fact, a change, an entity or a merge the garden does not hold for it.
+    /// A `reconcile_done`, `reconcile_undo`, `merge_done`, `merge_undo`, `person`,
+    /// `person_facts` or `person_important` names a fact, a change, an entity or a merge the garden does not hold for it.
     Unknown(String),
 }
 
@@ -1331,6 +1333,38 @@ impl<R: Retriever> Garden<R> {
         Ok(people::people(self.conn.read(), req, now)?)
     }
 
+    /// The card of a person at `now` (ADR-0199). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown id, [`ApiError::Invalid`] for an entity that is not a
+    /// person; failures of the store.
+    pub fn garden_person(
+        &self,
+        req: &c7::PersonRequest,
+        now: UnixTime,
+    ) -> Result<c7::PersonResponse, ApiError> {
+        let store = self.conn.read();
+        let e = people::live_person(store, &EntityId(req.entity.clone())).map_err(no_person)?;
+        person::card(store, e, now)
+    }
+
+    /// A page of the facts of a person at `now` (ADR-0199). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::garden_person`].
+    pub fn garden_person_facts(
+        &self,
+        req: &c7::PersonFactsRequest,
+        now: UnixTime,
+    ) -> Result<c7::PersonFactsResponse, ApiError> {
+        let store = self.conn.read();
+        let e = people::live_person(store, &EntityId(req.entity.clone())).map_err(no_person)?;
+        let bounds = people::page_bounds(req.limit, req.offset);
+        person::facts(store, &e.id, req.part, bounds, now)
+    }
+
     /// Sets or clears the owner's mark on a person at `now` ([`people::set_important`]).
     ///
     /// # Errors
@@ -1344,11 +1378,7 @@ impl<R: Retriever> Garden<R> {
     ) -> Result<c7::PersonImportantResponse, ApiError> {
         let asked = EntityId(req.entity.clone());
         let live = people::set_important(&mut self.conn.write(), &asked, req.important, now)
-            .map_err(|e| match e {
-                StoreError::NotFound(m) => ApiError::Unknown(m),
-                StoreError::Invalid(m) => ApiError::Invalid(m),
-                e => e.into(),
-            })?;
+            .map_err(no_person)?;
         Ok(c7::PersonImportantResponse {
             entity: live.0,
             important: req.important,
@@ -1625,6 +1655,15 @@ impl<R: Retriever> Garden<R> {
             hits: out,
             lexical_only: found.lexical_only,
         })
+    }
+}
+
+/// The refusal of a request whose entity is unknown or not a person, else the store's failure.
+fn no_person(e: StoreError) -> ApiError {
+    match e {
+        StoreError::NotFound(m) => ApiError::Unknown(m),
+        StoreError::Invalid(m) => ApiError::Invalid(m),
+        e => e.into(),
     }
 }
 

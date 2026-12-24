@@ -346,6 +346,7 @@ dependencies = [
  "hmac",
  "paseka-contracts",
  "paseka-infer",
+ "paseka-lasting",
  "rusqlite",
  "rustix",
  "serde_json",
@@ -377,6 +378,10 @@ dependencies = [
  "serde_json",
  "sha2",
 ]
+
+[[package]]
+name = "paseka-lasting"
+version = "0.0.1"
 
 [[package]]
 name = "paseka-priv"

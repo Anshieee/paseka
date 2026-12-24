@@ -1,0 +1,7 @@
+{
+  "entity": "owner",
+  "part": "current",
+  "view": {
+    "person": "bob-sample"
+  }
+}

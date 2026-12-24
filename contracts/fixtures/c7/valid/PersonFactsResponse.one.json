@@ -1,0 +1,17 @@
+{
+  "facts": [
+    {
+      "fact": "Ada Example lives in Sampleton.",
+      "entity": "owner",
+      "valid_from": 1600000000,
+      "source_ref": "msg:42",
+      "score": 0,
+      "fact_id": "f7",
+      "kind": "person",
+      "source_kind": "raw",
+      "proof_count": 2
+    }
+  ],
+  "total": 3,
+  "more": true
+}

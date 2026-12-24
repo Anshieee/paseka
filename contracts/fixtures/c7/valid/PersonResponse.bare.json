@@ -1,0 +1,15 @@
+{
+  "entity": "bob-sample",
+  "name": "Bob Sample",
+  "aliases": [],
+  "aliases_cut": false,
+  "owner": false,
+  "important": false,
+  "current": 0,
+  "past": 0,
+  "upcoming": 0,
+  "attributes": [],
+  "attributes_cut": false,
+  "contradictions": [],
+  "contradictions_cut": false
+}

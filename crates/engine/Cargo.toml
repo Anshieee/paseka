@@ -58,6 +58,7 @@ turn-tokens = []
 [dependencies]
 paseka-civil = { path = "../civil" }
 paseka-contracts.workspace = true
+paseka-lasting = { path = "../lasting" }
 # Reads the owner's secrets for `{{secret:NAME}}` and their redaction (ADR-0128); links ring's
 # AES-256-GCM, not TLS.
 paseka-stash = { path = "../stash" }

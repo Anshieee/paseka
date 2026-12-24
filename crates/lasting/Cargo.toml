@@ -1,0 +1,20 @@
+[package]
+name = "paseka-lasting"
+description = "Which attributes of a person last and which change, and when a changing one goes stale."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0072).
+[package.metadata.paseka]
+class = "lib"
+role = "Lasting and changing attributes of a person by the words of their names, and the age at which a statement is stale (ADR-0199)."
+contracts = []
+# Modules that may link this library; a new user needs an ADR (ADR-0072).
+users = ["paseka-engine", "paseka-garden"]

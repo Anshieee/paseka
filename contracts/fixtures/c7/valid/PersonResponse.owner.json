@@ -1,0 +1,53 @@
+{
+  "entity": "owner",
+  "name": "Ada Example",
+  "aliases": [
+    "Ada"
+  ],
+  "aliases_cut": false,
+  "owner": true,
+  "important": false,
+  "current": 3,
+  "past": 1,
+  "upcoming": 0,
+  "attributes": [
+    {
+      "attribute": "city",
+      "fact": {
+        "fact": "Ada Example lives in Sampleton.",
+        "entity": "owner",
+        "valid_from": 1600000000,
+        "source_ref": "msg:42",
+        "score": 0,
+        "fact_id": "f7",
+        "kind": "person",
+        "source_kind": "raw",
+        "proof_count": 2
+      },
+      "stated_at": 1610000000,
+      "unconfirmed": true,
+      "others": [
+        "f3"
+      ],
+      "others_cut": false
+    }
+  ],
+  "attributes_cut": false,
+  "contradictions": [
+    {
+      "proposal_id": "p3",
+      "reason": "contradiction",
+      "candidate": {
+        "fact": "Ada Example lives in Exampleville.",
+        "entity": "Ada Example",
+        "source_ref": "msg:51",
+        "attribute": "city",
+        "source_kind": "agent"
+      },
+      "conflicts_with": "f7",
+      "conflicting_fact": "Ada Example lives in Sampleton.",
+      "queued_at": 1700000200
+    }
+  ],
+  "contradictions_cut": false
+}

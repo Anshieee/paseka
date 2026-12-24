@@ -41,10 +41,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `facts(superseded_by)`, which `edge::PROOFS` joins by, and the merge journal and verdicts),
   `SCHEMA_19` (sources, membership intervals and grants, ADR-0181), `SCHEMA_20` (the decision
   journal, ADR-0178 section 10), `SCHEMA_21` (the links of facts of different visibility,
-  ADR-0181 section 6) and `SCHEMA_22` (the marks of important people and the journal's wider
-  `kind` check), created whole in an empty database in one transaction; `SCHEMA_VERSION`
-  is 22. A store of version 17 to 21 is upgraded at open, in one immediate transaction,
-  by the same `SCHEMA_18` to `SCHEMA_22`, so it ends with the schema a fresh store gets; an
+  ADR-0181 section 6), `SCHEMA_22` (the marks of important people and the journal's wider
+  `kind` check) and `SCHEMA_23` (`edge_proposal.said_at`, ADR-0199), created whole in an empty database in one transaction; `SCHEMA_VERSION`
+  is 23. A store of version 17 to 22 is upgraded at open, in one immediate transaction,
+  by the same `SCHEMA_18` to `SCHEMA_23`, so it ends with the schema a fresh store gets; an
   older or newer store is refused. Stores of alpha.9 must keep opening: a
   later schema change bumps the version and upgrades stores of 17 and every later version the
   same way. Secret facts never reach `fact_fts` or `fact_vectors`.
@@ -67,6 +67,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   owner's mark `important` is a row of `important_people` on the entity it was set on; a person
   is important when they or an entity merged into them has one, so merges and unmerges never
   touch the table. A clear removes the rows of the person and of everything merged into them.
+- `person` answers C7 `person` and `person_facts` (ADR-0199). The value of an attribute is chosen
+  at the read and nothing is written. `edge::stated_at` is the one time a value was last said: the
+  sources of the fact and `edge_proposal.said_at` of its duplicates, over the versions it carries
+  on. Whoever writes a `duplicate` row sets `said_at`. Which attributes last is `paseka-lasting`'s
+  alone.
 - `Store::merge_entities` never merges the owner's entity (`store::OWNER`) away: asked as
   `from`, the other entity merges into it, and the night's survivor choice keeps it too.
 - `Store::merge_across_kinds` is the one way to merge two entities of two kinds, used by
@@ -335,7 +340,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0096), unless it only restates a judged text with another end or pin, and is in the
   garden for no reader until it leaves the queue. `store::rows::JUDGED` is the one predicate:
   every query that answers a reader adds it beside `HOLDS` (lexical and stored vectors, the
-  matrix's rows, `visible_facts`, `dated`, `people`, the pins), and nothing else does, since
+  matrix's rows, `visible_facts`, `dated`, `people`, `person`, the pins), and nothing else does, since
   the edge, the hints, the judge, `forget`, merges and expiry work on waiting facts. A copy that
   `Store::write_copy` makes of a waiting fact waits too. Meanwhile the seedbed records that wrote
   it or were answered as its duplicate, unless their evidence is a history item, stay findable as
@@ -456,5 +461,5 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
   The current ones: `rusqlite` and `serde_json` (ADR-0044), `rustix` (ADR-0048), `hmac` and
   `sha2` (ADR-0049), `ort` and `spm_precompiled` behind `onnx` (ADR-0045), the library crate
-  `paseka-infer` (ADR-0087, ADR-0072).
+  `paseka-infer` (ADR-0087, ADR-0072) and the library crate `paseka-lasting` (ADR-0199).
 - Check: as the root `AGENTS.md`, "Commands", says.

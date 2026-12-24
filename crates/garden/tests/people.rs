@@ -15,7 +15,8 @@ use paseka_garden::wire::c7;
 use serde_json::json;
 use support::{
     DECIDED, accept, apply, archive_decisions, archive_records, attributed, bulk_import, cand,
-    entity, entity_id, entity_named, fact, fed, lexical, lexical_garden, settle, unresolved_garden,
+    entity, entity_id, entity_named, fact, fed, lexical, lexical_garden, merge, settle,
+    unresolved_garden,
 };
 
 /// When the tests read and mark, after every fact but those a test writes later.
@@ -75,15 +76,6 @@ fn important(g: &Garden) -> Vec<String> {
         .filter(|p| p.important)
         .map(|p| p.name)
         .collect()
-}
-
-/// Merges `from` into `into` at `at` for the night; the merge's id.
-fn merge(g: &mut Garden, from: &str, into: &str, at: i64) -> i64 {
-    let night = MergeOrigin::new("night");
-    g.store_mut()
-        .merge_entities(&entity_id(from), &entity_id(into), &night, at)
-        .unwrap()
-        .id
 }
 
 /// Ada, Bob and Cy, without facts.
