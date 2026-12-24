@@ -18,7 +18,9 @@ pub const TOKEN_MARGIN: i64 = 3_600;
 pub const TOKEN_LIFE: i64 = 86_400;
 /// Activities per page of the search.
 pub const PAGE: u32 = 100;
-/// The most days of one steps request.
+/// The most days of one steps request, of the history import and of a gap fill alike: both ask the
+/// same URL, so what Garmin accepts of one it accepts of the other. `sync::MAX_SYNC_DAYS` bounds how
+/// far back «sync now» looks, not the size of a request.
 pub const STEPS_SPAN: i64 = 28;
 /// The first day the weigh-in history is read from (ADR-0165): one request reaches every weigh-in.
 pub const WEIGHT_HISTORY_FROM: &str = "2000-01-01";
