@@ -2,13 +2,13 @@
   "openapi": "3.1.0",
   "info": {
     "title": "qb /v1 API",
-    "version": "0.4.0",
-    "description": "C4: API of qb (pasekahq/quota-balancer), a class-1 product. VENDORED: transcribed from crates/qb-proto/src/lib.rs at qb commit 3c15d56b64ce4469e01137fb140a73b9593f669e (qb publishes an OpenAPI file only for its model gateway, vendored as C4G). The source of truth is the qb repository; update only together with the pin in ecosystem.lock. Transport: HTTP/1.1 JSON over a unix socket, peer identified by SO_PEERCRED. Timestamps are Unix seconds; fractions are 0.0..=1.0. Requests reject unknown fields; responses may grow optional fields within v1."
+    "version": "0.4.1",
+    "description": "C4: API of qb (pasekahq/quota-balancer), a class-1 product. VENDORED: transcribed from crates/qb-proto/src/lib.rs at qb commit 3aaedaf9912e200f052a8f28ed4103f4efaa4507 (qb publishes an OpenAPI file only for its model gateway, vendored as C4G). The source of truth is the qb repository; update only together with the pin in ecosystem.lock. Transport: HTTP/1.1 JSON over a unix socket, peer identified by SO_PEERCRED. Timestamps are Unix seconds; fractions are 0.0..=1.0. Requests reject unknown fields; responses may grow optional fields within v1."
   },
   "x-paseka-vendored": {
     "product": "qb",
     "repo": "https://github.com/pasekahq/quota-balancer",
-    "commit": "3c15d56b64ce4469e01137fb140a73b9593f669e",
+    "commit": "3aaedaf9912e200f052a8f28ed4103f4efaa4507",
     "from": "crates/qb-proto/src/lib.rs, docs/api.md"
   },
   "paths": {
@@ -478,7 +478,7 @@
           },
           "run_id": {
             "type": "string",
-            "description": "Caller's id of the run."
+            "description": "Caller's id of the run; at most 128 bytes, qb refuses a longer one."
           },
           "on_behalf_of": {
             "type": "string",
@@ -657,7 +657,7 @@
           },
           "model": {
             "type": "string",
-            "description": "Model the outcome applies to."
+            "description": "Model the outcome applies to: the one `model_unavailable` marks, or the one whose mark an `ok` report by `login` clears."
           },
           "windows": {
             "type": "array",

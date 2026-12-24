@@ -1,4 +1,4 @@
-# ADR-0038: C4G vendored from qb at the pin, C4 at the same pin (C4G 1.5.0, C4 0.4.0)
+# ADR-0038: C4G vendored from qb at the pin, C4 at the same pin (C4G 1.5.0, C4 0.4.1)
 
 Status: accepted
 Date: 2026-11-21
@@ -21,19 +21,19 @@ reference agent (`THIRD_PARTY_NOTICES.md#ref-agent`); the port map
 ### 1. Pin
 
 `ecosystem.lock` `[products.qb]` pins `repo = "https://github.com/pasekahq/quota-balancer"` at
-`commit = "3c15d56b64ce4469e01137fb140a73b9593f669e"`, the commit of qb's release tag `v0.5.1`
-(`version = "0.5.1"`). The vendored sources at that commit:
+`commit = "3aaedaf9912e200f052a8f28ed4103f4efaa4507"`, the commit of qb's release tag `v0.6.0`
+(`version = "0.6.0"`). The vendored sources at that commit:
 
 | File at the pin | Vendored as | sha256 |
 |---|---|---|
 | `docs/openapi-gateway.json` | C4G, byte for byte | `ba648cf34cbcb3069f5255ae04989d71a3f0208f2a238450311bd84360aee0a1` |
-| `docs/api.md` | prose contract of C4G and C4 | `ce6de71fa4698a72be83f3da4d07000ba90f793c33c544456a6941f306d0ccb3` |
-| `crates/qb-proto/src/lib.rs` | C4, transcribed | `a3615e67351b284ddd12c941f7e4334a0953dbc4238d16d06adb1a84dbe567b3` |
+| `docs/api.md` | prose contract of C4G and C4 | `08060070174106ff80b399071f3794bac908d181e87b43434399987f274a6ec3` |
+| `crates/qb-proto/src/lib.rs` | C4, transcribed | `199953735be7d333b227a3c6b595d943bb8c11e117bc649cfee2b5f14355edb4` |
 
 The entry lists both contracts it vendors: `contracts = ["C4", "C4G"]` and `vendored` with
 their two files. `artifact` is the release's static `qb-x86_64-unknown-linux-musl` and `sha256`
 its line of the release's `SHA256SUMS`
-(`42ec7de79792389b2e55694c9636f58fc306a42f4f673843452ad0401d5afb78`): the job of section 6
+(`688238cd2ab571ec76943e6cd3a362316aebded986de930f32ee202d6a1d49b0`): the job of section 6
 tests that binary, and a host installs only it, after `sha256sum -c`, and never a version below
 the one it runs (`docs/dev/runbooks/engine-live-smoke.md` step 2). A pin without an artifact (a
 commit between releases) is built from source by the job.
@@ -74,7 +74,7 @@ commit between releases) is built from source by the job.
 
 qb publishes no OpenAPI file for qbd's `/v1` API, so C4 stays a transcription of
 `crates/qb-proto/src/lib.rs` and `docs/api.md` at the pin. Its version is ulei's: each new
-transcription raises it under the rules of ADR-0005, and C4 0.4.0 is the transcription at the
+transcription raises it under the rules of ADR-0005, and C4 0.4.1 is the transcription at the
 pin of section 1.
 
 ### 5. Engine

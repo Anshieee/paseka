@@ -6,6 +6,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C4 0.4.1
+- Transcribed again at the qb release pin pasekahq/quota-balancer@3aaedaf (qb 0.6.0). Descriptions
+  only: `run_id` of `PickRequest` is at most 128 bytes, and an `ok` `ReportRequest` by `login` that
+  names a `model` clears that model's `model_unavailable` mark. C4G 1.5.0 is the same bytes.
+
 ## C9 0.38.0
 - `[night]` gains the optional `weekly_share` (integer or decimal text, additive, ADR-0078
   section 6): the share of the weekly limit of the route's subscriptions that stages a and c spend
