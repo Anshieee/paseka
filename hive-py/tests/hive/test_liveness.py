@@ -170,6 +170,17 @@ def gone(d, run):
     shutil.rmtree(unit_dir(d.cgroup_root, run['unit']))
 
 
+def killed_units(d):
+    """The units of the runs the dispatcher kills; a killed run's unit ends at once."""
+    units = []
+
+    def kill(run):
+        units.append(run['unit'])
+        gone(d, run)
+    d.kill = kill
+    return units
+
+
 def exited_with_report(conn, run, report='RESULT: partial', code=0):
     with store.tx(conn):
         conn.execute("UPDATE runs SET status='exited', exit_code=?, ended_at=?, report=? WHERE id=?",
@@ -455,12 +466,7 @@ def test_waited_round_leaves_the_stuck_count_unchanged(world):
 
 def test_cancel_of_a_card_waiting_on_leftovers_stops_its_unit(world):
     _, conn, d, _ = world
-    stopped = []
-
-    def kill(r):
-        stopped.append(r['unit'])
-        gone(d, r)
-    d.kill = kill
+    stopped = killed_units(d)
     cid = mk(conn, '[ok] head leaves a server running')
     d.tick()
     run = leave(conn, d, claim(conn, d, cid), LEFTOVERS)
@@ -689,12 +695,7 @@ def test_a_failed_stop_is_recorded_and_the_gate_stops_again(world):
 
 def test_cancel_before_the_gate_stops_the_leftovers_of_the_last_worker(world):
     _, conn, d, _ = world
-    stopped = []
-
-    def kill(r):
-        stopped.append(r['unit'])
-        gone(d, r)
-    d.kill = kill
+    stopped = killed_units(d)
     d.schedule_gate = lambda c, mode: 0
     cid = mk(conn, '[ok] cancelled while its gate waits for room')
     d.tick()
@@ -773,12 +774,7 @@ def test_the_round_after_a_wait_reads_which_processes_ended_20_of_them_by_name(w
 
 def test_cancel_after_an_ended_wait_stops_what_the_later_round_left(world):
     _, conn, d, _ = world
-    stopped = []
-
-    def kill(r):
-        stopped.append(r['unit'])
-        gone(d, r)
-    d.kill = kill
+    stopped = killed_units(d)
     cid, waited = parked(world, '[ok] waits, then leaves another build')
     gone(d, waited)
     d.tick()
@@ -786,5 +782,22 @@ def test_cancel_after_an_ended_wait_stops_what_the_later_round_left(world):
     later = leave(conn, d, claim(conn, d, cid), LEFTOVERS)
     d.tick()
     assert (api.get(conn, cid)['state'], later['round']) == ('check', 2)
+    assert d.cancel(cid, 'not needed') is True
+    assert stopped == [later['unit']]
+
+
+def test_cancel_after_a_steer_ended_the_wait_stops_what_the_later_round_left(world):
+    _, conn, d, _ = world
+    stopped = killed_units(d)
+    cid, waited = parked(world, '[ok] waits, is steered, then leaves another build')
+    text = 'The pull request is merged; go on.'
+    api.steer(conn, cid, text, 'owner')
+    d.tick()
+    gone(d, waited)
+    d.schedule_gate = lambda c, mode: 0
+    later = leave(conn, d, claim(conn, d, cid), LEFTOVERS, report=f'{HANDOFF}\n> {text}')
+    d.tick()
+    card = api.get(conn, cid)
+    assert (card['state'], later['round'], kinds_of(card, 'process_ended')) == ('check', 2, [])
     assert d.cancel(cid, 'not needed') is True
     assert stopped == [later['unit']]

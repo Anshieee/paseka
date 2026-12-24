@@ -257,6 +257,20 @@ def test_admitted_run_finishes_after_deadline_under_existing_timeout(night, monk
     assert len(child['runs']) == len(spawns) == 1
 
 
+def test_every_occurrence_still_waiting_at_the_end_of_its_window_is_cancelled_and_counted(night):
+    _, conn, d, clock, _, _, create = night
+    series = [create() for _ in range(3)]
+    clock[0] = stamp('2026-11-09T03:00:00+02:00')
+    d.tick()
+    created, queued, blocked = (api.get(conn, sid)['instances'][0]['id'] for sid in series)
+    conn.execute("UPDATE cards SET state='created' WHERE id=?", (created,))
+    conn.execute("UPDATE cards SET state='blocked', wait_reason=? WHERE id=?", (api.WAIT_DEPENDENCY, blocked))
+    clock[0] = stamp('2026-11-09T05:00:00+02:00')
+    assert d.expire_script_windows() == 3
+    cards = [api.card_row(conn, cid) for cid in (created, queued, blocked)]
+    assert [(c['state'], c['wait_reason']) for c in cards] == [('cancelled', None)] * 3
+
+
 def test_jobs_without_window_keep_delayed_admission(night):
     _, conn, d, clock, room, spawns, create = night
     sid = create(start_window=None)

@@ -772,3 +772,308 @@ finally:
 self._launch_exhausted = False'''
 reason = """
 Only the truth of the flag is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁlaunch_class: if free <= 0: -> if free < 0:"
+code = '''
+free = self.head_room(lane, urgent)
+if free <= 0:'''
+reason = """
+With no slot free the lane goes on to its candidates, and the loop over them ends at the first one of the class, where
+the same limit is read again. Nothing before that line writes or starts anything."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁlaunch_class: continue -> break"
+code = '''
+if free <= 0:
+continue'''
+reason = """
+`lanes` returns one lane, so leaving the loop over the lanes and going on to the next one are the same."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁlaunch_class: if c['panel'] and free > 0: -> if c['panel'] and free >= 0:"
+code = "if c['panel'] and free > 0:"
+reason = """
+Before the members `free` is above 0, so it is 0 here only when a member of this card was launched just now. That run
+is not handled yet, so the panel is not ready and no synthesis is started."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_script: run_dir.mkdir(parents=True, exist_ok=True, mode=0o700) -> run_dir.mkdir(parents=True, exist_ok=None, mode=0o700)"
+code = "run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)"
+reason = """
+The directory's name holds a new random UUID, so it never exists before this call and `exist_ok` decides nothing."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_script: run_dir.mkdir(parents=True, exist_ok=True, mode=0o700) -> run_dir.mkdir(parents=True, mode=0o700)"
+code = "run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)"
+reason = """
+The directory's name holds a new random UUID, so it never exists before this call and `exist_ok` decides nothing."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_script: run_dir.mkdir(parents=True, exist_ok=True, mode=0o700) -> run_dir.mkdir(parents=True, exist_ok=False, mode=0o700)"
+code = "run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)"
+reason = """
+The directory's name holds a new random UUID, so it never exists before this call and `exist_ok` decides nothing."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_script: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+if not store.cas_card(self.conn, cur, 'running', round=c['round'] + 1, workdir=str(workdir), retry_at=None):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_script: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+if not store.cas_card(self.conn, cur, 'running', round=c['round'] + 1, workdir=str(workdir), retry_at=None):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ...own = len(allowed) > 1 and all(isinstance(limits.get(v), (in -> ...own = len(allowed) >= 1 and all(isinstance(limits.get(v), (i (852ba92a)"
+code = "known = len(allowed) > 1 and all(isinstance(limits.get(v), (int, float)) for v in allowed)"
+reason = """
+The two differ for one allowed vendor with a known limit. It is then the preferred vendor, with no other one at its
+limit, and is taken; `pick_vendor` takes the only allowed vendor too."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ...e and sum(limits[v] == limits[preferred] for v in allowed) = -> ...e and sum(limits[v] != limits[preferred] for v in allowed) = (c33b8397)"
+code = "if preferred is not None and sum(limits[v] == limits[preferred] for v in allowed) == 1:"
+reason = """
+`preferred` is set only when both vendors of `heads.VENDORS` are allowed. With different limits either count is 1; with
+equal limits the counts are 2 and 0. So both tests are true or both are false."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: if store.meta_get(self.conn, key)[0] is not None: -> if store.meta_get(self.conn, key)[1] is not None:"
+code = "if store.meta_get(self.conn, key)[0] is not None:"
+reason = """
+`meta_get` returns the value and its time, or None twice when the key is not there. `meta_set` always stores a time, and
+the value of this key is always an object, so both are None or neither is."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: run_dir.mkdir(parents=True, exist_ok=True) -> run_dir.mkdir(parents=True, exist_ok=None)"
+code = "run_dir.mkdir(parents=True, exist_ok=True)"
+reason = """
+The directory's name holds a new random UUID, so it never exists before this call and `exist_ok` decides nothing."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: run_dir.mkdir(parents=True, exist_ok=True) -> run_dir.mkdir(parents=True, )"
+code = "run_dir.mkdir(parents=True, exist_ok=True)"
+reason = """
+The directory's name holds a new random UUID, so it never exists before this call and `exist_ok` decides nothing."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: run_dir.mkdir(parents=True, exist_ok=True) -> run_dir.mkdir(parents=True, exist_ok=False)"
+code = "run_dir.mkdir(parents=True, exist_ok=True)"
+reason = """
+The directory's name holds a new random UUID, so it never exists before this call and `exist_ok` decides nothing."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ..., self.clock(), tag=cur['tag'], via=cur['via']) -> ..., self.clock(), tag=None, via=cur['via']) (3e17a066)"
+code = '''
+if (latest is not None and not latest['handled']) or not self.panel_ready(cur):
+return None
+allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])'''
+reason = """
+The vendor was allowed under the same tag before the lock, and the card's version says that its tag is the same. A tag only
+takes away the vendors without the tag-aware launcher, by the config, so this vendor is allowed with and without it."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ...tag=cur['tag'], via=cur['via']) -> ...tag=cur['tag'], via=None) (3ec40648)"
+code = '''
+if (latest is not None and not latest['handled']) or not self.panel_ready(cur):
+return None
+allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])'''
+reason = """
+A panel card has no via: its members span at least two vendors, and `create` refuses a via on a card with a
+member of another vendor than the via's. `cur['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ...(), tag=cur['tag'], via=cur['via']) -> ...(), tag=cur['tag'], ) (bd36745a)"
+code = '''
+if (latest is not None and not latest['handled']) or not self.panel_ready(cur):
+return None
+allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])'''
+reason = """
+A panel card has no via: its members span at least two vendors, and `create` refuses a via on a card with a
+member of another vendor than the via's. `cur['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ..., self.clock(), tag=cur['tag'], via=cur['via']) -> ..., self.clock(), tag=None, via=cur['via']) (3e17a066)"
+code = '''
+if latest is not None and (not latest['handled'] or self.panel_success(latest)):
+return None
+allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])'''
+reason = """
+The vendor was allowed under the same tag before the lock, and the card's version says that its tag is the same. A tag only
+takes away the vendors without the tag-aware launcher, by the config, so this vendor is allowed with and without it."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ...tag=cur['tag'], via=cur['via']) -> ...tag=cur['tag'], via=None) (3ec40648)"
+code = '''
+if latest is not None and (not latest['handled'] or self.panel_success(latest)):
+return None
+allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])'''
+reason = """
+A panel card has no via: its members span at least two vendors, and `create` refuses a via on a card with a
+member of another vendor than the via's. `cur['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ...(), tag=cur['tag'], via=cur['via']) -> ...(), tag=cur['tag'], ) (bd36745a)"
+code = '''
+if latest is not None and (not latest['handled'] or self.panel_success(latest)):
+return None
+allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])'''
+reason = """
+A panel card has no via: its members span at least two vendors, and `create` refuses a via on a card with a
+member of another vendor than the via's. `cur['via']` is None here, which is also the parameter's default."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ...t latest['handled'] or self.panel_success(latest)): -> ...t latest['handled'] and self.panel_success(latest)): (0c9ce2e4)"
+code = "if latest is not None and (not latest['handled'] or self.panel_success(latest)):"
+reason = """
+Before the lock the member's latest run was missing, or handled without success, and the version check above says that
+the card has not moved since. A newer run of the member moves the card, and a handled run is never written again, so
+`latest` is the same run and both tests are false."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: ...round_no, feedback, [], report_file=report_file) -> ...round_no, feedback, None, report_file=report_file) (aa7a6b2e)"
+code = "prompt = heads.worker_prompt(cur, round_no, feedback, [], report_file=report_file)"
+reason = """
+`worker_prompt` only tests whether there are any steers, and None is as false as an empty list."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+if role == 'worker':
+if not store.cas_card(self.conn, cur, 'running', round=round_no, workdir=str(root), executor_wait=None,
+retry_at=None):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstart_run: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+if role == 'worker':
+if not store.cas_card(self.conn, cur, 'running', round=round_no, workdir=str(root), executor_wait=None,
+retry_at=None):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁsend_external: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+str(run_dir))).lastrowid
+if not store.cas_card(self.conn, cur, 'running', round=round_no, workdir=str(root), executor_wait=None,
+retry_at=None):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁsend_external: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+str(run_dir))).lastrowid
+if not store.cas_card(self.conn, cur, 'running', round=round_no, workdir=str(root), executor_wait=None,
+retry_at=None):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁunsent_external: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+if not store.cas_card(self.conn, c, 'queued', round=r['round'] - 1):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁunsent_external: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+if not store.cas_card(self.conn, c, 'queued', round=r['round'] - 1):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁregister_turn: ..., fields, (), None, False, now) -> ..., fields, (), None, None, now) (d8a915ed)"
+code = "cid, _ = api.insert_card(self.conn, 'h_' + secrets.token_hex(4), fields, (), None, False, now)"
+reason = """
+`insert_card` reads `optional` only to link the card to a parent, and the parent here is None."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁregister_turn: ..., fields, (), None, False, now) -> ..., fields, (), None, True, now) (8c6fd6dc)"
+code = "cid, _ = api.insert_card(self.conn, 'h_' + secrets.token_hex(4), fields, (), None, False, now)"
+reason = """
+`insert_card` reads `optional` only to link the card to a parent, and the parent here is None."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁregister_turn: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+if not store.cas_card(self.conn, c, 'running', round=1, workdir=str(root)):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁregister_turn: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+if not store.cas_card(self.conn, c, 'running', round=1, workdir=str(root)):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: the compare-and-swap uses the card read under the write lock of this transaction, and
+nothing in between writes the card."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁsteer_waits: ...f.conn, r['id']) if r['status'] == 'running' else set() -> ...f.conn, r['id']) if (r['status'] == 'running') or True else  (93b7afd8)"
+code = "queued = store.queued_steers(self.conn, r['id']) if r['status'] == 'running' else set()"
+reason = """
+Only a runner journals `steer_queued`, and it does so after its claim made the run `running`, so a `starting` run has no
+queued steers. When the claim falls between the read of the run and the lock, the run is judged again under the lock."""

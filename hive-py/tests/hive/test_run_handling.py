@@ -140,6 +140,14 @@ def test_a_failed_script_names_its_outcome_when_it_left_no_error(world, tmp_path
     assert handled(conn, d, cid) == (1, [('blocked', {'reason': 'script exited exit=3: exit 3', 'round': 1})])
 
 
+def test_the_dispatcher_signs_the_end_of_a_card_it_finishes(world, tmp_path):
+    _, conn, d, _ = world
+    cid = script_card(conn, tmp_path)
+    ended(world, started(world, cid), 3)
+    d.advance()
+    assert [e['actor'] for e in events_of(conn, cid, 'blocked')] == ['dispatcher']
+
+
 def deferring_script(world, rid, stderr):
     """The script of run `rid` wrote `stderr` and exited asking to be run again later."""
     _, _, _, runs = world
@@ -530,6 +538,16 @@ def test_a_late_steer_reopens_a_head_round_only_after_a_passed_review(world, ver
     assert api.card_row(conn, cid)['state'] == state
 
 
+def test_a_late_steer_after_a_passed_review_drops_the_feedback_of_an_earlier_round(world):
+    _, conn, d, _ = world
+    cid = in_check(conn, review=('PASS', 'Every total is right.'))
+    conn.execute("UPDATE cards SET feedback='the gate of an earlier round failed' WHERE id=?", (cid,))
+    api.steer(conn, cid, 'use metres', actor='owner')
+    d.advance()
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['feedback']) == ('queued', None)
+
+
 def external_round(conn, cid):
     """The card's round-1 worker run becomes a job of the card's external executor."""
     conn.execute("UPDATE cards SET executor='fake' WHERE id=?", (cid,))
@@ -574,15 +592,20 @@ def test_a_review_that_does_not_pass_names_why_and_hands_its_text_to_the_next_ro
 
 # ── a panel run ──────────────────────────────────────────────────────────
 
-def started_synthesis(world, cid):
-    """Both members of the panel card report, then its synthesis is launched and claimed; returns the synthesis' id."""
+def reported_members(world, cid):
+    """A tick launches both members of the panel card and each reports; their runs are not handled yet."""
     _, conn, d, runs = world
     d.tick()
     for run in api.get(conn, cid)['runs']:
         runs.claim(run['id'])
         ended(world, run['id'], report=f"answer of {run['member']}")
+
+
+def started_synthesis(world, cid):
+    """Both members of the panel card report, then its synthesis is launched and claimed; returns the synthesis' id."""
+    reported_members(world, cid)
     rid = started(world, cid)
-    assert runs.run(rid)['member'] == store.SYNTHESIS
+    assert world[-1].run(rid)['member'] == store.SYNTHESIS
     return rid
 
 

@@ -1783,16 +1783,11 @@ class Dispatcher:
             time.sleep(0.1)
 
     def stop_waited_processes(self, card_id):
-        """Stop the unit, and with it the processes, of the run whose leftovers the cancelled card waited on."""
-        last = self.conn.execute("""SELECT kind FROM events WHERE card_id=? AND kind IN ('process_wait','process_ended')
-                                     ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
-        if last is not None and last['kind'] == 'process_wait':
-            r, _ = self.process_wait(card_id)
-        else:  # a card cancelled before its gate decided on the leftovers of its last worker run
-            r = self.conn.execute("""SELECT * FROM runs WHERE card_id=? AND role='worker' AND member IS NULL
-                                     ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
-            if r is None or r['status'] != 'exited' or not r['unit']:
-                return
+        """Stop the unit, and with it the processes, that the latest worker run of the cancelled card left behind."""
+        r = self.conn.execute("""SELECT * FROM runs WHERE card_id=? AND role='worker' AND member IS NULL
+                                 ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
+        if r is None or r['status'] != 'exited' or not r['unit']:
+            return
         if self.alive(r):  # the unit lives only while its runner does, so its pid is still the runner's
             self.kill(r)
             self.await_exit(r)
