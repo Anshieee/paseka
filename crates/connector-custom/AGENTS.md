@@ -9,7 +9,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - Speak only C11 to the runner: `paseka_pull` results whose `structuredContent` is a `Page` built
   from the generated `paseka_contracts::generated::c11` types, or an `Error` with `isError`. Its
-  argv, recipe and error codes are in the docstring of `src/main.rs` and ADR-0193.
+  argv, recipe and error codes are in the docstring of `src/lib.rs` and ADR-0193.
 - The read-only rule is the one function `read_only::read_only`, called before any tool call or
   program start. Never add a call or a start that bypasses it, and never relax it without an
   ADR: an MCP tool passes only with `readOnlyHint` true and `destructiveHint` not true in the

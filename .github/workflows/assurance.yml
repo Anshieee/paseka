@@ -485,6 +485,7 @@ jobs:
           - { target: contracts_config, max_len: 65536, minutes: 15 }
           - { target: contracts_env_file, max_len: 16384, minutes: 15 }
           - { target: civil_tzif, max_len: 65536, minutes: 15 }
+          - { target: connector_custom, max_len: 16384, minutes: 15 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

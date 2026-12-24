@@ -1,7 +1,7 @@
 # Fuzz targets of the encoder engine, the garden's helper pipe and the parsers of other untrusted
 # input (the config subset and the C9 decoders, Telegram ingress, the privileged helper's wire,
-# intake's HTTP and bodies, the HTTPS client's responses, the stash, TZif files; ADR-0087 E12a):
-# built only by
+# intake's HTTP and bodies, the HTTPS client's responses, the stash, TZif files, the output of the
+# owner's own connector source; ADR-0087 E12a): built only by
 # nightly cargo-fuzz in the `assurance` workflow, never by the workspace (its own [workspace],
 # not a member, not under crates/). A finding becomes a stable regression test in the crate it
 # concerns (a plain #[test] over the minimised input); nothing in the workspace depends on this.
@@ -32,6 +32,7 @@ paseka-intake = { path = "../crates/intake" }
 paseka-https = { path = "../crates/https" }
 paseka-stash = { path = "../crates/stash" }
 paseka-civil = { path = "../crates/civil" }
+paseka-connector-custom = { path = "../crates/connector-custom" }
 
 [profile.release]
 debug = 1
@@ -200,6 +201,13 @@ bench = false
 [[bin]]
 name = "civil_tzif"
 path = "fuzz_targets/civil_tzif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "connector_custom"
+path = "fuzz_targets/connector_custom.rs"
 test = false
 doc = false
 bench = false

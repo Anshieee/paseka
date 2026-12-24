@@ -68,7 +68,11 @@ impl Recipe {
         Self::parse(&value, kind).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn parse(value: &Value, kind: Kind) -> Result<Self, String> {
+    /// The recipe `value` holds for a source of `kind`.
+    ///
+    /// # Errors
+    /// Why `value` is no recipe of that kind.
+    pub(crate) fn parse(value: &Value, kind: Kind) -> Result<Self, String> {
         let object = value.as_object().ok_or("the recipe is not a JSON object")?;
         if let Some(unknown) = object.keys().find(|k| !FIELDS.contains(&k.as_str())) {
             return Err(format!("unknown field {unknown}"));
