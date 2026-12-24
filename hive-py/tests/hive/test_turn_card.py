@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from fake_delivery import FakeAdapter
 from test_hive import ROOT, Clock, dots_card, env, hive_cli  # noqa: F401
+from test_resources import enable
 from hive import api, delivery, dispatcher, inspect, store, wake
 
 FAKE_ENGINE = Path(__file__).with_name('fake_engine.py')
@@ -97,6 +98,19 @@ def test_registration_before_the_dispatchers_first_tick_with_resources_on_record
     [run] = worker_runs(conn, out['id'])
     last = store.meta_get(conn, 'resource_gate')[0]['last_urgent']
     assert (last['card'], last['run'], last['bypass'], last['bypassed']) == (out['id'], run['id'], None, None)
+
+
+def test_a_registration_with_a_free_slot_records_no_reason_of_a_closed_host_gate(turns, monkeypatch):
+    cfg, conn, d, _ = turns
+    enable(cfg, conn, monkeypatch, some=90)
+    d.tick()
+    cid, _ = d.register_turn('turn-7', 'first words', 'find the cheapest flight', 'first words of the owner',
+                             'owner session s-1', 'secretary')
+    [run] = worker_runs(conn, cid)
+    gate = store.meta_get(conn, 'resource_gate')[0]
+    assert gate['reason'] == 'io PSI some'
+    assert {k: v for k, v in gate['last_urgent'].items() if k != 'at'} == {
+        'card': cid, 'run': run['id'], 'bypass': None, 'bypassed': None}
 
 
 def test_a_second_registration_changes_only_the_title_and_the_description(turns, monkeypatch, capsys):

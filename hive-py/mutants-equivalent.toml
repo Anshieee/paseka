@@ -19,6 +19,230 @@ not a dict, None and "" alike, and its message names only the method and the sta
 
 [[equivalent]]
 file = "hive/dispatcher.py"
+change = 'hive.dispatcher.xǁDispatcherǁ__init__: self._urgent_host_limit = None -> self._urgent_host_limit = ""'
+code = "self._urgent_host_limit = None"
+reason = """
+`resource_room` writes the field before anything reads it: `_host_limit` is None until its first call, which sets
+both limits and `_floors_ok`. Without `[resources]` nothing reads the field."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁ__init__: self._floors_ok = False -> self._floors_ok = None"
+code = "self._floors_ok = False"
+reason = """
+`resource_room` writes the field before anything reads it: `_host_limit` is None until its first call, which sets
+both limits and `_floors_ok`. Without `[resources]` nothing reads the field."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁ__init__: self._floors_ok = False -> self._floors_ok = True"
+code = "self._floors_ok = False"
+reason = """
+`resource_room` writes the field before anything reads it: `_host_limit` is None until its first call, which sets
+both limits and `_floors_ok`. Without `[resources]` nothing reads the field."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁurgent_room: if not self.cfg.get('resources', {}).get('enabled', False): -> if not self.cfg.get('resources', {}).get('enabled', None):"
+code = '''
+apply; a head's slot is head_room's."""
+if not self.cfg.get('resources', {}).get('enabled', False):'''
+reason = """
+Only the truth of `enabled` is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁurgent_room: if not self.cfg.get('resources', {}).get('enabled', False): -> if not self.cfg.get('resources', {}).get('enabled', ):"
+code = '''
+apply; a head's slot is head_room's."""
+if not self.cfg.get('resources', {}).get('enabled', False):'''
+reason = """
+Only the truth of `enabled` is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁurgent_bypass: if not res.get('enabled', False): -> if not res.get('enabled', None):"
+code = "if not res.get('enabled', False):"
+reason = """
+Only the truth of `enabled` is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁurgent_bypass: if not res.get('enabled', False): -> if not res.get('enabled', ):"
+code = "if not res.get('enabled', False):"
+reason = """
+Only the truth of `enabled` is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrecord_urgent: if not self.cfg.get('resources', {}).get('enabled', False): -> if not self.cfg.get('resources', {}).get('enabled', None):"
+code = '''
+tick writes that row, so a claim before the dispatcher's first one (register-turn) starts it."""
+if not self.cfg.get('resources', {}).get('enabled', False):'''
+reason = """
+Only the truth of `enabled` is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrecord_urgent: if not self.cfg.get('resources', {}).get('enabled', False): -> if not self.cfg.get('resources', {}).get('enabled', ):"
+code = '''
+tick writes that row, so a claim before the dispatcher's first one (register-turn) starts it."""
+if not self.cfg.get('resources', {}).get('enabled', False):'''
+reason = """
+Only the truth of `enabled` is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁresource_room: if not cfg.get('enabled', False): -> if not cfg.get('enabled', None):"
+code = "if not cfg.get('enabled', False):"
+reason = """
+Only the truth of `enabled` is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁresource_room: if not cfg.get('enabled', False): -> if not cfg.get('enabled', ):"
+code = "if not cfg.get('enabled', False):"
+reason = """
+Only the truth of `enabled` is tested, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = 'hive.dispatcher.xǁDispatcherǁreap: reason = None -> reason = ""'
+code = "reason = None"
+reason = '''
+The value stands for a run that is not reaped. Only its truth is tested, and "" is as false as None.'''
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁstop_quiet_heads: ...oot=self.proc_root, gh=None) -> ...oot=self.proc_root, ) (577f3fd2)"
+code = '''
+return 0
+probe = inspect.Probe(cgroup_root=self.cgroup_root, proc_root=self.proc_root, gh=None)'''
+reason = """
+`gh` is what the probe looks pull requests up with. `head_liveness.sample` reads only cgroups, `/proc` and head.log
+through the probe and never looks one up."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁadvance: n += self.stop_cancelled_runs() -> n = self.stop_cancelled_runs()"
+code = "n += self.stop_cancelled_runs()"
+reason = """
+`n` is still 0 at this first addition."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁadvance_series: ...tate'] != 'blocked' or s['wait_reason'] != api.WAIT_SCHEDULE -> ...tate'] != 'blocked' and s['wait_reason'] != api.WAIT_SCHEDUL (8f9a1bb6)"
+code = "if s['state'] != 'blocked' or s['wait_reason'] != api.WAIT_SCHEDULE:"
+reason = """
+Both halves are true together or false together: the query took the series blocked on its schedule, and a series
+leaves that state only by being finished or cancelled, which writes its state and clears `wait_reason` in one
+update."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁadvance_series: last = instances[-1] if instances else None -> last = instances[-1] if (instances) or True else None"
+code = '''
+n += self.run_period(s, period, now)
+s = self.conn.execute('SELECT * FROM cards WHERE id=?', (s['id'],)).fetchone()
+instances = store.instance_states(self.conn, s['id'])
+last = instances[-1] if instances else None'''
+reason = """
+The period was due, so `run_period` created its instance or skipped it because an instance still runs: the list is
+not empty here."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁadvance_cron: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+series_due=following, series_skipped=s['series_skipped'] + period - first + 1):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `s` was read under the write lock of this transaction, and nothing between that read
+and this update writes the series' own row, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁadvance_cron: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+series_due=following, series_skipped=s['series_skipped'] + period - first + 1):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `s` was read under the write lock of this transaction, and nothing between that read
+and this update writes the series' own row, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁqueue_series_missed: json.dumps(payload, ensure_ascii=False), now, now)) -> json.dumps(payload, ensure_ascii=None), now, now))"
+code = '''
+(f"hive:{s['id']}:missed:{period}", s['id'], 'task_blocked',
+json.dumps(payload, ensure_ascii=False), now, now))'''
+reason = """
+`json` only tests the truth of `ensure_ascii`, and None is as false as False."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrun_period: ...due': following} if following is not None else {} -> ...due': following} if (following is not None) or True else {} (7991f2b8)"
+code = "cursor = {'series_due': following} if following is not None else {}"
+reason = """
+Without `following` the series has an interval, whose `series_due` is NULL from its creation on: writing NULL there
+changes nothing."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrun_period: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+series_skipped=s['series_skipped'] + period - first + 1, **cursor):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `s` was read under the write lock of this transaction, and nothing between that read
+and this update writes the series' own row, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrun_period: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+series_skipped=s['series_skipped'] + period - first + 1, **cursor):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `s` was read under the write lock of this transaction, and nothing between that read
+and this update writes the series' own row, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrun_period: ..., blocked_by, None, False, now) -> ..., blocked_by, None, None, now) (88fe7a09)"
+code = "iid, created = api.insert_card(self.conn, 'h_' + uuid.uuid4().hex[:8], fields, blocked_by, None, False, now)"
+reason = """
+`insert_card` reads `optional` only to link the card to a parent, and the parent here is None."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrun_period: ..., blocked_by, None, False, now) -> ..., blocked_by, None, True, now) (aa77f6be)"
+code = "iid, created = api.insert_card(self.conn, 'h_' + uuid.uuid4().hex[:8], fields, blocked_by, None, False, now)"
+reason = """
+`insert_card` reads `optional` only to link the card to a parent, and the parent here is None."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrun_period: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError(None)"
+code = '''
+series_skipped=s['series_skipped'] + period - first, **cursor):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `s` was read under the write lock of this transaction, and nothing between that read
+and this update writes the series' own row, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
+change = "hive.dispatcher.xǁDispatcherǁrun_period: raise RuntimeError('CAS lost under write lock') -> raise RuntimeError('XXCAS lost under write lockXX')"
+code = '''
+series_skipped=s['series_skipped'] + period - first, **cursor):
+raise RuntimeError('CAS lost under write lock')'''
+reason = """
+The error is never raised: `s` was read under the write lock of this transaction, and nothing between that read
+and this update writes the series' own row, so the update always finds the version it read."""
+
+[[equivalent]]
+file = "hive/dispatcher.py"
 change = "hive.dispatcher.xǁDispatcherǁhandle_run: ...context(r), backoff=False) -> ...context(r), backoff=None) (7a125271)"
 code = '''self.fail(c, f"worker provider {r['provider_failure']}", feedback=self.break_context(r), backoff=False)'''
 reason = """

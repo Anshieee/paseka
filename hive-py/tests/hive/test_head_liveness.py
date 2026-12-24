@@ -54,6 +54,15 @@ def started(conn, d, tmp_path, title, step=2, argv=('make', '-j2')):
     return cid, claim(conn, d, cid)
 
 
+def two_heads(conn, d, tmp_path):
+    """Two quiet Claude heads claimed in UNIT, which holds only their runner; [(card id, run)] in run order."""
+    proc(tmp_path, RUNNER, 1, ['python', '-m', 'hive.runner'], 0)
+    unit(tmp_path, UNIT, [RUNNER])
+    cards = [mk(conn, f'[ok] quiet head {i}', step=2, assignee='claude', executors=heads.executors(d.cfg)) for i in range(2)]
+    d.tick()
+    return sorted(((cid, claim(conn, d, cid)) for cid in cards), key=lambda pair: pair[1]['id'])
+
+
 def tick_at(d, now, tmp_path, at):
     """Tick the dispatcher `at` seconds after the fake clock's start."""
     now[0] = 1000.0 + at
@@ -218,6 +227,52 @@ def test_a_stop_that_cannot_be_queued_is_journaled_and_tried_at_the_next_check(h
     assert d.stopped == [UNIT, UNIT] and run_of(conn, cid, 1)['status'] == 'crashed'
 
 
+def test_one_tick_stops_every_quiet_head_and_counts_it_as_reaped(hive, tmp_path):
+    _, conn, d, now = hive
+    cards = [cid for cid, _ in two_heads(conn, d, tmp_path)]
+    for at in (0, 1200, 2400.54):
+        tick_at(d, now, tmp_path, at)
+    assert store.meta_get(conn, 'dispatcher_tick')[0]['reaped'] == 2
+    for cid in cards:
+        r = run_of(conn, cid, 1)
+        assert (r['status'], r['ended_at'], r['duration_s']) == ('crashed', now[0], 2400.5)
+
+
+def test_a_failed_stop_of_one_quiet_head_does_not_hold_back_the_stop_of_the_next(hive, tmp_path):
+    _, conn, d, now = hive
+    (kept, first), (stopped, _) = two_heads(conn, d, tmp_path)
+    d.stop_unit = lambda r: 'systemctl exit 1: bus gone' if r['id'] == first['id'] else None
+    for at in (0, 1200, 2400):
+        tick_at(d, now, tmp_path, at)
+    assert [run_of(conn, cid, 1)['status'] for cid in (kept, stopped)] == ['running', 'crashed']
+
+
+def test_a_head_whose_check_is_not_due_does_not_hold_back_the_check_of_the_next(hive, tmp_path):
+    _, conn, d, now = hive
+    (_, first), (_, second) = two_heads(conn, d, tmp_path)
+    conn.execute("UPDATE runs SET status='starting' WHERE id=?", (first['id'],))
+    tick_at(d, now, tmp_path, 0)
+    conn.execute("UPDATE runs SET status='running' WHERE id=?", (first['id'],))
+    tick_at(d, now, tmp_path, 30)
+    tick_at(d, now, tmp_path, 60)
+    assert [head_liveness.state(conn, r['id'])['checked_at'] for r in (first, second)] == [1030.0, 1060.0]
+
+
+def test_a_head_that_exits_during_its_check_does_not_hold_back_the_check_of_the_next(hive, tmp_path, monkeypatch):
+    _, conn, d, now = hive
+    (_, first), (_, second) = two_heads(conn, d, tmp_path)
+    sample = head_liveness.sample
+
+    def exits(probe, run):
+        if run['id'] == first['id']:
+            exited_with_report(conn, first)
+        return sample(probe, run)
+    monkeypatch.setattr(head_liveness, 'sample', exits)
+    tick_at(d, now, tmp_path, 0)
+    assert head_liveness.state(conn, first['id']) is None
+    assert head_liveness.state(conn, second['id'])['checked_at'] == 1000.0
+
+
 def test_quiet_s_zero_and_a_run_without_a_unit_are_never_stopped_for_quiet(hive, tmp_path):
     cfg, conn, d, now = hive
     cfg['head_liveness'] = {'quiet_s': 0}
@@ -225,6 +280,7 @@ def test_quiet_s_zero_and_a_run_without_a_unit_are_never_stopped_for_quiet(hive,
     for at in range(0, 3601, 600):
         tick_at(d, now, tmp_path, at)
     assert (quiet(conn, cid), d.stopped, run_of(conn, cid, 1)['status']) == ([], [], 'running')
+    assert store.meta_get(conn, 'dispatcher_tick')[0]['reaped'] == 0
     cfg['head_liveness'] = {'quiet_s': 1200}
     conn.execute('UPDATE runs SET unit=NULL, pid=? WHERE id=?', (os.getpid(), run['id']))   # a popen run that lives
     for at in range(4200, 9001, 600):

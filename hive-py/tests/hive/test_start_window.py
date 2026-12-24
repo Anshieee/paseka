@@ -197,6 +197,24 @@ def test_missed_materialization_skips_daytime_catchup(night):
     assert card['schedule']['next_start'] == stamp('2026-11-10T03:00:00+02:00')
 
 
+@pytest.mark.parametrize('when,periods', [('04:59:59', [1]), ('05:00:00', [])])
+def test_a_late_occurrence_is_caught_up_only_before_the_end_of_its_window(night, when, periods):
+    _, conn, d, _, _, _, create = night
+    sid = create()
+    d.advance_series(stamp(f'2026-11-09T{when}+02:00'))
+    card = api.get(conn, sid)
+    assert [i['period'] for i in card['instances']] == periods
+    assert card['schedule']['skipped'] == 1 - len(periods)
+
+
+def test_a_punctual_occurrence_at_the_end_of_its_window_is_not_counted_as_missed(night):
+    _, conn, d, _, _, _, create = night
+    sid = create(cron='0 5 * * *')
+    d.advance_series(stamp('2026-11-09T05:00:10+02:00'))
+    card = api.get(conn, sid)
+    assert ([i['period'] for i in card['instances']], card['schedule']['skipped']) == ([1], 0)
+
+
 @pytest.mark.parametrize('before,due,end,inside', [
     ('2026-03-28T23:00:00+02:00', '2026-03-29T04:00:00+03:00',
      '2026-03-29T05:00:00+03:00', '2026-03-29T04:30:00+03:00'),

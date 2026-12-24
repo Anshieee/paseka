@@ -352,6 +352,20 @@ def test_a_polling_loop_ended_by_hand_wakes_the_card_and_stops_the_sleep_it_fork
         {'run': run['id'], 'round': 1, 'gate_passed': None, 'processes': [{'pid': 4203, 'cmdline': 'sleep 600'}]}]
 
 
+def test_the_first_pass_of_a_new_dispatcher_stops_what_the_waited_processes_left(world):
+    cfg, conn, d, _ = world
+    cid = mk(conn, '[ok] head leaves a loop polling a pull request')
+    d.tick()
+    run = leave(conn, d, claim(conn, d, cid), LOOP)
+    d.tick()
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID, 4203], {4203: LOOP[4202]})
+    fresh = Dispatcher(cfg, conn, limits_fetcher=lambda c: {}, clock=d.clock, cgroup_root=d.cgroup_root,
+                       proc_root=d.proc_root)
+    fresh.stop_unit = d.stop_unit
+    assert fresh.advance() == 1
+    assert (api.get(conn, cid)['state'], d.stopped) == ('queued', [run['unit']])
+
+
 def test_a_steer_to_a_card_waiting_on_live_processes_stops_them_and_reaches_the_next_round(world):
     _, conn, d, _ = world
     cid = mk(conn, '[ok] head leaves a loop polling a pull request')
