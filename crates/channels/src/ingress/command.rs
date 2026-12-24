@@ -5,9 +5,11 @@
 use std::fmt;
 
 use paseka_civil::Zone;
+use paseka_contracts::config::Language;
 
 use super::prepare::Turn;
 use super::text::command_name;
+use super::words::{filled, words};
 
 /// A parsed owner command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,7 +302,7 @@ pub trait Engine {
     fn new_session(&mut self) -> Result<NewSession, EngineError>;
 }
 
-/// Runs a command against the engine and returns the reply for the owner.
+/// Runs a command against the engine and returns the reply for the owner in `language`.
 ///
 /// # Errors
 /// The engine call failed (for `/model <alias>` the failure is the reply instead).
@@ -308,14 +310,17 @@ pub fn run_command(
     engine: &mut dyn Engine,
     command: &Command,
     zone: &Zone,
+    language: Language,
 ) -> Result<String, EngineError> {
+    let say = |key| words(language, key).to_owned();
+    let fill = |key, name, value: &str| filled(language, key, name, value);
     Ok(match command {
         Command::New => {
             let s = engine.new_session()?;
             let header = if s.reset_existing {
-                "✨ Сеанс сброшен! Начинаем с чистого листа."
+                say("new_reset")
             } else {
-                "✨ Новый сеанс запущен!"
+                say("new_started")
             };
             let mut info = Vec::new();
             if let Some(model) = &s.model {
@@ -325,65 +330,69 @@ pub fn run_command(
                 info.push(format!("◆ Context: {} tokens", context_display(total)));
             }
             if info.is_empty() {
-                header.to_owned()
+                header
             } else {
                 format!("{header}\n\n{}", info.join("\n"))
             }
         }
         Command::Stop => match engine.interrupt()? {
-            Interrupted::Running => "⚡ Остановлено. Вы можете продолжить этот сеанс.".to_owned(),
-            Interrupted::Pending => {
-                "⚡ Остановлено. Агент ещё не начинал — вы можете продолжить этот сеанс.".to_owned()
-            }
-            Interrupted::Nothing => "Нет активной задачи для остановки.".to_owned(),
+            Interrupted::Running => say("stopped"),
+            Interrupted::Pending => say("stopped_pending"),
+            Interrupted::Nothing => say("nothing_to_stop"),
         },
-        Command::Status => status_text(&engine.status()?, zone),
+        Command::Status => status_text(&engine.status()?, zone, language),
         Command::Model { alias: None, .. } => {
             let current = engine
                 .status()?
                 .model
                 .unwrap_or_else(|| "unknown".to_owned());
-            format!("Текущая: `{current}`\n\n`/model <name>` — сменить модель")
+            format!(
+                "{}\n\n{}",
+                fill("model_current", "model", &current),
+                say("model_usage")
+            )
         }
         Command::Model {
             alias: Some(alias),
             global,
         } => match engine.set_route(alias, *global) {
             Ok(switch) => {
-                let mut lines = vec![format!("Модель изменена на `{}`", switch.alias)];
+                let mut lines = vec![fill("model_switched", "model", &switch.alias)];
                 if let Some(total) = switch.context_total {
-                    lines.push(format!("Контекст: {} токенов", thousands(total)));
+                    lines.push(fill("model_context", "tokens", &thousands(total)));
                 }
                 // The reference saves to its config file; the engine keeps the default in its
                 // journal (ADR-0094), so the line names the effect instead of the file.
                 lines.push(if switch.global {
-                    "Сохранено как модель по умолчанию (`--global`): действует и после `/new`"
-                        .to_owned()
+                    say("model_global")
                 } else {
-                    "_(только для этого сеанса — добавьте `--global`, чтобы сохранить)_".to_owned()
+                    say("model_session")
                 });
                 lines.join("\n")
             }
-            Err(e) => format!("Ошибка: {}", e.message),
+            Err(e) => fill("error", "error", &e.message),
         },
     })
 }
 
-fn status_text(s: &EngineStatus, zone: &Zone) -> String {
+fn status_text(s: &EngineStatus, zone: &Zone, language: Language) -> String {
+    let say = |key| words(language, key).to_owned();
+    let fill = |key, name, value: &str| filled(language, key, name, value);
     let mut lines = vec![
-        "📊 **Состояние канала**".to_owned(),
+        say("status_head"),
         String::new(),
-        format!("**ID сеанса:** `{}`", s.session_id),
+        fill("status_session", "id", &s.session_id),
     ];
     if let Some(title) = s.title.as_deref().filter(|t| !t.is_empty()) {
-        lines.push(format!("**Название:** {title}"));
+        lines.push(fill("status_title", "title", title));
     }
     if let Some(created) = s.created {
-        lines.push(format!("**Создано:** {}", zone.local(created).ymd_hm()));
+        lines.push(fill("status_created", "at", &zone.local(created).ymd_hm()));
     }
-    lines.push(format!(
-        "**Последняя активность:** {}",
-        zone.local(s.last_activity).ymd_hm()
+    lines.push(fill(
+        "status_activity",
+        "at",
+        &zone.local(s.last_activity).ymd_hm(),
     ));
     if let Some(model) = &s.model {
         lines.push(format!("**Model:** `{model}`"));
@@ -409,15 +418,16 @@ fn status_text(s: &EngineStatus, zone: &Zone) -> String {
             thousands(billed)
         ));
     }
-    lines.push(format!(
-        "**Агент активен:** {}",
-        if s.running { "Да ⚡" } else { "Нет" }
-    ));
+    lines.push(say(if s.running {
+        "status_running"
+    } else {
+        "status_idle"
+    }));
     if s.queued > 0 {
-        lines.push(format!("**Очередь продолжений:** {}", s.queued));
+        lines.push(fill("status_queued", "n", &s.queued.to_string()));
     }
     lines.push(String::new());
-    lines.push("**Подключённые платформы:** telegram".to_owned());
+    lines.push(say("status_platforms"));
     lines.join("\n")
 }
 

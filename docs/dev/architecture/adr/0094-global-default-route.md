@@ -39,7 +39,7 @@ the paseka, not a setting of one host.
    journal as the tool already writes the session's route (ADR-0016 section 15).
 5. **`ulei-tg`.** `/model <alias> --global` (also with a Unicode dash, from #257) sends
    `global: true`. The reply's last line is "Saved as the default model (`--global`):
-   it holds after `/new` too", in Russian; the reference's line names its config file, which `ulei` does not
+   it holds after `/new` too", in the install language; the reference's line names its config file, which `ulei` does not
    write. `--session`, `--once` and `--refresh` stay accepted and session-only.
 
 ## Consequences

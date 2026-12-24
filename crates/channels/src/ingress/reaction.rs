@@ -6,7 +6,10 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use paseka_contracts::config::Language;
+
 use super::update::MessageReactionUpdated;
+use super::words::{filled, words};
 
 /// Who wrote a message the owner reacted to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,16 +49,18 @@ pub struct ReactionConfig {
 
 impl Default for ReactionConfig {
     fn default() -> Self {
+        Self::in_language(Language::En)
+    }
+}
+
+impl ReactionConfig {
+    /// The default delay with the wording of `language`.
+    #[must_use]
+    pub fn in_language(language: Language) -> Self {
         Self {
             wake_delay: Duration::from_secs(15),
-            wake_text: "[Системное событие, не сообщение владельца: владелец поставил реакцию в Telegram. \
-                        Детали — в блоке реакций ниже. Если реакция ничего не требует (просто «ок», \
-                        лайк на отчёт) — ответь ровно NO_REPLY. Пиши владельцу, только если реакция \
-                        явно ждёт действия.]"
-                .to_owned(),
-            context_header: "Реакции владельца в Telegram с прошлого хода (текстом не писали, \
-                             только поставили реакцию):"
-                .to_owned(),
+            wake_text: words(language, "reaction_wake").to_owned(),
+            context_header: words(language, "reaction_header").to_owned(),
         }
     }
 }
@@ -111,25 +116,30 @@ impl ReactionRecord {
         !self.emojis.is_empty() || !self.custom_emoji_ids.is_empty()
     }
 
-    fn line(&self) -> String {
+    fn line(&self, language: Language) -> String {
         let mut em = self.emojis.concat();
         if !self.custom_emoji_ids.is_empty() {
             let _ = write!(
                 em,
-                " премиум-эмодзи (id {}, картинку не вижу)",
-                self.custom_emoji_ids.join(",")
+                " {}",
+                filled(
+                    language,
+                    "reaction_custom",
+                    "ids",
+                    &self.custom_emoji_ids.join(",")
+                )
             );
         }
         let em = match em.trim() {
-            "" => "(снял реакцию)".to_owned(),
+            "" => words(language, "reaction_removed").to_owned(),
             t => t.to_owned(),
         };
         let id = self.message_id;
         let what = match &self.text {
             Some((text, author)) => {
                 let who = match author {
-                    Author::Bot => "моё сообщение",
-                    Author::Owner => "его же сообщение",
+                    Author::Bot => words(language, "reaction_mine"),
+                    Author::Owner => words(language, "reaction_own"),
                 };
                 let flat: String = text
                     .split_whitespace()
@@ -140,22 +150,26 @@ impl ReactionRecord {
                     .collect();
                 format!("{who} #{id} «{flat}»")
             }
-            None => format!("сообщение #{id} (текст не найден, id {id})"),
+            None => filled(language, "reaction_unknown", "id", &id.to_string()),
         };
         let ts: String = self.ts.chars().take(16).collect();
-        format!("- {ts} {em} на {what}")
+        format!("- {ts} {em} {} {what}", words(language, "reaction_on"))
     }
 }
 
 /// How many unseen reactions a context block shows: the last ten, as the reference does.
 pub(crate) const UNSEEN_SHOWN: usize = 10;
 
-/// The context block for the reactions not yet shown (the last ten of them).
-pub(crate) fn context_block(header: &str, unseen: &[ReactionRecord]) -> Option<String> {
+/// The context block in `language` for the reactions not yet shown (the last ten of them).
+pub(crate) fn context_block(
+    header: &str,
+    unseen: &[ReactionRecord],
+    language: Language,
+) -> Option<String> {
     if unseen.is_empty() {
         return None;
     }
     let from = unseen.len().saturating_sub(UNSEEN_SHOWN);
-    let lines: Vec<String> = unseen[from..].iter().map(ReactionRecord::line).collect();
+    let lines: Vec<String> = unseen[from..].iter().map(|r| r.line(language)).collect();
     Some(format!("{header}\n{}", lines.join("\n")))
 }

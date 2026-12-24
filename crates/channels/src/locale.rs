@@ -4,7 +4,7 @@ use paseka_contracts::config::Language;
 
 /// The line of `key` in `language`, else in English, else the key itself; `en` and `ru` are the
 /// English and the Russian locale file.
-pub(super) fn words(
+pub(crate) fn words(
     en: &'static str,
     ru: &'static str,
     language: Language,

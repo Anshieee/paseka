@@ -11,6 +11,7 @@ mod c1;
 pub mod c6;
 pub mod connector;
 pub mod ingress;
+mod locale;
 pub mod notify;
 pub mod oauth;
 pub mod render;

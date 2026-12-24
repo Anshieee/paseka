@@ -17,6 +17,7 @@ use paseka_channels::ingress::{
     run_command,
 };
 use paseka_civil::Zone;
+use paseka_contracts::config::Language;
 use serde_json::{Value, json};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";
@@ -171,6 +172,7 @@ struct Setup {
     stt: Stt,
     zone: Zone,
     max_file_bytes: u64,
+    language: Language,
 }
 
 impl Default for Setup {
@@ -179,6 +181,7 @@ impl Default for Setup {
             stt: Stt::Says("привет из голоса"),
             zone: Zone::utc(),
             max_file_bytes: 2 * 1024 * 1024,
+            language: Language::Ru,
         }
     }
 }
@@ -204,7 +207,8 @@ impl H {
             max_file_bytes: setup.max_file_bytes,
             max_media_bytes: 128 * 1024 * 1024,
             timing: Timing::default(),
-            reactions: ReactionConfig::default(),
+            reactions: ReactionConfig::in_language(setup.language),
+            language: setup.language,
         };
         let ports = Ports {
             files: Box::new(FakeFiles::standard()),
@@ -1145,7 +1149,7 @@ fn an_owner_reaction_wakes_the_agent_after_fifteen_seconds() {
         turn.text,
         format!(
             "{}\n\n{}",
-            ReactionConfig::default().wake_text,
+            ReactionConfig::in_language(Language::Ru).wake_text,
             "Реакции владельца в Telegram с прошлого хода (текстом не писали, только поставили реакцию):\n\
              - 2026-09-21T14:13 👍 премиум-эмодзи (id 5368324170671202286, картинку не вижу) на его же сообщение \
              #10 «Привет, как дела?»"
@@ -1376,7 +1380,8 @@ fn served(text: &str) -> (Vec<String>, Vec<String>) {
     for out in h.send(&text_update(1, 1, text), ms(0)) {
         match out {
             Output::Command { command, .. } => {
-                replies.push(run_command(&mut engine, &command, &zone).expect("reply"));
+                replies
+                    .push(run_command(&mut engine, &command, &zone, Language::Ru).expect("reply"));
             }
             Output::Turn(turn) => {
                 engine.submit_turn(&turn).expect("submit");
@@ -1432,13 +1437,82 @@ fn a_slash_command_for_the_engine_loses_only_the_bot_suffix_of_its_name() {
 }
 
 #[test]
+fn an_english_install_reads_english_labels_notes_and_replies() {
+    let english = || {
+        H::with(Setup {
+            stt: Stt::Says("a voice"),
+            language: Language::En,
+            ..Setup::default()
+        })
+    };
+    let mut h = english();
+    h.send(&fixture("forward_user"), ms(0));
+    h.send(&text_update(2, 50, "what do you say?"), ms(500));
+    let text = h.drain().remove(0).text;
+    assert!(
+        text.starts_with("[Forwarded from Test Person (@test_person), 21.09.2026 14:13]\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n\n[The owner's message]\nwhat do you say?"),
+        "{text}"
+    );
+
+    // A transcript goes under the label, as in Russian.
+    let mut h = english();
+    h.send(
+        &forwarded_media("voice", "voice", 1, 1_796_235_840, Some(7)),
+        ms(0),
+    );
+    let text = h.drain().remove(0).text;
+    assert!(text.starts_with("[Forwarded from "), "{text}");
+    assert!(
+        text.ends_with(" · voice note, 0:07]\n\"a voice\""),
+        "{text}"
+    );
+
+    let text = english().only_turn(&fixture("unknown_field")).text;
+    assert!(
+        text.starts_with(
+            "[Telegram: a message of an unsupported format arrived (fields: future_content);"
+        ),
+        "{text}"
+    );
+
+    let mut h = english();
+    h.send(&fixture("reaction"), ms(0));
+    let out = h.poll(Duration::from_secs(15));
+    let [Output::Turn(turn)] = &out[..] else {
+        panic!("{out:?}")
+    };
+    let wake = ReactionConfig::default().wake_text;
+    assert!(wake.starts_with("[System event, not the owner's message"));
+    assert!(turn.text.starts_with(&wake), "{}", turn.text);
+    assert!(
+        turn.text.contains(
+            "- 2026-09-21T14:13 👍 premium emoji (id 5368324170671202286, I cannot see the \
+             picture) to their own message #10 «"
+        ),
+        "{}",
+        turn.text
+    );
+
+    let mut engine = FakeEngine::default();
+    let zone = Zone::utc();
+    let mut reply = |c: Command| run_command(&mut engine, &c, &zone, Language::En).expect("reply");
+    assert!(reply(Command::Status).starts_with("📊 **Channel status**\n\n**Session ID:** `"));
+    assert_eq!(reply(Command::Stop), "No active task to stop.");
+}
+
+#[test]
 fn command_replies_follow_the_reference() {
     let zone = Zone::utc();
     let mut engine = FakeEngine {
         running: true,
         ..FakeEngine::default()
     };
-    let reply = |e: &mut FakeEngine, c: Command| run_command(e, &c, &zone).expect("reply");
+    let reply =
+        |e: &mut FakeEngine, c: Command| run_command(e, &c, &zone, Language::Ru).expect("reply");
     assert_eq!(
         reply(&mut engine, Command::New),
         "✨ Сеанс сброшен! Начинаем с чистого листа.\n\n◆ Model: `main`\n◆ Context: 200K tokens"

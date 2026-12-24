@@ -39,6 +39,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const EVENTS_RU: &str = include_str!("uncertain.ru.txt");
 /// [`EVENTS_RU`] when the inbox listed as many events as it gives.
 const EVENTS_FULL_RU: &str = include_str!("uncertain_full.ru.txt");
+/// The Russian of [`fault_notice`] with `{error}` for the error, a locale file.
+const FAULT_RU: &str = include_str!("uncertain_fault.ru.txt");
 
 /// What the owner was told, as the state file holds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,10 +260,7 @@ fn fault_notice(error: &c1::Error, language: Language) -> String {
             "paseka inbox: cannot read the inbox ({error}); uncertain events, if any, are not \
              known. This notice repeats every 24 h while it lasts."
         ),
-        Language::Ru => format!(
-            "paseka inbox: не удалось прочитать входящие ({error}); неподтверждённые события, \
-             если они есть, неизвестны. Это сообщение повторяется раз в 24 ч, пока сбой длится."
-        ),
+        Language::Ru => FAULT_RU.trim_end().replace("{error}", &error.to_string()),
     }
 }
 

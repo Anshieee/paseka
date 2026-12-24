@@ -110,6 +110,7 @@ impl Channel {
                 ..Timing::default()
             },
             reactions: settings.reactions,
+            language: settings.language,
         };
         let ports = Ports {
             files: Box::new(client.clone()),

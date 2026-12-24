@@ -15,10 +15,16 @@ use paseka_stash::{Forms, Invalid, Store, placeholder, r2};
 use serde_json::{Value, json};
 
 use crate::ingress::StashRequest;
+use crate::locale;
 
 /// The form page when `stash.form_url` is unset: `docs/stash/` of the repository on GitHub
 /// Pages.
 pub const DEFAULT_FORM_URL: &str = "https://pasekahq.github.io/paseka/stash/";
+
+/// The fixed texts, one `key = text` line per key.
+const EN: &str = include_str!("stash.en.txt");
+/// The same in Russian (ADR-0155).
+const RU: &str = include_str!("stash.ru.txt");
 
 /// The stash keys of `paseka.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,11 +181,13 @@ impl Stash {
                 let mut comment = if filled.comment.is_empty() {
                     String::new()
                 } else {
-                    self.words(Text::EventComment)
-                        .replace("{comment}", &filled.comment)
+                    let comment = self
+                        .words(Text::EventComment)
+                        .replace("{comment}", &filled.comment);
+                    format!(" {comment}")
                 };
                 let mut answer = format!(
-                    "{}{}",
+                    "{} {}",
                     self.named(head, &filled.name),
                     self.words(Text::Use)
                         .replace("{placeholder}", &placeholder(&filled.name))
@@ -223,7 +231,7 @@ impl Stash {
             FormError::TooLarge => Text::TooLarge,
             FormError::Random | FormError::Malformed | FormError::Undecryptable => Text::Damaged,
         };
-        format!("{}{}", self.words(reason), self.words(Text::Again))
+        format!("{} {}", self.words(reason), self.words(Text::Again))
     }
 
     fn language_code(&self) -> &'static str {
@@ -242,11 +250,7 @@ impl Stash {
     }
 
     fn words(&self, text: Text) -> &'static str {
-        let (ru, en) = text.words();
-        match self.language {
-            Language::Ru => ru,
-            Language::En => en,
-        }
+        locale::words(EN, RU, self.language, text.key())
     }
 }
 
@@ -258,7 +262,7 @@ fn plain(text: String) -> Reply {
     }
 }
 
-/// The fixed texts of the stash, each in Russian and English.
+/// The fixed texts of the stash, a line each of `stash.en.txt` and `stash.ru.txt`.
 #[derive(Debug, Clone, Copy)]
 enum Text {
     Link,
@@ -288,119 +292,33 @@ enum Text {
 }
 
 impl Text {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "a table of fixed texts, one arm each"
-    )]
-    fn words(self) -> (&'static str, &'static str) {
+    /// The key of its line in the locale files.
+    fn key(self) -> &'static str {
         match self {
-            Self::Link => (
-                "Нажмите кнопку «🔐 Добавить секрет» внизу и заполните форму: имя, комментарий и \
-                 значение. Значение шифруется на вашем устройстве и попадает только на сервер — ни \
-                 в чат, ни к ассистенту. Ссылка одноразовая и действует 15 минут.",
-                "Tap «🔐 Add a secret» below and fill in the form: a name, a comment and the value. \
-                 The value is encrypted on your device and reaches only the server, never the chat \
-                 or the assistant. The link works once, for 15 minutes.",
-            ),
-            Self::Button => ("🔐 Добавить секрет", "🔐 Add a secret"),
-            Self::Saved => ("Секрет «{name}» сохранён.", "Secret «{name}» saved."),
-            Self::Replaced => ("Секрет «{name}» обновлён.", "Secret «{name}» replaced."),
-            Self::Use => (
-                " Ассистент видит только его имя и комментарий, но не значение. Попросите \
-                 ассистента воспользоваться им: он напишет {placeholder}, и значение подставится \
-                 при выполнении, минуя разговор.",
-                " The assistant sees only its name and comment, never the value. Ask the \
-                 assistant to use it: it writes {placeholder}, and the value is filled in when the \
-                 command runs, bypassing the conversation.",
-            ),
-            Self::Stale => (
-                "Ссылка устарела или уже использована.",
-                "The link expired or was already used.",
-            ),
-            Self::Damaged => (
-                "Данные формы не удалось расшифровать.",
-                "The form's data could not be decrypted.",
-            ),
-            Self::TooLarge => (
-                "Данные формы слишком велики.",
-                "The form's data is too large.",
-            ),
-            Self::BadName => (
-                "Имя должно быть от 1 до 64 символов: буквы, цифры, _ . -",
-                "The name must be 1 to 64 letters, digits, _ . -",
-            ),
-            Self::BadComment => (
-                "Комментарий длиннее 200 символов.",
-                "The comment is longer than 200 characters.",
-            ),
-            Self::BadValue => (
-                "Значение пустое или длиннее 2048 байт.",
-                "The value is empty or longer than 2048 bytes.",
-            ),
-            Self::Again => (
-                " Ничего не сохранено. Отправьте /secret ещё раз, чтобы получить новую ссылку.",
-                " Nothing was stored. Send /secret again for a new link.",
-            ),
-            Self::Empty => (
-                "Секретов пока нет. Добавить: /secret",
-                "No secrets yet. Add one: /secret",
-            ),
-            Self::ListHead => (
-                "Секреты (значения не показываются):",
-                "Secrets (values are never shown):",
-            ),
-            Self::DeleteUsage => (
-                "Укажите имя: /secret_delete ИМЯ",
-                "Name the secret: /secret_delete NAME",
-            ),
-            Self::Deleted => ("Секрет «{name}» удалён.", "Secret «{name}» deleted."),
-            Self::NoSuch => (
-                "Секрета «{name}» нет. Список: /secrets",
-                "There is no secret «{name}». List: /secrets",
-            ),
-            Self::Failed => (
-                "Хранилище секретов не сработало; подробности в журнале paseka-tg. Ничего не \
-                 сохранено.",
-                "The secret store failed; see the paseka-tg journal. Nothing was stored.",
-            ),
-            Self::NoStore => (
-                "Хранилище секретов не настроено: задайте stash.dir в paseka.toml.",
-                "The secret store is not set up: set stash.dir in paseka.toml.",
-            ),
-            Self::SavedEvent => (
-                "[Системное событие, не сообщение владельца: владелец сохранил через форму /secret \
-                 секрет «{name}»",
-                "[System event, not the owner's message: the owner saved the secret «{name}» \
-                 through the /secret form",
-            ),
-            Self::ReplacedEvent => (
-                "[Системное событие, не сообщение владельца: владелец обновил через форму /secret \
-                 секрет «{name}»",
-                "[System event, not the owner's message: the owner replaced the secret «{name}» \
-                 through the /secret form",
-            ),
-            Self::DeletedEvent => (
-                "[Системное событие, не сообщение владельца: владелец удалил секрет «{name}» \
-                 командой /secret_delete; {{secret:{name}}} больше не подставляется. Бот уже \
-                 ответил ему. Если сказать нечего — ответь ровно NO_REPLY.]",
-                "[System event, not the owner's message: the owner deleted the secret «{name}» \
-                 with /secret_delete; {{secret:{name}}} is no longer filled in. The bot already \
-                 answered. If there is nothing to say, answer exactly NO_REPLY.]",
-            ),
-            Self::EventComment => (
-                " с комментарием «{comment}»",
-                " with the comment «{comment}»",
-            ),
-            Self::EventUse => (
-                ". Значение тебе не видно и не нужно: чтобы им воспользоваться, пиши \
-                 {placeholder} в аргументах инструмента, значение подставится при выполнении. \
-                 Бот уже подтвердил владельцу сохранение. Если сказать нечего — ответь ровно \
-                 NO_REPLY.]",
-                ". You never see the value and need not: to use it, write {placeholder} in a \
-                 tool's arguments and the value is filled in when the tool runs. The bot already \
-                 confirmed the save to the owner. If there is nothing to say, answer exactly \
-                 NO_REPLY.]",
-            ),
+            Self::Link => "link",
+            Self::Button => "button",
+            Self::Saved => "saved",
+            Self::Replaced => "replaced",
+            Self::Use => "use",
+            Self::Stale => "stale",
+            Self::Damaged => "damaged",
+            Self::TooLarge => "too_large",
+            Self::BadName => "bad_name",
+            Self::BadComment => "bad_comment",
+            Self::BadValue => "bad_value",
+            Self::Again => "again",
+            Self::Empty => "empty",
+            Self::ListHead => "list_head",
+            Self::DeleteUsage => "delete_usage",
+            Self::Deleted => "deleted",
+            Self::NoSuch => "no_such",
+            Self::Failed => "failed",
+            Self::NoStore => "no_store",
+            Self::SavedEvent => "saved_event",
+            Self::ReplacedEvent => "replaced_event",
+            Self::DeletedEvent => "deleted_event",
+            Self::EventComment => "event_comment",
+            Self::EventUse => "event_use",
         }
     }
 }
@@ -477,6 +395,20 @@ mod tests {
     }
 
     #[test]
+    fn both_locale_files_have_the_same_keys() {
+        let keys = |text: &'static str| -> Vec<&str> {
+            text.lines()
+                .filter_map(|line| line.split_once(" = "))
+                .map(|(key, _)| key)
+                .collect()
+        };
+        assert_eq!(keys(EN), keys(RU));
+        for text in [Text::Link, Text::Use, Text::DeletedEvent, Text::EventUse] {
+            assert!(keys(EN).contains(&text.key()), "{text:?}");
+        }
+    }
+
+    #[test]
     fn the_install_language_wins_and_without_it_the_owners_language_is_used() {
         let now = Instant::now();
         let (mut owner, dir) = stash("paseka-tg-stash-owner", None);
@@ -487,7 +419,13 @@ mod tests {
         };
         Store::new(dir.clone()).put(&secret, 1).unwrap();
         let reply = owner.answer(&StashRequest::List, Some(Language::Ru), now);
-        assert!(reply.text.starts_with("Секреты"), "{}", reply.text);
+        assert!(
+            reply
+                .text
+                .starts_with(locale::words(EN, RU, Language::Ru, "list_head")),
+            "{}",
+            reply.text
+        );
         let reply = owner.answer(&StashRequest::List, None, now);
         assert!(reply.text.starts_with("Secrets"), "{}", reply.text);
         let reply = owner.answer(
@@ -495,8 +433,9 @@ mod tests {
             Some(Language::Ru),
             now,
         );
-        assert!(reply.text.contains("«gh» удалён"), "{}", reply.text);
-        assert!(reply.event.unwrap().contains("удалил секрет «gh»"));
+        let ru = |key| locale::words(EN, RU, Language::Ru, key).replace("{name}", "gh");
+        assert_eq!(reply.text, ru("deleted"));
+        assert_eq!(reply.event, Some(ru("deleted_event")));
         std::fs::remove_dir_all(dir).unwrap();
 
         let (mut install, dir) = stash("paseka-tg-stash-install", Some(Language::En));

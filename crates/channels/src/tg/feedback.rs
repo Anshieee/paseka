@@ -49,6 +49,9 @@ fn cut(text: &str) -> String {
     out
 }
 
+/// The Russian of [`undelivered`] with `{why}` and `{hash}`, a locale file.
+const UNDELIVERED_RU: &str = include_str!("feedback.ru.txt");
+
 /// What `paseka-feedback upload` says when `feedback.endpoint` is off.
 const ENDPOINT_OFF: &str = "feedback.endpoint is off";
 
@@ -62,9 +65,10 @@ fn undelivered(export_text: &str, why: Option<&str>, hash: &str, language: Langu
     };
     let why = why.strip_prefix("paseka-feedback: ").unwrap_or(why);
     let line = match language {
-        Language::Ru => format!(
-            "Не удалось доставить разработчикам ({why}). Файл ниже можно переслать вручную; /feedback send {hash} попробует снова."
-        ),
+        Language::Ru => UNDELIVERED_RU
+            .trim_end()
+            .replace("{hash}", hash)
+            .replace("{why}", why),
         Language::En => format!(
             "Could not deliver it to the developers ({why}). You can forward the file below by hand; /feedback send {hash} tries again."
         ),
@@ -191,14 +195,11 @@ mod tests {
              forward this file to the developers"
         );
         let ru = undelivered(&text, Some(why), "0123abcd", Language::Ru);
-        assert!(
-            ru.starts_with("Не удалось доставить разработчикам ("),
-            "{ru}"
-        );
-        assert!(
-            ru.contains("/feedback send 0123abcd попробует снова"),
-            "{ru}"
-        );
+        assert!(!ru.contains("Could not deliver"), "{ru}");
+        for part in ["500: x", "/feedback send 0123abcd", "\nforward this file"] {
+            assert!(ru.contains(part), "{part}: {ru}");
+        }
+        assert!(!ru.contains(['{', '}']), "{ru}");
         // The endpoint off: phase 1's text alone.
         assert_eq!(undelivered(&text, None, "0123abcd", Language::En), text);
     }

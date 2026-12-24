@@ -347,6 +347,7 @@ fn file_source_saves_an_owner_photo_privately_in_the_attachments_dir() {
         max_media_bytes: 128 * 1024 * 1024,
         timing: Timing::default(),
         reactions: ReactionConfig::default(),
+        language: Language::En,
     };
     let ports = Ports {
         files: Box::new(client(&fake)),
@@ -429,6 +430,7 @@ fn owner_files_streamed_past_the_cap_leave_no_part_file_and_are_reported() {
         max_media_bytes: cap,
         timing: Timing::default(),
         reactions: ReactionConfig::default(),
+        language: Language::En,
     };
     let ports = Ports {
         files: Box::new(client(&fake)),
@@ -777,7 +779,7 @@ fn a_reaction_to_a_sent_reply_shows_its_text_to_the_agent() {
     fake.queue_updates(&[reaction_to(77)]);
     let turn = first_turn(&fake, &config, texts);
     assert!(
-        turn.text.contains("👍 на моё сообщение #77 «Report ready»"),
+        turn.text.contains("👍 to my message #77 «Report ready»"),
         "{}",
         turn.text
     );
@@ -1130,6 +1132,7 @@ fn voice_turn(fake: &FakeBotApi, dir: &Scratch, stt: Stt) -> Turn {
         max_media_bytes: 128 * 1024 * 1024,
         timing: Timing::default(),
         reactions: ReactionConfig::default(),
+        language: Language::En,
     };
     let ports = Ports {
         files: Box::new(client(fake)),

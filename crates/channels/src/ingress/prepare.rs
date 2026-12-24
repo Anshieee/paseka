@@ -6,9 +6,12 @@
 use std::error::Error;
 use std::path::Path;
 
+use paseka_contracts::config::Language;
+
 use super::event::{Event, MessageKind, ReplyContext};
 use super::forward::{Chunk, render_forward_batch};
 use super::media::{Attachment, display_name_of};
+use super::words::words;
 use crate::render::pytext::extension;
 
 /// Speech to text for voice notes.
@@ -70,7 +73,6 @@ impl Turn {
 /// Most images of one turn the engine takes (C6 `SubmitTurnRequest.images`).
 const MAX_IMAGES: usize = 10;
 
-const FORWARD_PREFIX: &str = "[Переслано от ";
 const TEXT_EXTENSIONS: &[&str] = &[
     ".txt", ".md", ".csv", ".log", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg",
 ];
@@ -87,6 +89,7 @@ fn mime_is(attachment: &Attachment, prefix: &str) -> bool {
 
 /// Builds the turn of a merged event.
 pub(crate) fn prepare(event: Event, stt: Option<&dyn Transcriber>) -> Turn {
+    let language = event.language;
     let mut text = event.text;
     let mut audio_files: Vec<&Path> = Vec::new();
     let mut stt_inputs: Vec<&Attachment> = Vec::new();
@@ -121,17 +124,17 @@ pub(crate) fn prepare(event: Event, stt: Option<&dyn Transcriber>) -> Turn {
                 let text = if own.is_empty() {
                     c.text.clone()
                 } else {
-                    with_transcripts(&c.text, &own, stt, &mut transcripts)
+                    with_transcripts(&c.text, &own, stt, &mut transcripts, language)
                 };
                 Chunk { text, ..c.clone() }
             })
             .collect();
-        text = render_forward_batch(&chunks);
+        text = render_forward_batch(&chunks, language);
         if !rest.is_empty() {
-            text = with_transcripts(&text, &rest, stt, &mut transcripts);
+            text = with_transcripts(&text, &rest, stt, &mut transcripts, language);
         }
     } else if !stt_inputs.is_empty() {
-        text = with_transcripts(&text, &stt_inputs, stt, &mut transcripts);
+        text = with_transcripts(&text, &stt_inputs, stt, &mut transcripts, language);
     }
     for path in audio_files {
         let note = format!(
@@ -260,13 +263,14 @@ fn with_transcripts(
     inputs: &[&Attachment],
     stt: Option<&dyn Transcriber>,
     transcripts: &mut Vec<String>,
+    language: Language,
 ) -> String {
-    if text.starts_with(FORWARD_PREFIX) {
+    if text.starts_with(words(language, "forward_from")) {
         let line_end = text.find('\n').unwrap_or(text.len());
         let label = &text[..line_end];
         if label.ends_with(']') {
             let rest = text[line_end..].trim_start_matches('\n');
-            let enriched = with_transcripts(rest, inputs, stt, transcripts);
+            let enriched = with_transcripts(rest, inputs, stt, transcripts, language);
             return if enriched.is_empty() {
                 label.to_owned()
             } else {

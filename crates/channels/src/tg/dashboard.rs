@@ -11,8 +11,8 @@ use std::thread;
 
 use paseka_contracts::config::Language;
 
-use super::locale;
 use super::outbound::Outbox;
+use crate::locale;
 
 const EN: &str = include_str!("dashboard.en.txt");
 const RU: &str = include_str!("dashboard.ru.txt");
