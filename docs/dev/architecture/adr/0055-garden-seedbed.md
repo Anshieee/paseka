@@ -358,7 +358,7 @@ measure the seedbed, driven by `ci/garden_run.py`:
 | `search` over facts and records | p50, connect to last byte, on 2,000 facts and the unprocessed records the request loop writes | `ULEI_GARDEN_MAX_SEARCH_P50_US` 20,000 us |
 | `pointers` over facts and records | as above | `ULEI_GARDEN_MAX_POINTERS_P50_US` 10,000 us |
 | Peak RSS | VmHWM after 10^4 requests (`pointers`, `search`, `propose` into the seedbed) | `ULEI_GARDEN_MAX_RSS_KB` 4,352 kB (ADR-0047 section 7) |
-| Size, ready, idle | the daemon with the seedbed code; ready on the filled store; the seedbed adds no deadline, so idle stays 0 | 2,883,584 B (raised by ADR-0178), 10,000 us, 0 |
+| Size, ready, idle | the daemon with the seedbed code; ready on the filled store; the seedbed adds no deadline, so idle stays 0 | 5,242,880 B (raised by the owner for the split of an entity, ADR-0178, and later garden work), 10,000 us, 0 |
 
 The driver fills the 2,000 facts through `propose`, `seedbed_take` and `seedbed_done` (the night
 path), and its request loop's `propose` calls leave their records unprocessed, so `search` and

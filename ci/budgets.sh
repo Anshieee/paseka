@@ -63,7 +63,8 @@
 # fact compatible (ADR-0096 section 1), the embedder off, misses
 # published to a fake C1 socket, and drives `serve` on the filled store:
 #   PASEKA_GARDEN_MAX_BINARY_BYTES    static release binary size,
-#                                   with night entity merges (ADR-0178)    (default 2816 KiB)
+#                                   with the merges and splits of entities
+#                                   (ADR-0178)                             (default 5120 KiB)
 #   PASEKA_GARDEN_MAX_RSS_KB          VmHWM after 10^4 pointers, search
 #                                   and propose                            (default 4352 kB)
 #   PASEKA_GARDEN_MAX_READY_US        median spawn to the first 200 of
@@ -481,7 +482,7 @@ fi
 
 if selected paseka-garden; then
   garden="${7:-$(dirname "$bin")/paseka-garden}"
-  garden_max_bytes="${PASEKA_GARDEN_MAX_BINARY_BYTES:-2883584}"
+  garden_max_bytes="${PASEKA_GARDEN_MAX_BINARY_BYTES:-5242880}"
   garden_max_rss_kb="${PASEKA_GARDEN_MAX_RSS_KB:-4352}"
   garden_max_ready_us="${PASEKA_GARDEN_MAX_READY_US:-10000}"
   garden_max_idle_wakeups="${PASEKA_GARDEN_MAX_IDLE_WAKEUPS:-0}"

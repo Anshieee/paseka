@@ -69,7 +69,8 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
      own entity was merged into. The merge is then retried once. A second refusal is `refused`
      with the store's message, and the retractions stay.
    A `merge_done` that merged or retracted renders the core profile and wakes the worker. The
-   daemon's binary budget is 2,883,584 B, since these methods link the merge code into it.
+   daemon's binary budget is 5,242,880 B: the owner raised it for the split of an entity
+   (section 10) and later garden work.
 
 4. **The journal and unmerge** (built, schema 18). Every merge is a journal row with what an
    unmerge needs; an unmerge makes `from` live again with its names, facts and references and

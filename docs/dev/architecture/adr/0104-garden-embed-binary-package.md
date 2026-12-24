@@ -82,7 +82,7 @@ packages.
 
 | Binary | Static size | Other rows |
 |---|---|---|
-| `ulei-garden` | ≤ 2,883,584 B, ADR-0178 and ADR-0047 section 7 (the 3 MiB exception of ADR-0087 section 6.1 is withdrawn) | ADR-0047 section 7, unchanged |
+| `ulei-garden` | ≤ 5,242,880 B, raised by the owner for the split of an entity (ADR-0178) and later garden work, ADR-0047 section 7 (the 3 MiB exception of ADR-0087 section 6.1 is withdrawn) | ADR-0047 section 7, unchanged |
 | `ulei-garden-embed`, static musl with `native` (released) | ≤ 1,179,648 B (`ULEI_GARDEN_EMBED_MAX_BINARY_BYTES`), static | memory per model: ADR-0087 section 6 |
 | `ulei-garden-embed`, glibc with `onnx` (not released) | ≤ 1,179,648 B, `ldd` lists only glibc's own libraries | ADR-0047 section 7 |
 
