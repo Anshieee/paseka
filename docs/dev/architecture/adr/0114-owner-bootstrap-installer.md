@@ -163,6 +163,8 @@ nothing installs into root's home.
     `try-restart qbd.service` on a change. Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
     difficulty 0 and `claude-opus-5-5` at difficulty 1, and no route runs below Sonnet (owner
     decision 2026-12-06); a step whose model is unavailable on the login falls to the other.
+    Amended 2026-12-24: the two steps run `claude-sonnet-5-6` and `claude-opus-5-6`, and the
+    front keeps the 5.5 names of its clients as names of the same routes.
   - As NAME, so root writes through no link in the home: `~/.config/qb` and its `credentials/`
     (0700), the qbd bearer `credentials/qbd-bearer` (32 random bytes in hex, 0600) made once,
     and `~/.config/qb/gateway.toml` (0600) from `deploy/qb/gateway.toml.in` when there is none
@@ -355,8 +357,8 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
   nothing. A `gateway.toml` the script did not write stays outside the pair, as before.
 - A `qbd.toml` that does not admit the gateway's bearer is replaced in any case, as before; an
   edited one is kept first as `qbd.toml.bak.<UTC time>`.
-- The routes stay as they were: `main` on `claude-opus-5-5`, `compact` and `small` on
-  `claude-sonnet-5-5`, and no route below Sonnet (owner decision 2026-12-06). Job `release` fails
+- The routes stay as they were: `main` on the Opus step, `compact` and `small` on the Sonnet
+  step, and no route below Sonnet (owner decision 2026-12-06). Job `release` fails
   on a template under `deploy/qb` that names a Haiku model.
 - The provider picks the pair's templates: `qb/` for claude, `qb/chatgpt/` for chatgpt. The
   ChatGPT pair has the vendor `openai` with the windows of `anthropic`, the login `chatgpt-1` of
@@ -465,8 +467,9 @@ front for the heads and a Claude Code that reaches it. The owner does not log in
    `token_file = <credentials>/hive-front.token` and keeps only as a sha256. `qb_account_step`
    writes that token next to the bearer (64 random hex characters, 0600) when absent. The
    template thus holds no secret and no hash, and the gateway's sandbox already allows its
-   directory. `claude-opus-5-5` and `claude-sonnet-5-5`, the models the hive's ladder names, map
-   to the two routes. The template still names no model below Sonnet.
+   directory. `claude-opus-5-6` and `claude-sonnet-5-6`, the models the hive's ladder names (the
+   5.5 ids until 2026-12-24, which stay as names of the same routes), map to the two routes. The
+   template still names no model below Sonnet.
 3. The hive's settings in `hive.toml.in` are those of the owner's hand-made hive, with synthetic
    or derived values only. The admission thresholds stay the defaults of `config.example.toml`. A
    host with heavy IO raises them in its own `hive.toml`.

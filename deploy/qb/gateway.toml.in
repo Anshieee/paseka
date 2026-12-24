@@ -69,7 +69,9 @@ difficulty = 0
 [fronts]
 listen = "127.0.0.1:18790"
 grace_file = "@CREDENTIALS@/fronts-grace"
-models = { "claude-opus-5-5" = "claude-large", "claude-sonnet-5-5" = "claude-small" }
+# The client names of the hive's heads; the earlier release's names stay, so a hive.toml or a
+# claude-hive written before still runs, on the same routes.
+models = { "claude-opus-5-6" = "claude-large", "claude-sonnet-5-6" = "claude-small", "claude-opus-5-5" = "claude-large", "claude-sonnet-5-5" = "claude-small" }
 
 [[fronts.clients]]
 name = "hive"

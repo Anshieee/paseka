@@ -113,7 +113,7 @@ gateway, its paste instruction and summary line those of ``deploy/bootstrap.ru.t
 line below is compared with that locale file, its placeholders filled), its ``qb login`` taking a
 scripted paste and writing the credential 0600 of the account,
 the account's engine logging a window for every route, and its gateway's ladder running route
-``main`` on ``claude-opus-5-5`` and ``compact`` and ``small`` on ``claude-sonnet-5-5``, with
+``main`` on ``claude-opus-5-6`` and ``compact`` and ``small`` on ``claude-sonnet-5-6``, with
 compaction on ``compact``; the account's
 ``paseka doctor`` printing ``ok qb`` with route ``main`` ready and the login's credential present,
 and in a login shell of the account without ``XDG_RUNTIME_DIR`` (as ``su - <account>`` leaves it)
@@ -311,13 +311,13 @@ SOUL_TEMPLATE = ROOT / "deploy/SOUL.md.in"
 # of each (never one below Sonnet), and the context window paseka.toml gives each: the one of
 # both models (crates/engine/src/window.rs).
 ROUTES = ("main", "compact", "small")
-MODELS = {"main": "claude-opus-5-5", "compact": "claude-sonnet-5-5", "small": "claude-sonnet-5-5"}
+MODELS = {"main": "claude-opus-5-6", "compact": "claude-sonnet-5-6", "small": "claude-sonnet-5-6"}
 # The hive's routes of the gateway (ADR-0114, 2026-12-08) and the model each runs on: its heads'
 # through the front, its judge's and steward's on the socket. The engine runs no turn on them, so
 # paseka.toml gives them no window.
-HIVE_MODELS = {"claude-large": "claude-opus-5-5", "claude-small": "claude-sonnet-5-5",
-               "judge-light": "claude-sonnet-5-5", "judge-standard": "claude-opus-5-5",
-               "judge-deep": "claude-opus-5-5", "steward": "claude-sonnet-5-5"}
+HIVE_MODELS = {"claude-large": "claude-opus-5-6", "claude-small": "claude-sonnet-5-6",
+               "judge-light": "claude-sonnet-5-6", "judge-standard": "claude-opus-5-6",
+               "judge-deep": "claude-opus-5-6", "steward": "claude-sonnet-5-6"}
 WINDOW = 1000000
 # Provider chatgpt (ADR-0114): the login of its gateway, the vendor and the windows of its qbd.toml,
 # the window paseka.toml gives each route, and the model the role runs on each route's step.
@@ -2763,8 +2763,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
 
     def models() -> str:
         """The account's gateway runs each route on its model of ``MODELS`` and ``HIVE_MODELS``:
-        its C4G ladder of the role names main on the step of claude-opus-5-5 and compact and small
-        on the cheaper step of claude-sonnet-5-5, the hive's routes likewise; and compaction runs
+        its C4G ladder of the role names main on the step of claude-opus-5-6 and compact and small
+        on the cheaper step of claude-sonnet-5-6, the hive's routes likewise; and compaction runs
         on route compact."""
         uid, home = account()
         done = as_account("python3", "-I", "-c", LADDER, f"/run/user/{uid}/qb-gateway/gateway.sock",
