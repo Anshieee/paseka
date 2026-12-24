@@ -478,6 +478,15 @@ fn body_not_json_or_not_valid_for_the_input_is_400() {
     for (name, op, body) in bodies {
         refused(name, op, body);
     }
+    for token in ["NaN", "Infinity", "-Infinity", "1e999"] {
+        let body = format!(
+            r#"{{"packet":{{"id":"case:nan","kind":"weekly","mac":"00","payload":"x","source_ts":{token},"trust":"untrusted-source-data","version":1}}}}"#
+        );
+        let name = format!("publish with source_ts {token}");
+        refused(&name, "publish", body.as_bytes());
+    }
+    let none: GetResponse = call(s, "get", &json!({ "id": "case:nan" }), 200);
+    assert_eq!(none.row, None);
     let pending = get(s, &id);
     assert_eq!(
         (pending.status, pending.lease.as_ref()),

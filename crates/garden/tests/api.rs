@@ -15,7 +15,7 @@ use paseka_garden::search::{Hit, PointerGate, SearchError};
 use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
 use support::{
-    ADMIN_FACT, ADMIN_SECTION, admin_section, fact_ids, lift_admin_fact, open_gate, pointed,
+    ADMIN_FACT, ADMIN_SECTION, admin_section, cand, fact_ids, lift_admin_fact, open_gate, pointed,
     searched, settle,
 };
 
@@ -34,21 +34,10 @@ fn garden_with(config: ApiConfig, reranker: Box<dyn Reranker>) -> Garden {
 
 fn propose(g: &mut Garden, entity: &str, fact: &str, now: i64) -> c7::ProposeResponse {
     let req = c7::ProposeRequest {
-        fact: fact.into(),
-        entity: Some(entity.into()),
         source_ref: "msg:7".into(),
         valid_from: Some(now as f64),
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
         attribute: fact.contains("lives").then(|| "address".into()),
-        valid_to: None,
-        source_kind: Some(c7::SourceKind::Owner),
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: None,
-        pin: None,
+        ..cand(entity, fact)
     };
     decided(g, &req, now)
 }
@@ -174,26 +163,20 @@ fn a_fact_dated_before_the_epoch_comes_back_from_search_and_its_entity_with_its_
     );
 }
 
+/// A private fact about Ada from `msg:9` without a source kind or a `valid_from`.
+fn cardiologist() -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        source_ref: "msg:9".into(),
+        source_kind: None,
+        private: Some(true),
+        ..cand("Ada Example", "Ada Example sees a cardiologist.")
+    }
+}
+
 #[test]
 fn private_facts_need_the_private_flag() {
     let mut g = garden(ApiConfig::default());
-    let req = c7::ProposeRequest {
-        fact: "Ada Example sees a cardiologist.".into(),
-        entity: Some("Ada Example".into()),
-        source_ref: "msg:9".into(),
-        valid_from: None,
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
-        attribute: None,
-        valid_to: None,
-        source_kind: None,
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: Some(true),
-        pin: None,
-    };
+    let req = cardiologist();
     decided(&mut g, &req, 100);
     let public = g
         .garden_search(&search("cardiologist", None, false), 200)
@@ -357,21 +340,13 @@ fn digest_and_resolve_over_the_wire_types() {
     let mut g = garden(ApiConfig::default());
     propose(&mut g, "Ada Example", "Ada lives at 3 Old Road.", 100);
     let weak = c7::ProposeRequest {
-        fact: "Ada lives at 7 Sample Lane.".into(),
-        entity: Some("Ada Example".into()),
         source_ref: "https://example.invalid/directory".into(),
         valid_from: Some(500.0),
         kind: None,
-        domain: None,
         attribute: Some("address".into()),
-        valid_to: None,
         source_kind: Some(c7::SourceKind::Internet),
-        observed_at: None,
-        confidence: None,
         ttl_kind: Some(c7::TtlKind::Place),
-        secret_ref: None,
-        private: None,
-        pin: None,
+        ..cand("Ada Example", "Ada lives at 7 Sample Lane.")
     };
     let r = decided(&mut g, &weak, 500);
     assert_eq!(r.status, c7::ProposalStatus::Queued);
@@ -510,23 +485,7 @@ fn an_empty_search_is_a_garden_miss() {
 #[test]
 fn pointers_to_private_facts_need_the_private_flag() {
     let mut g = garden(open_gate());
-    let req = c7::ProposeRequest {
-        fact: "Ada Example sees a cardiologist.".into(),
-        entity: Some("Ada Example".into()),
-        source_ref: "msg:9".into(),
-        valid_from: None,
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
-        attribute: None,
-        valid_to: None,
-        source_kind: None,
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: Some(true),
-        pin: None,
-    };
+    let req = cardiologist();
     decided(&mut g, &req, 100);
     let public = g.garden_pointers(&pointers("cardiologist"), 200).unwrap();
     assert_eq!(public.pointers.len(), 0);
@@ -634,21 +593,8 @@ fn duplicate(g: &mut Garden, entity: &str, fact: &str, source: &str, now: i64) {
 
 fn fixed_request(entity: &str, fact: &str) -> c7::ProposeRequest {
     c7::ProposeRequest {
-        fact: fact.into(),
-        entity: Some(entity.into()),
-        source_ref: "msg:1".into(),
         valid_from: Some(100.0),
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
-        attribute: None,
-        valid_to: None,
-        source_kind: Some(c7::SourceKind::Owner),
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: None,
-        pin: None,
+        ..cand(entity, fact)
     }
 }
 

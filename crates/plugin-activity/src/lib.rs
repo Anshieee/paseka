@@ -85,12 +85,48 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
     })
 }
 
-/// The texts of the package's `locale.json` by key; none when it is missing or not an object.
+/// The texts of the package's `locale.json` by key. A missing file gives none, the English
+/// defaults; a file that does not parse or is not an object of `{en, ru}` texts gives none too,
+/// with one line on stderr naming the package and the error.
 fn locale(package: &Path) -> Map<String, Value> {
-    std::fs::read(package.join("locale.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
-        .unwrap_or_default()
+    read_locale(package).unwrap_or_else(|error| {
+        eprintln!(
+            "paseka-plugin-activity: {}: {error}; the texts stay English",
+            package.join("locale.json").display()
+        );
+        Map::new()
+    })
+}
+
+/// The texts of the package's `locale.json` by key, none when the file is missing.
+fn read_locale(package: &Path) -> Result<Map<String, Value>, String> {
+    let bytes = match std::fs::read(package.join("locale.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let words: Map<String, Value> =
+        serde_json::from_slice(&bytes).map_err(|e| format!("does not parse: {e}"))?;
+    let bad = words
+        .iter()
+        .find(|(_, text)| !is_text(text))
+        .map(|(key, _)| key.clone());
+    match bad {
+        Some(key) => Err(format!(
+            "entry {key:?} is not an object of an en and a ru text"
+        )),
+        None => Ok(words),
+    }
+}
+
+/// Whether `text` is an entry of `locale.json`: an object of an `en` and a `ru` string.
+fn is_text(text: &Value) -> bool {
+    text.as_object().is_some_and(|t| {
+        t.len() == 2
+            && ["en", "ru"]
+                .iter()
+                .all(|lang| t.get(*lang).is_some_and(Value::is_string))
+    })
 }
 
 /// The response to `request`; its tools call the host's through `host`, and a run that may not
@@ -147,5 +183,54 @@ fn run(request: &Request, host: &mut Calls<'_>) -> Result<(Value, Vec<EventOut>)
             };
             Ok((done.result, done.events))
         }
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::read_locale;
+
+    /// A scratch package directory with `text` as its `locale.json`, none when `None`.
+    fn package(tag: &str, text: Option<&str>) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "paseka-activity-locale-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = text {
+            std::fs::write(dir.join("locale.json"), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_missing_locale_is_the_english_default() {
+        let dir = package("missing", None);
+        assert_eq!(read_locale(&dir).map(|words| words.len()), Ok(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_malformed_locale_is_an_error_not_a_silent_english() {
+        for (tag, text) in [
+            ("json", "{"),
+            ("array", "[]"),
+            ("string", r#"{"k": "text"}"#),
+            ("no_ru", r#"{"k": {"en": "text"}}"#),
+            ("number", r#"{"k": {"en": "text", "ru": 1}}"#),
+        ] {
+            let dir = package(tag, Some(text));
+            assert!(read_locale(&dir).is_err(), "{tag}: {text}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn the_shipped_locale_reads() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/activity");
+        assert!(read_locale(&shipped).is_ok_and(|words| !words.is_empty()));
     }
 }

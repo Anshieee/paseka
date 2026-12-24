@@ -131,7 +131,7 @@ fn list_aliases(text: &str) -> Vec<(usize, String)> {
 fn config_aliases(text: &str) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     for (i, raw) in text.lines().enumerate() {
-        let line = raw.strip_prefix("#full").unwrap_or(raw).trim();
+        let line = raw.strip_prefix("#full ").unwrap_or(raw).trim();
         if line.starts_with('#') {
             continue;
         }
@@ -164,13 +164,15 @@ fn scanned(rel: &str) -> bool {
 }
 
 /// The 1-based line and alias of each string literal of `aliases` in the product code of `text`,
-/// the file `rel`: the lines before its first `#[cfg(test)]` at the start of a line, outside
-/// comments and [`NOT_ROUTES`].
+/// the file `rel`: the lines outside each item under a `#[cfg(test)]` at the start of a line,
+/// outside comments and [`NOT_ROUTES`].
 fn literals(rel: &str, text: &str, aliases: &[String]) -> Vec<(usize, String)> {
     let mut found = Vec::new();
+    let mut in_test = false;
     for (i, line) in text.lines().enumerate() {
-        if line.starts_with("#[cfg(test)]") {
-            break;
+        if in_test || line.starts_with("#[cfg(test)]") {
+            in_test = test_item_goes_on(line);
+            continue;
         }
         if line.trim_start().starts_with("//")
             || NOT_ROUTES
@@ -186,6 +188,20 @@ fn literals(rel: &str, text: &str, aliases: &[String]) -> Vec<(usize, String)> {
         }
     }
     found
+}
+
+/// Whether the item under a column-0 `#[cfg(test)]` goes on past `line`, one of its lines (the
+/// attribute's line first). Formatted code ends a top-level item on a line that starts at column
+/// 0 and ends with `;` or `}`: `mod x;`, the `};` of a `use a::{..}` or the brace closing a block.
+fn test_item_goes_on(line: &str) -> bool {
+    let line = line
+        .strip_prefix("#[cfg(test)]")
+        .map_or(line, str::trim_start)
+        .trim_end();
+    line.is_empty()
+        || line.starts_with(char::is_whitespace)
+        || line.starts_with("//")
+        || !line.ends_with([';', '}'])
 }
 
 #[cfg(test)]
@@ -226,7 +242,8 @@ mod tests {
                     #full [night]\n#full route = \"small\"\n\
                     # route = \"commented\"\n#[api.routes.commented]\n\
                     [engine.routes.big]\ncontext_length = 1\n[api.routes.\"quoted\"]\n\
-                    [feedback]\nbug_route = \"bugs\"\n";
+                    [feedback]\nbug_route = \"bugs\"\n\
+                    #fullroute = \"glued\"\n#full\n";
         assert_eq!(
             config_aliases(text),
             [
@@ -258,5 +275,25 @@ mod tests {
         let compact = aliases(&["compact"]);
         assert!(literals(file, fragment, &compact).is_empty());
         assert_eq!(literals("crates/x/src/b.rs", fragment, &compact).len(), 1);
+    }
+
+    #[test]
+    fn a_literal_after_a_test_item_is_found_and_none_inside_one() {
+        let known = aliases(&["main"]);
+        let text = "#[cfg(test)] mod scratch;\nconst A: &str = \"main\";\n\
+                    #[cfg(test)]\nmod fake;\nconst B: &str = \"main\";\n\
+                    #[cfg(test)]\n#[allow(dead_code)]\nfn helper() {\n    let c = \"main\";\n\
+                    }\nconst D: &str = \"main\";\n\
+                    #[cfg(test)]\nuse a::{\n    b,\n};\nconst E: &str = \"main\";\n\
+                    #[cfg(test)]\nmod tests {\n    const F: &str = \"main\";\n}\n";
+        assert_eq!(
+            literals("crates/x/src/lib.rs", text, &known),
+            [
+                (2, "main".to_owned()),
+                (5, "main".to_owned()),
+                (11, "main".to_owned()),
+                (16, "main".to_owned()),
+            ]
+        );
     }
 }

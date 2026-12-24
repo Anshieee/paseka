@@ -262,10 +262,13 @@ fn connection_error(err: &ureq::Error) -> SttError {
     }
 }
 
-/// The client library's text of an error status: the code and the parsed JSON body, else the
-/// body text, else the code alone.
+/// The client library's text of an error status: the code and `str()` of the parsed JSON body
+/// (a string as it is, any other value as its `repr()`), else the body text, else the code alone.
 fn status_message(status: u16, body: &str) -> String {
     let text = strip(body);
+    if let Ok(body) = serde_json::from_str::<String>(text) {
+        return format!("Error code: {status} - {body}");
+    }
     match serde_json::from_str::<PyRepr>(text) {
         Ok(PyRepr(repr)) => format!("Error code: {status} - {repr}"),
         Err(_) if text.is_empty() => format!("Error code: {status}"),
@@ -308,11 +311,7 @@ impl<'de> Visitor<'de> for PyReprVisitor {
     }
 
     fn visit_f64<E>(self, v: f64) -> Result<String, E> {
-        Ok(if v.is_finite() && v.fract() == 0.0 && v.abs() < 1e16 {
-            format!("{v:.1}")
-        } else {
-            v.to_string()
-        })
+        Ok(float_repr(v))
     }
 
     fn visit_str<E>(self, v: &str) -> Result<String, E> {
@@ -333,6 +332,25 @@ impl<'de> Visitor<'de> for PyReprVisitor {
             entries.push(format!("{}: {value}", str_repr(&key)));
         }
         Ok(format!("{{{}}}", entries.join(", ")))
+    }
+}
+
+/// `repr()` of a float: the shortest digits that read back, in positional notation with at least
+/// one fractional digit when the decimal exponent is -4 to 15, else as `d.ddde+XX` with a signed
+/// exponent of at least two digits (`1e+16`, `1e-05`). JSON has no infinity or NaN.
+fn float_repr(v: f64) -> String {
+    let scientific = format!("{v:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if (-4..16).contains(&exponent) {
+        if v.fract() == 0.0 {
+            format!("{v:.1}")
+        } else {
+            v.to_string()
+        }
+    } else {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs())
     }
 }
 
@@ -364,4 +382,42 @@ fn str_repr(text: &str) -> String {
     }
     out.push(quote);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{float_repr, status_message};
+
+    #[test]
+    fn a_string_body_is_its_text_without_quotes() {
+        assert_eq!(status_message(503, r#""busy""#), "Error code: 503 - busy");
+        assert_eq!(
+            status_message(400, r#"{"error": "busy"}"#),
+            "Error code: 400 - {'error': 'busy'}"
+        );
+    }
+
+    #[test]
+    fn floats_read_as_the_reference_repr() {
+        for (v, repr) in [
+            (1e16, "1e+16"),
+            (1.5e16, "1.5e+16"),
+            (-1e16, "-1e+16"),
+            (1e-5, "1e-05"),
+            (2.5e-7, "2.5e-07"),
+            (1e100, "1e+100"),
+            (0.5, "0.5"),
+            (3.0, "3.0"),
+            (0.0001, "0.0001"),
+            (-0.0, "-0.0"),
+            (123.456, "123.456"),
+            (9_999_999_999_999_998.0, "9999999999999998.0"),
+        ] {
+            assert_eq!(float_repr(v), repr, "{v:e}");
+        }
+        assert_eq!(
+            status_message(429, r#"{"retry": 1e16, "wait": 1e-05}"#),
+            "Error code: 429 - {'retry': 1e+16, 'wait': 1e-05}"
+        );
+    }
 }

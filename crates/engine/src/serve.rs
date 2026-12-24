@@ -2760,6 +2760,7 @@ impl Server {
         let spawned = std::thread::Builder::new().spawn(move || {
             let ending = run(
                 &shared,
+                &id,
                 &rerun.input,
                 &rerun.interrupt,
                 &rerun.detach,
@@ -2938,7 +2939,7 @@ fn drive(
                 shared.appended.notify_all();
             }
         };
-        let ending = run(shared, &input, &interrupt, &detach, &mut interim);
+        let ending = run(shared, &id, &input, &interrupt, &detach, &mut interim);
         let ended = now();
         let mut guard = lock(&shared.lanes);
         let lanes = &mut *guard;
@@ -2998,6 +2999,7 @@ fn end_detached_run(shared: &Shared, id: &str, mut ending: Ending, mut ended: f6
                 drop(lanes);
                 ending = run(
                     shared,
+                    id,
                     &rerun.input,
                     &rerun.interrupt,
                     &rerun.detach,
@@ -3012,6 +3014,12 @@ fn end_detached_run(shared: &Shared, id: &str, mut ending: Ending, mut ended: f6
                 answer: None,
                 ..ending
             };
+            let session = lanes
+                .detached_by_id(id)
+                .map_or_else(String::new, |detached| {
+                    detached.input.request.session.clone()
+                });
+            log_unended(id, &session, &ending);
         }
         lanes.end_detached(&shared.writer, id, ending, ended);
         shared.appended.notify_all();
@@ -3078,12 +3086,14 @@ fn compact_idle(
     }
 }
 
-/// Runs `input` under `interrupt` and `detach`, handing `interim` its interim texts; its ending,
-/// decided as its handle is finished, under the handle's lock: a turn an `interrupt` claimed first
-/// ends `interrupted`. A runner that panics ends its turn `failed` in unwind builds. Its seat and
-/// steers close as it returns, a steer it never took said in one stderr line.
+/// Runs turn `id` of `input` under `interrupt` and `detach`, handing `interim` its interim texts;
+/// its ending, decided as its handle is finished, under the handle's lock: a turn an `interrupt`
+/// claimed first ends `interrupted`. A runner that panics ends its turn `failed` in unwind builds.
+/// Its seat and steers close as it returns, a steer it never took said in one stderr line, and
+/// an ending without an answer in another ([`log_unended`]).
 fn run(
     shared: &Shared,
+    id: &str,
     input: &Input,
     interrupt: &Interrupt,
     detach: &Detach,
@@ -3100,7 +3110,10 @@ fn run(
     let finished = interrupt.finish();
     match ran {
         Err(payload) => panicked(payload.as_ref()),
-        Ok(ending) if finished => ending,
+        Ok(ending) if finished => {
+            log_unended(id, &input.request.session, &ending);
+            ending
+        }
         // An interrupted turn still hands over the reactions it recorded, as the reference set
         // each one at its call, and whether its tools ran.
         Ok(ending) => Ending {
@@ -3338,6 +3351,25 @@ fn commit(
     }
     shared.appended.notify_all();
     Some(steps)
+}
+
+/// One stderr line for turn `id` of `session` that ended `failed`, `quota_exhausted` or
+/// `context_exhausted`: its id, session, outcome and line, never the prompt; the journal of the
+/// unit then shows why every turn fails, such as a gateway socket that cannot be reached.
+fn log_unended(id: &str, session: &str, ending: &Ending) {
+    if !matches!(
+        ending.outcome,
+        TurnOutcome::Failed | TurnOutcome::QuotaExhausted | TurnOutcome::ContextExhausted
+    ) {
+        return;
+    }
+    let line = ending.line.as_deref().unwrap_or("no line");
+    let line = line.strip_prefix("paseka-engine: ").unwrap_or(line);
+    eprintln!(
+        "paseka-engine: turn {id} of session {session} ended {}: {}",
+        ending.outcome.as_str(),
+        line.replace('\n', " ")
+    );
 }
 
 /// The `failed` ending of a turn whose runner panicked with `payload`, its line also written to
