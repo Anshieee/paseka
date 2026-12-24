@@ -1285,6 +1285,20 @@ fn a_file_over_the_size_cap_is_rejected_before_upload() {
 }
 
 #[test]
+fn a_file_at_the_size_cap_is_uploaded_whole() {
+    let fake = FakeBotApi::start();
+    let dir = Scratch::new("stt-cap");
+    fake.script("transcriptions", Reply::Bytes(b"words\n".to_vec()));
+    let heard = stt_on(&fake, &dir, Duration::from_secs(30))
+        .transcribe_file(&audio_file(&dir, "cap.ogg", MAX_FILE_BYTES))
+        .expect("transcribed");
+    assert_eq!(heard.as_deref(), Some("words"));
+    let call = &fake.calls("transcriptions")[0];
+    assert!(call.body.len() as u64 > MAX_FILE_BYTES);
+    assert_eq!(call.headers["content-length"], call.body.len().to_string());
+}
+
+#[test]
 fn file_checks_and_a_missing_key_fail_with_the_reference_texts() {
     let fake = FakeBotApi::start();
     let dir = Scratch::new("stt-checks");
