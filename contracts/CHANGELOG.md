@@ -6,6 +6,21 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.26.0
+- New methods `person` and `person_facts` (additive, ADR-0199). `PersonRequest` (`entity`) is
+  answered by `PersonResponse`: names, `owner`, `important`, the counts `current`, `past` and
+  `upcoming`, one `PersonAttribute` for each attribute with a current fact (`fact`, `stated_at`,
+  `unconfirmed`, the ids of the `others`) and the open `contradictions` as `DigestItem`, at most
+  512 KiB, with a `_cut` flag for each list. `PersonFactsRequest` (`entity`, `part` of `FactsPart`,
+  the optional `limit`, at most 200, and `offset`) is answered by `PersonFactsResponse`: a page of
+  `Fact` of at most 512 KiB, the `total` of the part and `more`. Both are the owner's alone. No
+  existing method or definition changes. Fixtures `PersonRequest.one`, `PersonResponse.owner`,
+  `PersonResponse.bare`, `PersonFactsRequest.part`, `PersonFactsRequest.page`,
+  `PersonFactsResponse.one`, `PersonFactsResponse.empty`, `PersonRequest.missing_entity`,
+  `PersonRequest.extra_view`, `PersonFactsRequest.unknown_part`, `PersonFactsRequest.limit_over`,
+  `PersonFactsRequest.extra_view`, `PersonAttribute.missing_stated_at` and
+  `PersonResponse.negative_past`.
+
 ## C7 0.25.0
 - `merge_done` merges a pair of two kinds (additive, ADR-0178 section 3). `MergeJudged` gains the
   optional `into_kind`, the `EntityKind` of the entity that stays: with it a pair of two kinds

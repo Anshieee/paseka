@@ -9,7 +9,7 @@ use std::fmt;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::edge::{Edge, EdgeConfig, EdgeError, bump, source_rank};
+use crate::edge::{Edge, EdgeConfig, EdgeError, bump, source_rank, stated_at};
 use crate::model::{Entity, EntityId, Fact, FactId, SourceKind, UnixTime};
 use crate::search::Basis;
 use crate::store::{LinkReason, Store, StoreError, add_sources, link, unlink};
@@ -557,7 +557,7 @@ impl Applied {
                 edge.retract(id, &hint_id, false, now)?;
                 add_sources(edge.store().conn(), &hint_id, id)?;
                 self.merged = true;
-                let row = proof(edge, &hint_id, &fact.provenance.source_ref, now)?;
+                let row = proof(edge, &hint_id, fact, now)?;
                 Did::of(c7::ReconcileApplied::Merged, Some(row))
             }
         })
@@ -741,19 +741,15 @@ fn dispute(
     Ok(row)
 }
 
-/// A proof of `earlier` from evidence `source_ref`: a decided `duplicate` proposal row naming it,
-/// which [`crate::edge::proof_count`] counts; its row.
-fn proof(
-    edge: &Edge<'_>,
-    earlier: &FactId,
-    source_ref: &str,
-    now: UnixTime,
-) -> Result<i64, EdgeError> {
+/// A proof of `earlier` from the evidence of its repeat `new`: a decided `duplicate` proposal row
+/// naming it, said when `new` last was, which [`crate::edge::proof_count`] counts; its row.
+fn proof(edge: &Edge<'_>, earlier: &FactId, new: &Fact, now: UnixTime) -> Result<i64, EdgeError> {
+    let said_at = stated_at(edge.store(), &new.id)?;
     let conn = edge.store().conn();
     conn.execute(
-        "INSERT INTO edge_proposal (status, fact_id, source_ref, created_at, resolved_at)
-         VALUES ('duplicate', ?1, ?2, ?3, ?3)",
-        params![earlier.0, source_ref, now],
+        "INSERT INTO edge_proposal (status, fact_id, source_ref, created_at, resolved_at, said_at)
+         VALUES ('duplicate', ?1, ?2, ?3, ?3, ?4)",
+        params![earlier.0, new.provenance.source_ref, now, said_at],
     )?;
     Ok(conn.last_insert_rowid())
 }

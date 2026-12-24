@@ -375,8 +375,8 @@ fn first_person(socket: &Path) -> c7::Person {
     page.people.into_iter().next().unwrap()
 }
 
-/// Marks Ada Example, one of the two people of the garden behind `socket`, and is refused for an
-/// entity the garden does not hold.
+/// Marks Ada Example, one of the two people of the garden behind `socket`, reads the card and the
+/// facts, and is refused for an entity the garden does not hold.
 fn mark_ada(socket: &Path) {
     let ada = json!({"q": "ada example"});
     let found: c7::PeopleResponse = serde_json::from_slice(&ok(socket, "people", &ada)).unwrap();
@@ -387,15 +387,28 @@ fn mark_ada(socket: &Path) {
         &json!({"entity": id, "important": true}),
     ))
     .unwrap();
-    assert_eq!((marked.entity, marked.important), (id, true));
-    assert_eq!(
-        refused(post(
-            socket,
+    assert_eq!((&marked.entity, marked.important), (&id, true));
+    let card: c7::PersonResponse =
+        serde_json::from_slice(&ok(socket, "person", &json!({"entity": id}))).unwrap();
+    assert_eq!((&card.entity, card.important), (&id, true));
+    let current = json!({"entity": id, "part": "current"});
+    let facts: c7::PersonFactsResponse =
+        serde_json::from_slice(&ok(socket, "person_facts", &current)).unwrap();
+    assert_eq!((facts.total, facts.more), (card.current, false));
+    for (method, body) in [
+        ("person", json!({"entity": "p-nobody"})),
+        (
+            "person_facts",
+            json!({"entity": "p-nobody", "part": "past"}),
+        ),
+        (
             "person_important",
-            &json!({"entity": "p-nobody", "important": true})
-        )),
-        (404, c7::ErrorCode::NotFound)
-    );
+            json!({"entity": "p-nobody", "important": true}),
+        ),
+    ] {
+        let answer = refused(post(socket, method, &body));
+        assert_eq!(answer, (404, c7::ErrorCode::NotFound), "{method}");
+    }
 }
 
 #[test]

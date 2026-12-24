@@ -33,6 +33,7 @@ shells; the task hive that runs is the Python one in `hive-py/`.
 | `paseka-infer` | library: the inference stack under the garden's embedder (ADR-0087) |
 | `paseka-dashboard` | library: the web dashboard's files, deflated at build time (ADR-0196) |
 | `paseka-civil` | library: calendar days and time zones (ADR-0166) |
+| `paseka-lasting` | library: lasting and changing attributes of a person, the age of a stale statement (ADR-0199) |
 | `paseka-https` | library: the HTTPS client over sockets its user connects (ADR-0191) |
 | `paseka-toml-subset` | library: the strict TOML subset of manifests and policies (ADR-0119) |
 

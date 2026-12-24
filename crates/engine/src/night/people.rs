@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
+use paseka_lasting::{Nature, STALE_SECONDS, nature};
 use serde_json::{Map, Value, json};
 
 use crate::night::extract::{About, Candidate};
@@ -18,9 +19,6 @@ use crate::wire::c7::ProposeRequest;
 /// The ledger's file in the state directory.
 pub const FILE: &str = "people.json";
 
-/// Years after which a person's preference or state, stated then and with no end given, is
-/// dated as having ended: what someone liked in 2012 says nothing of what they like now.
-pub const STALE_YEARS: f64 = 2.0;
 /// Years in which the confidence of a person's preference or state halves with its age, down to
 /// the garden's least accepted confidence, [`LEAST_CONFIDENCE`].
 pub const HALF_LIFE_YEARS: f64 = 3.0;
@@ -36,48 +34,6 @@ pub const SAME_STEMS_LEAST: usize = 4;
 const STEM_CHARS: usize = 5;
 /// Seconds of a year.
 const YEAR: f64 = 365.25 * 86_400.0;
-/// Whole words of an `attribute` that make a fact of the owner lasting whatever its type, looked
-/// up before [`CHANGING`]: `birth_city` is lasting.
-const LASTING: [&str; 13] = [
-    "birth",
-    "birthday",
-    "birthdate",
-    "birthplace",
-    "born",
-    "name",
-    "surname",
-    "education",
-    "degree",
-    "diploma",
-    "citizenship",
-    "nationality",
-    "native",
-];
-/// Whole words of an `attribute` that make a fact of the owner a changing state whatever its
-/// type. With no word of either list the type `preference` or `state` is a changing state, and
-/// any other type or none is not.
-const CHANGING: [&str; 20] = [
-    "city",
-    "town",
-    "country",
-    "address",
-    "residence",
-    "location",
-    "employer",
-    "company",
-    "workplace",
-    "job",
-    "position",
-    "role",
-    "title",
-    "occupation",
-    "profession",
-    "salary",
-    "income",
-    "status",
-    "level",
-    "age",
-];
 
 /// Every person stage c met.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -346,8 +302,8 @@ fn weigh_down(request: &mut ProposeRequest, age: f64) {
 }
 
 /// Ages `request`, a person's preference or state stated at `stated` (its `valid_from`, else the
-/// time of its line), at `now`: it starts when it was stated; one older than [`STALE_YEARS`] with
-/// no end given ends [`STALE_YEARS`] after it, so the garden keeps it as history; and its
+/// time of its line), at `now`: it starts when it was stated; one older than [`STALE_SECONDS`]
+/// with no end given ends [`STALE_SECONDS`] after it, so the garden keeps it as history; and its
 /// confidence halves every [`HALF_LIFE_YEARS`] of age, not below [`LEAST_CONFIDENCE`]. Whether it
 /// was dated into the past.
 pub fn age(request: &mut ProposeRequest, stated: Option<f64>, now: f64) -> bool {
@@ -355,26 +311,28 @@ pub fn age(request: &mut ProposeRequest, stated: Option<f64>, now: f64) -> bool 
         return false;
     };
     request.valid_from = Some(from);
-    let age = years(from, now);
-    weigh_down(request, age);
-    if request.valid_to.is_none() && age > STALE_YEARS {
-        request.valid_to = Some(from + STALE_YEARS * YEAR);
+    weigh_down(request, years(from, now));
+    let stale = f64::from(STALE_SECONDS);
+    if request.valid_to.is_none() && now - from > stale {
+        request.valid_to = Some(from + stale);
         return true;
     }
     false
 }
 
-/// Whether a fact of the owner with `attribute` and type `topic` is a changing state, by the
-/// rule of [`LASTING`] and [`CHANGING`].
+/// Whether a fact of the owner with `attribute` and type `topic` is a changing state: by the
+/// [`nature`] of the attribute, else by the type `preference` or `state`.
 fn changes(attribute: Option<&str>, topic: Option<&str>) -> bool {
-    let attribute = attribute.map(words).unwrap_or_default();
-    let has = |list: &[&str]| attribute.split(' ').any(|word| list.contains(&word));
-    !has(&LASTING) && (has(&CHANGING) || matches!(topic, Some("preference" | "state")))
+    match attribute.map_or(Nature::Untold, nature) {
+        Nature::Lasting => false,
+        Nature::Changing => true,
+        Nature::Untold => matches!(topic, Some("preference" | "state")),
+    }
 }
 
 /// Ages `request`, the proposal of `candidate`, at `now` when it is a changing state of the owner
 /// stated at `stated`, the date of the statement and not of the fact's start. One stated over
-/// [`STALE_YEARS`] ago with no end given ends [`STALE_YEARS`] after the statement, or after its
+/// [`STALE_SECONDS`] ago with no end given ends [`STALE_SECONDS`] after the statement, or after its
 /// start when that is later; its confidence falls as in [`age`]. Any other request stays as it
 /// is. Whether it was given an end.
 pub fn age_owner(
@@ -388,14 +346,14 @@ pub fn age_owner(
     let Some(stated) = stated.filter(|_| changing) else {
         return false;
     };
-    let age = years(stated, now);
-    weigh_down(request, age);
-    if request.valid_to.is_some() || age <= STALE_YEARS {
+    weigh_down(request, years(stated, now));
+    let stale = f64::from(STALE_SECONDS);
+    if request.valid_to.is_some() || now - stated <= stale {
         return false;
     }
     let from = request.valid_from.unwrap_or(stated);
     request.valid_from = Some(from);
-    request.valid_to = Some(from.max(stated) + STALE_YEARS * YEAR);
+    request.valid_to = Some(from.max(stated) + stale);
     true
 }
 
@@ -509,7 +467,7 @@ mod tests {
         let stated = now - 14.0 * YEAR;
         assert!(age(&mut old, Some(stated), now));
         assert_eq!(old.valid_from, Some(stated));
-        assert_eq!(old.valid_to, Some(stated + STALE_YEARS * YEAR));
+        assert_eq!(old.valid_to, Some(stated + 2.0 * YEAR));
         assert_eq!(old.confidence, Some(LEAST_CONFIDENCE));
         let mut fresh = request("Ada loves tea.");
         fresh.confidence = Some(0.9);
@@ -520,18 +478,10 @@ mod tests {
     }
 
     #[test]
-    fn the_words_of_an_attribute_then_the_type_tell_a_changing_state_of_the_owner() {
+    fn the_type_tells_a_changing_state_of_the_owner_only_where_the_attribute_does_not() {
         for (attribute, topic, changing) in [
             (Some("birthday"), Some("state"), false),
-            (Some("birth_city"), Some("place"), false),
-            (Some("full_name"), Some("preference"), false),
-            (Some("education_level"), None, false),
-            (Some("citizenship"), Some("state"), false),
-            (Some("home_city"), Some("place"), true),
-            (Some("employer"), Some("work"), true),
-            (Some("Job-Role"), None, true),
-            (Some("english_level"), Some("other"), true),
-            (Some("capacity"), Some("other"), false),
+            (Some("employer"), None, true),
             (Some("favourite_tea"), Some("preference"), true),
             (Some("partner"), Some("relation"), false),
             (None, Some("state"), true),

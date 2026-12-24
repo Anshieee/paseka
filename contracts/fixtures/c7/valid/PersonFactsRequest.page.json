@@ -1,0 +1,6 @@
+{
+  "entity": "owner",
+  "part": "past",
+  "limit": 200,
+  "offset": 400
+}

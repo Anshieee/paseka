@@ -12,10 +12,10 @@ pub(super) const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -128; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
-/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, then `SCHEMA_22`. A store of [`ALPHA9_VERSION`],
-/// `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION` or `LINKS_VERSION` is upgraded
-/// to it at open; an older one is refused.
-pub const SCHEMA_VERSION: i64 = 22;
+/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, then `SCHEMA_23`. A store of
+/// [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
+/// `LINKS_VERSION` or `MARKS_VERSION` is upgraded to it at open; an older one is refused.
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -35,6 +35,10 @@ const JOURNAL_VERSION: i64 = 20;
 /// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_21`, which added the
 /// links of facts.
 const LINKS_VERSION: i64 = 21;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_22`, which added the
+/// marks of important people.
+const MARKS_VERSION: i64 = 22;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -528,11 +532,18 @@ CREATE TRIGGER decision_journal_no_delete BEFORE DELETE ON decision_journal
 BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
 ";
 
-/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`] and
-/// [`SCHEMA_22`] in an empty database (`user_version` 0) and adds the later ones to a store of
-/// [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`], [`JOURNAL_VERSION`] or
-/// [`LINKS_VERSION`], each in one immediate transaction, so a failed change leaves the store as
-/// it was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
+/// What schema 23 adds: when the statement of a proposal was made, which
+/// [`crate::edge::stated_at`] reads of the duplicates. A row written before has none.
+const SCHEMA_23: &str = "ALTER TABLE edge_proposal ADD COLUMN said_at INTEGER;";
+
+/// Finds the column of [`SCHEMA_23`], which SQLite cannot add only where it is missing.
+const HAS_SAID_AT: &str = "SELECT 1 FROM pragma_table_info('edge_proposal') WHERE name = 'said_at'";
+
+/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`], [`SCHEMA_22`]
+/// and [`SCHEMA_23`] in an empty database (`user_version` 0) and adds the later ones to a store
+/// of [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`], [`JOURNAL_VERSION`],
+/// [`LINKS_VERSION`] or [`MARKS_VERSION`], each in one immediate transaction, so a failed change
+/// leaves the store as it was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
 pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
@@ -555,6 +566,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
         SOURCES_VERSION,
         JOURNAL_VERSION,
         LINKS_VERSION,
+        MARKS_VERSION,
     ]
     .contains(&have)
     {
@@ -571,6 +583,9 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     tx.execute_batch(SCHEMA_20)?;
     tx.execute_batch(SCHEMA_21)?;
     tx.execute_batch(SCHEMA_22)?;
+    if !tx.prepare(HAS_SAID_AT)?.exists([])? {
+        tx.execute_batch(SCHEMA_23)?;
+    }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())

@@ -704,6 +704,8 @@ enum Method {
     Health,
     Dated,
     People,
+    Person,
+    PersonFacts,
     PersonImportant,
     SeedbedTake,
     SeedbedDone,
@@ -753,6 +755,8 @@ impl Method {
             "health" => Self::Health,
             "dated" => Self::Dated,
             "people" => Self::People,
+            "person" => Self::Person,
+            "person_facts" => Self::PersonFacts,
             "person_important" => Self::PersonImportant,
             "seedbed_take" => Self::SeedbedTake,
             "seedbed_done" => Self::SeedbedDone,
@@ -948,6 +952,14 @@ impl<C: Clock> Server<C> {
             Method::People => {
                 let req: c7::PeopleRequest = serde_json::from_slice(body).map_err(invalid)?;
                 serde_json::to_vec(&g.garden_people(&req, now).map_err(|e| failure(&e))?)
+            }
+            Method::Person => {
+                let req: c7::PersonRequest = serde_json::from_slice(body).map_err(invalid)?;
+                serde_json::to_vec(&g.garden_person(&req, now).map_err(|e| failure(&e))?)
+            }
+            Method::PersonFacts => {
+                let req: c7::PersonFactsRequest = serde_json::from_slice(body).map_err(invalid)?;
+                serde_json::to_vec(&g.garden_person_facts(&req, now).map_err(|e| failure(&e))?)
             }
             Method::PersonImportant => {
                 let req: c7::PersonImportantRequest =

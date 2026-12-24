@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-15
 Affects: crates/engine, crates/memory, crates/garden, contract:C10, contract:C9
+Amended by: ADR-0199 (section 8: the words that make an attribute lasting or changing and the two years live in the library `paseka-lasting`)
 
 ## Context
 
@@ -196,7 +197,7 @@ bounds what a night reads and changes nothing else. The template of a new instal
      asks first for the owner's preferences, decisions and relations to people.
    - *People.* For another person the prompt asks only significant facts, with a `valid_from`
      for a preference or state; and `close` when the unit shows the person matters to the
-     owner. A person's preference or state older than two years with no end given ends two years
+     owner. A person's preference or state older than the two years of ADR-0199 with no end given ends two years
      after it was stated (the garden keeps it as history), and its confidence halves every three
      years of age, not below the edge's 0.6. A person gets a card (an entity in the garden) at
      once when a first-hand fact of `matters` 3 marks them `close` (the model marked 97 of 98
@@ -206,11 +207,8 @@ bounds what a night reads and changes nothing else. The template of a new instal
      person's proposed facts by type: the dossier's split. Duplicates and changes within a
      dossier then go to the judge like any other entity's.
    - *The owner's changing state.* A fact about the owner is lasting or a changing state by the
-     whole words of its `attribute`, then by its `type`. A lasting word (birthday, birth, name,
-     education, degree, citizenship and the like) decides first, so `birth_city` is lasting
-     whatever its type; then a changing word (city, address, employer, job, position, role, level
-     and the like) makes it a changing state; with neither, the type `preference` or `state`
-     does. Any other fact is proposed as it is. A changing state is dated by its statement, not by
+     words of its `attribute` (ADR-0199 section 4); where they do not tell, the type `preference`
+     or `state` makes it a changing state. Any other fact is proposed as it is. A changing state is dated by its statement, not by
      its `valid_from`: the time of its message in stage c, and in stage a the proposal's
      `observed_at`, else the record's `written_at`. One stated over two years ago with no end
      given ends two years after the statement, or after its start when that is later, and keeps

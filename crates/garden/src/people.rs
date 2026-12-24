@@ -10,20 +10,20 @@ use serde_json::Value;
 use crate::api::{as_f64, json_len};
 use crate::dated::clip;
 use crate::decisions::{self, DecisionKind, important_payload};
-use crate::model::{EntityId, EntityKind, UnixTime};
+use crate::model::{Entity, EntityId, EntityKind, UnixTime};
 use crate::store::{self, HOLDS, JUDGED, Store, StoreError, norm};
 use crate::wire::c7;
 
-/// People of a page without `limit`.
+/// Entries of a page without `limit`.
 const PAGE: i64 = 50;
-/// The most people of one page.
+/// The most entries of one page.
 pub const MAX_PAGE: i64 = 200;
 /// The most bytes of one answer.
 pub const MAX_PAGE_BYTES: usize = 512 * 1024;
 /// The most bytes of a person without aliases; a longer name is cut.
-const MAX_BARE_BYTES: usize = MAX_PAGE_BYTES / 2;
-/// Bytes kept for the answer's fields around its people.
-const ENVELOPE: usize = 64;
+pub(crate) const MAX_BARE_BYTES: usize = MAX_PAGE_BYTES / 2;
+/// Bytes kept for an answer's fields around its list.
+pub(crate) const ENVELOPE: usize = 64;
 
 /// The live entities that carry a mark, their own or one of an entity merged into them.
 const IMPORTANT: &str = "SELECT coalesce(g.merged_into, g.id) FROM important_people m
@@ -31,6 +31,13 @@ const IMPORTANT: &str = "SELECT coalesce(g.merged_into, g.id) FROM important_peo
 
 /// The order of the people: SQLite sorts the missing `last_at` of a person without facts last.
 const ORDER: &str = "important DESC, facts DESC, last_at DESC, name, id";
+
+/// The bounds of a page asked for with `limit` and `offset`.
+pub(crate) fn page_bounds(limit: Option<u64>, offset: Option<u64>) -> (i64, i64) {
+    let limit = limit.map_or(PAGE, |l| i64::try_from(l).unwrap_or(MAX_PAGE));
+    let offset = i64::try_from(offset.unwrap_or(0)).unwrap_or(i64::MAX);
+    (limit.clamp(1, MAX_PAGE), offset)
+}
 
 /// The page of people `req` asks for at `now`, in the order its schema states, by one query. It
 /// ends before the person that would take the answer over [`MAX_PAGE_BYTES`]; a person who would
@@ -45,11 +52,7 @@ pub fn people(
     now: UnixTime,
 ) -> Result<c7::PeopleResponse, StoreError> {
     let q = req.q.as_deref().map_or_else(String::new, norm);
-    let limit = req
-        .limit
-        .map_or(PAGE, |l| i64::try_from(l).unwrap_or(MAX_PAGE))
-        .clamp(1, MAX_PAGE);
-    let offset = i64::try_from(req.offset.unwrap_or(0)).unwrap_or(i64::MAX);
+    let (limit, offset) = page_bounds(req.limit, req.offset);
     let mut st = store.conn().prepare(&format!(
         "WITH person AS (
              SELECT e.id, e.name, e.id IN ({IMPORTANT}) AS important, count(f.id) AS facts,
@@ -113,14 +116,33 @@ pub fn people(
     })
 }
 
+/// The live person `id` stands for now.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] for an unknown id, [`StoreError::Invalid`] for an entity that is not
+/// a person; SQLite errors.
+pub(crate) fn live_person(store: &Store, id: &EntityId) -> Result<Entity, StoreError> {
+    let e = store
+        .survivor(id)?
+        .ok_or_else(|| StoreError::NotFound(format!("entity {}", id.0)))?;
+    if e.kind != EntityKind::Person {
+        return Err(StoreError::Invalid(format!(
+            "entity {} is a {}, not a person",
+            e.id.0, e.kind
+        )));
+    }
+    Ok(e)
+}
+
 /// Sets or clears the owner's mark on the person `id` stands for now, in one unit of work with
 /// its entry of the decision journal; returns the live entity. A mark that already stands as
 /// asked writes nothing.
 ///
 /// # Errors
 ///
-/// [`StoreError::NotFound`] for an unknown id, [`StoreError::Invalid`] for an entity that is not
-/// a person; SQLite errors. Nothing is written then.
+/// Those of [`Store::survivor`], [`StoreError::NotFound`] for an unknown id and
+/// [`StoreError::Invalid`] for an entity that is not a person. Nothing is written then.
 pub fn set_important(
     store: &mut Store,
     id: &EntityId,
@@ -128,15 +150,7 @@ pub fn set_important(
     at: UnixTime,
 ) -> Result<EntityId, StoreError> {
     store.atomically(|s| {
-        let e = s
-            .survivor(id)?
-            .ok_or_else(|| StoreError::NotFound(format!("entity {}", id.0)))?;
-        if e.kind != EntityKind::Person {
-            return Err(StoreError::Invalid(format!(
-                "entity {} is a {}, not a person",
-                e.id.0, e.kind
-            )));
-        }
+        let e = live_person(s, id)?;
         if is_important(s.conn(), &e.id)? != important {
             let payload = important_payload(&e, important)?;
             mark(s.conn(), &e.id, important, decisions::OWNER, at, &payload)?;
