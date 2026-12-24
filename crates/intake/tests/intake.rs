@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::cast_possible_wrap, reason = "a test")]
 
+mod common;
+
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -11,6 +13,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use common::fixture;
 use paseka_intake::http::{Request, Response};
 use paseka_intake::server::Server;
 use paseka_intake::store::{DAY_S, Kind, Limits, Store, Stored};
@@ -19,13 +22,6 @@ use serde_json::Value;
 /// 2026-11-30 12:00 UTC.
 const NOON: i64 = 1_796_040_000;
 const INSTALL: &str = "00112233445566778899aabbccddeeff";
-
-fn fixture(name: &str) -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../contracts/fixtures")
-        .join(name);
-    fs::read(&path).unwrap()
-}
 
 /// A compact copy of `bytes` with `edit` applied.
 fn edited(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
