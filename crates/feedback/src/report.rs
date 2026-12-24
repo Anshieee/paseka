@@ -264,7 +264,8 @@ pub fn draft(
             .map_err(sql)?
             .flatten();
         let words = input.words.clone().or(comment).unwrap_or_default();
-        match crate::engine::draft(socket, session.unsigned_abs(), &words, settings) {
+        let uid = rustix::process::geteuid().as_raw();
+        match crate::engine::draft(socket, uid, session.unsigned_abs(), &words, settings) {
             Ok(drafted) => {
                 if let Some(story) = drafted.story {
                     let mut value = serde_json::to_value(&story).map_err(|e| e.to_string())?;

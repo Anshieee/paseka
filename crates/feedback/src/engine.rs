@@ -10,6 +10,7 @@ use std::time::Duration;
 use paseka_contracts::generated::c6::{
     DraftBugReport, DraftBugReportRequest, DraftBugReportRequestLanguage,
 };
+use rustix::net::sockopt::socket_peercred;
 
 use crate::config::{Language, Settings};
 
@@ -18,10 +19,11 @@ const TIMEOUT: Duration = Duration::from_secs(270);
 /// Largest answer read.
 const MAX_ANSWER: u64 = 1 << 20;
 
-/// Asks the engine at `socket` for the story of journal session `session` with the owner's
-/// `words`.
+/// Asks the engine at `socket`, which must run as `uid`, for the story of journal session
+/// `session` with the owner's `words`. Nothing is sent to a server of another uid.
 pub fn draft(
     socket: &Path,
+    uid: u32,
     session: u64,
     words: &str,
     settings: &Settings,
@@ -39,6 +41,16 @@ pub fn draft(
     let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     let failed = |e: std::io::Error| format!("{}: {e}", socket.display());
     let mut stream = UnixStream::connect(socket).map_err(failed)?;
+    let actual = socket_peercred(&stream)
+        .map_err(|e| failed(e.into()))?
+        .uid
+        .as_raw();
+    if actual != uid {
+        return Err(format!(
+            "{}: the engine runs as another uid",
+            socket.display()
+        ));
+    }
     stream.set_read_timeout(Some(TIMEOUT)).map_err(failed)?;
     stream.set_write_timeout(Some(TIMEOUT)).map_err(failed)?;
     let head = format!(
@@ -66,4 +78,74 @@ pub fn draft(
         ));
     }
     serde_json::from_slice(body).map_err(|e| format!("the engine's answer: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::thread::{self, JoinHandle};
+
+    use super::*;
+
+    /// A fake engine that takes one connection, answers it with a story-less draft and returns the
+    /// bytes it was sent.
+    fn engine(name: &str) -> (PathBuf, JoinHandle<Vec<u8>>) {
+        let socket = std::env::temp_dir().join(format!(
+            "paseka-feedback-engine-{name}-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let served = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut sent = Vec::new();
+            let mut chunk = [0; 4096];
+            while !sent.ends_with(b"}") {
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    return sent;
+                }
+                sent.extend_from_slice(&chunk[..n]);
+            }
+            let body = r#"{"window":[],"exact":[]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            sent
+        });
+        (socket, served)
+    }
+
+    fn ask(socket: &Path, uid: u32) -> Result<DraftBugReport, String> {
+        let settings = Settings::defaults(PathBuf::from("unused"));
+        draft(socket, uid, 7, "the words", &settings)
+    }
+
+    #[test]
+    fn an_engine_of_this_uid_is_asked() {
+        let (socket, served) = engine("own");
+        let drafted = ask(&socket, rustix::process::geteuid().as_raw()).unwrap();
+        assert!(drafted.story.is_none());
+        let sent = String::from_utf8(served.join().unwrap()).unwrap();
+        assert!(sent.starts_with("POST /v1/draft_bug_report "), "{sent}");
+        assert!(sent.contains("the words"), "{sent}");
+        std::fs::remove_file(socket).unwrap();
+    }
+
+    #[test]
+    fn an_engine_of_another_uid_is_refused_before_any_byte() {
+        let (socket, served) = engine("other");
+        let other = rustix::process::geteuid().as_raw().wrapping_add(1);
+        let refused = ask(&socket, other).unwrap_err();
+        assert!(
+            refused.ends_with("the engine runs as another uid"),
+            "{refused}"
+        );
+        assert_eq!(served.join().unwrap(), b"");
+        std::fs::remove_file(socket).unwrap();
+    }
 }
