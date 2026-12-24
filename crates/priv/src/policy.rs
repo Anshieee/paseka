@@ -530,4 +530,52 @@ stdout = "caller"
             Ok(())
         );
     }
+
+    #[test]
+    fn only_a_list_of_integers_names_the_uids() {
+        assert_eq!(
+            parse("allowed_uids = [\"1000\"]\n"),
+            Err((1, "allowed_uids must be a list of integers".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_table_of_another_kind_or_name_is_refused() {
+        for header in ["[command]", "[[cmd]]"] {
+            let text = format!("allowed_uids = [1]\n{header}\nid = \"a\"\nargv = [\"/a\"]\n");
+            assert_eq!(
+                parse(&text),
+                Err((2, "the only table is [[command]]".to_owned())),
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_placeholder_is_named_whole_and_other_angle_brackets_pass() {
+        let argv = |item: &str| with_cmd(&format!("id = \"a\"\nargv = [\"/a\", \"{item}\"]"));
+        assert_eq!(
+            err(&argv("x<PASEKA_USER>@")),
+            "a: placeholder <PASEKA_USER> left; fill it in"
+        );
+        for item in ["<b>", "<>", "a < b"] {
+            let policy = parse(&argv(item)).expect("parses");
+            assert_eq!(policy.commands[0].argv[1], item);
+        }
+    }
+
+    #[test]
+    fn max_output_bytes_goes_up_to_16_mib() {
+        let limited = |bytes: usize| {
+            parse(&with_cmd(&format!(
+                "id = \"a\"\nargv = [\"/a\"]\nmax_output_bytes = {bytes}"
+            )))
+        };
+        let policy = limited(16_777_216).expect("parses");
+        assert_eq!(policy.commands[0].max_output_bytes, 16_777_216);
+        assert_eq!(
+            limited(16_777_217),
+            Err((2, "max_output_bytes must be 1 to 16777216".to_owned()))
+        );
+    }
 }

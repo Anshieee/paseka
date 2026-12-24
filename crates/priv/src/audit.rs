@@ -160,4 +160,22 @@ mod tests {
         assert_eq!(unit_of_cgroup("0::/\n"), None);
         assert_eq!(unit_of_cgroup(""), None);
     }
+
+    #[test]
+    fn march_follows_the_last_day_of_february() {
+        let day = |n: u64| rfc3339(UNIX_EPOCH + Duration::from_secs(n * 86_400));
+        assert_eq!(day(58), "1970-02-28T00:00:00.000Z");
+        assert_eq!(day(59), "1970-03-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn the_unit_of_a_process_is_the_one_of_its_cgroup() {
+        // systemd itself runs in `init.scope`; this process may run in any unit or in none.
+        let own = i32::try_from(std::process::id()).expect("pid");
+        for pid in [1, own] {
+            let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).expect("cgroup");
+            assert_eq!(peer_unit(pid), unit_of_cgroup(&text), "{text}");
+        }
+        assert_eq!(peer_unit(0), None);
+    }
 }

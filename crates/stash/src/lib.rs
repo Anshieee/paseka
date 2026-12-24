@@ -241,4 +241,21 @@ mod tests {
         assert_eq!(default_dir(None, None), None);
         assert_eq!(default_dir(None, Some(OsStr::new("h"))), None);
     }
+
+    #[test]
+    fn an_invalid_field_is_named_with_its_limit() {
+        for (invalid, text) in [
+            (
+                Invalid::Name,
+                "the name must be 1 to 64 letters, digits, _, . or -",
+            ),
+            (
+                Invalid::Comment,
+                "the comment is longer than 200 characters",
+            ),
+            (Invalid::Value, "the value must be 1 to 2048 bytes"),
+        ] {
+            assert_eq!(invalid.to_string(), text);
+        }
+    }
 }

@@ -282,4 +282,32 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
     }
+
+    #[test]
+    fn debug_names_the_type_and_the_public_part_without_the_secret() {
+        let client = Client {
+            id: "id-0000".to_owned(),
+            secret: "client-secret-0000".to_owned(),
+        };
+        let shown = format!("{client:?}");
+        assert!(shown.starts_with("Client"), "{shown}");
+        assert!(shown.contains("id-0000"), "{shown}");
+        assert!(!shown.contains("client-secret-0000"), "{shown}");
+        let grant = Grant {
+            refresh_token: "refresh-0000".to_owned(),
+            scope: "scope-0000".to_owned(),
+        };
+        let shown = format!("{grant:?}");
+        assert!(shown.starts_with("Grant"), "{shown}");
+        assert!(shown.contains("scope-0000"), "{shown}");
+        assert!(!shown.contains("refresh-0000"), "{shown}");
+    }
+
+    #[test]
+    fn a_grant_with_an_empty_refresh_token_is_refused() {
+        assert_eq!(
+            Grant::parse(r#"{"refresh_token": "", "scope": "scope-0000"}"#),
+            Err("is not the grant paseka writes")
+        );
+    }
 }
