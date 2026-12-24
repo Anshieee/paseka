@@ -1,0 +1,204 @@
+name: Engine mutants
+
+# Mutation testing (cargo-mutants) of `paseka-engine`, which does not fit into `assurance.yml`, since a
+# release waits for that one. The crate is cut into shards, and each week takes the next share of them.
+# Job `summary` prints one summary and names the shards it covers. A missed or timed-out mutant fails
+# nothing; a shard whose unmutated suite fails, or that its time limit cuts, does. By hand over
+# the week's share or the named shards, and on a pull request that changes this file over one shard
+# from the middle of the crate, its library. Path-filtered, so not a required check.
+
+on:
+  # GitHub delivers a cron up to 20 hours late, so this one always starts on a Saturday: after the
+  # cut's days (Thursday and Friday) and before `hive-mutants.yml` (Sunday).
+  schedule:
+    - cron: "7 0 * * 6"
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: Shard numbers separated by spaces, such as `0 17`; empty for the week's share
+        type: string
+        default: ""
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/engine-mutants.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_MUTANTS_VERSION: 27.1.0
+  # Measured in run 51501732647: shard 0 of 160 has 74 mutants, so the crate has about 11,800, and
+  # took 26 minutes, 19 s a mutant and 36 s a missed one. It holds only main.rs and the small binaries.
+  # Estimated: a mutant of the library links every test binary again and takes 40 to 70 s, so a shard
+  # of it takes 55 to 90 minutes and the crate 145 to 240 runner hours, too much for one week. A week
+  # takes ENGINE_WEEKLY shards, and all of them take 5 weeks. The 32 shards of a week, 3 at a
+  # time, are 10 to 16 hours, and 22 hours if each reaches the job's limit of 120 minutes.
+  ENGINE_SHARDS: "160"
+  ENGINE_WEEKLY: "32"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      # The week is counted from the Unix epoch: the number of a calendar week starts again each
+      # year and would skip shards. It changes on Thursdays, so a late Saturday run is in its week.
+      - id: plan
+        name: Choose the shards
+        env:
+          PICKED: ${{ inputs.shards }}
+        run: |
+          fail() { echo "::error title=plan::$1"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            shards=$((ENGINE_SHARDS / 2))
+          elif [ -n "$PICKED" ]; then
+            shards=$(tr -s ' ' '\n' <<< "$PICKED" | sed '/^$/d' | sort -u | sort -n)
+            [ -n "$shards" ] || fail "shards names no shard"
+            while read -r shard; do
+              if ! [[ $shard =~ ^(0|[1-9][0-9]{0,3})$ ]] || [ "$shard" -ge "$ENGINE_SHARDS" ]; then
+                fail "$shard is no shard: 0 to $((ENGINE_SHARDS - 1))"
+              fi
+            done <<< "$shards"
+          else
+            weeks=$(((ENGINE_SHARDS + ENGINE_WEEKLY - 1) / ENGINE_WEEKLY))
+            first=$(($(date +%s) / 604800 % weeks * ENGINE_WEEKLY))
+            last=$((first + ENGINE_WEEKLY - 1))
+            shards=$(seq "$first" $((last < ENGINE_SHARDS ? last : ENGINE_SHARDS - 1)))
+          fi
+          echo "shards=$(jq -Rsc 'split("\n") | map(select(. != ""))' <<< "$shards")" | tee -a "$GITHUB_OUTPUT"
+
+  mutants:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # Runner budget: the account runs 20 jobs at once, shared with CI, and a full run of
+      # `assurance.yml` takes up to 14 of them (see mutants-infer there), so 3 here leave CI 3.
+      max-parallel: 3
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      # Every mutant links the test binaries again; without debug info that is faster.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      # The address-space cap of mutants-infer in `assurance.yml`, for the same reason.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=6442450944 --
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest
+      - run: cargo install --locked "cargo-mutants@$CARGO_MUTANTS_VERSION"
+      # crates/engine/tests/cli.rs runs strace; tests/real_garden looks for the daemon in the target
+      # directory, where a build of the engine alone does not put it.
+      - name: What the tests start
+        run: |
+          sudo apt-get install -y --no-install-recommends strace || { sudo apt-get update && sudo apt-get install -y --no-install-recommends strace; }
+          cargo build --locked -p paseka-garden --bin paseka-garden
+      # In place: a copy of the tree would have no paseka-garden in its target directory.
+      # cargo-mutants then tests one mutant at a time and refuses `--jobs`. nextest repeats a failed
+      # test once, and only a second failure catches the mutant; the least test timeout, 120 s, has
+      # room for a test that needs 30 s to fail, twice. Consecutive mutants per shard: a commit
+      # between two weeks then moves only the shards' edges, where `round-robin` would deal every
+      # later mutant to another shard. Exit 2 (missed mutants) and 3 (timeouts) are results; anything
+      # else, a broken baseline (4) among them, fails the shard, and `summary` reads the code from
+      # the file `exit`.
+      - name: Mutants of the shard
+        env:
+          SHARD: ${{ matrix.shard }}
+          # rust-cache turns incremental builds off for the job; here one tree is built per mutant.
+          CARGO_INCREMENTAL: "1"
+        run: |
+          mkdir -p "shards/$SHARD"
+          rc=0
+          timeout -k 60s 110m cargo mutants -p paseka-engine --all-features --shard "$SHARD/$ENGINE_SHARDS" \
+            --sharding slice --in-place --test-tool nextest --timeout-multiplier 4 --minimum-test-timeout 120 \
+            --output "shards/$SHARD" -- --retries 1 || rc=$?
+          echo "cargo mutants exit $rc"
+          echo "$rc" > "shards/$SHARD/exit"
+          case "$rc" in
+            0 | 2 | 3) ;;
+            124 | 137) echo "::error title=mutants::the time limit cut shard no. $SHARD"; exit "$rc" ;;
+            *) exit "$rc" ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: engine-mutants-${{ matrix.shard }}
+          # The files keep their path below shards/, so that `summary` can merge the artifacts.
+          path: shards/
+          retention-days: 30
+
+  summary:
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    needs: [plan, mutants]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SHARDS: ${{ needs.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A planned shard that left no artifact then counts as one without results.
+      - name: A directory for every shard
+        run: jq -r '.[] | "shards/\(.)"' <<< "$SHARDS" | xargs mkdir -p
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-mutants-*
+          path: shards
+          merge-multiple: true
+      # The merge counts a shard with a broken baseline, or one its time limit cut, as one with results,
+      # so the heading counts only the shards that ran to their end and names the others.
+      - name: Summary
+        run: |
+          mkdir -p summary
+          tested=()
+          failed=()
+          for shard in $(jq -r '.[]' <<< "$SHARDS"); do
+            rc=none
+            if [ -f "shards/$shard/exit" ]; then rc=$(cat "shards/$shard/exit"); fi
+            case "$rc" in
+              0 | 2 | 3) tested+=("- shard no. $shard") ;;
+              4) failed+=("- shard no. $shard: broken baseline") ;;
+              124 | 137) failed+=("- shard no. $shard: cut by the time limit") ;;
+              none) failed+=("- shard no. $shard: no result") ;;
+              *) failed+=("- shard no. $shard: exit $rc") ;;
+            esac
+          done
+          {
+            echo "# paseka-engine: ${#tested[@]} of $ENGINE_SHARDS shards tested to the end"
+            printf '\nThe shards are numbered from 0 to %s.\n' "$((ENGINE_SHARDS - 1))"
+            if [ "${#tested[@]}" -gt 0 ]; then
+              printf '\nTested to the end:\n\n'
+              printf '%s\n' "${tested[@]}"
+            fi
+            if [ "${#failed[@]}" -gt 0 ]; then
+              printf '\nNot tested, or only in part:\n\n'
+              printf '%s\n' "${failed[@]}"
+            fi
+            echo
+          } | tee summary/share.md | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 ci/mutants_summary.py merge shards summary
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: engine-mutants-summary
+          path: summary/
+          retention-days: 90
