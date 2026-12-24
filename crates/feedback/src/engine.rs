@@ -47,7 +47,7 @@ pub fn draft(
         .as_raw();
     if actual != uid {
         return Err(format!(
-            "{}: the engine runs as uid {actual}, expected {uid}",
+            "{}: the engine runs as another uid",
             socket.display()
         ));
     }
@@ -139,11 +139,10 @@ mod tests {
     #[test]
     fn an_engine_of_another_uid_is_refused_before_any_byte() {
         let (socket, served) = engine("other");
-        let own = rustix::process::geteuid().as_raw();
-        let other = own.wrapping_add(1);
+        let other = rustix::process::geteuid().as_raw().wrapping_add(1);
         let refused = ask(&socket, other).unwrap_err();
         assert!(
-            refused.ends_with(&format!("the engine runs as uid {own}, expected {other}")),
+            refused.ends_with("the engine runs as another uid"),
             "{refused}"
         );
         assert_eq!(served.join().unwrap(), b"");
