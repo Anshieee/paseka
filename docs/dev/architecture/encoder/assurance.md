@@ -29,7 +29,7 @@ GitHub-hosted runners are free, including `ubuntu-24.04-arm` and `macos-15`):
   release branch `release/*` (ADR-0153, amendment of 2026-12-08), cargo-mutants (its jobs and
   their crates: [testing.md](../../testing.md#what-ci-runs)); cargo-fuzz targets in `fuzz/` (its own workspace, not a member: the
   weight file, the tokenizer, the content digest, `verify`, both sides of the helper pipe, and the
-  parsers of other untrusted input that `fuzz/Cargo.toml` names, ADR-0198; job `fuzz`, a finding
+  parsers of other untrusted input that `fuzz/Cargo.toml` names, ADR-0198 and ADR-0201; job `fuzz`, a finding
   opens an issue); ASan, TSan and Miri (`sanitizer`, `miri`; one pinned nightly,
   used only by these jobs; everything in the workspace builds on stable and the MSRV); the
   garden's end-to-end scenarios on the static musl binaries (`e2e-build`, `e2e`,

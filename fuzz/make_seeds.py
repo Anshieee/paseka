@@ -86,7 +86,7 @@ def structured(header: bytes, data: bytes, flags: int) -> bytes:
 PARSER_TARGETS = ("toml_subset", "telegram_update", "telegram_command", "priv_decode",
                   "priv_read_line", "intake_request", "intake_check", "https_parse", "https_chunked",
                   "stash_form_open", "stash_store_records", "stash_b64", "contracts_config",
-                  "contracts_env_file", "civil_tzif")
+                  "contracts_env_file", "civil_tzif", "connector_custom")
 
 
 def parser_seeds(repo: Path, out: Path) -> None:
@@ -157,6 +157,16 @@ def parser_seeds(repo: Path, out: Path) -> None:
         zone = Path("/usr/share/zoneinfo") / name
         if zone.is_file():
             put("civil_tzif", name.replace("/", "-"), zone.read_bytes())
+    # First byte: 1 mcp, 2 the least recipe, 4 * (limit - 1) (fuzz_targets/connector_custom.rs).
+    rows = ('{"rows":[{"n":"m1","t":"one","c":1,"w":"ann","a":1.5,"k":"text/plain","b":"b25l"},'
+            '{"n":2,"t":"","c":"x","w":null,"a":null,"k":"text/html","b":""}]}')
+    for name, first in (("cli", 4 * 63), ("cli-cut", 0), ("cli-least", 2 + 4)):
+        put("connector_custom", name, bytes([first]) + rows.encode())
+    put("connector_custom", "mcp", bytes([1 + 8]) + b'{"structuredContent":%s}' % rows.encode())
+    put("connector_custom", "mcp-text", bytes([1 + 2 + 8])
+        + json.dumps({"content": [{"type": "text", "text": rows}]}).encode())
+    put("connector_custom", "mcp-error", b'\x01{"isError":true,"structuredContent":'
+        b'{"code":"auth_failed","message":"no"}}')
 
 
 def main() -> int:
