@@ -31,7 +31,8 @@
 //! - `hive-py/**/*.py` and `hive-py/**/*.toml` keep the bans above that are not Rust syntax;
 //! - `module.toml` names only contracts of `contracts/index.json`;
 //! - `requirements.lock` and `requirements-test.lock` pin only admitted packages, each with
-//!   license ids from `[licenses] allow` of `deny.toml`.
+//!   license ids from `[licenses] allow` of `deny.toml`, and in the test lock also PSF-2.0
+//!   (ADR-0197).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -471,12 +472,18 @@ fn check_python_tree(root: &Path, known: &BTreeSet<String>, errors: &mut Errors)
             None
         }
     };
-    for (lock, pins, admitted) in [
-        ("requirements.lock", &tree.packages, pytree::ADMITTED),
+    for (lock, pins, admitted, licenses) in [
+        (
+            "requirements.lock",
+            &tree.packages,
+            pytree::ADMITTED,
+            &[][..],
+        ),
         (
             "requirements-test.lock",
             &tree.test_packages,
             pytree::TEST_ADMITTED,
+            pytree::TEST_LICENSES,
         ),
     ] {
         let dir = pytree::DIR;
@@ -489,10 +496,12 @@ fn check_python_tree(root: &Path, known: &BTreeSet<String>, errors: &mut Errors)
             }
         }
         if let Some(allow) = &allow {
+            let mut allow = allow.clone();
+            allow.extend(licenses.iter().map(|id| id.to_string()));
             errors.extend(pytree::license_violations(
                 &format!("{dir}/{lock}"),
                 pins,
-                allow,
+                &allow,
             ));
         }
     }
@@ -935,6 +944,39 @@ let f = std::fs::File::open(path)?;
                 "hive-py/requirements-test.lock:2: `packaging==25.0`: license `BSD-2-Clause` is not in `[licenses] allow` of deny.toml (ADR-0068 section 3.5)",
             ]
         );
+    }
+
+    #[test]
+    fn python_tree_runtime_lock_refuses_psf() {
+        let errors = python_tree(
+            "psf-runtime",
+            &[
+                ("module.toml", MODULE),
+                ("requirements.lock", "cronsim==2.7  # MIT AND PSF-2.0\n"),
+            ],
+        );
+        assert_eq!(
+            errors,
+            [
+                "hive-py/requirements.lock:1: `cronsim==2.7`: license `PSF-2.0` is not in `[licenses] allow` of deny.toml (ADR-0068 section 3.5)"
+            ]
+        );
+    }
+
+    #[test]
+    fn python_tree_test_lock_accepts_psf() {
+        let errors = python_tree(
+            "psf-test",
+            &[
+                ("module.toml", MODULE),
+                ("requirements.lock", LOCK),
+                (
+                    "requirements-test.lock",
+                    "typing-extensions==4.16.0  # PSF-2.0\nlibcst==1.10.0  # MIT AND PSF-2.0 AND Apache-2.0\n",
+                ),
+            ],
+        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]

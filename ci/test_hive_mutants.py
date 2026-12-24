@@ -1,0 +1,195 @@
+"""Unit tests of ci/hive_mutants.py: `python3 -m unittest ci.test_hive_mutants`.
+
+The mutated tree is synthetic but has the files and names mutmut 3.10 writes.
+"""
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from ci import hive_mutants
+from ci.mutants_summary import merge
+
+SOURCE = '''\
+import os
+
+
+def limit(value, top):
+    """The value, at most top."""
+    # Equal is allowed.
+    if value > top:
+        return top
+    return value
+
+
+class Card:
+    @staticmethod
+    def label(name):
+        return "card " + name
+'''
+
+# What mutmut makes of SOURCE, without its trampolines.
+MUTATED = '''\
+import os
+
+
+def x_limit__mutmut_orig(value, top):
+    """The value, at most top."""
+    # Equal is allowed.
+    if value > top:
+        return top
+    return value
+
+
+def x_limit__mutmut_1(value, top):
+    """The value, at most top."""
+    # Equal is allowed.
+    if value >= top:
+        return top
+    return value
+
+
+class Card:
+    @staticmethod
+    def xǁCardǁlabel__mutmut_orig(name):
+        return "card " + name
+    @staticmethod
+    def xǁCardǁlabel__mutmut_1(name):
+        return "card " - name
+    @staticmethod
+    def xǁCardǁlabel__mutmut_2(name):
+        return "XXcard XX" + name
+'''
+SPANS = {
+    "x_limit__mutmut_orig": [2, 9],
+    "x_limit__mutmut_1": [10, 17],
+    "xǁCardǁlabel__mutmut_orig": [21, 23],
+    "xǁCardǁlabel__mutmut_1": [24, 26],
+    "xǁCardǁlabel__mutmut_2": [27, 29],
+}
+LIMIT = "hive.card.x_limit__mutmut_1"
+MINUS = "hive.card.xǁCardǁlabel__mutmut_1"
+TEXT = "hive.card.xǁCardǁlabel__mutmut_2"
+LIMIT_CHANGE = f"{LIMIT}: if value > top: -> if value >= top:"
+MINUS_CHANGE = f"{MINUS}: return \"card \" + name -> return \"card \" - name"
+
+
+class Convert(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def results(self, codes: dict[str, int | None]) -> tuple[dict[str, str], list[str], list[str]]:
+        """Outcome by mutant name, missed.txt and timeout.txt of a run with these exit codes."""
+        staged = self.root / "staged"
+        mutated = staged / "mutants" / "hive"
+        mutated.mkdir(parents=True)
+        (staged / "hive").mkdir()
+        (staged / "hive" / "card.py").write_text(SOURCE, encoding="utf-8")
+        (mutated / "card.py").write_text(MUTATED, encoding="utf-8")
+        (mutated / "card.py.meta").write_text(json.dumps({"exit_code_by_key": codes}), encoding="utf-8")
+        (mutated / "card.py.spans").write_text(json.dumps({"version": 1, "spans": SPANS}), encoding="utf-8")
+        out = self.root / "shards" / "hive-mutants-01"
+        hive_mutants.convert(staged, out)
+        doc = json.loads((out / "outcomes.json").read_text(encoding="utf-8"))
+        return ({o["scenario"]["Mutant"]["name"]: o["summary"] for o in doc["outcomes"]},
+                (out / "missed.txt").read_text(encoding="utf-8").splitlines(),
+                (out / "timeout.txt").read_text(encoding="utf-8").splitlines())
+
+    def test_killed_survived_and_timed_out(self) -> None:
+        outcomes, missed, timeouts = self.results({LIMIT: 1, MINUS: 0, TEXT: 36})
+        text = f'hive-py/hive/card.py:15: {TEXT}: return "card " + name -> return "XXcard XX" + name'
+        self.assertEqual(outcomes, {
+            f"hive-py/hive/card.py:7: {LIMIT_CHANGE}": "CaughtMutant",
+            f"hive-py/hive/card.py:15: {MINUS_CHANGE}": "MissedMutant",
+            text: "Timeout",
+        })
+        self.assertEqual(missed, [f"hive-py/hive/card.py:15: {MINUS_CHANGE}"])
+        self.assertEqual(timeouts, [text])
+
+    def test_uncovered_is_missed_and_marked(self) -> None:
+        outcomes, missed, _ = self.results({LIMIT: 33, MINUS: 1})
+        name = f"hive-py/hive/card.py:7: no covering test: {LIMIT_CHANGE}"
+        self.assertEqual(outcomes[name], "MissedMutant")
+        self.assertEqual(missed, [name])
+
+    def test_unchecked_and_unknown_codes_are_neither_caught_nor_missed(self) -> None:
+        outcomes, missed, timeouts = self.results({LIMIT: None, MINUS: 99, TEXT: 3})
+        self.assertEqual(sorted(outcomes.values()), ["CaughtMutant", "NotChecked", "Suspicious"])
+        self.assertEqual((missed, timeouts), ([], []))
+
+    def test_a_run_that_tested_nothing_fails(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.results({LIMIT: None, MINUS: 33})
+
+    def test_merged_summary_names_the_missed_mutant_and_the_lost_shard(self) -> None:
+        self.results({LIMIT: 33, MINUS: 1})
+        (self.root / "shards" / "hive-mutants-02").mkdir()
+        # An empty value keeps the synthetic summary off the page of the job that runs this test.
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
+            merge(self.root / "shards", self.root / "out")
+        summary = (self.root / "out" / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("without results: 1 ['hive-mutants-02']", summary)
+        self.assertIn("| `hive-py/hive/card.py` | 1 | 1 | 0 | 0 |", summary)
+        self.assertIn(f"- `hive-py/hive/card.py:7: no covering test: {LIMIT_CHANGE}`", summary)
+
+
+class Shards(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.hive = self.root / "hive-py"
+        for name in ("hive", "tests", "scripts", "texts"):
+            (self.hive / name).mkdir(parents=True)
+        (self.hive / "config.example.toml").write_text("", encoding="utf-8")
+        (self.root / "contracts").mkdir()
+        body = "".join(f"    total += value * {i}\n" for i in range(200))
+        long = "".join(f"def step_{i}(value, total):\n{body}    return total\n\n\n" for i in range(6))
+        (self.hive / "hive" / "card.py").write_text(SOURCE, encoding="utf-8")
+        (self.hive / "hive" / "long.py").write_text(long, encoding="utf-8")
+
+    def names(self, shard: list[hive_mutants.Function]) -> list[str]:
+        return [f"{f.module}:{f.node.name}" for f in shard]
+
+    def test_every_function_is_in_one_shard(self) -> None:
+        plan = hive_mutants.shards(self.hive / "hive", "")
+        self.assertGreater(len(plan), 1)
+        self.assertEqual([n for shard in plan.values() for n in self.names(shard)],
+                         ["card.py:limit", "card.py:label", *(f"long.py:step_{i}" for i in range(6))])
+
+    def test_named_modules_only(self) -> None:
+        plan = hive_mutants.shards(self.hive / "hive", "card.py")
+        self.assertEqual([self.names(s) for s in plan.values()], [["card.py:limit", "card.py:label"]])
+
+    def test_unknown_module_is_an_error(self) -> None:
+        with self.assertRaises(SystemExit):
+            hive_mutants.shards(self.hive / "hive", "card.py, gone.py")
+
+    def test_stage_excludes_the_functions_of_other_shards(self) -> None:
+        shard = [f for f in hive_mutants.functions(self.hive / "hive", "card.py") if f.node.name == "label"]
+        staged = self.root / "staged"
+        hive_mutants.stage(self.hive, self.root / "contracts", staged, shard)
+        self.assertEqual(
+            (staged / "hive" / "card.py").read_text(encoding="utf-8"),
+            SOURCE.replace("def limit(value, top):", "def limit(value, top):  # pragma: no mutate block"))
+
+    def test_stage_marks_the_end_of_a_long_signature(self) -> None:
+        source = ("def wide(\n    a,  # first\n    b,\n) -> int:  # sum\n\n    # Why.\n"
+                  "    @cached\n    def inner():\n        return a\n    return inner() + b\n\n\ndef last():\n    return 1\n")
+        (self.hive / "hive" / "wide.py").write_text(source, encoding="utf-8")
+        shard = [f for f in hive_mutants.functions(self.hive / "hive", "wide.py") if f.node.name == "last"]
+        staged = self.root / "staged"
+        hive_mutants.stage(self.hive, self.root / "contracts", staged, shard)
+        self.assertEqual((staged / "hive" / "wide.py").read_text(encoding="utf-8"),
+                         source.replace("# sum", "# sum  # pragma: no mutate block"))
+
+
+if __name__ == "__main__":
+    unittest.main()

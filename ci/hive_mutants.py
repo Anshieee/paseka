@@ -1,0 +1,229 @@
+"""Mutation testing of the Python hive with mutmut, for the workflow `hive-mutants` (ADR-0197).
+
+``python3 ci/hive_mutants.py plan [MODULES]`` prints the JSON list of shard names. MODULES holds file
+names of ``hive-py/hive/`` separated by spaces or commas; empty means every module.
+
+``python3 ci/hive_mutants.py stage DIR SHARD [MODULES]`` writes into DIR the tree in which
+``mutmut run`` tests the functions of that shard.
+
+``python3 ci/hive_mutants.py baseline DIR`` runs the unmutated suite of that tree to its end with the
+pytest options of mutmut's runs, so that one run names every test they break.
+
+``python3 ci/hive_mutants.py convert DIR OUT`` writes mutmut's results in DIR as the
+``outcomes.json``, ``missed.txt`` and ``timeout.txt`` of cargo-mutants, which
+``ci/mutants_summary.py merge`` reads. It fails when no mutant was tested.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from itertools import groupby
+from pathlib import Path
+from typing import NamedTuple
+
+ROOT = Path(__file__).resolve().parent.parent
+# A shard of this many syntax nodes has about a thousand mutants.
+SHARD_NODES = 3000
+PRAGMA = "  # pragma: no mutate block"
+NO_TEST = "no covering test"
+MAX_CHANGE = 60
+# How much of the equal text stays before the change in a line that is cut.
+CONTEXT = 20
+
+# Exit codes of a mutant's test process, as mutmut 3.10 reads them; any other one is Suspicious.
+OUTCOMES = {
+    None: "NotChecked",
+    0: "MissedMutant",
+    1: "CaughtMutant",
+    3: "CaughtMutant",
+    5: "MissedMutant",
+    33: "MissedMutant",
+    2: "Interrupted",
+    34: "Skipped",
+    24: "Timeout",
+    36: "Timeout",
+    152: "Timeout",
+    255: "Timeout",
+    -24: "Timeout",
+    -9: "Segfault",
+    -11: "Segfault",
+}
+UNCOVERED = (5, 33)
+
+CONFIG = """\
+[tool.mutmut]
+source_paths = ["hive"]
+also_copy = ["scripts", "texts", "config.example.toml"]
+only_mutate = {only}
+pytest_add_cli_args_test_selection = ["tests"]
+# A worker leaves by os._exit, so pytest removes a passed test's directory only under this policy.
+pytest_add_cli_args = ["-p", "no:cacheprovider", "-o", "tmp_path_retention_policy=failed"]
+# The default isolation waits for any child and fails on one that a hive test left behind.
+process_isolation = "forkserver"
+timeout_multiplier = 4.0
+timeout_constant = 15.0
+# `string.wrap` already changes every string; a change of case is no change to SQL.
+disable_mutation_types = ["string.lower", "string.upper"]
+"""
+
+
+class Function(NamedTuple):
+    module: str
+    mangled: str
+    node: ast.FunctionDef
+
+
+def functions(source: Path, module: str) -> list[Function]:
+    """The functions of a module that mutmut can mutate: top-level ones and methods of top-level classes."""
+    found = []
+    for node in ast.parse((source / module).read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.ClassDef):
+            methods = [f for f in node.body if isinstance(f, ast.FunctionDef)]
+            found += [Function(module, f"xǁ{node.name}ǁ{f.name}", f) for f in methods]
+        elif isinstance(node, ast.FunctionDef):
+            found.append(Function(module, f"x_{node.name}", node))
+    return found
+
+
+def shards(source: Path, modules: str) -> dict[str, list[Function]]:
+    """The functions of the named modules in source order, cut into runs of about SHARD_NODES nodes."""
+    known = sorted(p.name for p in source.glob("*.py"))
+    named = modules.replace(",", " ").split()
+    if unknown := sorted(set(named) - set(known)):
+        raise SystemExit(f"no such module in {source}: {', '.join(unknown)}")
+    placed, total = [], 0
+    for function in (f for m in known if not named or m in named for f in functions(source, m)):
+        nodes = sum(1 for _ in ast.walk(function.node))
+        placed.append((total + nodes // 2, function))
+        total += nodes
+    if not placed:
+        raise SystemExit(f"no function to mutate in: {', '.join(named)}")
+    count = -(-total // SHARD_NODES)
+    runs = [[f for _, f in run] for _, run in groupby(placed, key=lambda p: p[0] * count // total)]
+    return {f"{i:02}": run for i, run in enumerate(runs, 1)}
+
+
+def header_line(lines: list[str], node: ast.FunctionDef) -> int:
+    """The 1-based line that ends the signature of `node`."""
+    first = node.body[0]
+    line = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", []))])
+    if line == node.lineno:
+        return line
+    line -= 1
+    while not lines[line - 1].strip() or lines[line - 1].lstrip().startswith("#"):
+        line -= 1
+    return line
+
+
+def stage(hive: Path, contracts: Path, dest: Path, shard: list[Function]) -> None:
+    """Copy the hive and its tests to `dest`, every function outside `shard` marked as not to be mutated."""
+    clean = shutil.ignore_patterns("__pycache__")
+    # The tests find contracts/ beside the directory that holds hive/, and mutmut runs them in dest/mutants.
+    shutil.copytree(contracts, dest / "contracts", ignore=clean)
+    for name in ("hive", "tests", "scripts", "texts"):
+        shutil.copytree(hive / name, dest / name, ignore=clean)
+    shutil.copy(hive / "config.example.toml", dest)
+    wanted = {(f.module, f.node.lineno) for f in shard}
+    modules = sorted({f.module for f in shard})
+    for module in modules:
+        path = dest / "hive" / module
+        lines = path.read_text(encoding="utf-8").split("\n")
+        for f in functions(dest / "hive", module):
+            if (module, f.node.lineno) not in wanted:
+                lines[header_line(lines, f.node) - 1] += PRAGMA
+        path.write_text("\n".join(lines), encoding="utf-8")
+    only = json.dumps([f"hive/{m}" for m in modules])
+    (dest / "pyproject.toml").write_text(CONFIG.format(only=only), encoding="utf-8")
+
+
+def baseline(staged: Path) -> int:
+    """The exit code of pytest over an unmutated copy that lies in `staged` as mutmut's copy does."""
+    config = tomllib.loads((staged / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["mutmut"]
+    copy = staged / "baseline"
+    for name in (*config["source_paths"], *config["also_copy"], "tests"):
+        if (staged / name).is_dir():
+            shutil.copytree(staged / name, copy / name)
+        else:
+            shutil.copy(staged / name, copy / name)
+    options = [*config["pytest_add_cli_args_test_selection"], *config["pytest_add_cli_args"]]
+    return subprocess.run([sys.executable, "-m", "pytest", "--rootdir=.", "-q", *options], cwd=copy).returncode
+
+
+def change(original: list[str], mutated: list[str]) -> tuple[int, str]:
+    """The index of the first line that differs, and the differing lines as `old -> new`."""
+    start = min(len(os.path.commonprefix([original, mutated])), len(original) - 1)
+    old, new = original[start:], mutated[start:]
+    while len(old) > 1 and len(new) > 1 and old[-1] == new[-1]:
+        old, new = old[:-1], new[:-1]
+    texts = [" ".join(" ".join(lines).split()).replace("`", "'") for lines in (old, new)]
+    if max(map(len, texts)) > MAX_CHANGE:
+        skipped = max(0, len(os.path.commonprefix(texts)) - CONTEXT)
+        texts = [("..." if skipped else "") + t[skipped : skipped + MAX_CHANGE] for t in texts]
+    return start, " -> ".join(texts)
+
+
+def mutants(staged: Path, module: str) -> list[tuple[str, int | None]]:
+    """(name, exit code) of each mutant of a module; the name starts with the file and the line."""
+    path = staged / "mutants" / "hive" / module
+    codes = json.loads(Path(f"{path}.meta").read_text(encoding="utf-8"))["exit_code_by_key"]
+    if not codes:
+        return []
+    spans = json.loads(Path(f"{path}.spans").read_text(encoding="utf-8"))["spans"]
+    lines = path.read_text(encoding="utf-8").split("\n")
+    first_line = {f.mangled: f.node.lineno for f in functions(staged / "hive", module)}
+
+    def copy(name: str, function: str) -> list[str]:
+        """The generated copy `name` of a function from its `def` line on, under the function's own name."""
+        start, end = spans[name]
+        text = lines[start - 1 : end]
+        at = next(i for i, line in enumerate(text) if line.lstrip().startswith(f"def {name}("))
+        return [text[at].replace(name, function, 1), *text[at + 1 :]]
+
+    out = []
+    for key, code in codes.items():
+        local = key.rpartition(".")[2]
+        function = local.rpartition("__mutmut_")[0]
+        offset, text = change(copy(f"{function}__mutmut_orig", function), copy(local, function))
+        note = f"{NO_TEST}: " if code in UNCOVERED else ""
+        out.append((f"hive-py/hive/{module}:{first_line[function] + offset}: {note}{key}: {text}", code))
+    return out
+
+
+def convert(staged: Path, out: Path) -> None:
+    results = [r for meta in sorted((staged / "mutants" / "hive").glob("*.py.meta"))
+               for r in mutants(staged, meta.name.removesuffix(".meta"))]
+    if all(code is None or code in UNCOVERED for _, code in results):
+        raise SystemExit(f"no mutant was tested in {staged}")
+    named = [(name, OUTCOMES.get(code, "Suspicious")) for name, code in results]
+    out.mkdir(parents=True, exist_ok=True)
+    for file, outcome in (("missed.txt", "MissedMutant"), ("timeout.txt", "Timeout")):
+        (out / file).write_text("".join(f"{n}\n" for n, o in named if o == outcome), encoding="utf-8")
+    doc = {"outcomes": [{"scenario": {"Mutant": {"name": n}}, "summary": o} for n, o in named]}
+    (out / "outcomes.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def main(argv: list[str]) -> int:
+    hive = ROOT / "hive-py"
+    match argv:
+        case ["plan", *modules] if len(modules) <= 1:
+            print(json.dumps(list(shards(hive / "hive", "".join(modules)))))
+        case ["stage", dest, shard, *modules] if len(modules) <= 1:
+            stage(hive, ROOT / "contracts", Path(dest), shards(hive / "hive", "".join(modules))[shard])
+        case ["baseline", staged]:
+            return baseline(Path(staged))
+        case ["convert", staged, out]:
+            convert(Path(staged), Path(out))
+        case _:
+            print(__doc__, file=sys.stderr)
+            return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

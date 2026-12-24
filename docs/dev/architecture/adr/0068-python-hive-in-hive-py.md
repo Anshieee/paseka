@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-23
 Affects: crates/hive, hive-py, xtask, .github/workflows/ci.yml, dep:py:cronsim, dep:py:pytest
-Amended by: ADR-0173 (the amendments of 2026-12-07 in section 1's table and section 5: the store's migration scripts are gone, and only keys no template since v0.1.0-alpha.9 holds are refused; its amendment of 2026-12-07 on downgrades: no release rollback, the store stays additive for the upgrade)
+Amended by: ADR-0173 (the amendments of 2026-12-07 in section 1's table and section 5: the store's migration scripts are gone, and only keys no template since v0.1.0-alpha.9 holds are refused; its amendment of 2026-12-07 on downgrades: no release rollback, the store stays additive for the upgrade); ADR-0197 (sections 1.4, 3.2 and 3.5: `mutmut` in the test lock, which may also hold PSF-2.0)
 
 ## Context
 
@@ -66,7 +66,7 @@ and its config; this repository is public.
    `role` and `contracts` like `[package.metadata.ulei]`; `arch` fails on a contract id that is
    not in `contracts/index.json`, on a package in `requirements.lock` or
    `requirements-test.lock` other than those admitted in section 3.5, and on a pin of either
-   lock without a license id or with one outside `[licenses] allow` of `deny.toml`. It reads
+   lock without a license id or with one that section 3.5 does not allow there. It reads
    the locks as pip does: `name==version` and `name===version` pins, lines continued by a
    trailing `\`.
 5. `cargo xtask module-map` renders a table "Python trees" with one row for `hive-py`: path,
@@ -127,10 +127,10 @@ and its config; this repository is public.
    `sys.version_info[:2]` is not `(3, 12)`. A version change needs an ADR.
 2. Packages. `hive-py/requirements.lock` holds the runtime package, `cronsim` at `==2.7`, with
    the `--hash=sha256:` of its distribution file; it is the only lock the live host installs.
-   `hive-py/requirements-test.lock` holds `pytest` and the packages it requires at exact versions
-   with hashes; they never reach the live host. The job creates a venv under `$RUNNER_TEMP` and
-   runs `pip install --require-hashes --no-deps` on both files; that step is the only one with
-   network.
+   `hive-py/requirements-test.lock` holds `pytest`, `mutmut` (ADR-0197) and the packages they
+   require at exact versions with hashes; they never reach the live host. The job creates a venv
+   under `$RUNNER_TEMP` and runs `pip install --require-hashes --no-deps` on both files; that step
+   is the only one with network.
 3. Tests run with no network: `python -m pytest hive-py/tests -q -p no:cacheprovider` inside a
    network namespace with loopback only (`sudo unshare --net`, back to the runner's uid and gids
    with `setpriv`), so a test that reaches outside the host fails. Tests need no inbox library,
@@ -142,12 +142,14 @@ and its config; this repository is public.
 5. Admission of a package. A runtime or test package enters a lock only with an ADR whose
    `Affects:` names `hive-py` and `dep:py:<name>`, giving version, license and why the standard
    library does not do it; the packages an admitted test runner requires come with it. Its
-   license must be in the allow list of `deny.toml`; the change that adds it writes the license
-   id (an SPDX id or an `A OR B` expression, every id of which must be allowed) as the pin's
-   trailing comment. `cronsim` and the test packages are admitted here: `cronsim` computes the
-   cron cursor of schedules and series (`hive/schedule.py`), and `pytest` runs the moved tests
-   unchanged, with the packages it requires on CPython 3.12, `iniconfig`, `packaging`, `pluggy`
-   and `pygments`. `xtask/src/pytree.rs` lists the admitted packages of each lock (`ADMITTED`,
+   license must be in the allow list of `deny.toml`; in `requirements-test.lock` it may also be
+   PSF-2.0, because that lock runs only in tests and never reaches an owner's host (ADR-0197).
+   The change that adds a package writes the license id (an SPDX id or an `A OR B` or `A AND B`
+   expression, every id of which must be allowed for that lock) as the pin's trailing comment.
+   `cronsim` and the packages of `pytest` are admitted here: `cronsim` computes the cron cursor of
+   schedules and series (`hive/schedule.py`), and `pytest` runs the moved tests unchanged,
+   with the packages it requires on CPython 3.12, `iniconfig`, `packaging`, `pluggy` and
+   `pygments`. `xtask/src/pytree.rs` lists the admitted packages of each lock (`ADMITTED`,
    `TEST_ADMITTED`); an ADR that admits a package adds it there.
 
 ### 4. Personal data

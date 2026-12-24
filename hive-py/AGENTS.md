@@ -19,7 +19,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 - Packages: `requirements.lock` (runtime, the only lock the live host installs) and
   `requirements-test.lock` (tests only), each pin with its sha256 hash and its license id. A new
   package needs an ADR naming `hive-py` and `dep:py:<name>`, and its license must be in the
-  allow list of `deny.toml`.
+  allow list of `deny.toml`; in `requirements-test.lock` it may also be PSF-2.0 (ADR-0197).
 - No personal data (ADR-0068 section 4): no home paths, host names, user, chat or card ids, unit
   names or dates in code, comments or tests; tests use synthetic values under their temporary
   directory. `cargo xtask arch` scans `**/*.py` and `**/*.toml` here for personal paths, the old
@@ -425,3 +425,16 @@ python3.12 -m venv "$venv"
 
 The tests write their own config under their temporary directory; they need no `HIVE_CONFIG`.
 `python3 -m ci.broad_check` does not run this suite.
+
+## Mutation testing
+
+Workflow `hive-mutants.yml` changes one expression of `hive/` at a time and runs the tests that reach
+it (ADR-0197). It runs weekly over every module. By hand, over the named modules, or without `-f` over
+all of them:
+
+```sh
+gh workflow run hive-mutants.yml -f modules="judge.py gate.py"
+```
+
+The step summary of its job `summary` and the artifact `hive-mutation-summary` list each missed mutant with its file and line;
+`no covering test` marks one that no test reaches in its own process.
