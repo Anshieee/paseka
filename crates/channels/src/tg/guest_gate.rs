@@ -108,10 +108,7 @@ pub struct GuestGate {
 impl GuestGate {
     /// A client for `config`; it opens no connection until the first call.
     pub fn new(config: GuestGateConfig) -> Self {
-        let agent = Agent::config_builder()
-            .tls_config(crate::bot_api::tls())
-            .http_status_as_error(false)
-            .max_redirects(0)
+        let agent = crate::bot_api::agent_config()
             .proxy(None)
             .timeout_global(Some(config.timeout))
             .build()
