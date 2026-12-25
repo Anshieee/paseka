@@ -29,17 +29,20 @@ must compute nothing of a plugin's domain (`crates/api/AGENTS.md`).
 
 ## Decision
 
-1. **One contract, the plugin's days (C12 1.2.0, additive).** A plugin declares `[days] tool =
-   "<read tool>"`. The host calls the tool with `{"from", "to", "today"}`, at most 42 days (a
-   month grid of six weeks), and the tool answers `Days`: up to 8 `DayLayer`s, each a stable
-   `id` (`food`, `steps`, `sleep`, `weight`, `money`, `goals`, `important` or its own), a label
-   and unit in the asked language, one `DayCell` per day and an optional `DayTotal`. A cell is a
-   `DayState` (`met`, `missed`, `no_data`, or `open`: recorded but not judged, because the layer
-   has no goal set or the day is not over), an optional value with its display `text`, and up to
-   three short `lines` of the day's summary. The total is of the finished days only (today and
-   later left out): the sum where a sum means something, the mean, and how many days were met
-   of those judged. The plugin computes every number and every judgement; the matrix, the month
-   grid, the Today tiles and the day page read only this.
+1. **One contract, the plugin's days (C12 1.2.0, a day's goal 1.4.0, both additive).** A plugin
+   declares `[days] tool = "<read tool>"`. The host calls the tool with `{"from", "to", "today"}`,
+   at most 42 days (a month grid of six weeks), and the tool answers `Days`: up to 8 `DayLayer`s,
+   each a stable `id` (`food`, `steps`, `sleep`, `weight`, `money`, `goals`, `important` or its
+   own), a label and unit in the asked language, one `DayCell` per day and an optional `DayTotal`. A
+   cell is a `DayState` (`met`, `missed`, `no_data`, or `open`: recorded but not judged, because the
+   layer has no goal set or the day is not over), an optional value with its display `text`, an
+   optional `goal` and up to three short `lines` of the day's summary. The goal (`DayGoal`) is the
+   one in force on that day, by which the state is judged: a lower bound, an upper bound or both, in
+   the layer's unit and rounded as the value is, and its display `text`. Every day up to today on
+   which a goal is in force carries it, a day without data included; otherwise it is absent. The
+   total is of the finished days only (today and later left out): the sum where a sum means
+   something, the mean, and how many days were met of those judged. The plugin computes every number
+   and every judgement; the matrix, the month grid, the Today tiles and the day page read only this.
 2. **The host fans out (`plugins.socket` op `days`).** The client op `days` with `from` and `to`
    calls the `[days]` tool of every enabled plugin, in name order, with the logical `today`,
    checks each answer against C12 `Days` and returns `{"plugins": [...]}`: per plugin its name,
@@ -51,9 +54,12 @@ must compute nothing of a plugin's domain (`crates/api/AGENTS.md`).
    `sleep` (against the new optional setting `sleep_goal_hours`) and `weight` (against the new
    optional setting `weight_goal_kg`, a ceiling); finances `money` (the day's spending against
    the new optional setting `daily_budget`). A layer without its goal set is `open` on a day with
-   data, never judged by a default the owner did not choose.
+   data, never judged by a default the owner did not choose. Each of these five layers names its
+   goal; the core's own layers `goals` and `important` have none.
 4. **The dashboard.** `GET /api/days?from=&to=` asks the host's `days` and passes its answer
-   unchanged. The sections are on top: Today, Agents, Plugins and Settings; the calendar is linked
+   unchanged. The dashboard draws a day's bar from the value and the goal's bound and takes the
+   colour from the state only: rounding may put a missed value on its bound.
+   The sections are on top: Today, Agents, Plugins and Settings; the calendar is linked
    from Today and a plugin's page from Plugins. Today (`#/`) is the date, the one-line summary, the four tiles of today's cells, the goals'
    place (an empty state until #668 gives goals a source; it reads the `goals` layer of this
    contract), "Waiting for you" and today's meetings (an empty state until a calendar connector

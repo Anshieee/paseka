@@ -165,6 +165,7 @@ fn cell(day: i64, due: &[&Due], today: i64, more: &str) -> DayCell {
             state: DayState::NoData,
             value: None,
             text: None,
+            goal: None,
             lines: None,
         };
     };
@@ -192,6 +193,7 @@ fn cell(day: i64, due: &[&Due], today: i64, more: &str) -> DayCell {
         state,
         value: Some(f64::from(u32::try_from(due.len()).unwrap_or(u32::MAX))),
         text: Some(cell_text(&first.text, due.len() - 1)),
+        goal: None,
         lines: Some(lines),
     }
 }

@@ -1,4 +1,4 @@
-//! The plugin's days of C12 1.2.0 (ADR-0187): the layer `money`, each day's expenses in the main
+//! The plugin's days of C12 1.4.0 (ADR-0187): the layer `money`, each day's expenses in the main
 //! currency, converted at the stored rates exactly as `finances_day` sums them, judged against the
 //! optional setting `daily_budget` (in the main currency): a finished day is `met` at or under it
 //! and `missed` over it.
@@ -101,12 +101,20 @@ impl Tally {
     }
 }
 
+/// C12 `DayGoal` of a budget of `max` minor units of the main currency, in whole units as the
+/// day's value is.
+fn goal(max: i64, exp: u32, ru: bool) -> Value {
+    let whole = money::whole(max, exp);
+    json!({"max": whole, "text": format!("≤{}", money::grouped(whole, ru))})
+}
+
 /// C12 `DayCell`.
 fn cell(
     day: &str,
     state: &str,
     value: Option<i64>,
     text: Option<String>,
+    goal: Option<Value>,
     lines: &[String],
 ) -> Value {
     let mut out = Map::new();
@@ -117,6 +125,9 @@ fn cell(
     }
     if let Some(t) = text {
         out.insert("text".to_owned(), Value::String(t));
+    }
+    if let Some(goal) = goal {
+        out.insert("goal".to_owned(), goal);
     }
     if !lines.is_empty() {
         out.insert("lines".to_owned(), json!(lines));
@@ -169,8 +180,9 @@ fn money_lines(ctx: &Ctx, spent: &Spent, exp: u32) -> Vec<String> {
 /// `finances_days`: C12 `Days` of `from` to `to` with the one layer `money`. A day without an
 /// expense is `no_data`, a day after `today` too; a finished day with expenses is `met` when
 /// they are at most `daily_budget` and `missed` over it, and `open` without a budget or while a
-/// part without a rate leaves it unknown; today, while it runs, is `open`. Deposits, debts,
-/// transfers and income are no spending. The total counts the finished days only.
+/// part without a rate leaves it unknown; today, while it runs, is `open`. Every day up to today
+/// carries the budget in force on it as its goal. Deposits, debts, transfers and income are no
+/// spending. The total counts the finished days only.
 ///
 /// # Errors
 /// A malformed or reversed range, more than 42 days, a store error.
@@ -198,8 +210,14 @@ pub fn days(conn: &Connection, ctx: &Ctx, args: &DaysArgs) -> Result<Value, Fail
     let mut tally = Tally::default();
     for n in from..=to {
         let day = time::date(n);
-        let Some(spent) = by_day.get(&day).filter(|_| n <= today) else {
-            cells.push(cell(&day, "no_data", None, None, &[]));
+        if n > today {
+            cells.push(cell(&day, "no_data", None, None, None, &[]));
+            continue;
+        }
+        let budget = budget(ctx, &main, &day);
+        let goal = budget.map(|max| goal(max, exp, ctx.ru));
+        let Some(spent) = by_day.get(&day) else {
+            cells.push(cell(&day, "no_data", None, None, goal, &[]));
             continue;
         };
         let whole = spent.all.whole(&main);
@@ -209,7 +227,7 @@ pub fn days(conn: &Connection, ctx: &Ctx, args: &DaysArgs) -> Result<Value, Fail
         let state = if n == today {
             "open"
         } else {
-            match budget(ctx, &main, &day) {
+            match budget {
                 Some(max) if spent.all.converted > max => "missed",
                 Some(_) if complete => "met",
                 _ => "open",
@@ -221,7 +239,7 @@ pub fn days(conn: &Connection, ctx: &Ctx, args: &DaysArgs) -> Result<Value, Fail
         // Whole units grouped as the tab shows them, without the code the layer's unit names.
         let text = whole.map(|w| money::grouped(w, ctx.ru));
         let lines = money_lines(ctx, spent, exp);
-        cells.push(cell(&day, state, whole, text, &lines));
+        cells.push(cell(&day, state, whole, text, goal, &lines));
     }
     let unit: String = main.chars().take(16).collect();
     Ok(json!({

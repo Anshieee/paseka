@@ -164,6 +164,7 @@ pub fn layer(answer: &Value, from: &str, to: &str, label: &str) -> Days {
                     state: DayState::NoData,
                     value: None,
                     text: None,
+                    goal: None,
                     lines: None,
                 };
             }
@@ -175,6 +176,7 @@ pub fn layer(answer: &Value, from: &str, to: &str, label: &str) -> Days {
                 state: DayState::Open,
                 value: Some(value),
                 text: Some(text),
+                goal: None,
                 lines: Some(lines),
             }
         })

@@ -360,7 +360,7 @@
   },
   "output": {
    "type": "object",
-   "description": "C12 Days (ADR-0187): {from, to, layers: [{id: money, label, unit: the main currency's code, days: [{day, state: met|missed|no_data|open, value?: the day's expenses in whole units of the main currency, text?: grouped as the tab shows it, lines?: [the two largest categories with their amounts, what lacked a rate]}], total: {sum?, sum_text?, average?, average_text?, met, judged} of the days before today}]}"
+   "description": "C12 Days (ADR-0187): {from, to, layers: [{id: money, label, unit: the main currency's code, days: [{day, state: met|missed|no_data|open, value?: the day's expenses in whole units of the main currency, text?: grouped as the tab shows it, goal?: {min?, max?, text} in force that day, lines?: [the two largest categories with their amounts, what lacked a rate]}], total: {sum?, sum_text?, average?, average_text?, met, judged} of the days before today}]}"
   }
  },
  "finances_months": {

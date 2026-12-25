@@ -724,7 +724,7 @@
   },
   "output": {
    "type": "object",
-   "description": "C12 Days (ADR-0187): {from, to, layers: [steps (the built-in Steps kind against its day goal; lines: the day's other kinds), sleep (the day's night in hours, text h:mm, against sleep_goal_hours; line: bed – waking), weight (the day's last weigh-in in kg, text with one decimal, against the ceiling weight_goal_kg)], each {id, label, unit, days: [{day, state: met|missed|no_data|open, value?, text?, lines?}], total: {sum? (steps only), sum_text?, average?, average_text?, met, judged} of the days before today}}"
+   "description": "C12 Days (ADR-0187): {from, to, layers: [steps (the built-in Steps kind against its day goal; lines: the day's other kinds), sleep (the day's night in hours, text h:mm, against sleep_goal_hours; line: bed – waking), weight (the day's last weigh-in in kg, text with one decimal, against the ceiling weight_goal_kg)], each {id, label, unit, days: [{day, state: met|missed|no_data|open, value?, text?, goal?: {min?, max?, text} in force that day, lines?}], total: {sum? (steps only), sum_text?, average?, average_text?, met, judged} of the days before today}}"
   }
  }
 }

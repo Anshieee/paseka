@@ -1,8 +1,8 @@
 # The finances product plugin "Finances" (ADR-0142, ADR-0144). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "finances"
-version = "0.2.3"
-contract = "1.2.0"
+version = "0.2.4"
+contract = "1.4.0"
 class = "product"
 default_enabled = false
 title_en = "Finances"
