@@ -746,7 +746,7 @@ fn turn(gateway: &FakeGateway, registry: &Registry, chain: &mut Chain) -> Vec<(b
         cache: None,
     };
     let out = agent(&client, registry, chain, Path::new("."), &template).run(
-        &[text_message(Role::User, "Go.")],
+        vec![text_message(Role::User, "Go.")],
         &|step| format!("req-{step}"),
         &Interrupt::new(),
         8,

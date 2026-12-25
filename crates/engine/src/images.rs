@@ -30,6 +30,10 @@ pub type Original = (usize, usize, String);
 /// Largest image file attached: its base64 stays within the 5 MiB a vendor takes per image.
 pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024 / 4 * 3;
 
+/// How much of an image file is read and encoded at a time, so that the file and its base64 are
+/// never both in memory: a multiple of 3, for no padding in between.
+const PIECE_BYTES: usize = 48 * 1024;
+
 /// Rough tokens of one attached image in a pre-flight count, the reference's flat cost per
 /// image instead of the length of its base64.
 pub const IMAGE_TOKENS: usize = 1500;
@@ -172,6 +176,20 @@ pub fn without_images(mut message: Message) -> Message {
     message
 }
 
+/// A copy of `message` without its image blocks, which are not copied on the way.
+#[must_use]
+pub fn copy_without_images(message: &Message) -> Message {
+    Message {
+        role: message.role,
+        content: message
+            .content
+            .iter()
+            .filter(|block| block.r#type != BlockType::Image)
+            .cloned()
+            .collect(),
+    }
+}
+
 /// Whether the file at `path` can be attached as an image, else why not.
 ///
 /// # Errors
@@ -195,17 +213,32 @@ fn image(path: &Path) -> Result<Block, String> {
     if meta.len() > MAX_IMAGE_BYTES {
         return Err(format!("{} bytes, more than {MAX_IMAGE_BYTES}", meta.len()));
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_IMAGE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("cannot read it: {e}"))?;
-    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+    let mut file = file.take(MAX_IMAGE_BYTES + 1);
+    let expected = usize::try_from(meta.len()).unwrap_or(0);
+    let mut encoded = String::with_capacity(expected.div_ceil(3) * 4);
+    let mut piece = Vec::with_capacity(PIECE_BYTES);
+    let (mut size, mut kind) = (0u64, None);
+    loop {
+        piece.clear();
+        file.by_ref()
+            .take(PIECE_BYTES as u64)
+            .read_to_end(&mut piece)
+            .map_err(|e| format!("cannot read it: {e}"))?;
+        if kind.is_none() {
+            kind = Some(media_type(&piece).ok_or("not a PNG, JPEG, GIF or WebP image")?);
+        }
+        size += piece.len() as u64;
+        encode(&piece, &mut encoded);
+        if piece.len() < PIECE_BYTES {
+            break;
+        }
+    }
+    if size > MAX_IMAGE_BYTES {
         return Err(format!("more than {MAX_IMAGE_BYTES} bytes"));
     }
-    let media_type = media_type(&bytes).ok_or("not a PNG, JPEG, GIF or WebP image")?;
     Ok(Block {
-        media_type: Some(media_type),
-        base64: Some(base64(&bytes)),
+        media_type: kind,
+        base64: Some(encoded),
         ..block(BlockType::Image)
     })
 }
@@ -229,8 +262,14 @@ pub fn media_type(bytes: &[u8]) -> Option<MediaType> {
 /// Standard base64 with padding.
 #[must_use]
 pub fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    encode(bytes, &mut out);
+    out
+}
+
+/// Appends the base64 of `bytes` to `out`.
+fn encode(bytes: &[u8], out: &mut String) {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for chunk in bytes.chunks(3) {
         let b = [
             chunk[0],
@@ -246,7 +285,6 @@ pub fn base64(bytes: &[u8]) -> String {
             }
         }
     }
-    out
 }
 
 fn text(text: &str) -> Block {
@@ -258,6 +296,8 @@ fn text(text: &str) -> Block {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn user(text: &str) -> Message {
@@ -340,6 +380,30 @@ mod tests {
         });
         assert!(has_image(&message));
         assert_eq!(without_images(message), text);
+    }
+
+    #[test]
+    fn a_file_read_in_pieces_is_the_base64_of_the_whole() {
+        let path = std::env::temp_dir().join(format!("paseka-image-{}.png", std::process::id()));
+        for size in [
+            8,
+            PIECE_BYTES - 1,
+            PIECE_BYTES,
+            PIECE_BYTES + 1,
+            3 * PIECE_BYTES + 2,
+        ] {
+            let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+            bytes.extend((0_u8..=250).cycle().take(size - bytes.len()));
+            std::fs::write(&path, &bytes).unwrap();
+            let block = image(&path);
+            std::fs::remove_file(&path).unwrap();
+            let block = block.unwrap();
+            assert_eq!(block.media_type, Some(MediaType::ImagePng));
+            assert!(
+                block.base64.is_some_and(|text| text == base64(&bytes)),
+                "{size}"
+            );
+        }
     }
 
     #[test]

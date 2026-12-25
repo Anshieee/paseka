@@ -697,7 +697,7 @@ fn the_key_reaches_only_the_exa_header() {
         content: vec![fake_gateway::text_block("look it up")],
     };
     let outcome = agent(&client, &registry, &mut Chain::default(), &dir.0, &template).run(
-        std::slice::from_ref(&prompt),
+        vec![prompt.clone()],
         &|n| ids.step(n),
         &Interrupt::new(),
         8,

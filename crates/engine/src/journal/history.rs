@@ -209,37 +209,36 @@ impl Journal {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// At most `limit` visible messages of session `session`, the newest first, each with its
-    /// id and whether it is live; the compressor's pointers to the full text of what it stubs.
+    /// Gives `each` at most `limit` visible messages of session `session`, the newest first, each
+    /// with its id and whether it is live, one in memory at a time; the compressor's pointers to
+    /// the full text of what it stubs.
     ///
     /// # Errors
     /// [`Error::Json`] for a stored message that is not a C4G `Message`, or [`Error::Sqlite`].
-    pub fn turn_messages(
+    pub fn each_turn_message(
         &self,
         session: u64,
         limit: usize,
-    ) -> Result<Vec<(u64, Message, bool)>, Error> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT m.n, m.message, m.active {VISIBLE} AND m.session = ?1 ORDER BY m.n DESC LIMIT ?2"
+        mut each: impl FnMut(u64, &Message, bool),
+    ) -> Result<(), Error> {
+        // SQLite sorts whole rows in memory, so the messages are left out of the sorted ones.
+        let snapshot = self.conn.unchecked_transaction()?;
+        let mut newest = snapshot.prepare(&format!(
+            "SELECT m.n, m.active {VISIBLE} AND m.session = ?1 ORDER BY m.n DESC LIMIT ?2"
         ))?;
-        let rows = stmt.query_map(
-            params![
-                session.cast_signed(),
-                i64::try_from(limit).unwrap_or(i64::MAX)
-            ],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?.cast_unsigned(),
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                ))
-            },
-        )?;
-        rows.map(|row| {
-            let (n, message, live) = row?;
-            Ok((n, serde_json::from_slice(message.as_bytes())?, live))
-        })
-        .collect()
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let ids: Vec<(i64, bool)> = newest
+            .query_map(params![session.cast_signed(), limit], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut stored = snapshot.prepare("SELECT message FROM messages WHERE n = ?1")?;
+        for (n, live) in ids {
+            let message: String = stored.query_row([n], |r| r.get(0))?;
+            let message = serde_json::from_slice(message.as_bytes())?;
+            each(n.cast_unsigned(), &message, live);
+        }
+        Ok(())
     }
 
     fn entries(&self, sql: &str, values: impl rusqlite::Params) -> Result<Vec<Entry>, Error> {

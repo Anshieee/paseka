@@ -38,6 +38,11 @@
 #                                 of `run` and of all `serve` threads,
 #                                 the last round                           (default 0)
 #   paseka-engine must not contain TLS code (ADR-0015 section 2).
+# ci/engine_turn.py fills a session of `serve` with a conversation of 1 MiB and submits a turn with
+# a photo of 2 MiB, whose first step the fake gateway answers `context_too_long`; the memory while
+# the first and the retried step wait is printed without a limit of its own:
+#   PASEKA_ENGINE_MAX_TURN_RSS_KB   VmHWM after that turn                    (default 11776 kB)
+#   PASEKA_ENGINE_MAX_TURN_IDLE_KB  private written memory idle after it     (default 4096 kB)
 # ci/session_search_run.py then fills a fresh journal through C6 `submit_turn` of `serve` with
 # 100 sessions of 100 messages and has the fake gateway ask for 200 `session_search` calls in
 # turn discovery, scroll and read; a call's latency runs from the gateway's answer carrying the
@@ -421,6 +426,20 @@ if selected paseka-engine; then
   if grep -aq rustls "$engine"; then echo "::error::paseka-engine contains rustls code"; fail=1; else echo "paseka-engine contains no rustls code"; fi
   engine_line="binary $size B (budget $engine_max_bytes B); idle VmHWM $hwm kB, the lowest of $rounds rounds ($hwm_rounds kB) (budget $engine_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $engine_max_idle_wakeups); serve idle VmHWM $serve_hwm kB, the lowest of $rounds rounds ($serve_hwm_rounds kB) (budget $engine_max_rss_kb kB); serve idle wakeups $serve_wakeups in $idle_seconds s (budget $engine_max_idle_wakeups)"
 
+  engine_max_turn_rss_kb="${PASEKA_ENGINE_MAX_TURN_RSS_KB:-11776}"
+  engine_max_turn_idle_kb="${PASEKA_ENGINE_MAX_TURN_IDLE_KB:-4096}"
+  if ! run=$(python3 "$(dirname "$0")/engine_turn.py" "$engine" "$work"); then
+    echo "::error::paseka-engine photo turn run failed"
+    exit 1
+  fi
+  turn_hwm=$(measured after_vmhwm_kb)
+  turn_idle=$(measured after_private_kb)
+  turn_waits="RSS waiting for the first step $(measured turn_rss_kb) kB (private $(measured turn_private_kb) kB), for the retried step $(measured retry_rss_kb) kB (private $(measured retry_private_kb) kB)"
+  turn_line="photo turn on a conversation of $(measured conversation_bytes) B: peak VmHWM $turn_hwm kB (budget $engine_max_turn_rss_kb kB), $(measured turn_vmhwm_kb) kB before its compaction; $turn_waits; idle after it private $turn_idle kB (budget $engine_max_turn_idle_kb kB), RSS $(measured after_rss_kb) kB; before it VmHWM $(measured filled_vmhwm_kb) kB, private $(measured filled_private_kb) kB"
+  echo "paseka-engine $turn_line"
+  if [ "$turn_hwm" -gt "$engine_max_turn_rss_kb" ]; then echo "::error::paseka-engine peak RSS of the photo turn ${turn_hwm} kB > ${engine_max_turn_rss_kb} kB"; fail=1; fi
+  if [ "$turn_idle" -gt "$engine_max_turn_idle_kb" ]; then echo "::error::paseka-engine private memory after the photo turn ${turn_idle} kB > ${engine_max_turn_idle_kb} kB"; fail=1; fi
+
   if ! run=$(python3 "$(dirname "$0")/session_search_run.py" "$engine" "$work"); then
     echo "::error::paseka-engine session_search run failed"
     exit 1
@@ -432,7 +451,7 @@ if selected paseka-engine; then
   search=$(measured search_p50_us)
   echo "paseka-engine session_search p50 over ${search_calls} calls, gateway answer to the next request: ${search} us (budget ${engine_max_search_us} us); $shapes (no budget)"
   if [ "$search" -gt "$engine_max_search_us" ]; then echo "::error::paseka-engine session_search p50 ${search} us > ${engine_max_search_us} us"; fail=1; fi
-  notice paseka-engine "$engine_line; session_search p50 $search us over $search_calls calls (budget $engine_max_search_us us); $shapes; journal $fill"
+  notice paseka-engine "$engine_line; $turn_line; session_search p50 $search us over $search_calls calls (budget $engine_max_search_us us); $shapes; journal $fill"
 fi
 
 if selected paseka-web; then
