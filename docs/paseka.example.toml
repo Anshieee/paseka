@@ -370,17 +370,17 @@ form_url = "https://pasekahq.github.io/paseka/stash/"
 [feedback]
 collect = true
 share = "ask"
-ask_at = "20:00"
+ask_at = "20:00"                # changes nothing yet (ADR-0127)
 retry_window = "120s"
 slow_first_ms = 30000
 slow_total_ms = 180000
 negative_reactions = "👎 💩 🤬 😡 🤮 🙈"
 positive_reactions = "👍 ❤ 🔥 👏 🙏 💯"
-bug_offer = "draft"
+bug_offer = "draft"             # changes nothing yet (ADR-0127)
 bug_route = "compact"
 bug_window = 6
 bug_drafts_per_day = 5
-bug_offers_per_day = 2
+bug_offers_per_day = 2          # changes nothing yet (ADR-0127)
 # Where `/feedback send <hash>` delivers an approved report or batch: the Paseka developers' own
 # intake, readable only by the developers, nothing public (ADR-0137). "off" keeps phase 1: a file
 # to forward by hand, and for a report a link to open a public GitHub issue.

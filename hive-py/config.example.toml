@@ -23,7 +23,7 @@ script_defer_s = 900       # a script that exits 75 is queued again this many se
 script_defer_max = 6       # deferrals of one card before the next exit 75 blocks it
 review_same_vendor_fallback = true
 max_rounds = 1000000
-heartbeat_stale_s = 120    # a run this long (at least 120 s) past its step timeout is killed -> timeout
+heartbeat_stale_s = 120    # a script run this long (at least 120 s) past its script_timeout is killed -> timeout; a head has none
 spawn_grace_s = 90         # 'starting' run with no process after this long -> crashed
 gate_timeout_s = 300
 held_long_s = 259200       # observer alert after a created hold exceeds three days
@@ -197,7 +197,7 @@ refuse_task_types = ["код", "code"]
 
 # The engine's client: the executor of a `turn` card, an owner turn the engine detached and registered with
 # `register-turn`; its run holds a head slot (urgent lane) and its job is the turn's id. The dispatcher never sends it:
-# `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files} = the turn's final answer),
+# `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files, failed} = the turn's final answer),
 # `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel, the
 # overload stop and timeout_s; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 =
 # running), `steer JOB` hands the turn a steer or a wait nudge read from stdin (exit 0 = queued for the turn).
