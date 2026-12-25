@@ -62,8 +62,8 @@ struct Put {
 }
 
 /// A C10 socket that answers `put`: `stored` for a new `(source, external_id)`, `duplicate`
-/// for a repeat, and the status and code of `answers` for the external ids it names; and
-/// `sync`, which it counts.
+/// for a repeat, `409 conflict` for a repeat with other bytes, and the status and code of
+/// `answers` for the external ids it names; and `sync`, which it counts.
 struct FakeArchive {
     puts: Arc<Mutex<Vec<Put>>>,
     answers: Arc<Mutex<HashMap<String, (u16, &'static str)>>>,
@@ -109,16 +109,20 @@ impl FakeArchive {
                     .to_owned();
                 let rule = rules.lock().expect("answers").get(&id).copied();
                 let mut seen = seen.lock().expect("puts");
-                let repeat = seen
+                let first = seen
                     .iter()
-                    .any(|p| p.body["external_id"] == body["external_id"]);
-                let answer = match rule {
+                    .find(|p| p.body["external_id"] == body["external_id"]);
+                let changed = first.is_some_and(|p| p.body["bytes_b64"] != body["bytes_b64"]);
+                let answer = match rule.or(changed.then_some((409, "conflict"))) {
                     Some((status, code)) => {
                         json_answer(status, &json!({"code": code, "message": "fake"}))
                     }
                     None => json_answer(
                         200,
-                        &json!({"id": ITEM_ID, "status": if repeat { "duplicate" } else { "stored" }}),
+                        &json!({
+                            "id": ITEM_ID,
+                            "status": if first.is_some() { "duplicate" } else { "stored" },
+                        }),
                     ),
                 };
                 seen.push(Put {
@@ -345,6 +349,18 @@ exit $code
             format!("#!/bin/sh\n{body}\n").as_bytes(),
             0o755,
         );
+    }
+
+    /// A run of connector `name` that delivers `items` and one checkpoint, after checking that it
+    /// ended `ok`; its record.
+    fn deliver(&self, name: &str, items: &[Value]) -> RunRecord {
+        let mut lines: Vec<String> = items.iter().map(say).collect();
+        lines.push(say(&json!({"type": "checkpoint", "cursor": "c1"})));
+        lines.push(say(&json!({"type": "done"})));
+        self.script(name, &lines.join("\n"));
+        let out = self.run(name);
+        assert!(out.status.success(), "{}", stderr(&out));
+        self.last()
     }
 
     /// A `/bin/sh` script as connector `name` that needs `key`, under `timeout` seconds when
@@ -769,6 +785,133 @@ printf '%s\\n' '{{\"type\":\"checkpoint\",\"cursor\":\"c1\"}}' '{{\"type\":\"don
     assert_eq!(record.too_large_ids, too_large);
     assert_eq!(record.conflict_ids, ["conflict-1"]);
     assert_eq!(bed.cursor("big").as_deref(), Some("c1"));
+}
+
+/// The `item` line of the event `id` with `text`, `bytes` in base64 and the time `at`.
+fn event(id: &str, text: &str, bytes: &str, at: Option<f64>) -> Value {
+    let mut item = json!({
+        "type": "item",
+        "external_id": id,
+        "kind": "application/json",
+        "text": text,
+        "bytes_b64": bytes,
+    });
+    if let Some(at) = at {
+        item["at"] = json!(at);
+    }
+    item
+}
+
+/// What `record` counted: stored, duplicate and conflict.
+fn counts(record: &RunRecord) -> [u64; 3] {
+    [record.stored, record.duplicate, record.conflict]
+}
+
+#[test]
+fn each_later_version_of_an_event_is_stored_once_beside_the_first() {
+    let bed = Bed::new();
+    bed.config("plans", "");
+    let archive = bed.archive("plans");
+    let first = event("ev1", "Dinner\n2026-12-24", "djE=", Some(1_796_115_600.0));
+    let moved = event("ev1", "Dinner\n2026-12-26", "djI=", Some(1_796_119_200.125));
+    let cancelled = event(
+        "ev1",
+        "Cancelled: Dinner\n2026-12-26",
+        "djM=",
+        Some(1_796_122_800.0),
+    );
+    assert_eq!(
+        counts(&bed.deliver("plans", std::slice::from_ref(&first))),
+        [1, 0, 0]
+    );
+    let changed = bed.deliver("plans", &[moved.clone(), cancelled.clone()]);
+    assert_eq!(counts(&changed), [2, 0, 0]);
+    assert_eq!(changed.conflict_ids, Vec::<String>::new());
+    assert_eq!(
+        archive.ids(),
+        ["ev1", "ev1", "ev1#1796119200.125", "ev1", "ev1#1796122800"]
+    );
+    let puts = archive.puts.lock().expect("puts");
+    for (put, version) in [(&puts[2], &moved), (&puts[4], &cancelled)] {
+        for field in ["kind", "text", "bytes_b64", "at"] {
+            assert_eq!(put.body[field], version[field], "{field}");
+        }
+    }
+    drop(puts);
+
+    let replay = bed.deliver("plans", &[cancelled, first, moved]);
+    assert_eq!(counts(&replay), [0, 3, 0]);
+}
+
+#[test]
+fn versions_that_arrive_latest_first_are_each_stored_once() {
+    let bed = Bed::new();
+    bed.config("plans", "");
+    let _archive = bed.archive("plans");
+    let versions = [
+        event("ev1", "Dinner\n2026-12-27", "djM=", Some(300.0)),
+        event("ev1", "Dinner\n2026-12-26", "djI=", Some(200.0)),
+        event("ev1", "Dinner\n2026-12-24", "djE=", Some(100.0)),
+    ];
+    assert_eq!(counts(&bed.deliver("plans", &versions)), [3, 0, 0]);
+    assert_eq!(counts(&bed.deliver("plans", &versions)), [0, 3, 0]);
+}
+
+#[test]
+fn a_full_listing_over_bare_ids_stores_only_what_changed_and_only_once() {
+    let bed = Bed::new();
+    bed.config("plans", "");
+    let archive = bed.archive("plans");
+    let kept = event("ev1", "Dinner\n2026-12-24", "djE=", Some(100.0));
+    let old = event("ev2", "Skating\n2026-12-25", "djE=", Some(100.0));
+    bed.deliver("plans", &[kept.clone(), old]);
+
+    let latest = event("ev2", "Skating\n2026-12-28", "djI=", Some(200.0));
+    let listing = [kept, latest];
+    assert_eq!(counts(&bed.deliver("plans", &listing)), [1, 1, 0]);
+    assert_eq!(counts(&bed.deliver("plans", &listing)), [0, 2, 0]);
+    assert_eq!(archive.ids()[2..5], ["ev1", "ev2", "ev2#200"]);
+}
+
+#[test]
+fn a_change_without_a_version_id_of_its_own_is_a_conflict_and_the_run_goes_on() {
+    let bed = Bed::new();
+    bed.config("plans", "");
+    let archive = bed.archive("plans");
+    // `#1796115600` takes 11 of the 512 bytes of an id.
+    let (fits, over) = ("a".repeat(501), "b".repeat(502));
+    let at = Some(1_796_115_600.0);
+    let ids = ["untimed", "twice", &fits, &over];
+    bed.deliver("plans", &ids.map(|id| event(id, "Dinner", "djE=", at)));
+
+    let record = bed.deliver(
+        "plans",
+        &[
+            event("untimed", "Dinner", "djI=", None),
+            event("twice", "Dinner", "djI=", at),
+            event("twice", "Dinner", "djM=", at),
+            event(&over, "Dinner", "djI=", at),
+            event(&fits, "Dinner", "djI=", at),
+            event("next", "Dinner", "djE=", at),
+        ],
+    );
+    assert_eq!(counts(&record), [3, 0, 3]);
+    assert_eq!(record.conflict_ids, ["untimed", "twice", over.as_str()]);
+    assert_eq!(
+        archive.ids()[ids.len()..],
+        [
+            "untimed",
+            "twice",
+            "twice#1796115600",
+            "twice",
+            "twice#1796115600",
+            over.as_str(),
+            fits.as_str(),
+            format!("{fits}#1796115600").as_str(),
+            "next",
+        ]
+    );
+    assert_eq!(bed.cursor("plans").as_deref(), Some("c1"));
 }
 
 #[test]
