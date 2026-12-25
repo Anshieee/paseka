@@ -1,17 +1,56 @@
 //! The core's goals' store at its public API: goals created and edited with their history, the
-//! sources and the limit of a journal, `cleanup`, reopening the file and its schema version.
+//! sources and the limit of a journal, `cleanup`, a goal's people, reopening the file, its schema
+//! version and the upgrade of a file of version 1 (`tests/fixtures/aims-v1.sql`).
 //! Synthetic data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod common;
 
+use std::path::{Path, PathBuf};
+
 use common::{AIM_AT, Scratch, aim, aim_store, cause, chat, entry, mail};
 use paseka_core::plugins::aims::{
     Actor, Aims, By, Change, Edit, Error, JOURNAL_LIMIT, MAX_JOURNAL_LIMIT, MAX_SOURCE, NewAim,
     SCHEMA_VERSION, State, Step, Who,
 };
+use rusqlite::types::Value as Cell;
 use serde_json::{Value, json};
+
+/// A new goals' store file of version 1 in `dir`.
+fn version_1_file(dir: &Scratch) -> PathBuf {
+    let sql = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aims-v1.sql"),
+    )
+    .unwrap();
+    let path = dir.0.join("aims.sqlite");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&sql).unwrap();
+    path
+}
+
+/// The rows of the file at `path` in the tables and columns of version 1, in key order.
+fn version_1_rows(path: &Path) -> Vec<Vec<Cell>> {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let mut rows = Vec::new();
+    for sql in [
+        "SELECT id, gist, done_when, step, step_owner, due, links, state, revision, created_at
+         FROM aim ORDER BY id",
+        "SELECT id, aim_id, at, text, source FROM entry ORDER BY id",
+        "SELECT aim_id, revision, at, change, previous, reason, source, actor FROM revision
+         ORDER BY aim_id, revision",
+    ] {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let columns = stmt.column_count();
+        let read = stmt.query_map([], |r| {
+            (0..columns)
+                .map(|i| r.get(i))
+                .collect::<rusqlite::Result<Vec<Cell>>>()
+        });
+        rows.extend(read.unwrap().map(Result::unwrap));
+    }
+    rows
+}
 
 #[test]
 fn a_goal_keeps_a_revision_of_its_creation_each_edit_and_each_change_of_state_in_order() {
@@ -431,4 +470,82 @@ fn a_journal_limit_outside_its_range_is_refused() {
         );
     }
     assert!(!path.exists());
+}
+
+#[test]
+fn a_file_of_version_1_is_upgraded_with_every_goal_revision_and_journal_entry_as_it_was() {
+    let dir = Scratch::new();
+    let path = version_1_file(&dir);
+    let before = version_1_rows(&path);
+    assert_eq!(before.len(), 19);
+
+    let mut store = Aims::open(&path, JOURNAL_LIMIT).unwrap();
+    assert_eq!(version_1_rows(&path), before);
+    let goals = store.list(None).unwrap();
+    let read: Vec<(i64, State, Vec<i64>)> = goals
+        .iter()
+        .map(|g| (g.id, g.state, g.journal.iter().map(|e| e.id).collect()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (1, State::Open, vec![1, 5]),
+            (2, State::Draft, vec![]),
+            (3, State::LooksDone, vec![6]),
+            (4, State::Done, vec![2, 7]),
+            (5, State::Rejected, vec![]),
+        ]
+    );
+    let histories: Vec<usize> = goals
+        .iter()
+        .map(|g| store.history(g.id).unwrap().len())
+        .collect();
+    assert_eq!(histories, [2, 1, 2, 2, 2]);
+    let pending = store.people_pending(None, 10).unwrap();
+    let never_looked: Vec<i64> = pending.iter().map(|g| g.id).collect();
+    assert_eq!(never_looked, [5, 4, 3, 2, 1]);
+
+    let people = ["synthetic-person".to_owned()];
+    store.set_people(4, &people).unwrap();
+    drop(store);
+    let again = Aims::open(&path, JOURNAL_LIMIT).unwrap();
+    assert_eq!(again.get(4).unwrap().people.as_deref(), Some(&people[..]));
+    assert_eq!(version_1_rows(&path), before);
+}
+
+#[test]
+fn an_upgrade_that_fails_leaves_the_file_of_version_1_as_it_was() {
+    let dir = Scratch::new();
+    let path = version_1_file(&dir);
+    // The upgrade's own table is in the way, after its first statement passed.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE person (name TEXT)")
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let refused = Aims::open(&path, JOURNAL_LIMIT).unwrap_err();
+    assert!(matches!(refused, Error::Store(_)), "{refused:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn a_goals_people_outlive_its_edits_its_change_of_state_and_a_reopening() {
+    let mut s = aim_store(JOURNAL_LIMIT);
+    let by = cause(By::Actor(Actor::Owner), "the user set it", 0);
+    let created = s
+        .store
+        .create(&aim("a synthetic flat is let"), &by, None)
+        .unwrap();
+    assert_eq!(created.people, None);
+    let id = created.id;
+    let given = ["synthetic-person-2", "synthetic-person"].map(str::to_owned);
+    let kept = Some(vec![given[1].clone(), given[0].clone()]);
+    assert_eq!(s.store.set_people(id, &given).unwrap().people, kept);
+    let edited = s.store.edit(id, Edit::Due(Some("2030-03-01")), &by);
+    assert_eq!(edited.unwrap().people, kept);
+    let closed = s.store.set_state(id, State::Done, &by).unwrap();
+    assert_eq!((closed.revision, &closed.people), (3, &kept));
+
+    let s = s.reopen(JOURNAL_LIMIT);
+    assert_eq!(s.store.get(id).unwrap(), closed);
 }

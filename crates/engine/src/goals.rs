@@ -115,6 +115,7 @@ fn request(op: ClientOp) -> ClientRequest {
         goal: None,
         edit: None,
         entry: None,
+        people: None,
     }
 }
 

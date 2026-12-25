@@ -461,6 +461,7 @@ pub(crate) fn client_request(op: ClientOp, plugin: Option<&str>) -> ClientReques
         goal: None,
         edit: None,
         entry: None,
+        people: None,
     }
 }
 
