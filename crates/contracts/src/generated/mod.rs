@@ -114,7 +114,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C11",
-        version: "0.5.0",
+        version: "0.5.1",
         file: "c11-connector.schema.json",
         title: "Source connector",
         status: "draft",
