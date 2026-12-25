@@ -1,15 +1,16 @@
 //! The hive's board for the dashboard (ADR-0130, amendment of 2026-11-30; ADR-0145): the hive read
 //! only through its long-lived reader `<hive_mcp.hive_command> reader` (`HIVE_CONFIG=hive_mcp.hive_config`,
-//! the keys `paseka-hive-mcp` reads), started once and asked over its stdin and stdout, so a read
-//! costs no process start; the CLI's `board --json`, `inspect` and `file` only while the hive has
-//! no reader. The board snapshot is kept for [`FRESH`]; and the plain views the client shows of
+//! the keys `paseka-hive-mcp` reads), asked over its stdin and stdout, so a read costs no process
+//! start while somebody looks at the board, and stopped once nothing asked it for [`QUIET`]; the
+//! CLI's `board --json`, `inspect` and `file` only while the hive has no reader. The board snapshot is kept for [`FRESH`]; and the plain views the client shows of
 //! it: the agents' board in five columns, and Home's "done today" and "next" (held cards and the
 //! next start of the owner's series from the board's `series`).
 //!
 //! Once there is a snapshot, every request is answered from it at once, however old it is, while
 //! one background read refreshes it when it is older than [`FRESH`] (the answer says
 //! `refreshing` and the snapshot's age); only the first request after a start waits, and
-//! [`Board::warm`] reads the first snapshot before any request comes.
+//! [`Board::warm`] reads the first snapshot before any request comes, by the CLI, so that no reader
+//! runs until somebody looks.
 //!
 //! The hive decides where a card stands (`hive-py`, `api.board`); this module only splits the
 //! hive's columns `in_progress` and `waiting` by the card's state and wait cause, and writes each
@@ -23,7 +24,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 pub use self::reader::{
-    Cli, FRESH, HiveCli, KEPT_ENV, MAX_STDERR, MAX_STDOUT, READER_BACKOFF, TIMEOUT,
+    Cli, FRESH, HiveCli, KEPT_ENV, MAX_STDERR, MAX_STDOUT, QUIET, READER_BACKOFF, TIMEOUT,
 };
 pub use self::view::{
     COLUMNS, HORIZON_S, MAX_ACTIONS, MAX_DONE, MAX_HOME, MAX_LINE, MAX_TEXT, card_view, column_of,
