@@ -10,7 +10,6 @@ use crate::night::judge::date;
 use crate::night::person_summary::{self, Card, SUMMARY_PROMPT_VERSION, SUMMARY_SYSTEM, render};
 use crate::night::spend::{estimate_tokens, pack};
 use crate::night::{MAX_SUMMARY_PROMPT_TOKENS, PACK_ANSWER_TOKENS};
-use crate::wire::c4g::Usage;
 use crate::wire::c7::{
     SummaryDoneRequest, SummaryOutcome, SummaryPerson, SummaryTakeRequest, SummaryTakeResponse,
 };
@@ -67,7 +66,7 @@ impl Night<'_> {
     /// became of the answer; who got no summary stays due.
     pub(super) fn summaries(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
-        // Output past the estimates may take stages a and c over their part of the budget.
+        // Answers longer than expected may take stages a and c over their part of the budget.
         self.summary_budget.limit -= (self.budget.spent - self.budget.limit).max(0.0);
         self.totals.summaries = Some(Summaries::default());
         self.spender = Spender::Summary;
@@ -147,15 +146,9 @@ impl Night<'_> {
 
     /// Whether the stage's money covers a call of `batch`, its answer included.
     fn covers(&self, batch: &[&Card<'_>]) -> bool {
-        let answer = PACK_ANSWER_TOKENS.saturating_mul(batch.len() as u64);
-        let usage = Usage {
-            input: estimate_tokens(SUMMARY_SYSTEM) + estimate_tokens(&render(&self.today(), batch)),
-            output: answer.min(self.settings.max_tokens),
-            cache_read: 0,
-            cache_write: 0,
-        };
-        self.summary_budget
-            .allows(self.settings.prices.cost(&usage))
+        let input =
+            estimate_tokens(SUMMARY_SYSTEM) + estimate_tokens(&render(&self.today(), batch));
+        self.affords(self.call_cost(input, batch.len()))
     }
 
     /// Counts `people` as left and writes the report `line` that says why.

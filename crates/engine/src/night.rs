@@ -182,9 +182,10 @@ pub const MAX_PERSON_MIN_FACTS: usize = 100;
 pub const DEFAULT_SUMMARY_MIN_FACTS: usize = 5;
 /// Most [`SUMMARY_MIN_FACTS`].
 pub const MAX_SUMMARY_MIN_FACTS: usize = 100;
-/// The share of the run's budget set aside for stage g before stages a and c. At
-/// [`DEFAULT_MAX_USD`] and up to three times the default prices it still covers one call of
-/// [`MAX_SUMMARY_PROMPT_TOKENS`] with its answer, so the owner's summary is always within it.
+/// The share of the run's budget set aside for stage g before stages a and c, which beside it start
+/// a call only when their own part covers the expected answer too. At [`DEFAULT_MAX_USD`] and the
+/// default prices it covers three calls of [`MAX_SUMMARY_PROMPT_TOKENS`] with their answers: the
+/// owner's and two for the people behind them, on a night whose history ends on its limit too.
 pub const SUMMARY_SHARE: f64 = 0.1;
 /// Most estimated input tokens of one call of stage g, whatever [`MAX_PROMPT_TOKENS`] allows:
 /// about 250 facts, so that the owner, first in line and due after most nights, does not take

@@ -126,7 +126,8 @@ bounds what a night reads and changes nothing else. The template of a new instal
 
 7. **Parallel calls and packs (v1.1).** Stage c keeps up to `night.concurrency` extraction calls
    in flight (C9 0.34.0, default 4, 1 to 16), each on a group no other call in flight holds, so
-   a group's units still go one after the other. Every call reserves its estimated input from
+   a group's units still go one after the other. Every call reserves its estimated input, and
+   beside stage g its expected answer too, from
    the one budget of stages a and c (ADR-0078 section 6) before it starts and gives the
    reservation back when it answers: no call starts that the budget left after the calls in
    flight does not allow, and when one does not fit the night lets the calls in flight finish
@@ -162,7 +163,8 @@ bounds what a night reads and changes nothing else. The template of a new instal
    - *The judge by load.* Every fact the garden accepts counts a reserve of 450 estimated judge
      tokens (`Settings::judge_reserve_tokens`); once the reserve of the run's accepted facts
      passes what the judge's `judge_max_usd` has left, the excess moves from the budget
-     of stages a and c (ADR-0078 section 6) to the judge's, as far as the former has money left,
+     of stages a and c (ADR-0078 section 6) to the judge's, as far as the former has money left
+     (beside stage g, money no call in flight reserved),
      so the extraction stops sooner rather than leave its facts unjudged, and a light night loses
      nothing. The garden's `reconcile_take` gives each dense hint its
      cosine to the new fact in `score` (0 for a lexical hint, as before); the night asks its

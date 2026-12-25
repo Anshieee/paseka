@@ -37,7 +37,7 @@ use crate::night::inventory::{
 };
 use crate::night::people;
 use crate::night::render::{self, Message};
-use crate::night::spend::{Prices, estimate_tokens};
+use crate::night::spend::estimate_tokens;
 use crate::night::state::{Cursor, Source};
 use crate::wire::c4g::StopReason;
 use crate::wire::c7::{ProposalStatus, ProposeRequest, SeedbedDoneItem, SourceKind};
@@ -632,7 +632,7 @@ impl Night<'_> {
         loop {
             while stop.is_none() && flight.count < width {
                 let units = if remembering {
-                    let open = self.budget.spent + flight.reserved < cap;
+                    let open = self.budget.spent + self.budget.reserved < cap;
                     let pick = first.iter().copied().find(|&u| {
                         stock.units[u].state == State::Pending
                             && !flight.busy.contains(&stock.units[u].group)
@@ -670,15 +670,14 @@ impl Night<'_> {
                 let Some(job) = self.prepare(archive, stock, &units)? else {
                     continue;
                 };
-                let cost = self.settings.prices.input_cost(job.estimate);
-                if !self.budget.allows(flight.reserved + cost) {
+                if !self.budget.allows(job.cost) {
                     stop = Some(Stop::SpendLimit);
                     break;
                 }
                 for &u in &job.units {
                     stock.units[u].state = State::Taken;
                 }
-                flight.submit(pool, job, cost)?;
+                self.submit(pool, &mut flight, job)?;
             }
             if flight.count == 0 {
                 // Nothing in flight and nothing more to send: a limit, or every group is through.
@@ -702,7 +701,7 @@ impl Night<'_> {
                     let Ok((id, reply, _)) = pool.answer(self) else {
                         break;
                     };
-                    let job = flight.take(id, &self.settings.prices);
+                    let job = self.land(&mut flight, id);
                     if let (Some(job), Ok(reply)) = (job, reply) {
                         let _ = self.charge(&reply, job.estimate);
                     }
@@ -773,6 +772,7 @@ impl Night<'_> {
             attempt: 1,
             usage: (0, 0, 0.0),
             estimate: 0,
+            cost: 0.0,
             why: "",
         };
         for &u in units {
@@ -812,9 +812,28 @@ impl Night<'_> {
         let (prompt, kept) = transcript_marked(&header, &job.messages, &marks, budget);
         job.prompt = prompt;
         job.kept = kept;
-        job.estimate = estimate_tokens(QUEUE_SYSTEM) + estimate_tokens(&job.prompt);
+        self.price(&mut job);
         self.tried += 1;
         Ok(Some(job))
+    }
+
+    /// Sets the estimated input of `job`'s next attempt and what the attempt reserves.
+    fn price(&self, job: &mut Job) {
+        job.estimate = estimate_tokens(QUEUE_SYSTEM) + estimate_tokens(&job.prompt);
+        job.cost = self.call_cost(job.estimate, job.units.len());
+    }
+
+    /// Sends `job` and reserves its cost while it is in flight.
+    fn submit(&mut self, pool: &mut Pool, flight: &mut Flight, job: Job) -> Result<(), Fail> {
+        self.budget.reserve(job.cost);
+        flight.submit(pool, job)
+    }
+
+    /// Takes the answered call `id` out of `flight` and gives back what it reserved.
+    fn land(&mut self, flight: &mut Flight, id: usize) -> Option<Job> {
+        let job = flight.take(id)?;
+        self.budget.release(job.cost);
+        Some(job)
     }
 
     /// Takes the answer of call `id`: charges it, asks once more after a malformed answer (as
@@ -838,7 +857,7 @@ impl Night<'_> {
         reply: Result<Reply, CallError>,
         tries: u32,
     ) -> Result<(), Fail> {
-        let Some(mut job) = flight.take(id, &self.settings.prices) else {
+        let Some(mut job) = self.land(flight, id) else {
             return Err(format!("night: an answer to no call ({id})"));
         };
         let reply = match reply {
@@ -879,12 +898,11 @@ impl Night<'_> {
             return self.leave(stock, &job, why);
         }
         job.attempt += 1;
-        job.estimate = estimate_tokens(QUEUE_SYSTEM) + estimate_tokens(&job.prompt);
-        let cost = self.settings.prices.input_cost(job.estimate);
-        if !self.budget.allows(flight.reserved + cost) {
+        self.price(&mut job);
+        if !self.budget.allows(job.cost) {
             return self.leave(stock, &job, why);
         }
-        flight.submit(pool, job, cost)
+        self.submit(pool, flight, job)
     }
 
     /// Puts the units of the pack `job`, whose answer hit `max_tokens`, back in the queue, each to
@@ -1623,6 +1641,8 @@ struct Job {
     usage: Usage,
     /// The estimated input of the attempt in flight.
     estimate: u64,
+    /// The USD that attempt reserves from the budget.
+    cost: f64,
     /// Why the last attempt failed.
     why: &'static str,
 }
@@ -1684,12 +1704,10 @@ struct Flight {
     count: usize,
     /// The groups of the calls in flight.
     busy: HashSet<u32>,
-    /// The estimated input cost of the calls in flight, reserved from the budget.
-    reserved: f64,
 }
 
 impl Flight {
-    fn submit(&mut self, pool: &mut Pool, job: Job, cost: f64) -> Result<(), Fail> {
+    fn submit(&mut self, pool: &mut Pool, job: Job) -> Result<(), Fail> {
         let id = self
             .jobs
             .iter()
@@ -1700,16 +1718,14 @@ impl Flight {
             });
         pool.send(id, job.prompt.clone())?;
         self.busy.insert(job.group);
-        self.reserved += cost;
         self.count += 1;
         self.jobs[id] = Some(job);
         Ok(())
     }
 
-    fn take(&mut self, id: usize, prices: &Prices) -> Option<Job> {
+    fn take(&mut self, id: usize) -> Option<Job> {
         let job = self.jobs.get_mut(id)?.take()?;
         self.busy.remove(&job.group);
-        self.reserved = (self.reserved - prices.input_cost(job.estimate)).max(0.0);
         self.count -= 1;
         Some(job)
     }

@@ -35,7 +35,9 @@ use crate::night::judge::{self, JUDGE_SYSTEM, PROMPT_VERSION};
 use crate::night::people;
 use crate::night::spend::{Budget, estimate_output, estimate_tokens};
 use crate::night::state::{self, Report};
-use crate::night::{MAX_JUDGE_BATCH, MAX_SEED_BATCH, STATE, SUMMARY_SHARE, Settings};
+use crate::night::{
+    MAX_JUDGE_BATCH, MAX_SEED_BATCH, PACK_ANSWER_TOKENS, STATE, SUMMARY_SHARE, Settings,
+};
 use crate::wire::c4g::StopReason;
 use crate::wire::c7::{
     DenseState, EntityKind, ForgetDoneRequest, ForgetTakeRequest, Health, JudgeStats,
@@ -865,15 +867,19 @@ impl Night<'_> {
         stages.contains(&Stage::Seedbed) || stages.contains(&Stage::History)
     }
 
+    /// Whether stage g is selected.
+    fn summarizes(&self) -> bool {
+        self.options.stages.contains(&Stage::PersonSummaries)
+    }
+
     /// Decides the run's budget when stage a, c or g is selected and splits it: beside stage a or c,
     /// stage g gets [`SUMMARY_SHARE`] of it and they the rest; without them stage g gets it whole.
     fn decide_budget(&mut self) {
-        let selected = self.options.stages.contains(&Stage::PersonSummaries);
-        if !selected && !self.extracts() {
+        if !self.summarizes() && !self.extracts() {
             return;
         }
         let budget = RunBudget::decide(self.settings, self.started.cast_unsigned());
-        let share = match (selected, self.extracts()) {
+        let share = match (self.summarizes(), self.extracts()) {
             (false, _) => 0.0,
             (true, false) => budget.usd,
             (true, true) => budget.usd * SUMMARY_SHARE,
@@ -1249,8 +1255,7 @@ impl Night<'_> {
         let attempts = self.spender.attempts();
         for attempt in 1..=attempts {
             let estimate = estimate_tokens(system) + estimate_tokens(&prompt);
-            let cost = self.settings.prices.input_cost(estimate);
-            if !self.affords(cost) {
+            if !self.affords(self.call_cost(estimate, 1)) {
                 if attempt == 1 {
                     return Ok((Extracted::OverBudget, 0, usage));
                 }
@@ -1325,7 +1330,32 @@ impl Night<'_> {
         }
     }
 
-    /// Whether the running stage has the money for a call whose estimated input costs `usd`.
+    /// USD a call of the running stage has to be covered for before it starts: its `input`
+    /// estimated tokens and, in stage g and beside it in stages a and c, `answers` answers of
+    /// [`PACK_ANSWER_TOKENS`], at most `max_tokens` together.
+    fn call_cost(&self, input: u64, answers: usize) -> f64 {
+        let answered = match self.spender {
+            Spender::Summary => true,
+            Spender::Extraction => self.summarizes(),
+            Spender::Backlog | Spender::Judge | Spender::Merge => false,
+        };
+        let output = if answered {
+            PACK_ANSWER_TOKENS
+                .saturating_mul(answers as u64)
+                .min(self.settings.max_tokens)
+        } else {
+            0
+        };
+        self.settings.prices.cost(&crate::wire::c4g::Usage {
+            input,
+            output,
+            cache_read: 0,
+            cache_write: 0,
+        })
+    }
+
+    /// Whether the running stage has the money for a call of `usd`, as [`Night::call_cost`] counts
+    /// it.
     fn affords(&self, usd: f64) -> bool {
         match self.spender {
             Spender::Extraction => self.budget.allows(usd),
@@ -1337,9 +1367,15 @@ impl Night<'_> {
     }
 
     /// Moves `usd` from the extraction's budget to the judge's, as far as the extraction has any
-    /// left: the two limits always add up to the same sum.
+    /// left: the two limits always add up to the same sum. Beside stage g what the calls in flight
+    /// reserved stays, since they would take it out of stage g's share.
     fn lend_judge(&mut self, usd: f64) {
-        let moved = usd.min(self.budget.left()).max(0.0);
+        let kept = if self.summarizes() {
+            self.budget.reserved
+        } else {
+            0.0
+        };
+        let moved = usd.min(self.budget.left() - kept).max(0.0);
         self.budget.limit -= moved;
         self.judge_budget.limit += moved;
         self.totals.judge_reserved += moved;

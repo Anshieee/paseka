@@ -287,33 +287,37 @@ of the week; `last estimate` with the `date` of the oldest one; or `default` wit
 estimate that leaves logins out counts them in `left_out`; no login is named.
 
 A run with stage g and stage a or c sets a tenth of the budget (`SUMMARY_SHARE`) aside for stage g
-before the first call, so a long history cannot keep the summaries waiting for months. A tenth of the
-default budget covers a call of the largest prompt with its answer at up to three times the default
-prices, and the history loses little by it. What stage g does not need of its share stays unspent;
-what stages a and c spent over their part comes out of it. A run with stage g and neither a nor c
-gives it the whole budget. A call of stage g starts only when the money left covers its input and
-`PACK_ANSWER_TOKENS` of output per person, several times what the prompt asks for, so the summaries
-do not take a run over its budget; a call of several people that it does not cover is sent person by
-person.
+before the first call, so a long history cannot keep the summaries waiting for months. A tenth of
+the default budget covers, at the default prices, three calls of the largest prompt with their
+answers: the owner's and two for the people behind them. Beside stage g, stages a and c keep their
+answers within their own part: a call of theirs starts only when that part covers, beside the calls
+in flight, its estimated input and `PACK_ANSWER_TOKENS` of output per unit (a seedbed batch or a
+label call counts as one), at most `night.max_tokens`, and the judge's reserve (ADR-0186 section 8)
+takes nothing the calls in flight hold. Only answers longer than that can take them over their part,
+and what they spend over it comes out of stage g's share. What stage g does not need of its share
+stays unspent. A run with stage g and neither a nor c gives it the whole budget. A call of stage g
+starts only when the money left covers its input and `PACK_ANSWER_TOKENS` of output per person,
+several times what the prompt asks for, so the summaries do not take a run over its budget; a call
+of several people that it does not cover is sent person by person.
 
 The judges have budgets of their own, `night.judge_max_usd` each (ADR-0096 section 3, ADR-0178
 section 6); stage d's also draws on this one (ADR-0186 section 8).
 
 The cost of a call is its last C4G `usage` event priced by `night.price_input`, `price_output`,
-`price_cache_read` and `price_cache_write` (USD per million tokens; defaults 1.0, 5.0, 0.1 and
-1.25, to be set to the route's model). A call starts only while the spend so far plus its
-estimated input cost stays under the budget, and the stages stop once the spend reaches it, so
-they pass it by at most the output of the calls in flight. The stop is clean: the queue and the
-garden hold exactly what was done, and the next run goes on from there. C4G's
-`GET /v1/model/spend` answers only the gateway's own uid and counts per login, not per caller, so the
-night cannot use it. A call without a `usage` event is priced from its estimates.
+`price_cache_read` and `price_cache_write` (USD per million tokens; defaults 1.0, 5.0, 0.1 and 1.25,
+to be set to the route's model). A judge's call, and without stage g a call of stages a and c,
+starts only while the spend so far plus its estimated input cost stays under its budget, and the
+stages stop once the spend reaches it, so they pass it by at most the output of the calls in flight.
+The stop is clean: the queue and the garden hold exactly what was done, and the next run goes on
+from there. C4G's `GET /v1/model/spend` answers only the gateway's own uid and counts per login, not
+per caller, so the night cannot use it. A call without a `usage` event is priced from its estimates.
 
-`--dry-run` calls no model and writes nothing to the garden, the archive or the state directory,
-so it asks the archive for no pull, estimates stage c over the dialogue of the archive's last
-pull, stage d over the facts already hinted, without the wait for hints, and stage g over everyone
-due: it reads the same pages and prints per stage the records, units (`sessions`), messages and
-calls it would send, the estimated input tokens and the estimated cost, the output taken as a quarter of the input and at
-most `night.max_tokens` per call. `--limit-sessions N` ends stage c after N calls.
+`--dry-run` calls no model and writes nothing to the garden, the archive or the state directory, so
+it asks the archive for no pull, estimates stage c over the dialogue of the archive's last pull,
+stage d over the facts already hinted, without the wait for hints, and stage g over everyone due: it
+reads the same pages and prints per stage the records, units (`sessions`), messages and calls it
+would send, the estimated input tokens and the estimated cost, the output taken as a quarter of the
+input and at most `night.max_tokens` per call. `--limit-sessions N` ends stage c after N calls.
 
 ### 7. Unit and timer
 

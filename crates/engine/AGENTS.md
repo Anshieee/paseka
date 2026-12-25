@@ -133,8 +133,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the prompt), runs last, also after stage a or c met their limit or failed: it walks `summary_take`,
   asks once per person and run, and hands the statements to `summary_done`, whose refusals are the
   only check of the citations. It spends `night::SUMMARY_SHARE` of the run's budget, set aside before
-  stages a and c, or the whole budget without them. It proposes nothing, no stage reads a summary, and
-  its report lines hold counts and refusal reasons only. `--dry-run` calls no model and writes nothing.
+  stages a and c, or the whole budget without them; beside it `Night::call_cost` makes those two
+  reserve the expected answer of each call too, so that they leave the share whole. It proposes nothing, no
+  stage reads a summary, and its report lines hold counts and refusal reasons only. `--dry-run` calls
+  no model and writes nothing.
   `paseka-engine merge-pass --out PATH [--apply]` runs stage e's walk alone over the garden its
   config names, by hand on a copy (runbook `night-gardener.md` 6c): it judges every pair, hands the
   verdicts to `merge_done` only with `--apply`, and writes names, reasons and outcomes per pair to

@@ -59,7 +59,7 @@ use paseka_engine::gateway::Client;
 use paseka_engine::journal::unix_now;
 use paseka_engine::night::budget::Source;
 use paseka_engine::night::extract::{self, About, Gateway};
-use paseka_engine::night::spend::Prices;
+use paseka_engine::night::spend::{Prices, estimate_tokens};
 use paseka_engine::night::{self, Options, Pass, PassTotals, Settings, Stage, Stop};
 use paseka_engine::weekly_limit::FILE as WEEKLY_LIMITS;
 use paseka_engine::wire::c4g::StopReason;
@@ -1703,10 +1703,15 @@ fn turn_texts(request: &Request) -> (String, String) {
 
 /// The bytes of a streamed turn answering `answer` with `input` and 50 output tokens.
 fn streamed(answer: &str, input: u64) -> Vec<u8> {
+    streamed_of(answer, input, 50)
+}
+
+/// The bytes of a streamed turn answering `answer` with `input` and `output` tokens.
+fn streamed_of(answer: &str, input: u64, output: u64) -> Vec<u8> {
     let events = [
         route(),
         text(answer),
-        usage_of(input, 50),
+        usage_of(input, output),
         stop(StopReason::End),
     ];
     let mut bytes = STREAM_HEAD.to_vec();
@@ -1722,6 +1727,42 @@ fn streamed(answer: &str, input: u64) -> Vec<u8> {
 struct InFlight {
     now: u32,
     most: u32,
+}
+
+/// Counts a call of the fake model in, waits up to two seconds until `wait_for` calls were in
+/// flight at once, and counts it out.
+fn meet(flight: &(Mutex<InFlight>, std::sync::Condvar), wait_for: u32) {
+    let (lock, wake) = flight;
+    let mut count = lock.lock().unwrap();
+    count.now += 1;
+    count.most = count.most.max(count.now);
+    wake.notify_all();
+    let (mut count, _) = wake
+        .wait_timeout_while(count, Duration::from_secs(2), |c| c.most < wait_for)
+        .unwrap();
+    count.now -= 1;
+}
+
+/// An answer of stage d calling every new fact of `prompt` a duplicate of its first hint.
+fn duplicates(prompt: &str) -> String {
+    let items: Vec<Value> = prompt
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| l.get("new").cloned())
+        .map(|new| {
+            json!({"ref": new["ref"], "verdicts": [
+                {"hint": new["hints"][0], "relation": "duplicate"}]})
+        })
+        .collect();
+    json!({ "items": items }).to_string()
+}
+
+/// An answer of stage c with the one fact `fact` on line 1.
+fn one_fact(fact: &str) -> String {
+    json!({"summary": "A conversation.", "candidates": [
+        {"entity": "Ada Example", "kind": "person", "fact": fact,
+         "message": 1, "confidence": 0.9, "about": "person"}]})
+    .to_string()
 }
 
 /// A model answering stage c with `fact(prompt)` on line 1, its first calls waiting up to two
@@ -1740,31 +1781,10 @@ fn parallel_model(
         Box::new(move |request| {
             let (system, prompt) = turn_texts(request);
             if system.starts_with("You check new facts") {
-                let items: Vec<Value> = prompt
-                    .lines()
-                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                    .filter_map(|l| l.get("new").cloned())
-                    .map(|new| {
-                        json!({"ref": new["ref"], "verdicts": [
-                            {"hint": new["hints"][0], "relation": "duplicate"}]})
-                    })
-                    .collect();
-                return streamed(&json!({ "items": items }).to_string(), input);
+                return streamed(&duplicates(&prompt), input);
             }
-            let (lock, wake) = &*seen;
-            let mut count = lock.lock().unwrap();
-            count.now += 1;
-            count.most = count.most.max(count.now);
-            wake.notify_all();
-            let (mut count, _) = wake
-                .wait_timeout_while(count, Duration::from_secs(2), |c| c.most < wait_for)
-                .unwrap();
-            count.now -= 1;
-            drop(count);
-            let answer = json!({"summary": "A conversation.", "candidates": [
-                {"entity": "Ada Example", "kind": "person", "fact": fact(&prompt),
-                 "message": 1, "confidence": 0.9, "about": "person"}]});
-            streamed(&answer.to_string(), input)
+            meet(&seen, wait_for);
+            streamed(&one_fact(&fact(&prompt)), input)
         }),
     );
     flight
@@ -5560,6 +5580,17 @@ fn asked_after(rig: &Rig, skip: usize) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// [`asked`] of a run whose other stages called the model too.
+fn asked_of_stage_g(rig: &Rig) -> Vec<Vec<String>> {
+    let calls = rig.gateway.requests();
+    calls
+        .iter()
+        .map(turn_texts)
+        .filter(|(system, _)| system == night::person_summary::SUMMARY_SYSTEM)
+        .map(|(_, prompt)| people_of(&prompt).into_iter().map(|p| p.1).collect())
+        .collect()
+}
+
 /// The people of the fake garden still due a summary.
 fn still_due(rig: &Rig) -> Vec<String> {
     let state = rig.state.lock().unwrap();
@@ -5711,6 +5742,80 @@ fn stage_g_runs_on_its_share_after_a_spent_extraction_and_ends_with_it() {
     assert_eq!(totals.summaries.as_ref().unwrap().written, 2);
     assert_eq!(still_due(&rig), ["Celia"]);
     assert!(totals.usd <= 0.35, "{}", totals.usd);
+}
+
+/// A night over a history it cannot finish on 1 USD, at the default concurrency and pack size,
+/// where every unit's answer takes 2,500 output tokens. The owner has more facts than one prompt
+/// holds, and two people are due behind them.
+fn exhausted_night(settings: impl FnOnce(&mut Settings), stages: &[Stage]) -> (Rig, night::Totals) {
+    let rig = Rig::new(Vec::new(), conversations(8, 12));
+    due(&rig.state, &["Olga", "Ada", "Bruno"]);
+    {
+        let mut state = rig.state.lock().unwrap();
+        state.hinting = Hinting::Entity;
+        let owner = &mut state.due[0];
+        owner.owner = true;
+        owner.facts = (0..600)
+            .map(|n| garden_fact(&format!("f-{n}"), &format!("Olga keeps bees in hive {n}.")))
+            .collect();
+    }
+    let flight = Arc::new((Mutex::new(InFlight::default()), std::sync::Condvar::new()));
+    let seen = Arc::clone(&flight);
+    rig.gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(move |request| {
+            let (system, prompt) = turn_texts(request);
+            let input = estimate_tokens(&system) + estimate_tokens(&prompt);
+            if system.starts_with("You check new facts") {
+                return streamed(&duplicates(&prompt), input);
+            }
+            if system == night::person_summary::SUMMARY_SYSTEM {
+                return streamed_of(&summaries_of(&prompt), input, 500);
+            }
+            meet(&seen, 4);
+            let units = prompt.lines().filter(|l| l.starts_with("Unit: ")).count() as u64;
+            streamed_of(&one_fact(&town_of(&prompt)), input, 2_500 * units)
+        }),
+    );
+    let mut wanted = Settings {
+        sources: vec!["*".to_owned()],
+        concurrency: night::DEFAULT_CONCURRENCY,
+        pack_tokens: night::DEFAULT_PACK_TOKENS,
+        max_usd: Some(1.0),
+        ..rig.settings()
+    };
+    settings(&mut wanted);
+    let (stop, totals, _) = rig.run(&wanted, stages, None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert!(totals.sessions < 96, "{}", totals.sessions);
+    assert_eq!(flight.0.lock().unwrap().most, 4, "four calls at once");
+    (rig, totals)
+}
+
+/// The answers of the calls in flight when the history meets its limit are covered by its own
+/// part, so the owner and the people behind them get their summaries within the run's budget.
+#[test]
+fn an_exhausted_history_leaves_stage_g_the_owner_and_the_people_behind_them() {
+    let (rig, totals) = exhausted_night(|_| {}, &[Stage::History, Stage::PersonSummaries]);
+    assert_eq!(asked_of_stage_g(&rig), [vec!["Olga"], vec!["Ada", "Bruno"]]);
+    let summaries = totals.summaries.unwrap();
+    assert_eq!((summaries.written, summaries.left), (3, 0));
+    assert!(totals.usd - summaries.usd > 0.7, "{}", totals.usd);
+    assert!(totals.usd <= 1.0, "{}", totals.usd);
+}
+
+/// The reserve of the accepted facts goes to the judge without the money of the calls in flight.
+#[test]
+fn the_judges_reserve_leaves_stage_g_its_share() {
+    let reserve = |settings: &mut Settings| {
+        settings.judge_max_usd = 0.0;
+        settings.judge_reserve_tokens = 20_000;
+    };
+    let stages = [Stage::History, Stage::Judge, Stage::PersonSummaries];
+    let (_, totals) = exhausted_night(reserve, &stages);
+    assert!(totals.judge_reserved > 0.0 && totals.judged > 0);
+    assert_eq!(totals.summaries.unwrap().written, 3);
+    assert!(totals.usd <= 1.0, "{}", totals.usd);
 }
 
 #[test]

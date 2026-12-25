@@ -540,9 +540,12 @@ A run asks about nobody twice. A person whose answer could not be read, or whose
 keeps the previous summary and is due again on the next night; the run goes on with the others.
 
 The stage's money is a tenth of the run's budget, set aside before stages a and c, so it also runs
-after they met their limit; `spend_limit` then means that people are still due, and the next night
-goes on with them. To write the first summaries of a filled garden at once, give the stage a run of its
-own, which spends the whole budget on it, after its dry run:
+after they met their limit. Beside it those two start a call only when their own part covers the
+expected answer too, so they stop a little earlier and leave the tenth whole; only answers longer
+than expected cut into it (ADR-0078 section 6). At 1 USD and the default prices the tenth covers the
+owner and at least two more people a night. A run that ends with people still due stops with
+`spend_limit`, and the next night goes on with them. To write the first summaries of a filled garden
+at once, give the stage a run of its own, which spends the whole budget on it, after its dry run:
 
 ```sh
 PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine night --stage g --dry-run
