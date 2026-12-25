@@ -60,12 +60,18 @@ must compute nothing of a plugin's domain (`crates/api/AGENTS.md`).
    unchanged. The dashboard draws a day's bar from the value and the goal's bound and takes the
    colour from the state only: rounding may put a missed value on its bound.
    The sections are on top: Today, Agents, Plugins and Settings; the calendar is linked
-   from Today and a plugin's page from Plugins. Today (`#/`) is the date, the one-line summary, the four tiles of today's cells, the goals'
-   place (an empty state until #668 gives goals a source; it reads the `goals` layer of this
-   contract), "Waiting for you" and today's meetings (an empty state until a calendar connector
-   exists). Calendar (`#/calendar/week/<day>`, `#/calendar/month/<YYYY-MM>`) is the matrix and
-   the month grid with a layer filter, arrows and "Today"; a past day opens the day page
-   (`#/day/<day>`), which shows each layer's cell and lines with a link into the plugin's tab on
+   from Today and a plugin's page from Plugins. Today (`#/`) is the date, the one-line summary, the four
+   tiles of today's cells, the week matrix of the seven days ending today, "Waiting for you", today's
+   meetings (an empty state until a calendar connector exists) and the goals of `GET /api/home`
+   (ADR-0189). A tile shows the value, the goal's text and a bar, full at the goal's lower bound, else
+   at its upper one; without a goal or a value it has no bar. Today is running, so a tile is green for
+   `met` and never amber. The tiles and the matrix read one answer; the week setting and the layer
+   filter are the calendar's own and do not change Today. From 1100 px the matrix and the questions are
+   on the left, the meetings and the goals on the right; below that "Waiting for you" comes before the
+   matrix. A refused plugin, a failed `days`, refused questions and refused goals are each a line of
+   their own that leaves the other blocks. Calendar (`#/calendar/week/<day>`,
+   `#/calendar/month/<YYYY-MM>`) is the matrix and the month grid with a layer filter, arrows and
+   "Today"; a past day opens the day page (`#/day/<day>`), which shows each layer's cell and lines with a link into the plugin's tab on
    that day. Agents (`#/agents`) is the former board, with "done today" and "next". The week's
    start is a setting of the browser (`paseka.week`): `rolling` (default, the 7 days ending
    today), `monday` or `sunday`; the client computes only dates, never a plugin's number.

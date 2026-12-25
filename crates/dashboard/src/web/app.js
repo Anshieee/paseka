@@ -667,8 +667,9 @@
   }
 
   let homeShown = null;
-  // Today (ADR-0187): the date, the link to the calendar and a one-line summary, the tiles of today from the plugins' days, the
-  // goals' place, "Waiting for you" and today's meetings. The agents' work lives in Agents.
+  // Today (ADR-0187): the date, the link to the calendar and a one-line summary, the tiles of today and the last seven
+  // days from one answer of the plugins' days, "Waiting for you", today's meetings and the goals. The questions come
+  // before the table in the document, so a phone shows them first; a wide screen puts the table on top (`base.css`).
   function renderHome() {
     const today = logicalToday();
     const main = page(capitalize(homeDate()));
@@ -682,12 +683,15 @@
     goals.appendChild(h('h2.h2', null, t('today_goals'), h('span.h2-note', { text: ' ' + t('today_goals_note') })));
     const goalsBox = h('div.today-goals-box', null, h('p.muted', { text: t('loading') }));
     goals.appendChild(goalsBox);
+    const week = block(t('today_week'), '.blk-week');
+    const weekBox = h('div.today-week-box', null, h('p.muted', { text: t('loading') }));
+    week.appendChild(weekBox);
     const waiting = block(t('home_waiting'), '.blk-waiting');
     const list = h('div.waiting-box', null, h('p.muted', { text: t('loading') }));
     waiting.appendChild(list);
     const meetings = block(t('today_meetings'), '.blk-meetings');
     meetings.appendChild(h('p.empty', { text: t('today_meetings_none') }));
-    V.append(main, [tilesBox, goals, h('div.today-duo', null, waiting, meetings)]);
+    V.append(main, [tilesBox, h('div.today-cols', null, h('div.today-left', null, waiting, week), h('div.today-right', null, meetings, goals))]);
     // The summary line: the deadlines of today and tomorrow and the questions waiting, as each answer comes.
     const counts = { due: null, waiting: null };
     const drawSub = function () {
@@ -696,15 +700,22 @@
       if (counts.waiting !== null) parts.push(counts.waiting ? t('today_waiting', { n: counts.waiting }) : t('today_waiting_none'));
       sub.textContent = parts.join(' · ');
     };
-    api('GET', daysPath(today, C.addDays(today, 1))).then(function (answer) {
-      const rows = C.layers(answer).rows;
+    const range = C.week('rolling', today);
+    api('GET', daysPath(range.from, range.to)).then(function (answer) {
+      const merged = C.layers(answer);
+      const tiles = C.tiles(merged.rows, today);
       V.clear(tilesBox);
-      const tiles = C.tiles(rows, today);
-      tilesBox.appendChild(tiles || h('p.small.muted', { text: t('today_tiles_none') }));
+      if (tiles) tilesBox.appendChild(tiles);
+      else if (!merged.failed.length) tilesBox.appendChild(h('p.small.muted', { text: t('today_tiles_none') }));
+      V.append(tilesBox, pluginRefusals(merged.failed));
+      V.clear(weekBox);
+      weekBox.appendChild(C.weekMatrix(range, merged.rows, today));
     }, function (err) {
       if (err.status === 401) return;
-      V.clear(tilesBox);
-      tilesBox.appendChild(h('p.notice.notice-warn', { text: t('cal_failed', { m: err.message }) }));
+      [tilesBox, weekBox].forEach(function (box) {
+        V.clear(box);
+        box.appendChild(h('p.notice.notice-warn', { text: t('cal_failed', { m: err.message }) }));
+      });
     });
     // The goals of Today (ADR-0189): the core's goals whose next step is the owner's or that are due today or
     // tomorrow, each with its due mark, the draft mark, its next step and its last fact, linked when it has an address.
@@ -811,6 +822,13 @@
 
   function daysPath(from, to) { return '/api/days?from=' + from + '&to=' + to; }
 
+  // One line per plugin that refused its days (`failed` of `C.layers`).
+  function pluginRefusals(failed) {
+    return failed.map(function (entry) {
+      return h('p.small.notice.notice-warn', { text: t('cal_plugin_failed', { p: entry.title || entry.plugin, m: entry.refusal ? entry.refusal.message : '' }) });
+    });
+  }
+
   // The week's start chosen in this browser: the last 7 days (default), from Monday or from Sunday.
   function weekSetting() { return C.weekMode(store.get('week')); }
 
@@ -869,9 +887,7 @@
         filterBox.appendChild(C.layerFilter(merged.rows, hidden, function (id, on) { setLayer(id, on); draw(); }));
         V.clear(body);
         body.appendChild(week ? C.weekMatrix(range, merged.rows, today, hidden) : C.monthGrid(range, merged.rows, today, hidden));
-        merged.failed.forEach(function (entry) {
-          body.appendChild(h('p.small.notice.notice-warn', { text: t('cal_plugin_failed', { p: entry.title || entry.plugin, m: entry.refusal ? entry.refusal.message : '' }) }));
-        });
+        V.append(body, pluginRefusals(merged.failed));
       };
       draw();
     }, function (err) {
@@ -1159,7 +1175,7 @@
     const p = parts[0] || '';
     if (p === '') {
       prefetch('/api/home');
-      if (logicalToday()) prefetch(daysPath(logicalToday(), C.addDays(logicalToday(), 1)));
+      if (logicalToday()) prefetch(daysPath(C.week('rolling', logicalToday()).from, logicalToday()));
     } else if (p === 'calendar' && logicalToday()) prefetch(daysPath(calendarRange(parts, logicalToday()).range.from, calendarRange(parts, logicalToday()).range.to));
     else if (p === 'board' && parts[1]) prefetch('/api/board/card/' + encodeURIComponent(parts[1]));
     else if (p === 'board' || p === 'agents') prefetch('/api/board');
