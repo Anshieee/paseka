@@ -678,8 +678,8 @@ fn aims_heads_answers_the_goals_linked_to_any_of_the_given_people() {
     let everyone = json!(["person-a", "person-b", "person-x"]);
     assert_eq!(found(everyone.clone(), None), [both, closed, first]);
     assert_eq!(found(everyone.clone(), Some("open")), [both, first]);
-    assert!(found(everyone, Some("draft")).is_empty());
-    assert!(found(json!([]), None).is_empty());
+    assert_eq!(found(everyone, Some("draft")), [] as [i64; 0]);
+    assert_eq!(found(json!([]), None), [] as [i64; 0]);
     let mut merged = entities(MAX_PEOPLE_ASKED);
     "person-a".clone_into(&mut merged[MAX_PEOPLE_ASKED - 1]);
     assert_eq!(found(json!(merged), None), [first]);
