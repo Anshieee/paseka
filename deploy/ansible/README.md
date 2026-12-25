@@ -13,7 +13,8 @@
   ports 80 and 443 open for it only.
 
 Supported: Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 13, and Debian testing, on x86_64 and
-arm64. CI runs the playbook on each of them (workflow `hardening.yml`).
+arm64. CI runs the playbook on each of them (workflow `hardening.yml`); Debian testing runs on
+x86_64 only, and its failure does not fail the workflow.
 
 ## OpenSSH 10.6
 

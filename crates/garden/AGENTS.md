@@ -265,8 +265,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   backend `onnx` (feature `onnx`) is a glibc build, `cargo build --release --locked -p
   paseka-garden-embed --features onnx --target x86_64-unknown-linux-gnu`, not released, held to
   `PASEKA_GARDEN_EMBED_MAX_BINARY_BYTES` and to `ldd` listing only libc, libm, ld-linux and
-  libgcc_s. Its backend `native` (feature `native`, ADR-0087 E6) runs the encoder engine of the library crate `paseka-infer` (feature `bert`), the
-  one library this crate links (ADR-0072), on the weight file `embed::ENGINE_FILE` in the
+  libgcc_s. Its backend `native` (feature `native`, ADR-0087 E6) runs the encoder engine of the library crate `paseka-infer` (feature `bert`),
+  a library this crate links (ADR-0072), on the weight file `embed::ENGINE_FILE` in the
   model directory, with the tokenizer, pooling and query and passage prefixes of its header,
   with one engine activation workspace (`bert::Workspace`) for passages and one for queries over
   the one mapped encoder, each kept from call to call and released after a call that left it

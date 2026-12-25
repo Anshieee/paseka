@@ -8,6 +8,6 @@ ADR-0125 section 4 and its fictional gold.
 - The mechanical assertions that need no model run in CI as Rust tests: `.zeros` in
   `crates/plugin-activity/tests/tools.rs`, `.toggle` and `.rights` in `crates/core/tests/plugins.rs`
   (the host with the real program).
-- Scenarios tagged `gated` depend on what phase 1 does not ship yet (devices, the attack corpus);
+- Scenarios tagged `gated` depend on what phase 1 does not ship yet (the attack corpus);
   the runner reports them as `gated`.
 - All data is fictional.
