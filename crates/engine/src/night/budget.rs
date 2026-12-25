@@ -1,4 +1,4 @@
-//! The budget of stages a and c of one run and where it comes from: `night.max_usd` when the
+//! The budget of stages a, c and g of one run and where it comes from: `night.max_usd` when the
 //! owner set it, else `night.weekly_share` of the weekly limit of the route's subscriptions, by
 //! its estimate of now or its stored one, else [`DEFAULT_MAX_USD`].
 
@@ -39,7 +39,7 @@ pub enum Source {
     Default(String),
 }
 
-/// The budget of stages a and c of one run.
+/// The budget of stages a, c and g of one run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunBudget {
     /// The budget in USD.

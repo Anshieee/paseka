@@ -305,6 +305,30 @@ impl Garden {
         let answer = self.0.call("merge_done", serde_json::to_vec(request))?;
         serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a MergeDoneResponse"))
     }
+
+    /// C7 `summary_take`: the people due a summary with the facts it may rest on.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn summary_take(
+        &self,
+        request: &c7::SummaryTakeRequest,
+    ) -> Result<c7::SummaryTakeResponse, Error> {
+        let answer = self.0.call("summary_take", serde_json::to_vec(request))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a SummaryTakeResponse"))
+    }
+
+    /// C7 `summary_done`: the summaries the model wrote.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn summary_done(
+        &self,
+        request: &c7::SummaryDoneRequest,
+    ) -> Result<c7::SummaryDoneResponse, Error> {
+        let answer = self.0.call("summary_done", serde_json::to_vec(request))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a SummaryDoneResponse"))
+    }
 }
 
 /// The archive's C10 `sync`, `health` and `list`, and the forest's `forest_put`.

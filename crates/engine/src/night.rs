@@ -2,8 +2,8 @@
 //! garden's forget queue reaches (stage b), sorts the seedbed through the extraction model into
 //! the garden's edge (stage a), sorts the history of the configured archive sources unit by
 //! unit (stage c, ADR-0186), judges the new facts the garden hinted against their earlier ones
-//! (stage d, ADR-0096) and the pairs of entities that may be one (stage e, ADR-0178). It is an
-//! owner-designed addition, not a port.
+//! (stage d, ADR-0096) and the pairs of entities that may be one (stage e, ADR-0178), and writes
+//! the due summaries of people (stage g). It is an owner-designed addition, not a port.
 
 pub mod budget;
 pub mod client;
@@ -12,6 +12,7 @@ pub mod inventory;
 pub mod judge;
 pub mod merge_judge;
 pub mod people;
+pub mod person_summary;
 pub mod render;
 pub mod spend;
 pub mod stages;
@@ -37,12 +38,12 @@ pub const STATE: Setting = Setting {
     key: "night.state",
     env: "PASEKA_NIGHT_STATE",
 };
-/// Most USD stages a and c spend in one run; unset, [`budget::RunBudget`] decides.
+/// Most USD stages a, c and g spend in one run; unset, [`budget::RunBudget`] decides.
 pub const MAX_USD: Setting = Setting {
     key: "night.max_usd",
     env: "PASEKA_NIGHT_MAX_USD",
 };
-/// The share of the route's weekly subscription limit stages a and c spend in one run without
+/// The share of the route's weekly subscription limit stages a, c and g spend in one run without
 /// [`MAX_USD`].
 pub const WEEKLY_SHARE: Setting = Setting {
     key: "night.weekly_share",
@@ -117,7 +118,7 @@ pub const CONCURRENCY: Setting = Setting {
 
 /// Defaults of ADR-0078.
 pub const DEFAULT_ROUTE: &str = routes::SMALL;
-/// USD of stages a and c without [`MAX_USD`] and without a weekly limit.
+/// USD of stages a, c and g without [`MAX_USD`] and without a weekly limit.
 pub const DEFAULT_MAX_USD: f64 = 1.0;
 /// Default [`WEEKLY_SHARE`].
 pub const DEFAULT_WEEKLY_SHARE: f64 = 0.05;
@@ -156,6 +157,12 @@ pub const PERSON_MIN_FACTS: Setting = Setting {
     env: "PASEKA_NIGHT_PERSON_MIN_FACTS",
 };
 
+/// The facts a person who is neither the owner nor marked important needs for a summary of stage g.
+pub const SUMMARY_MIN_FACTS: Setting = Setting {
+    key: "night.summary_min_facts",
+    env: "PASEKA_NIGHT_SUMMARY_MIN_FACTS",
+};
+
 /// Stage c's parallel extraction calls by default, and the most (ADR-0186).
 pub const DEFAULT_CONCURRENCY: usize = 4;
 /// See [`DEFAULT_CONCURRENCY`].
@@ -164,12 +171,26 @@ pub const MAX_CONCURRENCY: usize = 16;
 pub const DEFAULT_PACK_TOKENS: u64 = 8_000;
 /// Output tokens one unit's answer takes, thinking included, when it is sent alone: the 95th
 /// percentile of 836 such answers on route `small`, 3,466 (paseka-evals `gardener-schema`,
-/// 2026-12-24). A pack holds at most `max_tokens` over this many units (ADR-0186 section 7).
+/// 2026-12-24). A pack holds at most `max_tokens` over this many units (ADR-0186 section 7), and a
+/// call of stage g counts it for each person.
 pub const PACK_ANSWER_TOKENS: u64 = 3_500;
 /// Default [`PERSON_MIN_FACTS`], and the most.
 pub const DEFAULT_PERSON_MIN_FACTS: usize = 3;
 /// See [`DEFAULT_PERSON_MIN_FACTS`].
 pub const MAX_PERSON_MIN_FACTS: usize = 100;
+/// Default [`SUMMARY_MIN_FACTS`]: fewer facts are read as fast as a summary of them.
+pub const DEFAULT_SUMMARY_MIN_FACTS: usize = 5;
+/// Most [`SUMMARY_MIN_FACTS`].
+pub const MAX_SUMMARY_MIN_FACTS: usize = 100;
+/// The share of the run's budget set aside for stage g before stages a and c, which beside it start
+/// a call only when their own part covers the expected answer too. At [`DEFAULT_MAX_USD`] and the
+/// default prices it covers three calls of [`MAX_SUMMARY_PROMPT_TOKENS`] with their answers: the
+/// owner's and two for the people behind them, on a night whose history ends on its limit too.
+pub const SUMMARY_SHARE: f64 = 0.1;
+/// Most estimated input tokens of one call of stage g, whatever [`MAX_PROMPT_TOKENS`] allows:
+/// about 250 facts, so that the owner, first in line and due after most nights, does not take
+/// the money of everyone behind.
+pub const MAX_SUMMARY_PROMPT_TOKENS: u64 = 12_000;
 /// Estimated judge input tokens the extraction sets aside from its budget for each fact the
 /// garden accepts, moved to the judge's budget (ADR-0186 section 8). Measured on one archive: a
 /// fact the judge was asked about cost 470 to 600 input tokens, and about two in three accepted
@@ -203,7 +224,7 @@ pub struct Settings {
     pub state: Option<PathBuf>,
     /// The route alias of every call.
     pub route: String,
-    /// The spend limit of stages a and c in USD, when the owner set one.
+    /// The spend limit of stages a, c and g in USD, when the owner set one.
     pub max_usd: Option<f64>,
     /// The share of the weekly limit they spend otherwise, above 0 and at most 1.
     pub weekly_share: f64,
@@ -250,6 +271,8 @@ pub struct Settings {
     pub judge_backlog_first: bool,
     /// Facts about a person held before the person gets a card; 1 proposes every fact at once.
     pub person_min_facts: usize,
+    /// Facts of a person neither the owner nor important who gets a summary.
+    pub summary_min_facts: usize,
     /// The least `matters` of a candidate stage c proposes, and of a retold one. Not
     /// keys: [`DEFAULT_MIN_MATTERS`], [`DEFAULT_MIN_MATTERS_RETOLD`].
     pub min_matters: (u8, u8),
@@ -355,6 +378,13 @@ impl Settings {
             DEFAULT_PERSON_MIN_FACTS,
             MAX_PERSON_MIN_FACTS,
         )?;
+        let summary_min_facts = bounded(
+            config,
+            env,
+            SUMMARY_MIN_FACTS,
+            DEFAULT_SUMMARY_MIN_FACTS,
+            MAX_SUMMARY_MIN_FACTS,
+        )?;
         Ok(Self {
             gateway: optional_path(config::QB_SOCKET)?,
             qbd: optional_path(config::QBD_SOCKET)?
@@ -384,6 +414,7 @@ impl Settings {
             judge_min_cosine: DEFAULT_JUDGE_MIN_COSINE,
             judge_backlog_first: true,
             person_min_facts,
+            summary_min_facts,
             min_matters: (DEFAULT_MIN_MATTERS, DEFAULT_MIN_MATTERS_RETOLD),
         })
     }
