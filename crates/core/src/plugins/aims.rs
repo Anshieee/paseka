@@ -1,19 +1,20 @@
 //! The core's goals (ADR-0189) in `<plugins.state>/aims.sqlite`: each goal, a revision for its
-//! creation, every edit and every change of state, and a bounded journal whose every entry names
-//! its source. Only the process holding `host.lock` opens it.
+//! creation, every edit and every change of state, a bounded journal whose every entry names its
+//! source, and the garden's entity ids of its people. Only the process holding `host.lock` opens
+//! it.
 
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Params, ToSql, Transaction, params};
 use serde_json::{Value, json};
 
 use super::layer::{corrupt, is_date};
 use super::registry::PRAGMAS;
 
-/// The schema version this store writes into `PRAGMA user_version`; a file of another version is
-/// refused.
-pub const SCHEMA_VERSION: i64 = 1;
+/// The schema version this store writes into `PRAGMA user_version`; a file of version 1 is
+/// upgraded at open, one of a later version refused.
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// The most entries a journal keeps in the host's store.
 pub const JOURNAL_LIMIT: usize = 50;
@@ -30,6 +31,13 @@ pub const MAX_LINKS: usize = 20;
 /// The most bytes of one source.
 pub const MAX_SOURCE: usize = 512;
 
+/// The most people of one goal.
+pub const MAX_PEOPLE: usize = 20;
+
+/// The most bytes of one entity id, the garden's own bound.
+pub const MAX_ENTITY: usize = 200;
+
+/// The tables of version 1.
 const SCHEMA: &str = "
 CREATE TABLE aim (
   id INTEGER PRIMARY KEY,
@@ -66,8 +74,20 @@ CREATE TABLE revision (
 );
 ";
 
+/// What version 2 adds to [`SCHEMA`], run on a new file and on one of version 1.
+const PEOPLE_SCHEMA: &str = "
+ALTER TABLE aim ADD COLUMN people_looked INTEGER NOT NULL DEFAULT 0
+  CHECK (people_looked IN (0, 1));
+CREATE TABLE person (
+  aim_id INTEGER NOT NULL REFERENCES aim(id),
+  entity TEXT NOT NULL CHECK (entity != ''),
+  PRIMARY KEY (aim_id, entity)
+) WITHOUT ROWID;
+CREATE INDEX person_entity ON person (entity);
+";
+
 const AIM_SELECT: &str = "SELECT id, gist, done_when, step, step_owner, due, links, state, \
-                          revision, created_at FROM aim";
+                          revision, created_at, people_looked FROM aim";
 const ENTRY_SELECT: &str = "SELECT id, aim_id, at, text, source FROM entry";
 
 /// Why the store refused or failed.
@@ -367,6 +387,9 @@ pub struct Aim {
     pub revision: i64,
     /// When it was created, Unix seconds.
     pub created_at: i64,
+    /// The garden's entity ids of its people as they were set, in byte order: empty when nobody
+    /// was found, none when they were never looked for.
+    pub people: Option<Vec<String>>,
     /// Its journal, oldest first.
     pub journal: Vec<Entry>,
 }
@@ -430,6 +453,34 @@ pub fn check_text(field: &str, text: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Checks that `id` can be an entity id of the garden: 1 to [`MAX_ENTITY`] bytes, not all white
+/// space, no control character.
+///
+/// # Errors
+/// [`Error::Invalid`], without the id.
+pub fn check_entity(id: &str) -> Result<(), Error> {
+    if id.trim().is_empty() || id.len() > MAX_ENTITY || id.chars().any(char::is_control) {
+        return Err(Error::Invalid(format!(
+            "people are entity ids of 1 to {MAX_ENTITY} bytes, not blank and without control \
+             characters"
+        )));
+    }
+    Ok(())
+}
+
+fn check_people(people: &[String]) -> Result<(), Error> {
+    if people.len() > MAX_PEOPLE {
+        return Err(Error::Invalid(format!("people are at most {MAX_PEOPLE}")));
+    }
+    for (i, id) in people.iter().enumerate() {
+        check_entity(id)?;
+        if people[..i].contains(id) {
+            return Err(Error::Invalid("people repeat an id".to_owned()));
+        }
+    }
+    Ok(())
+}
+
 fn check_step(step: &Step) -> Result<(), Error> {
     check_text("next_step", &step.text)
 }
@@ -489,6 +540,7 @@ fn value_of(aim: &Aim, change: Change) -> Value {
     }
 }
 
+/// The goal of a row of [`AIM_SELECT`], without its journal and the ids of its people.
 fn aim_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Aim> {
     let step: Option<String> = r.get(3)?;
     let who: Option<String> = r.get(4)?;
@@ -513,6 +565,7 @@ fn aim_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Aim> {
         state: State::parse(&state).ok_or_else(|| corrupt("an unknown state"))?,
         revision: r.get(8)?,
         created_at: r.get(9)?,
+        people: r.get::<_, bool>(10)?.then(Vec::new),
         journal: Vec::new(),
     })
 }
@@ -545,6 +598,22 @@ fn revision_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Revision> {
     })
 }
 
+/// The goals that `rest`, the end of [`AIM_SELECT`], takes with `values`, each with its people and
+/// an empty journal, which is not read.
+fn select(conn: &Connection, rest: &str, values: impl Params) -> Result<Vec<Aim>, Error> {
+    let mut stmt = conn.prepare(&format!("{AIM_SELECT} {rest}"))?;
+    let rows = stmt.query_map(values, aim_row)?;
+    let mut found: Vec<Aim> = rows.collect::<Result<_, _>>()?;
+    let mut linked = conn.prepare("SELECT entity FROM person WHERE aim_id = ?1 ORDER BY entity")?;
+    for goal in &mut found {
+        if let Some(people) = &mut goal.people {
+            let ids = linked.query_map(params![goal.id], |r| r.get::<_, String>(0))?;
+            *people = ids.collect::<Result<Vec<String>, _>>()?;
+        }
+    }
+    Ok(found)
+}
+
 fn journal(conn: &Connection, aim: i64) -> Result<Vec<Entry>, Error> {
     let mut stmt = conn.prepare(&format!("{ENTRY_SELECT} WHERE aim_id = ?1 ORDER BY id"))?;
     let rows = stmt.query_map(params![aim], entry_row)?;
@@ -563,15 +632,14 @@ fn check_known(conn: &Connection, id: i64) -> Result<(), Error> {
 
 /// Goal `id` with its journal.
 fn read(conn: &Connection, id: i64) -> Result<Aim, Error> {
-    let mut aim = conn
-        .query_row(&format!("{AIM_SELECT} WHERE id = ?1"), params![id], aim_row)
-        .optional()?
+    let mut aim = select(conn, "WHERE id = ?1", params![id])?
+        .pop()
         .ok_or(Error::NotFound(id))?;
     aim.journal = journal(conn, id)?;
     Ok(aim)
 }
 
-/// Writes every field of `aim` over its row.
+/// Writes every field of `aim` but its people, which no revision covers, over its row.
 fn write(tx: &Transaction<'_>, aim: &Aim) -> Result<(), Error> {
     let (step, who) = step_columns(aim.next_step.as_ref());
     tx.execute(
@@ -644,6 +712,11 @@ fn trim(tx: &Transaction<'_>, limit: i64, aim: Option<i64>) -> Result<Vec<Entry>
     Ok(removed)
 }
 
+/// `limit` as an SQL `LIMIT`, where a negative one is no limit.
+fn sql_limit(limit: Option<usize>) -> i64 {
+    limit.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1)
+}
+
 /// The open store.
 #[derive(Debug)]
 pub struct Aims {
@@ -652,12 +725,13 @@ pub struct Aims {
 }
 
 impl Aims {
-    /// Opens the store at `path`, creating a new file with [`SCHEMA_VERSION`]; each journal
-    /// keeps at most `journal_limit` entries.
+    /// Opens the store at `path`, creating a new file with [`SCHEMA_VERSION`] and upgrading one
+    /// of version 1 in one transaction; each journal keeps at most `journal_limit` entries.
     ///
     /// # Errors
-    /// A limit outside 1 to [`MAX_JOURNAL_LIMIT`], a file that cannot be opened or created, or
-    /// one of another schema version, which is refused and left as it is.
+    /// A limit outside 1 to [`MAX_JOURNAL_LIMIT`], a file that cannot be opened, created or
+    /// upgraded, or one of a later schema version, which is refused; a file that was there is
+    /// left as it is.
     pub fn open(path: &Path, journal_limit: usize) -> Result<Self, Error> {
         if !(1..=MAX_JOURNAL_LIMIT).contains(&journal_limit) {
             return Err(Error::Invalid(format!(
@@ -669,17 +743,21 @@ impl Aims {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(PRAGMAS)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 0 {
-            let tx = conn.transaction()?;
-            tx.execute_batch(SCHEMA)?;
-            tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
-            tx.commit()?;
-        } else if version != SCHEMA_VERSION {
+        if !(0..=SCHEMA_VERSION).contains(&version) {
             return Err(Error::Store(format!(
-                "{}: schema version {version}, this host's is {SCHEMA_VERSION}: a file of \
-                 another release is not upgraded",
+                "{}: schema version {version}, this host's is {SCHEMA_VERSION}: a file of a \
+                 later release is refused",
                 path.display()
             )));
+        }
+        if version < SCHEMA_VERSION {
+            let tx = conn.transaction()?;
+            if version == 0 {
+                tx.execute_batch(SCHEMA)?;
+            }
+            tx.execute_batch(PEOPLE_SCHEMA)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+            tx.commit()?;
         }
         Ok(Self { conn, limit })
     }
@@ -788,6 +866,38 @@ impl Aims {
         })
     }
 
+    /// Sets the people of goal `id`, in any state, to the entity ids `people`, kept as given; an
+    /// empty list says nobody was found. It makes no revision and no journal entry, and the set
+    /// the goal already has writes nothing.
+    ///
+    /// # Errors
+    /// More than [`MAX_PEOPLE`] ids, a malformed or repeated one, no such goal, a store error;
+    /// each writes nothing.
+    pub fn set_people(&mut self, id: i64, people: &[String]) -> Result<Aim, Error> {
+        check_people(people)?;
+        let mut sorted = people.to_vec();
+        sorted.sort();
+        let tx = self.conn.transaction()?;
+        let mut aim = read(&tx, id)?;
+        if aim.people.as_ref() == Some(&sorted) {
+            return Ok(aim);
+        }
+        tx.execute("DELETE FROM person WHERE aim_id = ?1", params![id])?;
+        for entity in &sorted {
+            tx.execute(
+                "INSERT INTO person (aim_id, entity) VALUES (?1, ?2)",
+                params![id, entity],
+            )?;
+        }
+        tx.execute(
+            "UPDATE aim SET people_looked = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        tx.commit()?;
+        aim.people = Some(sorted);
+        Ok(aim)
+    }
+
     /// Applies `set` to goal `id` and keeps the previous value of what it changed, in one
     /// transaction.
     fn change(
@@ -827,30 +937,61 @@ impl Aims {
     /// # Errors
     /// A store error.
     pub fn list(&self, state: Option<State>) -> Result<Vec<Aim>, Error> {
-        let mut stmt = self.conn.prepare(&format!(
-            "{AIM_SELECT} WHERE ?1 IS NULL OR state = ?1 ORDER BY id"
-        ))?;
-        let rows = stmt.query_map(params![state.map(State::as_str)], aim_row)?;
-        let mut found: Vec<Aim> = rows.collect::<Result<_, _>>()?;
+        let mut found = select(
+            &self.conn,
+            "WHERE ?1 IS NULL OR state = ?1 ORDER BY id",
+            params![state.map(State::as_str)],
+        )?;
         for goal in &mut found {
             goal.journal = journal(&self.conn, goal.id)?;
         }
         Ok(found)
     }
 
-    /// The newest `limit` goals, or all when none, in `state`, or in every state when none,
-    /// newest first; each journal holds its newest entry only.
+    /// The newest `limit` goals, or all when none, in `state`, or in every state when none, and
+    /// linked to at least one of the entity ids `people` when given; newest first, each journal
+    /// with its newest entry only.
     ///
     /// # Errors
     /// A store error.
-    pub fn heads(&self, state: Option<State>, limit: Option<usize>) -> Result<Vec<Aim>, Error> {
-        // A negative SQL LIMIT is no limit.
-        let limit = limit.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1);
-        let mut stmt = self.conn.prepare(&format!(
-            "{AIM_SELECT} WHERE ?1 IS NULL OR state = ?1 ORDER BY id DESC LIMIT ?2"
-        ))?;
-        let rows = stmt.query_map(params![state.map(State::as_str), limit], aim_row)?;
-        let mut found: Vec<Aim> = rows.collect::<Result<_, _>>()?;
+    pub fn heads(
+        &self,
+        state: Option<State>,
+        people: Option<&[String]>,
+        limit: Option<usize>,
+    ) -> Result<Vec<Aim>, Error> {
+        let state = state.map(State::as_str);
+        let limit = sql_limit(limit);
+        let mut filter = "WHERE (?1 IS NULL OR state = ?1)".to_owned();
+        let mut values: Vec<&dyn ToSql> = vec![&state];
+        if let Some(ids) = people {
+            // The bundled SQLite has no JSON functions, so each id is a parameter of its own.
+            let marks = vec!["?"; ids.len()].join(", ");
+            filter += " AND id IN (SELECT aim_id FROM person WHERE entity IN (";
+            filter += &marks;
+            filter += "))";
+            values.extend(ids.iter().map(|id| id as &dyn ToSql));
+        }
+        filter += " ORDER BY id DESC LIMIT ?";
+        values.push(&limit);
+        self.select_heads(&filter, values.as_slice())
+    }
+
+    /// The newest `limit` goals whose people were never looked for, only those older than goal
+    /// `before` when given; newest first, each journal with its newest entry only.
+    ///
+    /// # Errors
+    /// A store error.
+    pub fn people_pending(&self, before: Option<i64>, limit: usize) -> Result<Vec<Aim>, Error> {
+        self.select_heads(
+            "WHERE people_looked = 0 AND (?1 IS NULL OR id < ?1) ORDER BY id DESC LIMIT ?2",
+            params![before, sql_limit(Some(limit))],
+        )
+    }
+
+    /// The goals of [`select`], each journal with its newest entry only.
+    fn select_heads(&self, rest: &str, values: impl Params) -> Result<Vec<Aim>, Error> {
+        let mut found = select(&self.conn, rest, values)?;
         let mut newest = self.conn.prepare(&format!(
             "{ENTRY_SELECT} WHERE aim_id = ?1 ORDER BY id DESC LIMIT 1"
         ))?;
@@ -867,11 +1008,11 @@ impl Aims {
     /// # Errors
     /// A store error.
     pub fn done_due(&self, from: &str, to: &str) -> Result<Vec<Aim>, Error> {
-        let mut stmt = self.conn.prepare(&format!(
-            "{AIM_SELECT} WHERE state = ?1 AND due BETWEEN ?2 AND ?3 ORDER BY id"
-        ))?;
-        let rows = stmt.query_map(params![State::Done.as_str(), from, to], aim_row)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        select(
+            &self.conn,
+            "WHERE state = ?1 AND due BETWEEN ?2 AND ?3 ORDER BY id",
+            params![State::Done.as_str(), from, to],
+        )
     }
 
     /// The revisions of goal `id`, oldest first.

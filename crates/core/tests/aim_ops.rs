@@ -1,7 +1,8 @@
 //! The client socket's ops of the core's goals (ADR-0189 section 3): each op's round trip
 //! through the real socket of a host, the refusals that write nothing, `aims_cleanup` after a
-//! lowered journal limit, one goal whole with the addresses of its sources, and the count and
-//! byte bounds of `aims_list` and `aims_heads`. Synthetic data only.
+//! lowered journal limit, one goal whole with the addresses of its sources, the count and byte
+//! bounds of `aims_list` and `aims_heads`, and a goal's people: set, asked for and never looked
+//! for. Synthetic data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -17,9 +18,10 @@ use paseka_contracts::plugin_client::{
     AimStepOwner, AimsList,
 };
 use paseka_core::plugins::aims::{
-    Actor, By, JOURNAL_LIMIT, MAX_LINKS, MAX_SOURCE, MAX_TEXT, NewAim, State, Step, Who,
+    Actor, By, JOURNAL_LIMIT, MAX_ENTITY, MAX_LINKS, MAX_PEOPLE, MAX_SOURCE, MAX_TEXT, NewAim,
+    State, Step, Who,
 };
-use paseka_core::plugins::host::aim_ops::{MAX_HEADS_BYTES, MAX_LISTED};
+use paseka_core::plugins::host::aim_ops::{MAX_HEADS_BYTES, MAX_LISTED, MAX_PEOPLE_ASKED};
 use paseka_core::plugins::host::now;
 use serde_json::{Value, json};
 
@@ -27,6 +29,16 @@ use serde_json::{Value, json};
 fn head_ids(heads: &Value) -> Vec<i64> {
     let aims = heads["aims"].as_array().unwrap();
     aims.iter().map(|a| a["id"].as_i64().unwrap()).collect()
+}
+
+/// `count` distinct synthetic entity ids.
+fn entities(count: usize) -> Vec<String> {
+    (0..count).map(|n| format!("synthetic-{n}")).collect()
+}
+
+/// The bytes of the goals' store of the host over `scratch`.
+fn store_bytes(scratch: &Scratch) -> Vec<u8> {
+    std::fs::read(packages::settings(scratch).state.join("aims.sqlite")).unwrap()
 }
 
 #[test]
@@ -535,4 +547,207 @@ fn a_goals_store_that_cannot_be_read_is_an_internal_refusal_of_each_read() {
         assert_eq!(refused.code, RefusalCode::Internal, "{request}");
         assert!(refused.message.contains("no such table"), "{request}");
     }
+}
+
+#[test]
+fn a_goals_people_are_set_replaced_and_emptied_in_any_state_and_nothing_else_changes() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    for state in [
+        State::Open,
+        State::Draft,
+        State::LooksDone,
+        State::Done,
+        State::Rejected,
+    ] {
+        let gist = "a synthetic flat is let";
+        let id = goal(&mut store, gist, state, Some("2030-03-18"), None, 0);
+        store
+            .append(id, &entry("a tenant wrote", Some(&mail(1)), 1))
+            .unwrap();
+        let one = json!({"op": "aim_get", "aim": id});
+        let heads = json!({"op": "aims_heads", "state": state.as_str()});
+        let history = json!({"op": "aim_history", "aim": id});
+        let bare: Value = aim_ok(&socket, &one);
+        let bare_heads: Value = aim_ok(&socket, &heads);
+        let revisions: Value = aim_ok(&socket, &history);
+        assert_eq!(bare.get("people"), None, "never looked for");
+        assert_eq!(bare_heads["aims"][0].get("people"), None);
+
+        for (given, kept) in [
+            (
+                json!(["person-b", "person-a"]),
+                json!(["person-a", "person-b"]),
+            ),
+            (json!(["person-c"]), json!(["person-c"])),
+            (json!([]), json!([])),
+        ] {
+            let set = json!({"op": "aim_people", "aim": id, "people": given});
+            let mut whole = bare.clone();
+            whole["people"] = kept.clone();
+            assert_eq!(aim_ok::<Value>(&socket, &set), whole);
+            assert_eq!(aim_ok::<Value>(&socket, &one), whole);
+            let mut linked = bare_heads.clone();
+            linked["aims"][0]["people"] = kept;
+            assert_eq!(aim_ok::<Value>(&socket, &heads), linked);
+
+            let written = store_bytes(&scratch);
+            assert_eq!(aim_ok::<Value>(&socket, &set), whole);
+            assert_eq!(store_bytes(&scratch), written, "the same set again");
+        }
+        assert_eq!(aim_ok::<Value>(&socket, &history), revisions);
+    }
+    let listed: AimsList = aim_ok(&socket, &json!({"op": "aims_list"}));
+    assert_eq!(listed.aims.len(), 5);
+}
+
+#[test]
+fn a_refused_set_of_people_writes_nothing() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let gist = "a synthetic car is sold";
+    let id = goal(&mut store, gist, State::Open, None, None, 0);
+    let widest: Vec<String> = (0..MAX_PEOPLE)
+        .map(|n| format!("{n:0>MAX_ENTITY$}"))
+        .collect();
+    let set = json!({"op": "aim_people", "aim": id, "people": widest});
+    let whole: Value = aim_ok(&socket, &set);
+    assert_eq!(whole["people"], json!(widest));
+    let before = store_bytes(&scratch);
+    for people in [
+        json!([""]),
+        json!([" "]),
+        json!(["person\na"]),
+        json!(["x".repeat(MAX_ENTITY + 1)]),
+        json!(["person-a", "person-b", "person-a"]),
+        json!(entities(MAX_PEOPLE + 1)),
+    ] {
+        let request = json!({"op": "aim_people", "aim": id, "people": people});
+        let refused = aim_refused(&socket, &request);
+        assert_eq!(refused.code, RefusalCode::Invalid, "{request}");
+    }
+    let refused = aim_refused(&socket, &json!({"op": "aim_people", "aim": id}));
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        (RefusalCode::Invalid, "this op needs `people`")
+    );
+    let unknown = json!({"op": "aim_people", "aim": 99, "people": ["person-a"]});
+    let refused = aim_refused(&socket, &unknown);
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        (RefusalCode::NotFound, "no goal 99")
+    );
+    assert_eq!(store_bytes(&scratch), before);
+}
+
+#[test]
+fn aims_heads_answers_the_goals_linked_to_any_of_the_given_people() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let mut linked = |state: State, people: Option<&[&str]>| {
+        let id = goal(
+            &mut store,
+            "a synthetic visa is issued",
+            state,
+            None,
+            None,
+            0,
+        );
+        if let Some(people) = people {
+            let ids: Vec<String> = people.iter().map(|p| (*p).to_owned()).collect();
+            store.set_people(id, &ids).unwrap();
+        }
+        id
+    };
+    let first = linked(State::Open, Some(&["person-a"]));
+    let closed = linked(State::Done, Some(&["person-b"]));
+    let both = linked(State::Open, Some(&["person-b", "person-c"]));
+    linked(State::Open, Some(&[]));
+    linked(State::Open, None);
+    let found = |people: Value, state: Option<&str>| {
+        let mut request = json!({"op": "aims_heads", "people": people});
+        if let Some(state) = state {
+            request["state"] = json!(state);
+        }
+        let heads: Value = aim_ok(&socket, &request);
+        assert_eq!(heads["cut"], json!(false), "{request}");
+        head_ids(&heads)
+    };
+    assert_eq!(found(json!(["person-a"]), None), [first]);
+    assert_eq!(found(json!(["person-c", "person-b"]), None), [both, closed]);
+    let everyone = json!(["person-a", "person-b", "person-x"]);
+    assert_eq!(found(everyone.clone(), None), [both, closed, first]);
+    assert_eq!(found(everyone.clone(), Some("open")), [both, first]);
+    assert!(found(everyone, Some("draft")).is_empty());
+    assert!(found(json!([]), None).is_empty());
+    let mut merged = entities(MAX_PEOPLE_ASKED);
+    "person-a".clone_into(&mut merged[MAX_PEOPLE_ASKED - 1]);
+    assert_eq!(found(json!(merged), None), [first]);
+
+    for people in [
+        json!(["person-a", ""]),
+        json!(["x".repeat(MAX_ENTITY + 1)]),
+        json!(entities(MAX_PEOPLE_ASKED + 1)),
+    ] {
+        let request = json!({"op": "aims_heads", "people": people});
+        let refused = aim_refused(&socket, &request);
+        assert_eq!(refused.code, RefusalCode::Invalid, "{request}");
+    }
+}
+
+#[test]
+fn the_goals_of_a_person_past_the_newest_200_are_cut_and_goals_of_others_do_not_count() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let people = ["person-a".to_owned()];
+    let gist = "a synthetic parcel is collected";
+    let mut newest = Vec::new();
+    for n in 0..=MAX_LISTED {
+        let state = if n == 0 { State::Done } else { State::Open };
+        let id = goal(&mut store, gist, state, None, None, 0);
+        store.set_people(id, &people).unwrap();
+        newest.insert(0, id);
+    }
+    goal(&mut store, gist, State::Open, None, None, 0);
+    let heads: Value = aim_ok(&socket, &json!({"op": "aims_heads", "people": people}));
+    assert_eq!(
+        (head_ids(&heads), &heads["cut"]),
+        (newest[..MAX_LISTED].to_vec(), &json!(true))
+    );
+    let open = json!({"op": "aims_heads", "people": people, "state": "open"});
+    let heads: Value = aim_ok(&socket, &open);
+    assert_eq!(
+        (head_ids(&heads), &heads["cut"]),
+        (newest[..MAX_LISTED].to_vec(), &json!(false))
+    );
+}
+
+#[test]
+fn the_goals_whose_people_were_never_looked_for_are_read_page_by_page() {
+    let scratch = Scratch::new();
+    let (socket, mut store) = aim_socket(&scratch, JOURNAL_LIMIT);
+    let mut newest = Vec::new();
+    for n in 0..MAX_LISTED + 4 {
+        let state = if n % 2 == 0 { State::Open } else { State::Done };
+        let gist = format!("a synthetic crate {n} is shipped");
+        newest.insert(0, goal(&mut store, &gist, state, None, None, 0));
+    }
+    store.set_people(newest.remove(1), &[]).unwrap();
+    let found = ["person-a".to_owned()];
+    let last = newest.len() - 1;
+    store.set_people(newest.remove(last), &found).unwrap();
+
+    let page: Value = aim_ok(&socket, &json!({"op": "aims_people_pending"}));
+    let ids = head_ids(&page);
+    assert_eq!(
+        (ids.as_slice(), &page["cut"]),
+        (&newest[..MAX_LISTED], &json!(true))
+    );
+    assert_eq!(page["aims"][0].get("people"), None);
+    let next = json!({"op": "aims_people_pending", "aim": ids[MAX_LISTED - 1]});
+    let page: Value = aim_ok(&socket, &next);
+    assert_eq!(
+        (head_ids(&page).as_slice(), &page["cut"]),
+        (&newest[MAX_LISTED..], &json!(false))
+    );
 }

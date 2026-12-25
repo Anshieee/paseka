@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use common::inbox::{inbox_event, serve_inbox};
 use common::{
-    AIM_AT, DAY, Scratch, aim, aim_host, cause, entry, mail, offered_aim, stage_goal_gap,
+    AIM_AT, DAY, Scratch, aim, aim_host, cause, entry, goal, mail, offered_aim, stage_goal_gap,
     turned_on_before_today,
 };
 use paseka_contracts::generated::c12::RefusalCode;
@@ -1127,4 +1127,43 @@ fn a_done_goal_that_is_never_reported_has_its_history_read_at_most_once() {
         .unwrap();
     let (_, goal) = offered_aim(&host, t + 64 * 60);
     assert_eq!((goal.id, goal.why), (parcel, AimWhy::Due));
+}
+
+#[test]
+fn setting_a_goals_people_changes_neither_today_nor_its_reminders() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let own = Some(("call the synthetic bank", Who::Owner));
+    let waited = Some(("the synthetic office replies", Who::ThirdParty));
+    let gist = "a synthetic account is open";
+    let mine = goal(&mut store, gist, State::Open, None, own, 0);
+    let gist = "a synthetic permit is issued";
+    let theirs = goal(&mut store, gist, State::Open, None, waited, 0);
+    assert_eq!(
+        host.goals_context(t + HOUR, "en").none,
+        Some(GoalsNone::NoGaps)
+    );
+    let today = host.aims_today(t + 2 * HOUR).unwrap();
+    assert_eq!(today.len(), 1);
+    let goals = [mine, theirs].map(|id| store.get(id).unwrap());
+
+    let people = ["person-a".to_owned()];
+    for id in [mine, theirs] {
+        host.aim_people(id, &people).unwrap();
+    }
+    assert_eq!(host.aims_today(t + 2 * HOUR).unwrap(), today);
+    assert_eq!(
+        host.goals_context(t + 2 * HOUR, "en").none,
+        Some(GoalsNone::NoGaps),
+        "no news for a step of someone else, no new step of the user"
+    );
+    for before in goals {
+        let after = store.get(before.id).unwrap();
+        assert_eq!(after.people.as_deref(), Some(&people[..]));
+        assert_eq!((after.revision, after.journal), (1, before.journal));
+        assert_eq!(store.history(before.id).unwrap().len(), 1);
+    }
+    let (_, reminded) = offered_aim(&host, t + DAY);
+    assert_eq!((reminded.id, reminded.why), (mine, AimWhy::Step));
 }

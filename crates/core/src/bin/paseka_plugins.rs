@@ -354,6 +354,7 @@ fn console_request(op: ClientOp, plugin: Option<&str>, enabled: Option<bool>) ->
         goal: None,
         edit: None,
         entry: None,
+        people: None,
     }
 }
 

@@ -406,6 +406,7 @@ mod tests {
             state,
             revision: 1,
             created_at: 1,
+            people: None,
             journal: Vec::new(),
         }
     }
