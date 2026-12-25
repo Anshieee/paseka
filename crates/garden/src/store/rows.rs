@@ -118,16 +118,16 @@ pub(super) fn encode_vector(v: &[f32]) -> Vec<u8> {
 }
 
 pub(super) fn decode_vector(b: &[u8]) -> Option<Vec<f32>> {
-    if !b.len().is_multiple_of(4) {
-        return None;
-    }
-    Some(
-        b.as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect(),
-    )
+    let mut v = Vec::with_capacity(b.len() / 4);
+    decode_vector_into(b, &mut v).then_some(v)
+}
+
+/// Makes `v` the vector stored as `b`; false when `b` is none.
+pub(super) fn decode_vector_into(b: &[u8], v: &mut Vec<f32>) -> bool {
+    v.clear();
+    let (values, rest) = b.as_chunks::<4>();
+    v.extend(values.iter().map(|c| f32::from_le_bytes(*c)));
+    rest.is_empty()
 }
 
 pub(super) fn source_kind_str(k: SourceKind) -> &'static str {
