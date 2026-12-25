@@ -53,7 +53,7 @@
     },
     "PluginClass": {
       "type": "string",
-      "description": "Where the dashboard offers it: `product` on the Functions page, `developer` on the Developers page, `connector` among the connectors (ADR-0160, ADR-0167): a data source with one or more `[[writes]]` and no tab view, a `[[schedule]]` with `evening = true`, `[goals]`, `[[uses]]` or `[[reads]]`.",
+      "description": "Where the dashboard offers it: `product` on the page Plugins, `developer` in that page's block \"For developers\", `connector` in Settings → Connectors (ADR-0160, ADR-0167): a data source with one or more `[[writes]]` and no `web` view, a `[[schedule]]` with `evening = true`, `[goals]`, `[[uses]]` or `[[reads]]`.",
       "enum": [
         "product",
         "developer",
@@ -456,6 +456,31 @@
         "open"
       ]
     },
+    "DayGoal": {
+      "type": "object",
+      "description": "The goal in force on a day, the one its `state` is judged by; a goal the owner changes shows on each day the one that held then. It has `min`, `max` or both, in the layer's unit, each rounded as the day's `value` is. The state is judged by the plugin alone: a rounded value may equal a bound the day missed.",
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "minProperties": 2,
+      "properties": {
+        "min": {
+          "type": "number",
+          "description": "The lower bound: the day reaches the goal at or above it."
+        },
+        "max": {
+          "type": "number",
+          "description": "The upper bound: the day keeps the goal at or below it."
+        },
+        "text": {
+          "type": "string",
+          "description": "The goal as the owner reads it in the asked language, without the unit, such as `1800–2200`, `≥8:00` or `≤81.5`.",
+          "minLength": 1,
+          "maxLength": 32
+        }
+      }
+    },
     "DayCell": {
       "type": "object",
       "description": "One day of a layer.",
@@ -479,6 +504,10 @@
           "type": "string",
           "description": "The value as the owner reads it, such as `7:05` or `81,6`; the dashboard shows it instead of the bare value.",
           "maxLength": 32
+        },
+        "goal": {
+          "$ref": "#/$defs/DayGoal",
+          "description": "The goal in force on this day, also on a day without data; absent when none was in force and on a day after today."
         },
         "lines": {
           "type": "array",
@@ -2092,7 +2121,7 @@
     },
     "ComponentType": {
       "type": "string",
-      "description": "The fixed component set; a theme styles each, a plugin cannot add one (it proposes it to C12).",
+      "description": "The fixed component set; the dashboard's one look styles each, a plugin cannot add one (it proposes it to C12).",
       "enum": [
         "stat",
         "ledger",
@@ -2108,7 +2137,7 @@
     },
     "ViewKind": {
       "type": "string",
-      "description": "`web` is the tab, `card` the Mini App card (at most three `stat` and one `waiting`), `settings` the form of the plugin's own data on its page in Settings → Plugins.",
+      "description": "`web` is the plugin's own page, opened from the page Plugins, `card` the Mini App card (at most three `stat` and one `waiting`), `settings` the form of the plugin's own data on its page in Settings → Plugins.",
       "enum": [
         "web",
         "card",
@@ -2379,7 +2408,7 @@
     },
     "Tone": {
       "type": "string",
-      "description": "The colour of a mark of a `cards` item, each theme's own: `good` (in order, done), `warn` (in progress, soon), `bad` (missing, blocked, overdue), `neutral` (no judgement).",
+      "description": "The colour of a mark of a `cards` item in the dashboard's one look: `good` (in order, done), `warn` (in progress, soon), `bad` (missing, blocked, overdue), `neutral` (no judgement).",
       "enum": [
         "good",
         "warn",

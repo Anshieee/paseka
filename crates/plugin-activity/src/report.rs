@@ -216,15 +216,22 @@ pub fn evening(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Done, Fai
     })
 }
 
+/// The shown bounds of a goal as the owner reads them: `40–90`, `≥40`, `≤90`; none without one.
+pub fn bounds_text(min: Option<&str>, max: Option<&str>) -> Option<String> {
+    match (min, max) {
+        (Some(min), Some(max)) => Some(format!("{min}–{max}")),
+        (Some(min), None) => Some(format!("≥{min}")),
+        (None, Some(max)) => Some(format!("≤{max}")),
+        (None, None) => None,
+    }
+}
+
 /// A judged goal as the evening reads it: `Push-ups, day: 35 times (40–90)`.
 fn goal_line(j: &Judged, ctx: &Ctx) -> String {
     let shown = |milli| amount::shown(milli, ctx.ru);
-    let bounds = match (j.goal.min, j.goal.max) {
-        (Some(min), Some(max)) => format!(" ({}–{})", shown(min), shown(max)),
-        (Some(min), None) => format!(" (≥{})", shown(min)),
-        (None, Some(max)) => format!(" (≤{})", shown(max)),
-        (None, None) => String::new(),
-    };
+    let (min, max) = (j.goal.min.map(shown), j.goal.max.map(shown));
+    let bounds = bounds_text(min.as_deref(), max.as_deref())
+        .map_or_else(String::new, |text| format!(" ({text})"));
     format!(
         "{}: {} {}{bounds}",
         title(j, ctx),

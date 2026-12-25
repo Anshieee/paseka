@@ -1,4 +1,4 @@
-//! The plugin's days of C12 1.2.0 (ADR-0187): the layer `food`, each day's energy judged against
+//! The plugin's days of C12 1.4.0 (ADR-0187): the layer `food`, each day's energy judged against
 //! the energy target in force that day exactly as `nutrition_period` judges it, so the shared
 //! calendar and the plugin's own week never disagree.
 
@@ -7,9 +7,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::meal::day_totals;
-use crate::report::{shown, stats, targets};
+use crate::report::{bounds_text, shown, stats, targets};
 use crate::time;
 use crate::tools::{Ctx, Fail, invalid};
+use crate::values::Target;
 
 /// The most days one call covers: a month grid of six weeks.
 const MOST_DAYS: i64 = 42;
@@ -80,13 +81,39 @@ impl Tally {
     }
 }
 
+/// C12 `DayGoal` of the energy `target`, its bounds in whole kilocalories as the day's value is;
+/// none when it bounds nothing.
+fn goal(target: Target) -> Option<Value> {
+    let whole = |bound: Option<f64>| bound.map(|b| shown(b, 0));
+    let (min, max) = (whole(target.min), whole(target.max));
+    let text = bounds_text(min, max)?;
+    let mut out = Map::new();
+    if let Some(min) = min {
+        out.insert("min".to_owned(), json!(min));
+    }
+    if let Some(max) = max {
+        out.insert("max".to_owned(), json!(max));
+    }
+    out.insert("text".to_owned(), Value::String(text));
+    Some(Value::Object(out))
+}
+
 /// C12 `DayCell`.
-fn cell(day: &str, state: &str, value: Option<f64>, lines: &[String]) -> Value {
+fn cell(
+    day: &str,
+    state: &str,
+    value: Option<f64>,
+    goal: Option<Value>,
+    lines: &[String],
+) -> Value {
     let mut out = Map::new();
     out.insert("day".to_owned(), json!(day));
     out.insert("state".to_owned(), json!(state));
     if let Some(v) = value {
         out.insert("value".to_owned(), json!(v));
+    }
+    if let Some(goal) = goal {
+        out.insert("goal".to_owned(), goal);
     }
     if !lines.is_empty() {
         out.insert("lines".to_owned(), json!(lines));
@@ -154,25 +181,31 @@ fn food_lines(ctx: &Ctx, judged: &Value, meals: u32, state: &str) -> Vec<String>
 /// `nutrition_days`: C12 `Days` of `from` to `to` with the one layer `food`. A day without a meal
 /// is `no_data`, a day after `today` too; a finished day is `met` when its energy is met and
 /// `missed` when it is over or under the target it had, and `open` when no energy target was in
-/// force or its total is not complete; today, while it runs, is `open`. The total counts the
-/// finished days only.
+/// force or its total is not complete; today, while it runs, is `open`. Every day up to today
+/// carries the energy target in force on it as its goal. The total counts the finished days only.
 pub(crate) fn days(conn: &Connection, ctx: &Ctx, args: &DaysArgs) -> Result<Value, Fail> {
     let (from, to, today) = range(args)?;
     let mut cells = Vec::new();
     let mut tally = Tally::default();
     for n in from..=to {
         let day = time::date(n);
+        if n > today {
+            cells.push(cell(&day, "no_data", None, None, &[]));
+            continue;
+        }
+        let targets = targets(ctx, &day);
+        let goal = targets.get("energy_kcal").copied().and_then(goal);
         let meals: u32 = conn.query_row(
             "SELECT COUNT(*) FROM meal WHERE day = ?1",
             params![day],
             |r| r.get(0),
         )?;
-        if n > today || meals == 0 {
-            cells.push(cell(&day, "no_data", None, &[]));
+        if meals == 0 {
+            cells.push(cell(&day, "no_data", None, goal, &[]));
             continue;
         }
         let (totals, _) = day_totals(conn, &day)?;
-        let judged = stats(&totals, &targets(ctx, &day));
+        let judged = stats(&totals, &targets);
         let energy = &judged["energy_kcal"];
         let value = energy["value"].as_f64().map(|v| shown(v, 0));
         let state = if n == today {
@@ -194,7 +227,7 @@ pub(crate) fn days(conn: &Connection, ctx: &Ctx, args: &DaysArgs) -> Result<Valu
             tally.add(counted, state);
         }
         let lines = food_lines(ctx, &judged, meals, state);
-        cells.push(cell(&day, state, value, &lines));
+        cells.push(cell(&day, state, value, goal, &lines));
     }
     Ok(json!({
         "from": args.from,

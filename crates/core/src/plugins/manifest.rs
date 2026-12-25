@@ -18,7 +18,7 @@ use super::host::data;
 use super::layer::Schema;
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "1.2.0";
+pub const CONTRACT: &str = "1.4.0";
 /// The `(major, minor)` of the C12 version before [`CONTRACT`] whose packages are still accepted.
 /// None: the window of C12 0.5 after the break of 1.0.0 closed with v0.1.0 (ADR-0177 section 2).
 pub const PREVIOUS: Option<(u64, u64)> = None;

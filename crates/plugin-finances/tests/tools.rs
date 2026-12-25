@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use paseka_contracts::generated::c12::{
-    Context, ContextLang, Op, RefusalCode, Request, RequestFace, RequestType, Response,
+    Context, ContextLang, DatedValue, Op, RefusalCode, Request, RequestFace, RequestType, Response,
 };
 use paseka_plugin_finances::{handle, time};
 use serde_json::{Map, Value, json};
@@ -1295,6 +1295,63 @@ fn day_states(days: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The goals of a layer's cells, in day order; `null` on a day without one.
+fn day_goals(layer: &Value) -> Vec<Value> {
+    layer["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["goal"].clone())
+        .collect()
+}
+
+/// The value of the dated setting `key` from the day `from`.
+fn dated(key: &str, from: &str, value: &str) -> DatedValue {
+    DatedValue {
+        key: key.to_owned(),
+        valid_from: from.to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+#[test]
+fn each_day_up_to_today_names_the_budget_it_had() {
+    let store = Store::with_lang("days-goal", ContextLang::En);
+    for day in ["2026-01-12", "2026-01-13", "2026-01-15"] {
+        store.ok(
+            "finances_log",
+            spent(&format!("{day} 08:00"), "40", "groceries"),
+        );
+    }
+    let mut request = store.request(
+        Op::Call,
+        Some("finances_days"),
+        json!({"from": "2026-01-12", "to": "2026-01-16", "today": "2026-01-15"}),
+    );
+    request.dated = Some(vec![
+        dated("daily_budget", "2026-01-13", "1250"),
+        dated("daily_budget", "2026-01-14", "30.60"),
+    ]);
+    let response = handle(&request);
+    assert!(response.ok, "{:?}", response.refusal);
+    let days = response.result.unwrap();
+    assert_eq!(
+        day_states(&days),
+        ["open", "met", "no_data", "open", "no_data"]
+    );
+    let lower = json!({"max": 31, "text": "≤31"});
+    assert_eq!(
+        day_goals(&days["layers"][0]),
+        [
+            Value::Null,
+            json!({"max": 1250, "text": "≤1,250"}),
+            lower.clone(),
+            lower,
+            Value::Null
+        ]
+    );
+}
+
 #[test]
 fn the_days_judge_each_finished_days_expenses_against_the_budget_without_today() {
     let mut store = Store::with_lang("days-week", ContextLang::En);
@@ -1351,12 +1408,19 @@ fn the_days_judge_each_finished_days_expenses_against_the_budget_without_today()
     assert_eq!(
         cells[0],
         json!({"day": "2026-01-11", "state": "met", "value": 30, "text": "30",
-               "lines": ["groceries 20, eating out 10"]})
+               "goal": {"max": 50, "text": "≤50"}, "lines": ["groceries 20, eating out 10"]})
     );
     assert_eq!(cells[1]["value"], json!(474));
     assert_eq!(cells[1]["lines"], json!(["home 450, groceries 24"]));
-    assert_eq!(cells[2], json!({"day": "2026-01-13", "state": "no_data"}));
-    assert_eq!(cells[3], json!({"day": "2026-01-14", "state": "no_data"}));
+    let goal = json!({"max": 50, "text": "≤50"});
+    assert_eq!(
+        cells[2],
+        json!({"day": "2026-01-13", "state": "no_data", "goal": goal})
+    );
+    assert_eq!(
+        cells[3],
+        json!({"day": "2026-01-14", "state": "no_data", "goal": goal})
+    );
     // Today is over the budget already, yet it runs: open, and out of the total.
     assert_eq!(cells[4]["value"], json!(120));
     assert_eq!(cells[5], json!({"day": "2026-01-16", "state": "no_data"}));
@@ -1386,6 +1450,7 @@ fn a_day_without_a_budget_is_open_and_not_judged() {
         json!({"from": "2026-01-14", "to": "2026-01-15", "today": "2026-01-15"}),
     );
     assert_eq!(day_states(&days), [json!("open"), json!("no_data")]);
+    assert_eq!(day_goals(&days["layers"][0]), vec![Value::Null; 2]);
     assert_eq!(
         days["layers"][0]["total"],
         json!({"sum": 37, "sum_text": "37", "average": 37, "average_text": "37",

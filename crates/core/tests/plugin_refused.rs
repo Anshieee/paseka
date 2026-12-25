@@ -266,7 +266,7 @@ fn under_contract(contract: &str) -> String {
 #[test]
 fn check_refuses_another_contract_version_naming_both() {
     let scratch = Scratch::new();
-    for contract in ["1.3.0", "2.0.0", "0.5.0"] {
+    for contract in ["1.5.0", "2.0.0", "0.5.0"] {
         let package = folder(&scratch, "package", &under_contract(contract));
         let checked = console(&["check", package.to_str().unwrap()]);
         assert_eq!(checked.status.code(), Some(1), "{contract}");

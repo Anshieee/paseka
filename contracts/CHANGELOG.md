@@ -6,6 +6,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 1.4.0
+- A plugin's day names its goal (additive, ADR-0187). `DayCell` gains the optional `goal`, a
+  `DayGoal`: the bounds `min` and `max`, at least one of them, in the layer's unit and rounded as
+  the day's `value` is, and the `text` the owner reads (1 to 32 characters). It is the goal in
+  force on that day, given on a day without data too and absent when none was in force. A plugin
+  that sends it needs a host of 1.4.0: declare `contract = "1.4.0"`. The descriptions of
+  `PluginClass`, `ComponentType`, `ViewKind` and `Tone` name the dashboard's one look and its page
+  Plugins. No existing field changes meaning. Fixtures `Days.goals`, `DayGoal.range`,
+  `DayGoal.no_bound`, `DayGoal.missing_text`, `DayGoal.empty_text`, `DayGoal.long_text` and
+  `DayCell.goal_number`.
+
 ## C7 0.28.0
 - New methods `summary_take` and `summary_done` (additive, ADR-0199 section 7). `SummaryTakeRequest`
   (`min_facts`, the optional `limit`, at most 100, and `skip`) is answered by `SummaryTakeResponse`:
