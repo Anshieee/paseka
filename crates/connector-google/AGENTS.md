@@ -18,6 +18,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - No message text, subject, event content or Google error message reaches an error, stderr or
   an item's cursor; errors name the call and the HTTP and Google status words, or carry the broker's
   message, which holds no secret.
+- An item's `at` and bytes are the same on every listing of the same version: the runner tells
+  versions apart by them. A time the connector gives itself is kept in `data_dir` first (`times`).
 - Test builders live only in `tests/common/mod.rs`.
 - Dependencies are `paseka-contracts`, `serde_json`, `rustix`, `listenfd`, `paseka-stash` and
   `paseka-civil` (ADR-0191, ADR-0192); a new one needs an ADR.

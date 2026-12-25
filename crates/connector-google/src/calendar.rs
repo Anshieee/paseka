@@ -2,20 +2,22 @@
 //! that changed since the cursor, cancelled ones included, each put as one C11 item, at most the
 //! request's `limit` a run. It reads with the registry's operation `calendar.events.list` through
 //! the broker: a full listing of the last 30 days, then Calendar's incremental sync from the sync
-//! token the listing ends with. An expired token starts one full listing again.
+//! token the listing ends with. An expired token starts one full listing again. A cancellation
+//! listed without its time or start is completed with `calendar.events.get`.
 
+use std::borrow::Cow;
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use paseka_civil::{civil_from_days, days_from_civil, month_len};
 use paseka_contracts::generated::c11::{Error, ErrorCode, Item, Request};
 use paseka_stash::oauth::form;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::b64;
 use crate::broker::{Broker, Response, json, unusable};
 use crate::stdio::{self, Out, fail};
+use crate::times::{Times, now};
 
 /// The Calendar API's host.
 pub const HOST: &str = "www.googleapis.com";
@@ -46,6 +48,7 @@ fn run(request: &Request, out: &mut Out<impl Write>) -> Result<Option<String>, E
         Some(text) => Cursor::parse(text)?,
         None => Cursor::full()?,
     };
+    let mut times = Times::open(&request.data_dir)?;
     let mut broker = Broker::take()?;
     let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
     let (mut put, mut relisted) = (0, false);
@@ -70,7 +73,7 @@ fn run(request: &Request, out: &mut Out<impl Write>) -> Result<Option<String>, E
         };
         for event in page.events.iter().skip(at.done).take(limit - put) {
             at.done += 1;
-            out.item(item(event)?, at.text())?;
+            out.item(item(&mut broker, &mut times, event)?, at.text())?;
             put += 1;
         }
         if at.done < page.events.len() {
@@ -115,11 +118,8 @@ struct Cursor {
 impl Cursor {
     /// The start of a full listing of the last 30 days.
     fn full() -> Result<Self, Error> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|now| i64::try_from(now.as_secs()).ok())
-            .ok_or_else(|| fail(ErrorCode::Internal, "the clock is before 1970"))?;
+        let now = i64::try_from(now()?.as_secs())
+            .map_err(|e| fail(ErrorCode::Internal, format!("the clock: {e}")))?;
         Ok(Self {
             list: List::Full(rfc3339(now - WINDOW)),
             page: None,
@@ -226,31 +226,79 @@ fn token(answer: &Value, key: &str) -> Result<Option<String>, Error> {
     }
 }
 
-/// The item of `event`: its id, update time, organizer, text and JSON.
-fn item(event: &Value) -> Result<Item, Error> {
+/// The item of `event`: its id, update time, organizer, text and JSON as listed. A cancellation
+/// without its time or start takes what it lacks from [`completed`], and its time from `times`
+/// when it was listed without one.
+fn item(broker: &mut Broker, times: &mut Times, event: &Value) -> Result<Item, Error> {
     let id = event["id"]
         .as_str()
         .filter(|id| is_event_id(id))
         .ok_or_else(|| unusable(LIST, "an event has no usable id"))?;
-    let at = match event.get("updated") {
-        None => None,
-        Some(updated) => Some(
-            updated
-                .as_str()
-                .and_then(seconds)
-                .ok_or_else(|| unusable(&format!("event {id}"), "updated is not a time"))?,
-        ),
-    };
-    let bytes = serde_json::to_vec(event)
+    let listed = serde_json::to_string(event)
         .map_err(|e| fail(ErrorCode::Internal, format!("event {id}: {e}")))?;
+    let at = updated(event, id)?;
+    let cancelled = event["status"] == "cancelled";
+    let full = if cancelled && (at.is_none() || event.get("start").is_none()) {
+        Cow::Owned(completed(broker, id, event))
+    } else {
+        Cow::Borrowed(event)
+    };
+    let at = match at {
+        None if cancelled => Some(times.settle(&listed, updated(&full, id)?)?),
+        at => at,
+    };
     Ok(Item {
         external_id: id.to_owned(),
-        who: organizer(event),
+        who: organizer(&full),
         at,
         kind: KIND.to_owned(),
-        text: text(event),
-        bytes_b64: b64::encode(&bytes),
+        text: text(&full),
+        bytes_b64: b64::encode(listed.as_bytes()),
     })
+}
+
+/// The time the event `id` was updated at, when `event` has one.
+fn updated(event: &Value, id: &str) -> Result<Option<f64>, Error> {
+    let Some(updated) = event.get("updated") else {
+        return Ok(None);
+    };
+    (updated.as_str().and_then(seconds))
+        .map(Some)
+        .ok_or_else(|| unusable(&format!("event {id}"), "updated is not a time"))
+}
+
+/// The cancellation `event` with the fields it lacks from `calendar.events.get`; as it is, with a
+/// line on stderr, when that lookup fails.
+fn completed(broker: &mut Broker, id: &str, event: &Value) -> Value {
+    let mut full = event.clone();
+    match looked_up(broker, id) {
+        Ok(found) => {
+            if let Some(fields) = full.as_object_mut() {
+                for (key, value) in found {
+                    fields.entry(key).or_insert(value);
+                }
+            }
+        }
+        Err(error) => eprintln!(
+            "paseka-connector-calendar: {}: the cancellation is put as listed",
+            error.message
+        ),
+    }
+    full
+}
+
+/// The fields of the cancelled event `id` that `calendar.events.get` answers. An event no longer
+/// cancelled is an error: its time is that of a later version, which the sync lists itself.
+fn looked_up(broker: &mut Broker, id: &str) -> Result<Map<String, Value>, Error> {
+    let what = format!("the lookup of event {id}");
+    let found = json(broker.call("GET", HOST, &format!("{EVENTS}/{id}")), &what)?;
+    updated(&found, id)?;
+    match found {
+        Value::Object(fields) if fields.get("status").is_some_and(|s| s == "cancelled") => {
+            Ok(fields)
+        }
+        _ => Err(unusable(&what, "the answer is not a cancelled event")),
+    }
 }
 
 /// Whether `id` is an event id: ASCII letters, digits, `_` and `-`, at most 512 bytes.
@@ -271,8 +319,9 @@ fn organizer(event: &Value) -> Option<String> {
     }
 }
 
-/// The text of `event`: its title, `Cancelled: ` before it when it is cancelled, its start and
-/// end, its location, then an empty line and its description.
+/// The text of `event`: its title, `Cancelled: ` before it when it is cancelled, its start, or the
+/// original start of an occurrence listed without one, and end, its location, then an empty line
+/// and its description.
 fn text(event: &Value) -> String {
     let field = |key: &str| event[key].as_str().map(str::trim).filter(|v| !v.is_empty());
     let when = |key: &str| {
@@ -287,7 +336,8 @@ fn text(event: &Value) -> String {
         (false, Some(title)) => lines.push(title.to_owned()),
         (false, None) => {}
     }
-    match (when("start"), when("end")) {
+    let start = when("start").or_else(|| when("originalStartTime"));
+    match (start, when("end")) {
         (Some(start), Some(end)) => lines.push(format!("{start} to {end}")),
         (Some(start), None) => lines.push(start.to_owned()),
         (None, _) => {}

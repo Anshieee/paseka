@@ -1,18 +1,18 @@
 //! `paseka-connector-calendar` over its C11 stdio seam against a fake Calendar behind a fake
 //! broker: a first full listing over pages, the item of an event, a rerun with nothing new, the
-//! bound of `limit` and a resumed run, an expired sync token, cancelled events, an event over the
-//! line cap, and the `error` line of each failure.
+//! bound of `limit` and a resumed run, an expired sync token, cancelled events with and without the
+//! answer of their lookup, an event over the line cap, and the `error` line of each failure.
 
 mod common;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use common::{
-    Calendar, EVENT_LIST, Event, base64, big_event, cancelled, deleted, event, events, request,
-    rfc3339, run, run_with,
+    Calendar, EVENT_LIST, Event, base64, big_event, cancelled, cancelled_occurrence, deleted,
+    event, events, request, rfc3339, run, run_with,
 };
 use paseka_contracts::generated::c11::{BrokerCallError, ErrorCode};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The seconds since 1970.
 fn now() -> i64 {
@@ -198,8 +198,11 @@ fn a_cancelled_or_deleted_event_is_put_as_cancelled() {
     let calendar = Calendar::new(events(2))
         .change(off.clone())
         .change(gone.clone());
+    let before = now();
     let run = run(&calendar, &request(Some("sync sync-2 - 0"), 100));
     assert_eq!(put_ids(&run.put()), ["evt0001", "evt0002"]);
+    let seen = run.items()[1]["at"].clone();
+    assert_given_since(before, &seen);
     assert_eq!(
         run.items(),
         [
@@ -216,6 +219,7 @@ fn a_cancelled_or_deleted_event_is_put_as_cancelled() {
             json!({
                 "type": "item",
                 "external_id": "evt0002",
+                "at": seen,
                 "kind": "application/json",
                 "text": "Cancelled",
                 "bytes_b64": base64(gone.json.to_string().as_bytes(), false),
@@ -223,6 +227,88 @@ fn a_cancelled_or_deleted_event_is_put_as_cancelled() {
         ]
     );
     assert_eq!(run.done(), Some("sync sync-4 - 0"));
+}
+
+/// Asserts that `at` is a time the run gave between `before` and now.
+fn assert_given_since(before: i64, at: &Value) {
+    let given: i64 = at.to_string().trim_end_matches(".0").parse().expect("at");
+    assert!(before <= given && given <= now(), "{given}");
+}
+
+#[test]
+fn a_bare_cancellation_takes_its_title_and_times_from_the_lookup_and_keeps_its_bytes() {
+    let (listed, found) = (deleted(1), cancelled(1));
+    let calendar = Calendar::new(events(1))
+        .change(listed.clone())
+        .lookup_answer(200, &found.json);
+    let run = run(&calendar, &request(Some("sync sync-1 - 0"), 100));
+    assert_eq!(
+        run.items(),
+        [json!({
+            "type": "item",
+            "external_id": "evt0001",
+            "who": "Organizer 1 <organizer-1@example.test>",
+            "at": found.at,
+            "kind": "application/json",
+            "text": "Cancelled: Meeting 1\n2026-12-01T09:00:00Z to 2026-12-01T10:00:00Z\n\
+                     Room 1\n\nAgenda of meeting 1",
+            "bytes_b64": base64(listed.json.to_string().as_bytes(), false),
+        })]
+    );
+    assert_eq!(
+        run.calls,
+        [
+            format!("{EVENT_LIST}&syncToken=sync-1"),
+            "GET /calendar/v3/calendars/primary/events/evt0001".to_owned(),
+        ]
+    );
+    run.assert_holds_none_of(["Meeting 1"]);
+}
+
+#[test]
+fn a_cancelled_occurrence_whose_lookup_fails_is_put_with_its_original_start() {
+    let gone = cancelled_occurrence(1);
+    let listed = Calendar::new(vec![gone.clone(), event(2)]);
+    let mut untimed = cancelled(1).json;
+    untimed["updated"] = json!("yesterday");
+    let cases = [
+        listed.clone(),
+        listed.clone().lookup_answer(403, &json!({})),
+        listed.clone().lookup_answer(503, &json!({})),
+        listed.clone().lookup_answer(200, &json!([])),
+        listed.clone().lookup_answer(200, &untimed),
+        // Restored since the listing: its title and time belong to a later version.
+        listed.clone().lookup_answer(200, &event(1).json),
+        listed.refuse_lookup(BrokerCallError::Refused, "the caller may not"),
+    ];
+    for calendar in cases {
+        let before = now();
+        let run = run(&calendar, &request(None, 100));
+        assert_eq!(put_ids(&run.put()), [gone.id.as_str(), "evt0002"]);
+        let item = &run.items()[0];
+        assert_eq!(item["text"], "Cancelled\n2026-12-15T09:00:00Z");
+        assert_given_since(before, &item["at"]);
+        assert_eq!(run.done(), Some("sync sync-2 - 0"));
+        run.assert_holds_none_of(["Meeting 1"]);
+    }
+}
+
+#[test]
+fn a_cancellation_listed_again_keeps_the_time_it_got_first() {
+    let found = cancelled(1);
+    let missing = Calendar::new(vec![deleted(1)]);
+    let answered = missing.clone().lookup_answer(200, &found.json);
+    let at = |calendar: &Calendar, request: &Value| run(calendar, request).items()[0]["at"].clone();
+
+    let known = request(None, 100);
+    assert_eq!(at(&answered, &known), json!(found.at));
+    assert_eq!(at(&missing, &known), json!(found.at));
+
+    let before = now();
+    let unknown = request(None, 100);
+    let given = at(&missing, &unknown);
+    assert_given_since(before, &given);
+    assert_eq!(at(&answered, &unknown), given);
 }
 
 #[test]

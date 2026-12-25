@@ -60,7 +60,7 @@ use cursor::{STATE, State};
 use policy::Caller;
 use put::MAX_BODY;
 use stderr::{Launcher, Seen, Stderr};
-use stdio::{Event, MAX_LINE, Read};
+use stdio::{Event, MAX_EXTERNAL_ID, MAX_LINE, Read};
 
 /// Items per page the runner asks a connector for: its `Request.limit`.
 const LIMIT: u64 = 100;
@@ -891,9 +891,11 @@ struct Sink<'a> {
 }
 
 impl Sink<'_> {
-    /// Puts `item` under the run's source; an error ends the run `archive`.
+    /// Puts `item` under the run's source, once more under its [`version_id`] when the archive
+    /// holds its id with other bytes, and counts the last answer under the item's own id; an
+    /// error ends the run `archive`.
     fn deliver(&mut self, item: Item) -> Result<(), String> {
-        let request = PutRequest {
+        let mut request = PutRequest {
             source: self.source.to_owned(),
             external_id: item.external_id,
             who: item.who,
@@ -903,23 +905,37 @@ impl Sink<'_> {
             bytes_b64: item.bytes_b64,
         };
         let id = request.external_id.clone();
-        let len = put::body_len(&request).map_err(|e| format!("put {id:?}: {e}"))?;
-        if len > MAX_BODY {
-            self.tally.too_large_ids.push(id);
-            return Ok(());
+        let mut answer = self.put(&request)?;
+        if matches!(answer, Some(put::Answer::Conflict))
+            && let Some(version) = version_id(&id, request.at)
+        {
+            request.external_id = version;
+            answer = self.put(&request)?;
         }
-        match put::put(self.archive, self.uid, &request, len) {
-            Ok(put::Answer::Stored) => self.tally.stored += 1,
-            Ok(put::Answer::Duplicate) => self.tally.duplicate += 1,
-            Ok(put::Answer::Conflict) => {
+        match answer {
+            None => self.tally.too_large_ids.push(id),
+            Some(put::Answer::Stored) => self.tally.stored += 1,
+            Some(put::Answer::Duplicate) => self.tally.duplicate += 1,
+            Some(put::Answer::Conflict) => {
                 self.tally.conflict += 1;
                 if self.tally.conflict_ids.len() < MAX_CONFLICT_IDS {
                     self.tally.conflict_ids.push(id);
                 }
             }
-            Err(reason) => return Err(format!("put {id:?}: {reason}")),
         }
         Ok(())
+    }
+
+    /// The archive's answer to `request`; none when its body is over C10's bound and is not sent.
+    fn put(&self, request: &PutRequest) -> Result<Option<put::Answer>, String> {
+        let failed = |reason: String| format!("put {:?}: {reason}", request.external_id);
+        let len = put::body_len(request).map_err(failed)?;
+        if len > MAX_BODY {
+            return Ok(None);
+        }
+        put::put(self.archive, self.uid, request, len)
+            .map(Some)
+            .map_err(failed)
     }
 
     /// Stores `cursor`, which every item before it was answered for.
@@ -959,6 +975,14 @@ impl Sink<'_> {
         };
         handled.err().map(Stop::Archive)
     }
+}
+
+/// The id a later version of the item `id` is stored under, `<id>#<at>` with `at` in seconds since
+/// 1970; none without a time or past C11's bound of an id. Readers take what follows a `#` for no
+/// part of a path or a file name, so a version reads as its item does.
+fn version_id(id: &str, at: Option<f64>) -> Option<String> {
+    let version = format!("{id}#{}", at?);
+    (version.len() <= MAX_EXTERNAL_ID).then_some(version)
 }
 
 /// How reading stdout stopped.
