@@ -34,8 +34,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   without today" and "Average without today", and the averages, of finished days, are red when `under`.
   An average's title names its days (`averages_days`) and the goal it was judged against
   (`averages_goals`); the client computes no total and judges no goal itself. A day of the table is
-  a button that makes it the page's day. Four themes are four CSS files over the same DOM; a theme
-  never needs a change of `app.js` or `views.js`. Strings are in `i18n.js`, Russian and English.
+  a button that makes it the page's day. The look is one, dark: `base.css` alone, its
+  colours only the tokens of its `:root`, each text colour at least 4.5:1 on the surfaces it is used on. The
+  sections are on top: Today, Agents, Plugins (`#/functions`), Settings; the calendar is linked from Today, a
+  plugin's page from Plugins. Strings are in `i18n.js`, Russian and English.
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.
 - **Today and the calendar** (ADR-0187): `GET /api/days?from=&to=` asks the host's `days` (every enabled plugin's

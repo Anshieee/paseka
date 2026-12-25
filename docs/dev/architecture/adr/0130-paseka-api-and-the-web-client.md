@@ -10,9 +10,8 @@ Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections
 
 ADR-0126 section 5 gives the clients one HTTP backend, `paseka-api`, that holds no plugin logic:
 it checks the owner's session and passes the core's and the plugins' operations through. Section
-7 gives the clients a fixed set of view components that a theme styles; the owner's three design
-sketches (notebook, panel, calm list) become three themes of one client. The owner's dashboard
-decisions (2026-11-30) fix the pages: Home (done, waiting, next), Functions (a toggle per
+7 gives the clients a fixed set of view components. The owner's dashboard
+decisions (2026-11-30) fix the pages: Home (done, waiting, next), Plugins (a toggle per
 plugin, "the data stays"), Settings, Advanced (prompts with the verbatim warning
 `CHANGE AT YOUR OWN RISK QUALITY MAY DEGRADE`, whose Russian is `WARNING` in `i18n.js`, a diff with
 the factory text, "restore factory", "check after edit"), and nothing about tariffs, prices or payments.
@@ -136,14 +135,16 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 ### 5. The web client
 
 - Vanilla JS and CSS, no build step, no npm dependency, no CDN, no web font: `index.html`,
-  `app.js` (pages and routing), `views.js` (the component renderers), `i18n.js`, `base.css`,
-  `icon.svg` and the three themes `theme-tetrad.css` (notebook),
-  `theme-schitok.css` (panel), `theme-spisok.css` (calm list), under `crates/dashboard/src/web/`,
+  `app.js` (pages and routing), `views.js` (the component renderers), `calendar.js` (ADR-0187),
+  `i18n.js`, `base.css` and `icon.svg`, under `crates/dashboard/src/web/`,
   embedded as deflate streams made at build time (ADR-0196) and served with their sha256 as a
   strong `ETag`,
   `Cache-Control: no-cache` and a `Content-Security-Policy` of `default-src 'self'` (no inline
   script, no inline style attribute set by markup, no frame ancestors).
-- Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/settings/secretary`
+- The sections are on top: Today (`#/`) with the count of what waits, Agents, Plugins and Settings.
+  The calendar is linked from Today, the page of each plugin that is on, developer ones included,
+  from Plugins.
+- Hash routing: `#/` Today, `#/calendar` and `#/day/<day>` (ADR-0187), `#/agents`, `#/board` (section 8), `#/functions` (Plugins), `#/tab/<plugin>`, `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/settings/secretary`
   and `#/settings/secretary/<plugin>/<id>` (section 6; the former `#/advanced` paths redirect there), `#/login/<token>`.
 - A plugin tab is rendered only from its `views/web.json` spec through one renderer per C12
   component (`stat`, `ledger`, `matrix`, `series`, `list`, `waiting`, `form`, `catalogue`,
@@ -151,8 +152,10 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   (the word "unknown" only as its title), never `0`, and no state line for state `unknown`
   (the owner, 2026-12-01: the word was shown twice on an empty day). An unknown component type renders a line naming it, so a newer C12 does not break
   the page.
-- The theme is a client preference (`localStorage`), chosen on the Settings page; one DOM, the
-  theme only sets the look. UI strings are Russian and English, the install language by default,
+- The look is one, dark and dense: `base.css` holds it, with its colours as custom properties of
+  `:root`. There is no theme setting and no light mode. Text has a contrast of at least 4.5:1 (large
+  text 3:1), keyboard focus is visible on every control, and no page scrolls sideways: a wide table
+  scrolls inside its own box. UI strings are Russian and English, the install language by default,
   switchable on the Settings page for this browser.
 - The layout works from 360 px. Nothing in it names a tariff, a price or a payment; the
   "server" part shows only live facts of this install (host name, address, version) and no
@@ -166,7 +169,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   one line until opened, and a "show more" button; a `series` draws its metrics as small charts
   side by side. A plugin's form is on its own page of Settings (section 10), and the agents'
   board scrolls inside its columns, not the page. The measure is a
-  1440×900 screen in the default theme (tetrad and schitok); spisok is one column by design.
+  1440×900 screen.
   An `enum` setting with a single option is not shown: it is no choice (the owner, remark 7).
 
 ### 6. Prompts
@@ -198,7 +201,7 @@ section 1 removes the plugin prompts from this page; it keeps the core prompts o
 ### 8. The agents' board (amendment, 2026-11-30)
 
 The owner retires the old personal dashboard for this one, so its board of the hive's cards
-moves here as the tab "Agents board".
+moves here, as the section Agents (ADR-0187).
 
 - Source: the hive's own CLI `board --json` (`hive-py`, `api.board`), run as
   `hive_mcp.hive_command board --json` with `HIVE_CONFIG=hive_mcp.hive_config`, the two C9 keys
@@ -303,10 +306,10 @@ The owner (remark 9): a plugin's settings were drawn twice, on its tab (the view
 component) and on the Settings page, and every new plugin would repeat it. As in an editor's
 settings, they now have one place.
 
-- Settings has sub-tabs: General (`#/settings`: look, time, server, session), Plugins
+- Settings has sub-tabs: General (`#/settings`: this browser's language and calendar week, time, server, session), Plugins
   (`#/settings/plugins`) and, with qb, Models and subscriptions (section 9).
 - Plugins lists every installed plugin, product first, developer ones apart, each with its
-  switch (`toggle`, the same as on Functions) and a link to its page. `#/settings/plugins/<plugin>`
+  switch (`toggle`, the same as on the Plugins page) and a link to its page. `#/settings/plugins/<plugin>`
   is the only page that draws the plugin's form (C12 `settings` and `settings_set`, from the
   manifest's `[[setting]]`), unfolded, with the plugin's switch; a plugin that is off keeps its
   settings and the page says they act once it is on.
@@ -412,8 +415,8 @@ C12 1.1.0 adds them for every plugin, additively; no view written for one plugin
   whole width above the two columns, in the answer's order. The face holds the logo letter
   (`mark`, else the title's first letter, on a square whose hue comes from the title), the title,
   the status `chip`, the `progress` bar with `value/max`, the `due` date as a filled label with a
-  clock and the `badges`; each label has a `Tone` (`good`, `warn`, `bad`, `neutral`), styled by
-  the theme through `--tone-*`. `urgent` marks the card with the attention colour. The face is a
+  clock and the `badges`; each label has a `Tone` (`good`, `warn`, `bad`, `neutral`), each
+  with its colour. `urgent` marks the card with the attention colour. The face is a
   button: a tap opens the card across the whole grid with `steps` (numbered, each with a link out),
   the `checks` (tick, cross or question mark, with the state also as screen-reader text) and the
   `facts`, then the item's `url` and `copy`. Items with `archived: true` sit in a folded
@@ -428,9 +431,9 @@ C12 1.1.0 adds them for every plugin, additively; no view written for one plugin
 
 - The owner gets the dashboard on loopback; reaching it from a phone is an SSH tunnel or the
   owner's own reverse proxy with `api.url` set.
-- Every plugin gets the three themes and both languages without a line of client code, and a
+- Every plugin gets the look and both languages without a line of client code, and a
   plugin cannot ship script into the owner's session.
-- Until the host is up, every plugin page and the Functions page say the host is not reachable;
+- Until the host is up, every plugin page and the Plugins page say the host is not reachable;
   Settings and the session still work.
 
 ## Alternatives considered

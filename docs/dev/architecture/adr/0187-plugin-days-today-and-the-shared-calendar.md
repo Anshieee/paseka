@@ -8,8 +8,8 @@ Amended by: ADR-0190 (the core answers the layer `important` from the garden's d
 ## Context
 
 The dashboard's home is the agents' board: what the hive queued, did and failed (ADR-0130
-section 8). The owner wants it to show their own day instead, and chose variant A "Sheet" of the
-mockups of 2026-12-17 (issue #966): one calm column under a one-line summary, the day's tiles
+section 8). The owner wants it to show their own day instead, as in the
+mockups of 2026-12-17 (issue #966): under a one-line summary the day's tiles
 (food, steps, sleep, weight) coloured against their goals, the place of the goals (#668),
 "Waiting for you" and the day's meetings; beside it a shared calendar, a week matrix whose rows
 are layers (food, sport and steps, sleep, weight, finances, goals and deadlines, important days)
@@ -53,8 +53,8 @@ must compute nothing of a plugin's domain (`crates/api/AGENTS.md`).
    the new optional setting `daily_budget`). A layer without its goal set is `open` on a day with
    data, never judged by a default the owner did not choose.
 4. **The dashboard.** `GET /api/days?from=&to=` asks the host's `days` and passes its answer
-   unchanged. The navigation becomes Today, Calendar, Agents, the plugins' tabs and Settings.
-   Today (`#/`) is the date, the one-line summary, the four tiles of today's cells, the goals'
+   unchanged. The sections are on top: Today, Agents, Plugins and Settings; the calendar is linked
+   from Today and a plugin's page from Plugins. Today (`#/`) is the date, the one-line summary, the four tiles of today's cells, the goals'
    place (an empty state until #668 gives goals a source; it reads the `goals` layer of this
    contract), "Waiting for you" and today's meetings (an empty state until a calendar connector
    exists). Calendar (`#/calendar/week/<day>`, `#/calendar/month/<YYYY-MM>`) is the matrix and

@@ -27,8 +27,8 @@ Relates to: ADR-0002 (module classes), ADR-0016 (the engine loads no Hermes plug
   API; clients only show.** Each plugin gives a web tab and a Mini App card. Paseka is open
   source and self-hosted: no plans, prices or payment screens; the owner brings their own model
   subscription or keys through qb.
-- Three clickable dashboard sketches exist (fictional data). The owner kept all three as
-  **themes**: one structure of components, the theme only changes the look. The sketches
+- Three clickable dashboard sketches exist (fictional data). They share
+  one structure of components. The sketches
   flattened the functions (a plugin was a toggle and a static list), so before a real dashboard
   is built the structure of a plugin has to be fixed. The owner asked to start with nutrition,
   where the most has accumulated.
@@ -146,7 +146,7 @@ plugin" 0.1.0** (`contracts/c12-plugin.schema.json`), which also holds the progr
 | `name` | `^[a-z][a-z0-9_-]{0,31}$`, equal to the directory name; the namespace of its tools, tags, settings, store and series. ADR-0177 section 18 removes `-` from this pattern. |
 | `version` | the plugin's semver; the store's schema version is separate (`schema/`) |
 | `contract` | the C12 version it speaks; the host refuses another major |
-| `class` | `product` (on the Functions page) or `developer` (on the Developers page, off by default) |
+| `class` | `product` (on the Plugins page) or `developer` (in its block for developers, off by default) |
 | `default_enabled` | false for every plugin; the owner turns it on |
 | `title`, `summary` | per language (`ru`, `en`): what the checkbox says and what turning it on will make the bot do, in the owner's words, no jargon |
 | `program` | the binary name, or absent |
@@ -264,10 +264,9 @@ today marked), `series` (a metric over a period), `list`, `waiting` (questions w
 `form` (a write tool's input), `catalogue` (searchable entries with edit), `settings` (the
 manifest's settings).
 
-The clients render these components; a theme (the owner's three: notebook, panel, calm list)
-styles the same components, so every plugin gets every theme for free and no plugin can break
-one. The card is the short form: at most three `stat` and one `waiting`. Rejected: plugin-shipped
-JS or HTML (third-party code inside the owner's session, a theme per plugin per client); one
+The clients render these components in their own look, so every plugin gets it for free and no
+plugin can break it. The card is the short form: at most three `stat` and one `waiting`. Rejected: plugin-shipped
+JS or HTML (third-party code inside the owner's session, a look per plugin per client); one
 hand-written page per plugin per client (the logic would leak into the clients again). A plugin
 that needs a component the set lacks proposes it to C12; the set grows by contract, not by
 plugin.
@@ -369,7 +368,7 @@ recommendation for all, means:
   derives.
 
 `required = true` is allowed only for third-party plugins that are add-ons of another plugin. The
-Functions page then turns the dependency on together with the dependent, after showing both, and
+Plugins page then turns the dependency on together with the dependent, after showing both, and
 refuses to turn it off while the dependent is on, naming the dependent. ADR-0125's `.toggle`
 scenario runs every plugin once with each of its used plugins off, and that run must pass.
 
@@ -565,8 +564,8 @@ tool, is refused by the host.
    `core.day_closed` now, because nutrition closes its days with it. Calls between plugins are
    first exercised with the optional `garmin` plugin (phase 5); until then `energy_target_mode = expenditure` is not
    offered.
-2. **`paseka-api` and the web client with the view components and the three themes.** The
-   Functions page toggles plugins; the nutrition tab and the advanced prompts page work.
+2. **`paseka-api` and the web client with the view components.** The
+   Plugins page toggles plugins; the nutrition page and the advanced prompts page work.
 3. **The Mini App** with the card form of the views.
 4. **`plugins.dir` for plugins we do not write**, their pins, and the developer trace moved to a
    package.
@@ -579,7 +578,7 @@ tool, is refused by the host.
 - The reference deployment's schema drift ends: the store has a schema, migrations and checks;
   composite meals are itemised and recomputable; corrections leave a history.
 - A plugin costs nothing while idle (no process) and can be dropped without touching the core.
-- The dashboard's three themes cover every plugin because plugins describe views and do not draw
+- The dashboard's look covers every plugin because plugins describe views and do not draw
   them. The price: a plugin is limited to the component set until C12 grows.
 - The core grows by two binaries (`paseka-plugins`, `paseka-api`), one contract (C12) and three C9
   keys. The engine does not change beyond one more MCP server in its config.

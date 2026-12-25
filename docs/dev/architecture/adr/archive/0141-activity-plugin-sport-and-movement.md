@@ -34,7 +34,7 @@ takes only the activity part out of it, as the owner asked. Sleep and weight sta
 ADR-0126 section 1. It owns the owner's activity kinds, goals and entries, and it is complete
 without any device. Its logic is one program, `paseka-plugin-activity` (crate
 `crates/plugin-activity`, its own crate record like ADR-0133), and the package
-`plugins/activity/`. It is off by default and turned on from Functions.
+`plugins/activity/`. It is off by default and turned on from Plugins.
 
 ### 2. Kinds are the owner's data
 

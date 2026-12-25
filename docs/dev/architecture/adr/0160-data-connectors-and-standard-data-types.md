@@ -66,7 +66,7 @@ What is built today (main at 9b4f06d6):
   package `plugins/garmin` becomes `class = "connector"` (version 0.2.0) with the same name, store,
   key, host and job, so nothing the owner has is moved.
 - "Connect" is: the connector's guide (where to create the key, then /secret with its name) and
-  turning the package on; "Disconnect" turns it off. A connector is not listed on the Functions page;
+  turning the package on; "Disconnect" turns it off. A connector is not listed on the Plugins page;
   it is listed in Settings -> Connectors (ADR-0159) and in the "Sources" section of every plugin that
   consumes a type it provides (section 6).
 - ADR-0159 section 2 is amended: the `source` capability is either C11 items into the archive or

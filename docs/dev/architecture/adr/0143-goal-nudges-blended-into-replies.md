@@ -358,8 +358,8 @@ Phase 3 (`paseka-api`'s web client) follows section 4:
 3. **Saving.** Each value is saved as it changes (one `core_settings_set` each); the quiet window
    has one save for both ends, sent in the order that never empties the window on the way. A
    refusal (N or M out of range) is shown under the block.
-4. **One screen.** Settings → General fits one 1440×900 screen in the two-column themes: look,
-   server and session left, time and goal nudges right. The theme "List" is one column and scrolls.
+4. **One screen.** Settings → General fits one 1440×900 screen in two columns: this
+   browser's settings, server and session left, time and goal nudges right.
 
 ## Amendment of 2026-12-01: phase 4, activity
 

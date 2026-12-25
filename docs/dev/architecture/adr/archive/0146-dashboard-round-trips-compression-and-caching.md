@@ -38,8 +38,7 @@ answer closed its connection. The owner approved item P1 of the audit on 2026-12
    `Accept-Encoding` takes gzip, with `Vary: Accept-Encoding`; the compressed file has its own
    ETag (`"…-gz"`).
 4. **Immutable files.** `index.html` names every other file with `?v=<version>`, the first 12
-   hex digits of a sha256 over all embedded files (also in `data-v` of `<html>`). A theme the
-   client switches to is linked without it and revalidated, so no DOM text becomes a URL. A file asked for with this build's version is answered with
+   hex digits of a sha256 over all embedded files (also in `data-v` of `<html>`). A file asked for with this build's version is answered with
    `Cache-Control: public, max-age=31536000, immutable`; the index, and a file without the version
    or with another one, stay `no-cache` with their ETag. A new build changes the version, so the
    next index names new URLs.

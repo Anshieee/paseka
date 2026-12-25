@@ -1,7 +1,7 @@
 # Writing a plugin
 
 This guide is for the author of a product plugin: a package with its own store, its own tools for
-the agent and its own tab in the dashboard. Installing and turning plugins on is in
+the agent and its own page in the dashboard. Installing and turning plugins on is in
 [`docs/plugins.md`](../plugins.md). The rules here come from the host's loader
 (`crates/core/src/plugins/manifest.rs`, `rights.rs`, `run.rs`), the contract C12
 ([`contracts/c12-plugin.schema.json`](../../contracts/c12-plugin.schema.json), its fixtures in
@@ -25,7 +25,7 @@ myplugin/
   schema/tools.json      the JSON Schemas of the tools' input and output
   schema/NNNN-<slug>.sql the store's migrations (a convention of the first-party programs)
   schema/types/*.json    the schemas of the user types it introduces
-  views/web.json         its tab in the dashboard (C12 `View`, `"view": "web"`)
+  views/web.json         its page in the dashboard (C12 `View`, `"view": "web"`)
   views/card.json        its Mini App card: at most three `stat` and one `waiting`
   views/settings.json    the form of its own data on its page in Settings → Plugins
   skills/<name>/SKILL.md skills, copied to the agent's skills as `plugin-<name>/` when it is turned on
@@ -69,7 +69,7 @@ input = "schema/tools.json#/side_gigs_log/input"     # <file>#<JSON pointer> in 
 output = "schema/tools.json#/side_gigs_log/output"   # optional; documentation for clients and evals
 ```
 
-- `class`: `product` is offered on the Functions page, `developer` on the Developers page,
+- `class`: `product` is offered on the dashboard's Plugins page, `developer` in its block for developers,
   `connector` among the connectors. A connector writes at least one data type and has no tab
   view, no evening schedule, no `[goals]`, no `[days]`, no `[[uses]]` and no `[[reads]]`.
 - Tools: `data_query` and `data_correct` are the host's own names and refuse a package that uses

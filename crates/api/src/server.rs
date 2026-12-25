@@ -771,7 +771,6 @@ impl Server {
             "core_prompts": self.engine.is_some(),
             "day_summaries": self.engine.is_some(),
             "models": self.settings.qb.is_some(),
-            "themes": assets::THEMES,
             "components": assets::COMPONENTS,
         })
     }

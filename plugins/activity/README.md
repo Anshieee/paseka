@@ -20,7 +20,7 @@ it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
   goes (C12 view `settings`).
 - `evals/`: the scenarios of ADR-0141 section 7.
 
-Turn it on in Settings → Plugins (or on the Functions page) or with `paseka plugin enable
+Turn it on in Settings → Plugins (or on the Plugins page) or with `paseka plugin enable
 activity`; turn it off with `paseka plugin disable activity` (the data is kept). It reads the
 C12 data types `steps_day` and `workout` from any connector, such as `garmin` (ADR-0160): the host
 delivers them to `activity_data`, which keeps each record once by its `source_ref`, so a replay

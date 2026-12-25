@@ -1,7 +1,7 @@
 # Product plugins and the nutrition plugin
 
 A product plugin is a part of the assistant that has its own store, its own tools for the agent
-and its own tab in the [web dashboard](dashboard.md). The plugin host, `paseka-plugins.service`,
+and its own page in the [web dashboard](dashboard.md). The plugin host, `paseka-plugins.service`,
 runs on the default install: `deploy/bootstrap.sh` enables it beside the engine, and the bot
 reaches the tools of the plugins that are on. Plugins themselves are off until you turn them on.
 
@@ -98,7 +98,7 @@ plugin; there is no second place to type them. The program, not the model, compu
 calories, protein, fat and carbs, per meal, per day, for the week and for any period, against targets
 you set. It also keeps dishes cooked once and eaten in parts, a catalogue of products with
 versions (the seed catalogue is generic and every value in it an estimate) and the questions it
-waits on, for example when it had to guess an amount. Its tab in the dashboard is "Nutrition and macros"
+waits on, for example when it had to guess an amount. Its page in the dashboard is "Nutrition and macros"
 (Nutrition) and shows these numbers. Its row in the calendar is "Food": each day's calories against
 the energy target you had that day, open without one.
 
