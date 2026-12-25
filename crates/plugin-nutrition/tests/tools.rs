@@ -1524,8 +1524,8 @@ fn the_goals_speak_the_asked_language() {
     store
         .settings
         .insert("energy_kcal_range".to_owned(), json!("1500-2000"));
-    store.ok("nutrition_log", kcal_meal("2026-01-15 12:00", 1000.0));
-    let goals = store.ok("nutrition_goals", json!({"day": "2026-01-15"}));
+    store.ok("nutrition_log", kcal_meal("2026-01-14 12:00", 1000.0));
+    let goals = store.ok("nutrition_goals", json!({"day": "2026-01-14"}));
     let item = &goals["items"][0];
     assert_eq!(
         (&item["label"], &item["unit"]),

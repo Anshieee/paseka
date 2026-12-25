@@ -103,7 +103,7 @@ pub fn summary(batch: &c13::Batch, sha256: &str, language: Language, to: Option<
         "privacy",
         "No texts, names or links are in it; install id {id}.",
     )
-    .replace("{id}", &h.install_id.to_string());
+    .replace("{id}", &h.install_id);
     let send = say("send", "Send: /feedback send {hash}").replace("{hash}", short);
     let no = say("no", "Don't send: /feedback no {hash}").replace("{hash}", short);
     let inside = say("inside", "What is inside: paseka feedback preview --json");

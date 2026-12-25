@@ -731,6 +731,57 @@ fn may_take(k: &Kind, device_type: &str) -> bool {
     }
 }
 
+/// The Russian text of [`type_question`]: `n` records of `device_type` from the connectors `name`
+/// wait since the day `first`.
+fn type_question_ru(ctx: &Ctx, device_type: &str, name: &str, n: i64, first: &str) -> String {
+    let (label, _) = type_label(device_type, true);
+    let title = capital(&label);
+    let count = n.to_string();
+    let what = if device_type == STEPS {
+        let days = russian::text(plural_ru(n, "days.one", "days.few", "days.many"));
+        russian::fill(
+            russian::text("ask.type_steps"),
+            &[("n", &count), ("days", days)],
+        )
+    } else {
+        let workouts = russian::text(plural_ru(
+            n,
+            "workouts.one",
+            "workouts.few",
+            "workouts.many",
+        ));
+        russian::fill(
+            russian::text("ask.type_workouts"),
+            &[("label", &label), ("n", &count), ("workouts", workouts)],
+        )
+    };
+    let since = match n {
+        0 => String::new(),
+        1 => {
+            let on = russian::fill(russian::text("ask.type_on"), &[("first", first)]);
+            format!(" {on}")
+        }
+        _ => {
+            let from = russian::fill(russian::text("ask.type_first"), &[("first", first)]);
+            format!(", {from}")
+        }
+    };
+    let note = type_note(device_type, ctx).map_or_else(String::new, |line| {
+        format!(" {}", ctx.word("type_note.line", "{title}: {line}."))
+            .replace("{title}", &title)
+            .replace("{line}", &line)
+    });
+    russian::fill(
+        russian::text("ask.type"),
+        &[
+            ("name", name),
+            ("what", &what),
+            ("since", &since),
+            ("note", &note),
+        ],
+    )
+}
+
 /// The question about `device_type` as it reads now: the type in the owner's words, the
 /// connectors that sent it, how many of its records wait and since when, and options that say the choice is kept for good
 /// ("Record in 'Pilates', now and always", "Never record").
@@ -786,50 +837,7 @@ fn type_question(
     let (n, first) = waiting_of(conn, device_type)?;
     let first = first.map_or_else(String::new, |d| day_shown(&d, ctx.ru));
     let question = if ctx.ru {
-        let count = n.to_string();
-        let what = if device_type == STEPS {
-            let days = russian::text(plural_ru(n, "days.one", "days.few", "days.many"));
-            russian::fill(
-                russian::text("ask.type_steps"),
-                &[("n", &count), ("days", days)],
-            )
-        } else {
-            let workouts = russian::text(plural_ru(
-                n,
-                "workouts.one",
-                "workouts.few",
-                "workouts.many",
-            ));
-            russian::fill(
-                russian::text("ask.type_workouts"),
-                &[("label", &label), ("n", &count), ("workouts", workouts)],
-            )
-        };
-        let since = match n {
-            0 => String::new(),
-            1 => {
-                let on = russian::fill(russian::text("ask.type_on"), &[("first", &first)]);
-                format!(" {on}")
-            }
-            _ => {
-                let from = russian::fill(russian::text("ask.type_first"), &[("first", &first)]);
-                format!(", {from}")
-            }
-        };
-        let note = type_note(device_type, ctx).map_or_else(String::new, |line| {
-            format!(" {}", ctx.word("type_note.line", "{title}: {line}."))
-                .replace("{title}", &title)
-                .replace("{line}", &line)
-        });
-        russian::fill(
-            russian::text("ask.type"),
-            &[
-                ("name", &name),
-                ("what", &what),
-                ("since", &since),
-                ("note", &note),
-            ],
-        )
+        type_question_ru(ctx, device_type, &name, n, &first)
     } else {
         let what = if device_type == STEPS {
             format!("the day's steps, {n} day(s)")
