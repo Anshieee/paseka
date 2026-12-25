@@ -868,18 +868,18 @@ impl Night<'_> {
     /// Decides the run's budget when stage a, c or g is selected and splits it: beside stage a or c,
     /// stage g gets [`SUMMARY_SHARE`] of it and they the rest; without them stage g gets it whole.
     fn decide_budget(&mut self) {
-        let summarizes = self.options.stages.contains(&Stage::PersonSummaries);
-        if !summarizes && !self.extracts() {
+        let selected = self.options.stages.contains(&Stage::PersonSummaries);
+        if !selected && !self.extracts() {
             return;
         }
         let budget = RunBudget::decide(self.settings, self.started.cast_unsigned());
-        let summaries = match (summarizes, self.extracts()) {
+        let share = match (selected, self.extracts()) {
             (false, _) => 0.0,
             (true, false) => budget.usd,
             (true, true) => budget.usd * SUMMARY_SHARE,
         };
-        self.budget = Budget::new(budget.usd - summaries);
-        self.summary_budget = Budget::new(summaries);
+        self.budget = Budget::new(budget.usd - share);
+        self.summary_budget = Budget::new(share);
         self.totals.budget = Some(budget);
     }
 

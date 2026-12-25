@@ -87,7 +87,7 @@ impl Night<'_> {
             if unfit > 0 {
                 let line = json!({"type": "summary", "people": unfit, "outcome": "left",
                     "why": "no fact fits the prompt"});
-                self.leave(unfit, &line)?;
+                self.leave_people(unfit, &line)?;
             }
             for batch in pack(&cards, self.summary_batch(), budget, Card::weight) {
                 let size = if self.covers(&batch) { batch.len() } else { 1 };
@@ -159,7 +159,7 @@ impl Night<'_> {
     }
 
     /// Counts `people` as left and writes the report `line` that says why.
-    fn leave(&mut self, people: usize, line: &Value) -> Result<(), Fail> {
+    fn leave_people(&mut self, people: usize, line: &Value) -> Result<(), Fail> {
         self.totals.summaries.get_or_insert_default().left += people as u64;
         self.line(line)
     }
@@ -181,7 +181,7 @@ impl Night<'_> {
             Extracted::Failed(why) => {
                 line["outcome"] = "left".into();
                 line["why"] = why.into();
-                self.leave(batch.len(), &line)?;
+                self.leave_people(batch.len(), &line)?;
                 return Ok(None);
             }
             Extracted::Answer(items) => items,
@@ -210,7 +210,7 @@ impl Night<'_> {
         line["refused"] = reasons.len().into();
         line["reasons"] = reasons.into();
         line["left"] = left.into();
-        self.leave(left, &line)?;
+        self.leave_people(left, &line)?;
         Ok(None)
     }
 
