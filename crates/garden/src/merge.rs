@@ -448,16 +448,14 @@ fn dense(
 ) -> Result<BTreeMap<(usize, usize), f32>, StoreError> {
     let mut means: Vec<(usize, Vec<f32>)> = Vec::new();
     for (i, id) in ids.iter().enumerate() {
-        let vectors = store.vectors_of(id, model, opts.now, opts.now)?;
-        let Some((_, first)) = vectors.first() else {
-            continue;
-        };
-        let mut sum = vec![0.0_f32; first.len()];
-        for (fact, v) in &vectors {
+        let mut sum: Vec<f32> = Vec::new();
+        store.each_vector_of(id, model, (opts.now, opts.now), &mut |fact, v| {
+            if sum.is_empty() {
+                sum.resize(v.len(), 0.0);
+            }
             if v.len() != sum.len() {
                 return Err(StoreError::Corrupt(format!(
-                    "vector of fact {} under {model}: dimension {}, expected {}",
-                    fact.0,
+                    "vector of fact {fact} under {model}: dimension {}, expected {}",
                     v.len(),
                     sum.len()
                 )));
@@ -465,6 +463,10 @@ fn dense(
             for (total, x) in sum.iter_mut().zip(v) {
                 *total += x;
             }
+            Ok(())
+        })?;
+        if sum.is_empty() {
+            continue;
         }
         l2_normalize(&mut sum);
         if dot(&sum, &sum) > 0.5 {
