@@ -224,7 +224,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   A package is refused at load, at enable and by `paseka plugin check`, with one line, when its
   manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
   events`, `[[input]]`, `[budget]`: the table `manifest::REMOVED`, in any contract version) or
-  names a contract other than C12 1.0.x, 1.1.x or 1.2.x (`manifest::CONTRACT`; `manifest::PREVIOUS` holds
+  names a contract other than C12 1.0.x to 1.4.x (`manifest::CONTRACT`; `manifest::PREVIOUS` holds
   the version before a break for one release, none now); a refused
   package is listed off with its line and the others run. An own plugin (ADR-0177 section 12,
   `plugins::install`): `paseka-plugins install` copies a package folder or a tar archive (listed

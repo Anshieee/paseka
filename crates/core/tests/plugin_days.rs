@@ -27,10 +27,10 @@ use paseka_core::plugins::manifest::Package;
 use paseka_core::plugins::{Host, Settings, client};
 use serde_json::{Value, json};
 
-/// A product `name` of C12 1.2.0 with the read tools `fake_days` and `fake_refuse` and the write
+/// A product `name` of C12 1.4.0 with the read tools `fake_days` and `fake_refuse` and the write
 /// tool `fake_keep`, its `[days]` naming `days` when given.
 fn product(name: &str, days: Option<&str>) -> String {
-    let toml = head(name, "product").replace("contract = \"1.0.0\"", "contract = \"1.2.0\"")
+    let toml = head(name, "product").replace("contract = \"1.0.0\"", "contract = \"1.4.0\"")
         + &tool("fake_days", "read")
         + &tool("fake_refuse", "read")
         + &tool("fake_keep", "write");
@@ -147,6 +147,45 @@ fn days_answers_each_enabled_plugin_with_days_in_name_order_and_a_failure_as_its
         days_lines(&host, "gamma"),
         ["days 2026-12-11 to 2026-12-17 of fake_refuse failed: the fake refuses"]
     );
+}
+
+#[test]
+fn a_days_goal_passes_unchanged_and_a_malformed_one_is_the_entrys_refusal() {
+    let scratch = Scratch::new();
+    let host = host(
+        &scratch,
+        &[
+            ("alpha", Some("fake_days"), true),
+            ("beta", Some("fake_days"), true),
+            ("delta", Some("fake_days"), true),
+        ],
+    );
+    let staged = |goal: Value| {
+        json!({"from": "2026-12-16", "to": "2026-12-17", "layers": [
+            {"id": "sleep", "label": "Sleep", "unit": "h", "days": [
+                {"day": "2026-12-16", "state": "met", "value": 7.5, "text": "7:30", "goal": goal},
+                {"day": "2026-12-17", "state": "no_data", "goal": goal}
+            ]}
+        ]})
+    };
+    let good = staged(json!({"min": 7.25, "max": 9.5, "text": "7:15–9:30"}));
+    stage_days(&scratch, "alpha", &good);
+    stage_days(&scratch, "beta", &staged(json!({"text": "7:15"})));
+    stage_days(&scratch, "delta", &staged(json!({"min": 7.25})));
+
+    let answer = ask(
+        &host,
+        &json!({"op": "days", "from": "2026-12-16", "to": "2026-12-17"}),
+    );
+    assert!(answer.ok, "{:?}", answer.refusal);
+    let answer = answer.result.unwrap();
+    let plugins = &answer["plugins"];
+    assert_eq!(plugins[0]["days"], good);
+    for (n, needle) in [(1, "the goal has no bound"), (2, "not a C12 Days")] {
+        assert_eq!(plugins[n]["days"], Value::Null, "{needle}");
+        let message = plugins[n]["refusal"]["message"].as_str().unwrap();
+        assert!(message.contains(needle), "{message}");
+    }
 }
 
 #[test]

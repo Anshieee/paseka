@@ -7,7 +7,7 @@
 use std::thread;
 use std::time::Instant;
 
-use paseka_contracts::generated::c12::{Days, Op, Refusal, RefusalCode, RequestFace};
+use paseka_contracts::generated::c12::{DayGoal, Days, Op, Refusal, RefusalCode, RequestFace};
 use paseka_contracts::plugin_client::{DaysAnswer, DaysEntry};
 use serde_json::{Map, Value, json};
 
@@ -49,7 +49,7 @@ pub fn check_range(from: &str, to: &str) -> Result<(), Refusal> {
 }
 
 /// The most layers of one plugin's `Days`, the lines of one cell, and the lengths of the strings
-/// C12 bounds, in characters (C12 `Days`, `DayLayer`, `DayCell`, `DayTotal`).
+/// C12 bounds, in characters (C12 `Days`, `DayLayer`, `DayCell`, `DayGoal`, `DayTotal`).
 const MAX_LAYERS: usize = 8;
 const MAX_CELLS: usize = 42;
 pub(super) const MAX_LINES: usize = 3;
@@ -58,9 +58,17 @@ const MAX_UNIT: usize = 16;
 const MAX_TEXT: usize = 32;
 pub(super) const MAX_LINE: usize = 120;
 
+/// Whether `goal` has a bound and a text within C12 `DayGoal`.
+fn goal_ok(goal: &DayGoal) -> bool {
+    (goal.min.is_some() || goal.max.is_some())
+        && !goal.text.is_empty()
+        && goal.text.chars().count() <= MAX_TEXT
+}
+
 /// Checks a plugin's `Days` against the bounds of C12 that serde does not hold: the asked range,
-/// the layer ids, the counts and the lengths of the strings, and one cell per day inside the
-/// range. The dashboard draws a layer's id into the page, so an answer outside them is refused.
+/// the layer ids, the counts and the lengths of the strings, a bound in each goal, and one cell per
+/// day inside the range. The dashboard draws a layer's id into the page, so an answer outside them
+/// is refused.
 ///
 /// # Errors
 /// The first bound the answer breaks, in words.
@@ -116,6 +124,12 @@ pub fn check_days(days: &Days, from: &str, to: &str) -> Result<(), String> {
             if cell.text.as_deref().is_some_and(|t| len(t) > MAX_TEXT) {
                 return Err(format!(
                     "layer {id}, {}: the text is over {MAX_TEXT} characters",
+                    cell.day
+                ));
+            }
+            if cell.goal.as_ref().is_some_and(|g| !goal_ok(g)) {
+                return Err(format!(
+                    "layer {id}, {}: the goal has no bound, or its text is empty or over {MAX_TEXT} characters",
                     cell.day
                 ));
             }
@@ -305,6 +319,11 @@ mod tests {
         over["total"]["met"] = json!(2);
         let mut long_text = layer("food");
         long_text["days"][0]["text"] = json!("x".repeat(33));
+        let with_goal = |goal: Value| {
+            let mut layer = layer("food");
+            layer["days"][0]["goal"] = goal;
+            days(vec![layer])
+        };
         for (what, bad) in [
             ("a space in the id", days(vec![layer("food x")])),
             ("an id with a capital", days(vec![layer("Food")])),
@@ -315,6 +334,15 @@ mod tests {
             ("a day outside the range", days(vec![outside])),
             ("more met than judged", days(vec![over])),
             ("a text over 32 characters", days(vec![long_text])),
+            ("a goal without a bound", with_goal(json!({"text": "2000"}))),
+            (
+                "a goal of an empty text",
+                with_goal(json!({"max": 2000, "text": ""})),
+            ),
+            (
+                "a goal's text over 32 characters",
+                with_goal(json!({"max": 2000, "text": "x".repeat(33)})),
+            ),
         ] {
             assert!(
                 check_days(&bad, "2026-12-16", "2026-12-17").is_err(),

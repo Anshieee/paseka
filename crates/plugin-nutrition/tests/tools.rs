@@ -1421,6 +1421,58 @@ fn day_states(days: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The goals of a layer's cells, in day order; `null` on a day without one.
+fn day_goals(layer: &Value) -> Vec<Value> {
+    layer["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["goal"].clone())
+        .collect()
+}
+
+/// The value of the dated setting `key` from the day `from`.
+fn dated(key: &str, from: &str, value: &str) -> DatedValue {
+    DatedValue {
+        key: key.to_owned(),
+        valid_from: from.to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+#[test]
+fn each_day_up_to_today_names_the_energy_target_it_had() {
+    let mut store = Store::new("days-goal");
+    store.dated = vec![
+        dated("energy_kcal_range", "2026-01-12", "1500-2000"),
+        dated("energy_kcal_range", "2026-01-13", "1500-"),
+        dated("energy_kcal_range", "2026-01-14", "-1799.6"),
+    ];
+    for day in ["2026-01-11", "2026-01-12", "2026-01-13", "2026-01-15"] {
+        store.ok("nutrition_log", kcal_meal(&format!("{day} 08:00"), 1900.0));
+    }
+    let days = store.ok(
+        "nutrition_days",
+        json!({"from": "2026-01-11", "to": "2026-01-16", "today": "2026-01-15"}),
+    );
+    assert_eq!(
+        day_states(&days),
+        ["open", "met", "met", "no_data", "open", "no_data"]
+    );
+    let ceiling = json!({"max": 1800.0, "text": "≤1800"});
+    assert_eq!(
+        day_goals(&days["layers"][0]),
+        [
+            Value::Null,
+            json!({"min": 1500.0, "max": 2000.0, "text": "1500–2000"}),
+            json!({"min": 1500.0, "text": "≥1500"}),
+            ceiling.clone(),
+            ceiling,
+            Value::Null
+        ]
+    );
+}
+
 #[test]
 fn the_days_judge_each_finished_day_as_the_week_does_and_total_without_today() {
     let mut store = Store::new("days-week");
@@ -1478,7 +1530,11 @@ fn the_days_judge_each_finished_day_as_the_week_does_and_total_without_today() {
         cells[1]["lines"],
         json!(["protein 10 of 100 g", "meals: 2", "over by 500 kcal"])
     );
-    assert_eq!(cells[2], json!({"day": "2026-01-14", "state": "no_data"}));
+    assert_eq!(
+        cells[2],
+        json!({"day": "2026-01-14", "state": "no_data",
+               "goal": {"min": 1500.0, "max": 2000.0, "text": "1500–2000"}})
+    );
     assert_eq!(cells[3]["value"], json!(900.0));
     assert_eq!(cells[4], json!({"day": "2026-01-16", "state": "no_data"}));
     // The finished days only: the 12th and the 13th, today left out.
@@ -1573,6 +1629,7 @@ fn a_day_without_an_energy_target_is_open_and_not_judged() {
         day_states(&days),
         [json!("open"), json!("open"), json!("no_data")]
     );
+    assert_eq!(day_goals(&days["layers"][0]), vec![Value::Null; 3]);
     assert_eq!(
         days["layers"][0]["days"][0]["lines"],
         json!(["protein 5 g", "meals: 1"])

@@ -10,7 +10,7 @@ the agent and its own page in the dashboard. Installing and turning plugins on i
 and the wire), ADR-0151 (jobs, the network broker, secrets), ADR-0159 (connector checks),
 ADR-0160 and ADR-0167 (data types), ADR-0177 (contract 1.0, own plugins), ADR-0187 (days).
 
-The host speaks C12 1.2.0. It takes a package whose `contract` is 1.0.x, 1.1.x or 1.2.x; a later
+The host speaks C12 1.4.0. It takes a package whose `contract` is 1.0.x to 1.4.x; a later
 minor or another major is refused with one line naming both versions.
 
 ## 1. The package
@@ -52,7 +52,7 @@ connector.
 ```toml
 name = "side_gigs"              # the directory's name; the namespace of its tools and settings
 version = "0.1.0"               # semver of the package
-contract = "1.2.0"              # the C12 version it speaks
+contract = "1.4.0"              # the C12 version it speaks
 class = "product"               # product, developer or connector
 default_enabled = false         # always false: the owner turns it on
 title_en = "Side gigs"
@@ -220,8 +220,12 @@ These are read by the host and the dashboard from the tools' answers; C12 types 
   a gap is worth a word; the plugin computes every number.
 - **`[days]`**: the tool gets `{"from", "to", "today"}`, at most 42 days, and answers a C12 `Days`:
   `layers`, each with `id`, `label`, `unit`, one `DayCell` per day (`state` `met`, `missed`,
-  `no_data` or `open`, with `value`, `text` and up to three `lines`) and a `total`
-  (`contracts/fixtures/c12/valid/Days.week.json`).
+  `no_data` or `open`, with `value`, `text`, `goal` and up to three `lines`) and a `total`
+  (`contracts/fixtures/c12/valid/Days.week.json`). `goal` (`contract = "1.4.0"` or later,
+  `Days.goals.json` there) is the goal in force on that day, the one its `state` is judged by:
+  `min`, `max` or both, in the layer's unit and rounded as `value` is, and the `text` the owner
+  reads. Give it on every day up to today, one without data included, and leave it out when no goal
+  is set.
 
 ## 5. Data types between packages
 

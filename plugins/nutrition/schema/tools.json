@@ -784,7 +784,7 @@
     },
     "output": {
       "type": "object",
-      "description": "C12 Days (ADR-0187): {from, to, layers: [{id: food, label, unit: kcal, days: [{day, state: met|missed|no_data|open, value?: kcal, lines?: [protein, meals, over or under by]}], total: {sum?, average?, met, judged} of the days before today}]}"
+      "description": "C12 Days (ADR-0187): {from, to, layers: [{id: food, label, unit: kcal, days: [{day, state: met|missed|no_data|open, value?: kcal, goal?: {min?, max?, text} in force that day, lines?: [protein, meals, over or under by]}], total: {sum?, average?, met, judged} of the days before today}]}"
     }
   },
   "nutrition_waiting": {

@@ -13,6 +13,16 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   could be stored (ADR-0056 section 3). Description only: no definition, field or validation keyword
   changes.
 
+## C12 1.4.0
+- A plugin's day names its goal (additive, ADR-0187). `DayCell` gains the optional `goal`, a
+  `DayGoal`: the bounds `min` and `max`, at least one of them, in the layer's unit and rounded as
+  the day's `value` is, and the `text` the owner reads (1 to 32 characters). It is the goal in
+  force on that day, given on a day without data too and absent when none was in force. A plugin
+  that sends it needs a host of 1.4.0: declare `contract = "1.4.0"`. The descriptions of
+  `PluginClass`, `ComponentType`, `ViewKind` and `Tone` name the dashboard's one look and its page
+  Plugins. No existing field changes meaning. Fixtures `Days.goals`, `DayGoal.range`,
+  `DayGoal.no_bound`, `DayGoal.missing_text`, `DayGoal.empty_text`, `DayGoal.long_text` and
+  `DayCell.goal_number`.
 ## C9 0.39.0
 - `[night]` gains the optional integer `summary_min_facts` (additive, ADR-0078 section 2): the facts
   a person who is neither the owner nor marked important needs before the night's stage g writes a

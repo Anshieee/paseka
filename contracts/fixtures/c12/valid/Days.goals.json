@@ -1,0 +1,29 @@
+{
+  "from": "2026-12-14",
+  "to": "2026-12-17",
+  "layers": [
+    {
+      "id": "sleep",
+      "label": "Sleep",
+      "unit": "h",
+      "days": [
+        { "day": "2026-12-14", "state": "met", "value": 7.08, "text": "7:05", "goal": { "min": 7, "text": "≥7:00" } },
+        { "day": "2026-12-15", "state": "missed", "value": 7.08, "text": "7:05", "goal": { "min": 7.5, "text": "≥7:30" } },
+        { "day": "2026-12-16", "state": "no_data", "goal": { "min": 7.5, "text": "≥7:30" } },
+        { "day": "2026-12-17", "state": "no_data" }
+      ],
+      "total": { "average": 7.08, "average_text": "7:05", "met": 1, "judged": 2 }
+    },
+    {
+      "id": "money",
+      "label": "Finances",
+      "unit": "EUR",
+      "days": [
+        { "day": "2026-12-14", "state": "open", "value": 30, "text": "30" },
+        { "day": "2026-12-15", "state": "met", "value": 30, "text": "30", "goal": { "max": 50, "text": "≤50" } },
+        { "day": "2026-12-16", "state": "open", "value": 120, "text": "120", "goal": { "max": 50, "text": "≤50" } },
+        { "day": "2026-12-17", "state": "no_data" }
+      ]
+    }
+  ]
+}

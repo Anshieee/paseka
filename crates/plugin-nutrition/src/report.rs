@@ -289,6 +289,16 @@ fn cut(text: &str, max: usize) -> String {
     format!("{kept}…")
 }
 
+/// The bounds of a target as the owner reads them: `1800–2200`, `≥120`, `≤10`; none without one.
+pub(crate) fn bounds_text(min: Option<f64>, max: Option<f64>) -> Option<String> {
+    match (min, max) {
+        (Some(min), Some(max)) => Some(format!("{min}–{max}")),
+        (Some(min), None) => Some(format!("≥{min}")),
+        (None, Some(max)) => Some(format!("≤{max}")),
+        (None, None) => None,
+    }
+}
+
 /// The evening line of a `day_view`: its energy and protein against that day's targets, a total
 /// it marks incomplete as unknown: `energy 1850 kcal (1800–2200), protein 95 g (≥120)`.
 pub(crate) fn evening_line(view: &Value, ctx: &Ctx) -> String {
@@ -316,12 +326,8 @@ pub(crate) fn evening_line(view: &Value, ctx: &Ctx) -> String {
         };
         let unit = if ru { russian::text(unit_ru) } else { unit_en };
         let bounds = &stat["target"];
-        let target = match (bounds["min"].as_f64(), bounds["max"].as_f64()) {
-            (Some(min), Some(max)) => format!(" ({min}–{max})"),
-            (Some(min), None) => format!(" (≥{min})"),
-            (None, Some(max)) => format!(" (≤{max})"),
-            (None, None) => String::new(),
-        };
+        let target = bounds_text(bounds["min"].as_f64(), bounds["max"].as_f64())
+            .map_or_else(String::new, |text| format!(" ({text})"));
         parts.push(format!("{label} {} {unit}{target}", shown(value, decimals)));
     }
     parts.join(", ")
