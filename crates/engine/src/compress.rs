@@ -8,6 +8,7 @@
 
 pub mod text;
 
+use std::borrow::{Borrow, Cow};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -331,20 +332,22 @@ impl Pointers {
     /// `None` when it cannot be read.
     fn read(path: &Path, session: u64) -> Option<Self> {
         let journal = Journal::open_read_only(path).ok()?;
-        let rows = journal.turn_messages(session, POINTER_SCAN_LIMIT).ok()?;
         let mut pointers = Self::default();
-        for (n, message, live) in rows {
+        let add = |n, message: &Message, live| {
             for b in &message.content {
                 if let (BlockType::ToolResult, Some(id)) = (b.r#type, b.id.as_deref()) {
                     pointers.calls.entry(id.to_owned()).or_insert(n);
                 }
             }
-            let key = message_key(&message);
+            let key = message_key(message);
             pointers.messages.entry(key).or_insert(n);
             if live {
                 pointers.live.push((n, key));
             }
-        }
+        };
+        journal
+            .each_turn_message(session, POINTER_SCAN_LIMIT, add)
+            .ok()?;
         Some(pointers)
     }
 
@@ -527,8 +530,8 @@ enum Reading {
 }
 
 /// The rows a summary replaces and where the tail starts.
-struct SummaryWindow {
-    turns: Vec<Row>,
+struct SummaryWindow<'a> {
+    turns: Vec<Row<'a>>,
     indices: HashSet<usize>,
     tail_start: usize,
 }
@@ -719,7 +722,11 @@ impl Compressor {
     /// regrow to the rough tokens after this one plus the most of the tokens it reclaimed,
     /// [`Prune::tokens`] and [`Prune::min_reclaim_tokens`] ([`Compressor::prune_rearm`]). `None`
     /// leaves `messages` as they are.
-    pub fn prune(&mut self, request: &TurnRequest, messages: &[Message]) -> Option<Vec<Message>> {
+    pub fn prune<M: Borrow<Message>>(
+        &mut self,
+        request: &TurnRequest,
+        messages: &[M],
+    ) -> Option<Vec<Message>> {
         let limits = self.settings.prune;
         if limits.tokens == 0 || self.prompt_tokens(request) < limits.tokens {
             return None;
@@ -835,10 +842,11 @@ impl Compressor {
     }
 
     /// The compacted form of `messages` at unix time `now`; `None` when the interrupt fired
-    /// during the summary turn.
-    pub fn compress(
+    /// during the summary turn. `messages` are only borrowed: while the summary turn waits, no
+    /// copy of them stands beside them.
+    pub fn compress<M: Borrow<Message>>(
         &mut self,
-        messages: &[Message],
+        messages: &[M],
         window: Window,
         now: i64,
         interrupt: &Interrupt,
@@ -967,7 +975,12 @@ impl Compressor {
 
     /// The rows to summarize between `start` and `end`, earlier summaries left out and their
     /// bodies taken as the previous summary.
-    fn summary_window(&mut self, rows: &[Row], start: usize, end: usize) -> SummaryWindow {
+    fn summary_window<'a>(
+        &mut self,
+        rows: &[Row<'a>],
+        start: usize,
+        end: usize,
+    ) -> SummaryWindow<'a> {
         let hits: Vec<(usize, String)> = rows
             .iter()
             .enumerate()
@@ -976,7 +989,7 @@ impl Compressor {
             .collect();
         let real_user = text::has_real_user_turn(rows);
         let indices: HashSet<usize> = hits.iter().map(|(i, _)| *i).collect();
-        let mut turns: Vec<Row> = rows[start..end].to_vec();
+        let mut turns = rows[start..end].to_vec();
         let mut tail_start = end;
         if let Some((newest, body)) = hits.last() {
             let newest = *newest;
@@ -1379,13 +1392,13 @@ impl Compressor {
 
 /// The new live set: the head, the summary as its own message or merged into the first tail
 /// message so the roles alternate, and the tail.
-fn assemble(
-    rows: &[Row],
+fn assemble<'a>(
+    rows: &[Row<'a>],
     start: usize,
     end: usize,
-    window: &SummaryWindow,
+    window: &SummaryWindow<'a>,
     mut summary_text: String,
-) -> Vec<Row> {
+) -> Vec<Row<'a>> {
     let mut compressed: Vec<Row> = rows[..start].iter().filter_map(strip_handoff).collect();
     let mut tail: Vec<Row> = Vec::new();
     for (i, row) in rows.iter().enumerate().skip(end.max(window.tail_start)) {
@@ -1525,8 +1538,11 @@ pub fn tools_tokens_rough(request: &TurnRequest) -> usize {
 
 /// Rough tokens of `messages` as a request carries them, an image block at a flat
 /// [`crate::images::IMAGE_TOKENS`] instead of the length of its base64.
-pub fn messages_tokens_rough(messages: &[Message]) -> usize {
-    messages.iter().map(message_tokens_rough).sum()
+pub fn messages_tokens_rough<M: Borrow<Message>>(messages: &[M]) -> usize {
+    messages
+        .iter()
+        .map(|message| message_tokens_rough(message.borrow()))
+        .sum()
 }
 
 fn message_tokens_rough(message: &Message) -> usize {
@@ -1590,22 +1606,22 @@ impl Kind {
 }
 
 /// One message of the flat transcript: a user or assistant message, or one tool result,
-/// with the index of the C4G message it came from.
+/// with the index of the C4G message it came from. It borrows the blocks nothing has changed.
 #[derive(Debug, Clone, PartialEq)]
-struct Row {
+struct Row<'a> {
     kind: Kind,
-    blocks: Vec<Block>,
+    blocks: Vec<Cow<'a, Block>>,
     origin: usize,
 }
 
-impl Row {
+impl Row<'_> {
     fn text_row(kind: Kind, text: String) -> Self {
         Self {
             kind,
-            blocks: vec![Block {
+            blocks: vec![Cow::Owned(Block {
                 text: Some(text),
                 ..block(BlockType::Text)
-            }],
+            })],
             origin: NEW_ROW,
         }
     }
@@ -1640,7 +1656,7 @@ impl Row {
     fn set_text(&mut self, text: String) {
         if self.kind == Kind::Tool {
             if let Some(result) = self.blocks.first_mut() {
-                result.content = Some(text);
+                result.to_mut().content = Some(text);
             }
             return;
         }
@@ -1652,10 +1668,10 @@ impl Row {
         self.blocks.retain(|b| b.r#type != BlockType::Text);
         self.blocks.insert(
             at.min(self.blocks.len()),
-            Block {
+            Cow::Owned(Block {
                 text: Some(text),
                 ..block(BlockType::Text)
-            },
+            }),
         );
     }
 
@@ -1676,10 +1692,10 @@ impl Row {
             });
             return;
         }
-        let new = Block {
+        let new = Cow::Owned(Block {
             text: Some(text.to_owned()),
             ..block(BlockType::Text)
-        };
+        });
         if before {
             self.blocks.insert(0, new);
         } else {
@@ -1717,34 +1733,38 @@ impl Row {
     }
 
     fn message(&self) -> Message {
+        self.clone().into_message()
+    }
+
+    fn into_message(self) -> Message {
         Message {
             role: if self.kind == Kind::Assistant {
                 Role::Assistant
             } else {
                 Role::User
             },
-            content: self.blocks.clone(),
+            content: self.blocks.into_iter().map(Cow::into_owned).collect(),
         }
     }
 }
 
 /// The flat transcript of `messages`: each tool result of a user message is a row before the
 /// rest of that message.
-fn flatten(messages: &[Message]) -> Vec<Row> {
+fn flatten<M: Borrow<Message>>(messages: &[M]) -> Vec<Row<'_>> {
     let mut rows = Vec::with_capacity(messages.len());
-    for (origin, message) in messages.iter().enumerate() {
+    for (origin, message) in messages.iter().map(M::borrow).enumerate() {
         if message.role == Role::Assistant {
             rows.push(Row {
                 kind: Kind::Assistant,
-                blocks: message.content.clone(),
+                blocks: message.content.iter().map(Cow::Borrowed).collect(),
                 origin,
             });
             continue;
         }
-        let (results, rest): (Vec<Block>, Vec<Block>) = message
+        let (results, rest): (Vec<Cow<'_, Block>>, Vec<Cow<'_, Block>>) = message
             .content
             .iter()
-            .cloned()
+            .map(Cow::Borrowed)
             .partition(|b| b.r#type == BlockType::ToolResult);
         let had_results = !results.is_empty();
         rows.extend(results.into_iter().map(|result| Row {
@@ -1839,14 +1859,18 @@ fn unflatten(rows: Vec<Row>) -> Vec<Message> {
     let mut results_of: Option<usize> = None;
     for row in rows {
         match (row.kind, results_of, messages.last_mut()) {
-            (Kind::Tool, Some(_), Some(last)) => last.content.extend(row.blocks),
+            (Kind::Tool, Some(_), Some(last)) => {
+                last.content
+                    .extend(row.blocks.into_iter().map(Cow::into_owned));
+            }
             (Kind::User, Some(origin), Some(last)) if origin == row.origin && origin != NEW_ROW => {
-                last.content.extend(row.blocks);
+                last.content
+                    .extend(row.blocks.into_iter().map(Cow::into_owned));
                 results_of = None;
             }
             (kind, _, _) => {
                 results_of = (kind == Kind::Tool).then_some(row.origin);
-                messages.push(row.message());
+                messages.push(row.into_message());
             }
         }
     }
@@ -2017,8 +2041,9 @@ fn truncate_tool_arguments(row: &mut Row) {
         if b.r#type != BlockType::ToolUse {
             continue;
         }
-        if let Some(input) = &mut b.input
-            && text::arguments(input).chars().count() > TOOL_ARGS_TRUNCATE_OVER
+        let long = |input| text::arguments(input).chars().count() > TOOL_ARGS_TRUNCATE_OVER;
+        if b.input.as_ref().is_some_and(long)
+            && let Some(input) = &mut b.to_mut().input
         {
             input.values_mut().for_each(shrink);
         }
@@ -2160,7 +2185,7 @@ fn visible_role(row: &Row) -> Option<Kind> {
 
 /// `row` without an earlier handoff summary: a merged one keeps its prior content, a
 /// standalone one keeps what follows its end marker, else it is dropped.
-fn strip_handoff(row: &Row) -> Option<Row> {
+fn strip_handoff<'a>(row: &Row<'a>) -> Option<Row<'a>> {
     let content = row.text();
     if !text::is_summary_content(&content) {
         return Some(row.clone());
@@ -2227,10 +2252,10 @@ fn sanitize_tool_pairs(rows: &mut Vec<Row>) {
             && py_strip(&row.text()).is_empty()
         {
             row.blocks.retain(|b| b.r#type != BlockType::Text);
-            row.blocks.push(Block {
+            row.blocks.push(Cow::Owned(Block {
                 text: Some(TOOL_CALL_REMOVED.to_owned()),
                 ..block(BlockType::Text)
-            });
+            }));
         }
     }
 }

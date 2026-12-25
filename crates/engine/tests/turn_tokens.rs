@@ -204,7 +204,7 @@ fn the_counted_request_is_the_first_request_the_loop_sends() {
             ..agent(&client, &setup.tools, &mut chain, &scratch.0, &template)
         }
         .run(
-            &history,
+            history,
             &|step: usize| format!("step-{step}"),
             &Interrupt::new(),
             4,
