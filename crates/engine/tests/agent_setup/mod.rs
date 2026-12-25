@@ -32,7 +32,7 @@ pub(crate) fn agent<'a>(
         origin: Origin::Other,
         compaction: None,
         context: None,
-        images: &[],
+        images: Vec::new(),
         interim: None,
         trace: None,
         steers: None,

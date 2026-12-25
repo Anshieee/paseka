@@ -33,7 +33,7 @@ use paseka_engine::compress::{
 };
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::{Home, Journal, Turn};
-use paseka_engine::policy::Chain;
+use paseka_engine::policy::{Chain, Origin};
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{
@@ -213,7 +213,7 @@ fn next_turn(journal: &Journal, session: u64, history: &[Message], cwd: &Path) -
     let mut history = history.to_vec();
     history.push(user("What next?"));
     agent(&client, &tools, &mut chain, cwd, &template).run(
-        &history,
+        history,
         &|n| ids.step(n),
         &Interrupt::new(),
         16,
@@ -876,7 +876,7 @@ fn turn_at(
         interim: Some(&mut rehome),
         ..agent(&client, &tools, &mut chain, cwd, &template)
     }
-    .run(&history, &|n| ids.step(n), &Interrupt::new(), 16, sleeper);
+    .run(history, &|n| ids.step(n), &Interrupt::new(), 16, sleeper);
     home.append(journal, &[user(prompt)], &out, NOW).unwrap();
     out
 }
@@ -1029,6 +1029,79 @@ fn a_step_answered_context_too_long_is_compacted_and_retried_once() {
     let steps: Vec<&str> = out.steps.iter().map(|s| untagged(&s.request_id)).collect();
     assert_eq!(steps, ["s1-t16-0", "s1-t16-1"]);
     assert_eq!(out.messages, [assistant(vec![text_block("Fits now.")])]);
+}
+
+#[test]
+fn a_compacted_turn_sends_its_image_after_the_input_again_and_its_context_last() {
+    let dir = Scratch::new();
+    let cwd = Scratch::new();
+    let (mut journal, session) = long_session(&dir.path("journal.sqlite3"), 14);
+    append_usage_turn(&mut journal, session, 100);
+    let mut history = journal.messages(session).unwrap();
+    history.push(user("What is on it?"));
+    let fake = FakeGateway::start(vec![
+        too_long(),
+        text_step(MODEL_SUMMARY),
+        text_step("A receipt."),
+    ]);
+    let mut compressor = compressor(&fake, SLOW);
+    let client = Client::new(fake.socket(), SLOW, SLOW);
+    let tools = Registry::new();
+    let image = block(json!({"type": "image", "media_type": "image/png", "base64": "AAAA"}));
+    let clock = || NOW;
+    let out = Agent {
+        origin: Origin::TopLevelOwner,
+        compaction: Some(Compaction {
+            compressor: &mut compressor,
+            window: Some(wide()),
+            clock: &clock,
+            detached: None,
+        }),
+        context: Some("Synthetic context."),
+        images: vec![image.clone()],
+        ..agent(
+            &client,
+            &tools,
+            &mut Chain::default(),
+            &cwd.0,
+            &Template {
+                route: "chat".into(),
+                system: None,
+                max_tokens: 1024,
+                effort: None,
+                session_key: None,
+                cache: None,
+            },
+        )
+    }
+    .run(
+        history.clone(),
+        &|n| format!("step-{n}"),
+        &Interrupt::new(),
+        16,
+        &mut Recorder::default(),
+    );
+
+    assert!(matches!(out.ended, Ended::Stopped(StopReason::End)));
+    let sent = turns(&fake);
+    assert_eq!(sent.len(), 3);
+    // The bytes of a request of `messages`: the image after the last of them, then the context.
+    let body = |step: usize, messages: &[Message]| {
+        let mut messages = messages.to_vec();
+        messages.last_mut().unwrap().content.push(image.clone());
+        messages.push(user("Synthetic context."));
+        serde_json::to_string(&TurnRequest {
+            messages,
+            request_id: format!("step-{step}"),
+            ..request(&sent[0])
+        })
+        .unwrap()
+    };
+    let live = out.compacted.unwrap().live;
+    assert_eq!(live.last(), Some(&user("What is on it?")));
+    assert!(live.len() < history.len());
+    assert_eq!(String::from_utf8_lossy(&sent[0]), body(0, &history));
+    assert_eq!(String::from_utf8_lossy(&sent[2]), body(1, &live));
 }
 
 #[test]

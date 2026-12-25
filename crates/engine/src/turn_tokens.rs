@@ -300,12 +300,12 @@ impl Setup {
             origin: Origin::TopLevelOwner,
             compaction: None,
             context: context.as_deref(),
-            images: &[],
+            images: Vec::new(),
             interim: None,
             trace: None,
             steers: None,
         }
-        .request(&history)
+        .request(history)
     }
 
     /// The [`Count`] of the request of `input`.

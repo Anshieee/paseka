@@ -344,7 +344,7 @@ fn turn(journal: &mut Journal, fake: &FakeGateway, prompt: &str, cwd: &Path) -> 
         ..agent(&client, &tools, &mut chain, cwd, &template)
     }
     .run(
-        &history,
+        history,
         &|n| ids.step(n),
         &Interrupt::new(),
         16,
