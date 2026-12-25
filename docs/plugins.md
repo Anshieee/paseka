@@ -98,7 +98,7 @@ plugin; there is no second place to type them. The program, not the model, compu
 calories, protein, fat and carbs, per meal, per day, for the week and for any period, against targets
 you set. It also keeps dishes cooked once and eaten in parts, a catalogue of products with
 versions (the seed catalogue is generic and every value in it an estimate) and the questions it
-waits on, for example when it had to guess an amount. Its tab in the dashboard is "Nutrition and macros"
+waits on, for example when it had to guess an amount. Its page in the dashboard is "Nutrition and macros"
 (Nutrition) and shows these numbers. Its row in the calendar is "Food": each day's calories against
 the energy target you had that day, open without one.
 

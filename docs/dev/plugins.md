@@ -25,7 +25,7 @@ myplugin/
   schema/tools.json      the JSON Schemas of the tools' input and output
   schema/NNNN-<slug>.sql the store's migrations (a convention of the first-party programs)
   schema/types/*.json    the schemas of the user types it introduces
-  views/web.json         its tab in the dashboard (C12 `View`, `"view": "web"`)
+  views/web.json         its page in the dashboard (C12 `View`, `"view": "web"`)
   views/card.json        its Mini App card: at most three `stat` and one `waiting`
   views/settings.json    the form of its own data on its page in Settings → Plugins
   skills/<name>/SKILL.md skills, copied to the agent's skills as `plugin-<name>/` when it is turned on

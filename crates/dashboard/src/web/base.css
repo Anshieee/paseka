@@ -137,7 +137,7 @@ textarea.json, textarea.prompt-text { font-family: var(--mono); font-size: 13px;
 .opts:empty { display: none; }
 .waiting > .q.is-busy { opacity: .7; }
 .waiting > .q.is-answered { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
-.q.is-answered .q-text { color: var(--muted); }
+.q.is-answered .q-meta { color: var(--ink); }
 .q.is-answered .q-mark, .q.is-answered .q-note { color: var(--accent); }
 .waiting > .q.is-leaving { opacity: 0; transform: translateX(12px); }
 
@@ -232,6 +232,7 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 .matrix tfoot th, .matrix tfoot td { font-weight: 600; }
 /* A cell's goal state from the plugin (C12 `matrix` `states`): green met, red missed. */
 .matrix td.goal-met { background: var(--accent-bg); color: var(--accent); }
+.matrix td.goal-met .is-unknown { color: inherit; }
 .matrix td.goal-missed { background: var(--bad-bg); color: var(--bad); }
 
 .series-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 12px 20px; }
@@ -512,7 +513,7 @@ button.card-face:hover .card-title { text-decoration: underline; text-underline-
 .d-del { color: var(--bad); background: var(--bad-bg); }
 .d-del::before { content: '−'; }
 .d-ins { color: var(--accent); background: var(--accent-bg); }
-.d-ins::before { content: '+'; }
+.d-ins::before { content: '+'; color: var(--accent); }
 
 /* ---------- Today ---------- */
 .today-sub { flex-basis: 100%; max-width: none; margin-top: 0; color: var(--muted); }
