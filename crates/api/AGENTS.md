@@ -44,8 +44,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `[days]` tool, C12 `Days`) and passes its answer unchanged. Today's tiles, the week matrix, the month grid and the
   day page (`calendar.js`) read only that answer: a cell is coloured only by the plugin's `DayState` (`met`
   green, `missed` amber, `no_data` grey, `open` plain), in the matrix and the grid today and later days never, in
-  Today's tiles and today's records `met` and `missed` too; the totals are the plugin's
-  `DayTotal`. The client computes dates only: the week is the 7 days ending on its day by default, or the calendar
+  Today's tiles today only green: a running day is never shown as missed. A tile's bar is the value against the
+  goal's lower bound, else the upper one, never a judgement; the totals are the plugin's
+  `DayTotal`. Today's matrix is `weekMatrix` over the rolling seven days, whatever `paseka.week` says.
+  The client computes dates only: the week is the 7 days ending on its day by default, or the calendar
   week from Monday or Sunday by the browser's setting `paseka.week`; a month grid is whole weeks, at most 42 days.
   The agents' board is the section Agents (`#/agents`), not Today.
 - **The goals** (ADR-0189 section 3): `/api/goals` passes the host's `aims_heads`, `aim_get`, `aim_state` and `aim_edit`

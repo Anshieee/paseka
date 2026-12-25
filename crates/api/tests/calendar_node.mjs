@@ -3,8 +3,8 @@
 // is the last 7 days by default, from Monday or from Sunday by the setting, and the page asks the host for exactly
 // those days; the month grid starts on the setting's weekday; a cell is green, amber or grey only by the plugin's
 // state, today and later days stay plain; the totals are the plugin's; the places of the goals and the important days
-// are rows even before anything answers them; Today draws its tiles from the same answer and its goals from home's
-// `goals`, a refused list as a warning; a past
+// are rows even before anything answers them; Today draws its tiles with their goals and bars and the last seven days
+// from one answer and its goals from home's `goals`, each refusal as a line that leaves the other blocks; a past
 // day's page lists the layers with links into the plugins on that day and draws its summary (ADR-0188); Agents is the
 // board, off Today.
 // usage: node calendar_node.mjs <dir of i18n.js, views.js, calendar.js and app.js>; exit 0 when every check holds.
@@ -71,6 +71,8 @@ function important(from, to) {
 function next(day) { const d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); }
 
 const asked = [];
+// Answers `GET /api/days` in place of the synthetic plugins while it is set.
+let daysAnswer = null;
 // The core's goals of Today (ADR-0189): a draft due today with a linked last fact, one due tomorrow waiting on the
 // assistant, and one with the owner's step and no due day or fact.
 const GOALS = [
@@ -104,6 +106,7 @@ const routes = {
   'GET /api/days/2026-12-15/summary': function () { return { body: { day: '2026-12-15', state: 'pending' } }; },
   'GET /api/days': function (query) {
     asked.push(query);
+    if (daysAnswer) return daysAnswer(query);
     const answer = days(query.from, query.to);
     if (garden) answer.plugins.push(important(query.from, query.to));
     return { body: answer };
@@ -325,6 +328,103 @@ function tones(row) {
   check(calendar && calendar.getAttribute('href') === '#/calendar', 'Today links to the calendar');
 }
 
+// ---------- Today's tiles against their goals ----------
+{
+  // Today drawn with one food layer whose cell of today is `cell`; its tile as the owner sees it.
+  const tileOf = async function (cell) {
+    daysAnswer = function (q) {
+      return { body: { plugins: [{ plugin: 'nutrition', title: 'Nutrition', days: { from: q.from, to: q.to, layers: [{ id: 'food', label: 'Food', unit: 'kcal', days: [Object.assign({ day: TODAY }, cell)] }] } }] } };
+    };
+    await go('#/');
+    daysAnswer = null;
+    const tile = main.querySelector('a.cal-tile');
+    const text = function (sel) { const e = tile.querySelector(sel); return e && e.textContent; };
+    const fill = tile.querySelector('span.stat-bar-fill');
+    return { tone: ['cal-met', 'cal-missed', 'cal-open', 'cal-none'].filter(function (c) { return tile.classList.contains(c); }).join(' '),
+      href: tile.getAttribute('href'), value: text('.cal-tile-value'), goal: text('.cal-tile-goal'), bar: fill && fill.style.width };
+  };
+  const bars = [
+    ['a lower bound', 2500, { min: 10000 }, '25.0%'],
+    ['an upper bound', 60, { max: 80 }, '75.0%'],
+    ['a range, by its lower bound', 900, { min: 1800, max: 2200 }, '50.0%'],
+    ['a range at its lower bound', 1800, { min: 1800, max: 2200 }, '100.0%'],
+    ['a range whose min is over its max', 1100, { min: 2200, max: 1800 }, '50.0%'],
+    ['a value over the bound', 25000, { min: 10000 }, '100.0%'],
+    ['a value under 0', -5, { min: 10 }, '0.0%'],
+    ['a lower bound of 0', 0, { min: 0 }, '100.0%'],
+    ['an upper bound of 0 passed', 5, { max: 0 }, '100.0%'],
+    ['a value under a bound of 0', -5, { min: 0 }, '0.0%'],
+  ];
+  for (const [what, value, bounds, want] of bars) {
+    const tile = await tileOf({ state: 'open', value: value, goal: Object.assign({ text: 'G' }, bounds) });
+    check(tile.bar === want, 'the bar under ' + what + ' is ' + want + ', got ' + tile.bar);
+  }
+  const under = await tileOf({ state: 'open', value: 1240, goal: { min: 1800, max: 2200, text: '1800–2200' } });
+  check(under.value === '1,240 kcal' && under.goal === 'goal 1800–2200' && under.href === '#/tab/nutrition', 'a tile has its value, unit, goal and plugin, got ' + JSON.stringify(under));
+  check(under.tone === 'cal-open', 'a running day under its goal is plain, got ' + under.tone);
+  const early = await tileOf({ state: 'missed', value: 2600, goal: { max: 2200, text: '≤2200' } });
+  check(early.tone === 'cal-open', 'a running day the plugin already calls missed is plain, got ' + early.tone);
+  const met = await tileOf({ state: 'met', value: 1999, goal: { min: 2000, text: '≥2000' } });
+  check(met.tone === 'cal-met', 'the colour is the state\'s, not the bar\'s, got ' + met.tone);
+  const free = await tileOf({ state: 'open', value: 1240 });
+  check(free.value === '1,240 kcal' && free.goal === null && free.bar === null, 'no goal: no goal text and no bar, got ' + JSON.stringify(free));
+  const unknown = await tileOf({ state: 'no_data', goal: { min: 1800, text: '≥1800' } });
+  check(unknown.value === '—' && unknown.goal === 'goal ≥1800' && unknown.bar === null, 'no value: a dash, the goal and no bar, got ' + JSON.stringify(unknown));
+}
+
+// ---------- Today's last seven days ----------
+{
+  store['paseka.week'] = 'monday';
+  store['paseka.layers_off'] = 'sleep';
+  await go('#/');
+  const last = asked[asked.length - 1];
+  check(last.from === '2026-12-11' && last.to === TODAY, 'Today asks for the last 7 days though the calendar starts on Monday, got ' + JSON.stringify(last));
+  const heads = matrix().querySelectorAll('span.cal-dn').map(function (s) { return s.textContent; }).join(' ');
+  check(heads === '11 12 13 14 15 16 17', 'the table is the rolling seven days, got ' + heads);
+  check(tones(rowOf('food')) === 'cal-missed cal-met cal-missed cal-met cal-missed cal-met cal-today', 'the table has the calendar\'s colours, got ' + tones(rowOf('food')));
+  check(rowOf('sleep') !== null, 'the calendar\'s layer filter does not hide a row of Today');
+  const past = rowOf('food').querySelectorAll('td.cal-c')[0].querySelector('a');
+  check(past && past.getAttribute('href') === '#/day/2026-12-11', 'a past day opens its page');
+  const blocks = main.querySelectorAll('section.blk').map(function (b) { return ['blk-waiting', 'blk-week', 'blk-meetings', 'blk-today-goals'].find(function (c) { return b.classList.contains(c); }); }).join(' ');
+  check(blocks === 'blk-waiting blk-week blk-meetings blk-today-goals', 'the questions come before the table, got ' + blocks);
+  store['paseka.week'] = 'rolling';
+  store['paseka.layers_off'] = '';
+
+  // The mean of the cells is 150; the plugin's total says otherwise and is what the table shows.
+  daysAnswer = function (q) {
+    return { body: { plugins: [{ plugin: 'nutrition', title: 'Nutrition', days: { from: q.from, to: q.to, layers: [{ id: 'food', label: 'Food', unit: 'kcal',
+      days: [{ day: '2026-12-15', state: 'met', value: 100 }, { day: '2026-12-16', state: 'met', value: 200 }, { day: TODAY, state: 'open', value: 900 }],
+      total: { sum: 100, average: 100, met: 1, judged: 1 } }] } }] } };
+  };
+  await go('#/');
+  daysAnswer = null;
+  const average = rowOf('food').querySelectorAll('td.cal-agg')[1].textContent;
+  check(average === '100met 1/1', 'the average is the plugin\'s total, got ' + average);
+}
+
+// ---------- Today with refused days ----------
+{
+  await go('#/');
+  const notes = main.querySelectorAll('p.notice-warn').map(function (p) { return p.textContent; });
+  check(notes.length === 1 && notes[0].indexOf('Sport and movement') >= 0 && notes[0].indexOf('the store is busy') >= 0, 'a refused plugin is one line, got ' + notes.join(' | '));
+  check(main.querySelectorAll('a.cal-tile').length === 2 && rowOf('food') !== null, 'the other plugins keep their tiles and rows');
+  check(main.querySelectorAll('li.q').length === 1 && main.querySelectorAll('li.today-goal').length === 3, 'the questions and the goals stay');
+
+  daysAnswer = function () { return { body: { plugins: [{ plugin: 'activity', title: 'Sport and movement', refusal: { code: 'internal', message: 'the store is busy' } }] } }; };
+  await go('#/');
+  const tilesText = main.querySelector('div.today-tiles').textContent;
+  check(tilesText.indexOf('the store is busy') >= 0 && tilesText.indexOf('are on') < 0, 'without any tile a refusal is not "turn the plugins on", got ' + tilesText);
+
+  daysAnswer = function () { return { status: 502, body: { refusal: { code: 'internal', message: 'the host is down' } } }; };
+  await go('#/');
+  daysAnswer = null;
+  ['div.today-tiles', 'div.today-week-box'].forEach(function (sel) {
+    const line = main.querySelector(sel).querySelector('p.notice-warn');
+    check(line && line.textContent.indexOf('the host is down') >= 0, sel + ' says that the days did not load, got ' + (line && line.textContent));
+  });
+  check(main.querySelectorAll('li.q').length === 1 && main.querySelectorAll('li.today-goal').length === 3, 'the questions and the goals do not need the days');
+}
+
 // ---------- Agents ----------
 {
   await go('#/agents');
@@ -342,6 +442,9 @@ function tones(row) {
   await go('#/');
   const sub = main.querySelector('p.today-sub');
   check(sub && sub.textContent === '2 things due today or tomorrow', 'a refused list of questions is not "none waits", got ' + (sub && sub.textContent));
+  const line = main.querySelector('div.waiting-box').querySelector('p.notice-warn');
+  check(line && line.textContent.indexOf('the inbox is down') >= 0, 'the refused questions are a line in their block, got ' + (line && line.textContent));
+  check(main.querySelectorAll('a.cal-tile').length === 2 && matrix() !== null && main.querySelectorAll('li.today-goal').length === 3, 'the tiles, the table and the goals stay without the questions');
   home = HOME;
 }
 
@@ -355,6 +458,7 @@ function tones(row) {
   check(box && box.querySelector('p.empty') === null && main.querySelectorAll('li.today-goal').length === 0, 'a refused list of goals is not "no goals"');
   const sub = main.querySelector('p.today-sub');
   check(sub && sub.textContent === '1 question waits for you', 'a refused list of goals counts nothing due, got ' + (sub && sub.textContent));
+  check(main.querySelectorAll('a.cal-tile').length === 2 && matrix() !== null && main.querySelectorAll('li.q').length === 1, 'the tiles, the table and the questions stay without the goals');
   home = HOME;
 }
 

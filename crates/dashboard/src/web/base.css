@@ -345,7 +345,7 @@ button.card-face:hover .card-title { text-decoration: underline; text-underline-
 .cards-archive { margin-top: 8px; }
 
 /* ---------- the agents' board ---------- */
-.agents-lists, .today-duo { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; align-items: start; }
+.agents-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; align-items: start; }
 .board { display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)); gap: 12px; overflow-x: auto; align-items: start; }
 .bcol { min-width: 0; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); }
 .bcol-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 600; }
@@ -521,8 +521,14 @@ button.card-face:hover .card-title { text-decoration: underline; text-underline-
 .cal-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .cal-tile { display: flex; flex-direction: column; min-width: 0; padding: 12px 14px; text-decoration: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); }
 .cal-tile:hover { border-color: var(--line-hover); }
-.cal-tile-label, .cal-tile-sub { font-size: 13px; color: var(--muted); }
-.cal-tile-value { font-size: 20px; font-weight: 600; line-height: 1.35; color: var(--c); }
+.cal-tile-label, .cal-tile-goal { font-size: 13px; color: var(--muted); }
+.cal-tile-value { font-size: 26px; font-weight: 600; line-height: 1.3; color: var(--c); }
+.cal-tile .stat-bar { flex: none; height: 6px; border-radius: 3px; }
+.cal-tile .stat-bar-fill { background: var(--c); }
+.today-tiles > .notice { margin: 12px 0 0; }
+.today-tiles > .notice:first-child { margin-top: 0; }
+.blk-week .cal-row-goals .cal-c { overflow-wrap: anywhere; }
+.today-cols, .today-left, .today-right { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; align-content: start; }
 .cal-tile-value small, .cal-rec-v small { font-size: 13px; font-weight: 400; color: var(--muted); }
 .h2-note { font-weight: 400; color: var(--muted); }
 .plain-list > .today-goal { display: block; }
@@ -551,6 +557,7 @@ button.card-face:hover .card-title { text-decoration: underline; text-underline-
 .cal-lf.is-on { color: var(--ink); background: var(--panel2); }
 .cal-lf input { margin: 0; }
 .cal-week, .cal-month { padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); }
+.blk .cal-week { padding: 0; border: 0; border-radius: 0; }
 /* The padding keeps a focused cell clear of the sticky names. */
 .cal-scroll { overflow-x: auto; scroll-padding-left: 176px; }
 .cal-matrix { table-layout: fixed; border-collapse: separate; border-spacing: 3px; width: 100%; min-width: 800px; }
@@ -609,6 +616,15 @@ a.cal-md:hover { border-color: var(--line-hover); }
 /* A box that scrolls or clips would cut an outline drawn outside a control. */
 :is(.subtabs, .cal-seg, .cal-scroll, .cal-mg, .bcol-list, .table-wrap, .cards) :focus-visible { outline-offset: -2px; }
 
+/* Today's table fits the width of a tablet and of the left column. */
+@media (min-width: 561px) {
+  .blk-week .cal-scroll { scroll-padding-left: 128px; }
+  .blk-week .cal-matrix { min-width: 640px; }
+  .blk-week .cal-matrix .cal-corner { width: 120px; }
+  .blk-week .cal-matrix .cal-agg-h { width: 80px; }
+  .today-right { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
 @media (min-width: 900px) {
   .card-more { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
   .card-more .card-facts { grid-column: 1 / -1; }
@@ -627,6 +643,14 @@ a.cal-md:hover { border-color: var(--line-hover); }
   .main[data-page="settings"] > .blk-goals { grid-area: 3 / 2 / span 2; }
   .main[data-page="core-prompt"] { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
   .main[data-page="models"] { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
+}
+
+@media (min-width: 1100px) {
+  .today-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .today-right { grid-template-columns: minmax(0, 1fr); }
+  /* The table is drawn above the questions; `reading-flow` keeps the focus in the drawn order. */
+  .today-left { reading-flow: grid-order; }
+  .today-left > .blk-week { order: -1; }
 }
 
 @media (max-width: 560px) {

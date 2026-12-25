@@ -45,6 +45,8 @@ window.PasekaI18n = (function () {
 
       nav_calendar: 'Календарь',
       nav_agents: 'Агенты',
+      today_week: 'Последние 7 дней',
+      today_tile_goal: 'цель {g}',
       today_goals: 'Цели',
       today_goals_note: 'следующий шаг за вами',
       today_goals_none: 'Целей со сроком на сегодня и завтра нет. Здесь появятся цели, где следующий шаг за вами.',
@@ -623,6 +625,8 @@ window.PasekaI18n = (function () {
 
       nav_calendar: 'Calendar',
       nav_agents: 'Agents',
+      today_week: 'Last 7 days',
+      today_tile_goal: 'goal {g}',
       today_goals: 'Goals',
       today_goals_note: 'the next step is yours',
       today_goals_none: 'No goals are due today or tomorrow. Goals whose next step is yours will show here.',
