@@ -16,7 +16,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<ROUTE>` | The cheap route alias of the gateway the night calls; it must be in the gateway's config. |
 | `<PRICES>` | The USD prices per million tokens of `<ROUTE>`'s model: input, output, cache read, cache write. |
 | `<SOURCE>` | An archive source the history comes from: `dialogue` for the engine's own, or the name an import gave (`docs/dev/runbooks/memory-archive.md`). |
-| `<BUDGET>` | The USD stages a and c of one night may spend. |
+| `<BUDGET>` | The USD stages a, c and g of one night may spend. |
 
 The night needs the gateway (`qb.socket`), the garden (`garden.socket`, `docs/dev/runbooks/garden-service.md`)
 and, for the history, the archive (`memory.socket`, `docs/dev/runbooks/memory-archive.md`) running.
@@ -85,7 +85,7 @@ calendar events and other people's turns it left out of that source are.
 and system text stay out of the transcripts; a message is cut at `message_chars` (default 3,000).
 The keys `separator` and `roles` have no effect; a `paseka.toml` that sets them still loads.
 
-`max_usd` fixes the budget of stages a and c. Without it a run spends `weekly_share` (default
+`max_usd` fixes the budget of stages a, c and g (section 6d). Without it a run spends `weekly_share` (default
 `"0.05"`) of the weekly limit of the subscriptions `<ROUTE>` runs on, at `<PRICES>` (ADR-0078
 section 6). That needs `api.qbd_bearer_file`, which `deploy/bootstrap.sh` sets in root mode, and the
 gateway's usage ledger with a line from before the weekly window opened. A week used under 5% gives
@@ -105,7 +105,8 @@ records and the calls they make, `c` the units of the history not yet sorted (`s
 messages and calls, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
 `d` the facts already hinted for the judge and its calls (ADR-0096), with no wait for the
 hints of new facts (section 6); `e` the pairs of entities
-one `merge_take` offers and the merge judge's calls over them (ADR-0178).
+one `merge_take` offers and the merge judge's calls over them (ADR-0178); `g` the people due a
+summary and the calls for them (section 6d).
 Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
 counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
 `<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty calls only. The summary
@@ -134,15 +135,16 @@ dropped <n> cleared <n> sessions <n> waiting <n> judged <n> tokens <in>/<out> us
 `; report <file>`. `<stop>` is `done`; `done_with_failures` when `waiting` units of the history
 failed and are tried again on the next runs, or when an answer of the garden or the archive over
 the client's body limit (1 MiB) ended a stage early; or `spend_limit` when the budget ran out
-first, for the extraction or for the facts earlier nights left to the judge (section 6). All three
+first, for the extraction, for the facts earlier nights left to the judge (section 6) or for the
+summaries of people (section 6d). All three
 are clean ends with exit 0. A garden answer `busy` and a connection to the garden, the archive or
 the gateway lost before the answer are sent again, at most 6 tries within 31 s (ADR-0078 section
 3); the line then shows `repeated <n>` before `in <s> s`. `failed` (exit 1) names the daemon or
 the gateway error after `in <s> s`, with `after <n> tries` when the tries ran out; what was done
 before it stays done.
 
-`budget <y>` is what stages a and c could spend, while `usd <x>` counts the judges' calls too; a
-run without either stage names none. `<source>` is `max_usd`; `estimate, <n>% of the week used`;
+`budget <y>` is what stages a, c and g could spend, while `usd <x>` counts the judges' calls too; a
+run without any of the three names none. `<source>` is `max_usd`; `estimate, <n>% of the week used`;
 `last estimate of <date>` (UTC) when a login counts by its stored estimate; or
 `default: <reason>`, where the reason says what to repair: `api.qbd_bearer_file is not set`, qbd
 out of reach, no usage ledger in the gateway, or a week too fresh. `, logins left out: <n>`
@@ -153,6 +155,10 @@ deferred to the next night` follows: they are out of the garden until a later ni
 (section 6). `; the count of deferred facts could not be read: <error>` means the garden's `health`
 failed after the last stage: the run's work is done and its `<stop>` stands; read the count by hand
 (section 6).
+
+When stage g ran, `; summaries written <n> refused <n> left <n> calls <n> usd <x>` follows: the people
+whose summary the garden stored, refused and never got, and what the stage cost, part of `usd <x>`
+(section 6d).
 
 Before it reads the history, stage c asks the archive to pull the engine's dialogue, so it sees
 the dialogue up to the run's start. When that pull fails (the archive answers `synced` false, or
@@ -209,12 +215,15 @@ last `total` line:
   candidates and their outcomes; `left` with `why` when its answer was malformed twice. A `left`
   unit does not stop the run: the night goes on with the next one, and the unit stays in the queue
   and is tried again on each later run.
+- `summary`: a call of stage g (section 6d).
 - `dropped` on a `seedbed` or `session` line: the candidates of its answer dropped for breaking
   their schema, each with `why`, `key` and `value` (a number or a short word such as
   an unknown kind, never the fact's text); the rest of the answer went on (ADR-0078 section 3).
-- `total`: the run's counts, `stop`, tokens and `usd`; `budget` holds the budget of stages a and c
-  in `usd` with its `source` (`max_usd`, `estimate`, `last estimate` or `default`) and that
-  source's `used`, `date`, `reason` and `left_out` (`null` when neither stage ran); `split` counts
+- `total`: the run's counts, `stop`, tokens and `usd`; `budget` holds the budget of stages a, c and
+  g in `usd` with its `source` (`max_usd`, `estimate`, `last estimate` or `default`) and that
+  source's `used`, `date`, `reason` and `left_out` (`null` when none of them ran);
+  `summaries` holds stage g's `written`, `refused`, `left`, `calls` and `usd` (`null` without the
+  stage); `split` counts
   the batches split, `dropped` the candidates dropped for breaking their schema, `waiting` the
   units of the history that failed in this run and are tried again;
   `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
@@ -449,7 +458,7 @@ is offered again on the next night; a run never sends one pair twice, and the st
 take brings no pair the run has not sent.
 
 The stage spends from a budget of its own, `night.judge_max_usd` again (default 0.5 USD), apart
-from stage d's and from the budget of stages a and c: neither judge can starve the other, and both
+from stage d's and from the budget of stages a, c and g: neither judge can starve the other, and both
 run after stage a or c met their limit. A run with `--stage e` merges only.
 
 The run report has one `merge` line per call with counts only, no names, ids or reasons:
@@ -517,6 +526,43 @@ Expected: as the dry run, each line also carries the garden's `outcome` (`merged
 recorded in the copy, so a second `--apply` judges only the pairs left.
 
 Roll back: stop the copy's daemon (`kill %1`, or its pid) and remove `$c`.
+
+## 6d. Stage g: the summaries of people
+
+Stage g runs last. It takes from the garden the people whose summary is due (`summary_take`): the
+owner, the people marked important and everyone with at least `night.summary_min_facts` facts
+(default 5) who has no summary yet or whose facts changed since. It asks the model for one to five
+short statements about each, every one with the ids of the facts it rests on, and hands them to
+`summary_done`. The garden checks the citations and refuses a summary that breaks its rules; `people`
+and `person` show what it stored. The stage writes no fact.
+
+A run asks about nobody twice. A person whose answer could not be read, or whose summary was refused,
+keeps the previous summary and is due again on the next night; the run goes on with the others.
+
+The stage's money is a tenth of the run's budget, set aside before stages a and c, so it also runs
+after they met their limit; `spend_limit` then means that people are still due, and the next night
+goes on with them. To write the first summaries of a filled garden at once, give the stage a run of its
+own, which spends the whole budget on it, after its dry run:
+
+```sh
+PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine night --stage g --dry-run
+PASEKA_NIGHT_MAX_USD=<BUDGET> PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night \
+  ~/.local/bin/paseka-engine night --stage g
+```
+
+Expected: the dry run prints one line, stage `g`, with the people due in `items`; the run's last line
+holds `summaries written <n>`, and a second dry run counts fewer `items`.
+
+The run report has one `summary` line per call with counts only, no names, ids or text: `people`,
+`written`, `refused` with the garden's `reasons` (`outdated_basis` when a fact changed during the
+call, `unknown_fact` or `other_person` for a citation the model made up), `left` (people without a
+readable summary in the answer), `tokens_in`, `tokens_out` and `usd`; a call whose answer could not
+be read at all reads `outcome` `left` with `why`, and so does the line of people none of whose facts
+fits a prompt, for whom no call is made.
+
+Roll back: to keep the timer's runs without the stage, name the others in a drop-in of the unit
+(`ExecStart=` with `--stage f,b,a,c,d,e`). A stored summary is replaced when its person's facts
+change.
 
 ## 7. The first full pass over an imported history
 

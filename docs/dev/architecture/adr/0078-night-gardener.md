@@ -30,7 +30,7 @@ port (as ADR-0016 section 15).
 
 ### 1. Where it lives: a subcommand of `ulei-engine`
 
-`ulei-engine night [--config PATH] [--dry-run] [--stage a|b|c[,...]] [--limit-sessions N]` runs
+`ulei-engine night [--config PATH] [--dry-run] [--stage a|b|c|g[,...]] [--limit-sessions N]` runs
 once and exits. It is code of `crates/engine` (`src/night.rs` and `src/night/`), beside `run` and
 `serve`, and reuses the engine's gateway client and its HTTP reader for C7 and C10.
 
@@ -51,9 +51,10 @@ Rejected:
 
 ### 2. Stages and order
 
-A run performs the stages `b`, `a`, `c` in this order (`--stage` selects some): the forget queue
+A run performs the stages `b`, `a`, `c`, `g` in this order (`--stage` selects some): the forget queue
 first, since it costs nothing and an owner's forget must not wait behind a spend limit, then the
-seedbed, then the history.
+seedbed, then the history, then the summaries of people. The judges, stages d (ADR-0096) and e
+(ADR-0178), run between `c` and `g`.
 
 **Stage b, forget.** C7 0.8.0 adds `forget_take` (read only, the untaken rows by `id` after a
 cursor) and `forget_done` (per row, in its own unit of work: a queued fact still current is closed
@@ -115,7 +116,25 @@ names the timed-out wait (section 5). The `total` line has `hint_wait` (seconds 
 `hint_wait_timed_out` and `hint_waiting` (the facts still waiting over the baseline when the
 wait ran out, else 0).
 
-Every write goes through `propose` and `seedbed_done`, the garden's one write path (ADR-0055
+**Stage g, the summaries of people.** The garden says who is due a summary and with which facts, and
+keeps what the night hands back (C7 `summary_take` and `summary_done`, ADR-0199 section 7). The stage
+runs last, so a summary rests on the merges and verdicts of the same night, and it runs after stage
+a or c met their limit or failed, as the judges do. It walks `summary_take` until nobody is due or
+its money ends (section 6), with `night.summary_min_facts` as the least number of facts of a person
+who is neither the owner nor marked important. A call holds as many people as `night.max_tokens`
+holds answers of `PACK_ANSWER_TOKENS` (two at the defaults), within `night.max_prompt_tokens` and
+at most `MAX_SUMMARY_PROMPT_TOKENS`; a person's facts go newest first, as many as fit. The
+prompt (`night/person_summary.txt`) gives names and facts as data and asks for one to five statements
+per person in the language of the facts, each with the ids of its facts: who this is, how they
+relate to the owner, what is going on now; nothing the facts do not say, nothing past as present, no
+secret value.
+
+No person is sent twice in a run, so stage g asks no malformed answer again. A person whose part of
+the answer is defective, missing or repeated, or whose summary the garden refuses, keeps the summary
+they had and is due on the next night; an unreadable answer costs only the people of its call. The
+summary goes only to `summary_done`: the stage proposes no fact, and no stage reads a summary.
+
+Every write of a fact goes through `propose` and `seedbed_done`, the garden's one write path (ADR-0055
 section 2). The prompt asks the model to keep passwords, tokens, keys and card numbers out of
 facts; the garden itself refuses no value for looking like a secret (ADR-0156 section 0.1).
 
@@ -139,8 +158,8 @@ and the rest of the answer is kept; its batch's or call's report line lists each
 any other text. The prompts ask to leave such a day out of the dates and keep it in the fact as
 written, so a yearly date (a birthday, an anniversary) is a fact without a start, never a dropped
 candidate. A malformed answer is asked once more with the same system prompt and the prompt
-extended by one line that names the parse error and asks for an answer in the schema; a second
-malformed answer leaves the batch or the call's units as they are: its records stay unprocessed, its
+extended by one line that names the parse error and asks for an answer in the schema (stage g asks
+once, section 2); a second malformed answer leaves the batch or the call's units as they are: its records stay unprocessed, its
 units stay in the queue for the next night, and the run goes on with the next. No record is marked
 done without an outcome.
 
@@ -161,12 +180,13 @@ A call the garden answers `503 busy`, and a call to the garden, the archive or t
 connection is reset, breaks or ends before the whole answer, is sent again after 1, 2, 4, 8 and
 16 s: at most 6 tries and 31 s of waiting (the tests set a smaller base). A garden or archive
 call is sent again only where a repeat applies nothing twice: the reads (`seedbed_take`,
-`forget_take`, `reconcile_take`, `merge_take`, `list`, `health`), `sync` (a pull puts only what
-the archive lacks), `seedbed_done` (a processed record
+`forget_take`, `reconcile_take`, `merge_take`, `summary_take`, `list`, `health`), `sync` (a pull
+puts only what the archive lacks), `seedbed_done` (a processed record
 answers its stored outcomes), `forget_done` (a taken row changes nothing), `reconcile_done` (a
 judged fact answers its stored outcomes; the repeat leaves out the judge's counts, which the
-garden adds before the items, so they may be lost but never counted twice) and `forest_put` (an
-equal record answers `duplicate`) after either failure; `propose` after `busy` only, since a lost
+garden adds before the items, so they may be lost but never counted twice), `summary_done` (a
+summary takes the place of the person's previous one) and `forest_put` (an equal record answers
+`duplicate`) after either failure; `propose` after `busy` only, since a lost
 answer may have recorded a refusal; `merge_done` never, since each call adds a verdict row per
 pair. A failed try of a model call charges nothing. The `total` line counts the repeats in
 `repeated`, and the summary shows them when there are any. Any other gateway error
@@ -217,6 +237,7 @@ digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> waitin
 tokens <in>/<out> usd <x> [repeated <n>] in <s> s`, then `: <error>` when the run failed,
 `; <n> facts deferred to the next night` when stage d left any, or that their count could not be
 read (ADR-0186 section 8),
+`; summaries written <n> refused <n> left <n> calls <n> usd <x>` when stage g ran,
 `; archive pull failed: <error>` when the pull before stage c failed (section 2),
 `; hint wait timed out after <s> s with <n> waiting` when the wait for hints before stage d ran
 out (section 2), and, when stage c is selected, one segment per source it reads, a list in
@@ -241,10 +262,12 @@ The reasons:
 A dry run prints the same segments, counting as taken the units it would send. The `total` line's
 `sources` holds the same per source: `source`, `state` (`walked`, `empty`, `stopped` or
 `not_reached`), `taken`, `skipped` and `reasons`, an object of every reason with its count.
+Its `summaries` holds stage g's `written`, `refused`, `left`, `calls` and `usd`, `null` when the
+stage did not run; the calls and the USD are part of the run's own.
 
 ### 6. Money
 
-One budget bounds stages a and c of a run (`night/budget.rs`), the first of these that is known:
+One budget bounds stages a, c and g of a run (`night/budget.rs`), the first of these that is known:
 
 1. `night.max_usd` or its variable when set, 0 included; nothing is asked then;
 2. `night.weekly_share` (above 0 and at most 1, default 0.05) of the weekly limit of the
@@ -257,11 +280,21 @@ The weekly limit (`weekly_limit.rs`) is, per login of the route's vendors, the c
 prices of the tokens the gateway's usage ledger counts since the login's weekly window opened, over
 the share of the window qbd says is used. It needs `api.qbd_bearer_file`; qbd answers at
 `api.qbd_socket` (default `/run/qb/qb.sock`). A share under 0.05 gives no estimate. The night asks
-once, at the start of a run with stage a or c that is not dry, and no failure of qbd or of the
+once, at the start of a run with stage a, c or g that is not dry, and no failure of qbd or of the
 ledger ends a run. The summary line names the budget and its source after the USD spent, and the
 `total` line in `budget`: `usd` and `source`, which is `max_usd`; `estimate` with the `used` share
 of the week; `last estimate` with the `date` of the oldest one; or `default` with the `reason`. An
 estimate that leaves logins out counts them in `left_out`; no login is named.
+
+A run with stage g and stage a or c sets a tenth of the budget (`SUMMARY_SHARE`) aside for stage g
+before the first call, so a long history cannot keep the summaries waiting for months. A tenth of the
+default budget covers a call of the largest prompt with its answer at up to three times the default
+prices, and the history loses little by it. What stage g does not need of its share stays unspent;
+what stages a and c spent over their part comes out of it. A run with stage g and neither a nor c
+gives it the whole budget. A call of stage g starts only when the money left covers its input and
+`PACK_ANSWER_TOKENS` of output per person, several times what the prompt asks for, so the summaries
+do not take a run over its budget; a call of several people that it does not cover is sent person by
+person.
 
 The judges have budgets of their own, `night.judge_max_usd` each (ADR-0096 section 3, ADR-0178
 section 6); stage d's also draws on this one (ADR-0186 section 8).
@@ -277,9 +310,9 @@ night cannot use it. A call without a `usage` event is priced from its estimates
 
 `--dry-run` calls no model and writes nothing to the garden, the archive or the state directory,
 so it asks the archive for no pull, estimates stage c over the dialogue of the archive's last
-pull and stage d over the facts already hinted, without the wait for hints: it reads the same
-pages and prints per stage the records, units (`sessions`), messages and calls it would send, the
-estimated input tokens and the estimated cost, the output taken as a quarter of the input and at
+pull, stage d over the facts already hinted, without the wait for hints, and stage g over everyone
+due: it reads the same pages and prints per stage the records, units (`sessions`), messages and
+calls it would send, the estimated input tokens and the estimated cost, the output taken as a quarter of the input and at
 most `night.max_tokens` per call. `--limit-sessions N` ends stage c after N calls.
 
 ### 7. Unit and timer
@@ -297,7 +330,8 @@ own, after a dry run; `ci/units_run.py` starts the service once on its synthetic
 
 Section `night`: `route`, `state`, `max_usd`, `weekly_share` (section 6), the four prices,
 `max_prompt_tokens` (1,000 to 100,000, default 60,000), `max_tokens`, `timeout`, `seed_batch` (1
-to 100), `sources`, `separator`, `roles` and `message_chars` (200 to 16,384). `separator` and
+to 100), `sources`, `separator`, `roles`, `message_chars` (200 to 16,384) and `summary_min_facts` (1
+to 100, default 5). `separator` and
 `roles` have no effect: the engine does not read them, and a file that sets them loads. It also
 reads `qb.socket`, `garden.socket`, `memory.socket`, `api.qbd_socket` and `api.qbd_bearer_file`;
 stage c needs the archive only when `sources` names one.

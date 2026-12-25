@@ -3,15 +3,18 @@
 //! configured archive sources into the garden and its session summaries into the forest
 //! (ADR-0079), both within the run's budget (`night/budget.rs`), stage d waits for the hints of
 //! the facts this run proposed and judges the new facts the garden hinted within a spend limit of
-//! its own (ADR-0096), and stage e judges the pairs of entities that may be one within another
-//! (ADR-0178); or, with `--dry-run`, the same stages read only with estimates. A merge pass runs
-//! stage e alone with a report of its own.
+//! its own (ADR-0096), stage e judges the pairs of entities that may be one within another
+//! (ADR-0178), and stage g writes the due summaries of people from its share of the run's budget;
+//! or, with `--dry-run`, the same stages read only with estimates. A merge pass runs stage e alone
+//! with a report of its own.
 
 mod merge;
 mod queue;
+mod summary;
 mod tally;
 
 pub use merge::{Pass, PassTotals, merge_pass};
+pub use summary::Summaries;
 pub use tally::{Reach, Skip, SourceCounts};
 
 use std::borrow::Cow;
@@ -32,7 +35,7 @@ use crate::night::judge::{self, JUDGE_SYSTEM, PROMPT_VERSION};
 use crate::night::people;
 use crate::night::spend::{Budget, estimate_output, estimate_tokens};
 use crate::night::state::{self, Report};
-use crate::night::{MAX_JUDGE_BATCH, MAX_SEED_BATCH, STATE, Settings};
+use crate::night::{MAX_JUDGE_BATCH, MAX_SEED_BATCH, STATE, SUMMARY_SHARE, Settings};
 use crate::wire::c4g::StopReason;
 use crate::wire::c7::{
     DenseState, EntityKind, ForgetDoneRequest, ForgetTakeRequest, Health, JudgeStats,
@@ -67,6 +70,8 @@ pub enum Stage {
     /// `f`: the request to `serve` for the previous day's summary (ADR-0188 section 6), sent by
     /// `paseka-engine night` before the other stages; [`run`] skips it.
     DaySummary,
+    /// `g`: the summaries of people (ADR-0078 section 2).
+    PersonSummaries,
 }
 
 impl Stage {
@@ -80,6 +85,7 @@ impl Stage {
             "d" => Some(Self::Judge),
             "e" => Some(Self::Merge),
             "f" => Some(Self::DaySummary),
+            "g" => Some(Self::PersonSummaries),
             _ => None,
         }
     }
@@ -94,6 +100,7 @@ impl Stage {
             Self::Judge => "d",
             Self::Merge => "e",
             Self::DaySummary => "f",
+            Self::PersonSummaries => "g",
         }
     }
 }
@@ -103,7 +110,7 @@ impl Stage {
 pub struct Options {
     /// Call no model and write nothing; print the estimates.
     pub dry_run: bool,
-    /// The stages to run; they run in the order f, b, a, c, d, e whatever the order given.
+    /// The stages to run; they run in the order f, b, a, c, d, e, g whatever the order given.
     pub stages: Vec<Stage>,
     /// Most calls stage c makes for its units.
     pub limit_sessions: Option<u64>,
@@ -227,7 +234,7 @@ pub struct Totals {
     pub tokens_out: u64,
     /// USD spent.
     pub usd: f64,
-    /// The budget of stages a and c; `None` when neither ran for real.
+    /// The budget of stages a, c and g; `None` when none of them ran for real.
     pub budget: Option<RunBudget>,
     /// New facts the judge's verdicts were applied to.
     pub judged: u64,
@@ -262,6 +269,8 @@ pub struct Totals {
     pub merge_usd: f64,
     /// Merge judge calls that timed out.
     pub merge_timeouts: u64,
+    /// Stage g's counts; `None` when it did not run for real.
+    pub summaries: Option<Summaries>,
     /// Calls to the garden, the archive or the gateway sent again after a `busy` answer or a
     /// lost connection.
     pub repeated: u64,
@@ -400,6 +409,9 @@ impl Totals {
                 "; the count of deferred facts could not be read: {why}"
             );
         }
+        if let Some(summaries) = &self.summaries {
+            line.push_str(&summaries.segment());
+        }
         if let Some(why) = &self.pull_error {
             line.push_str("; archive pull failed: ");
             line.push_str(why);
@@ -467,6 +479,7 @@ impl Totals {
         total["dropped"] = self.dropped.into();
         total["repeated"] = self.repeated.into();
         total["budget"] = self.budget.as_ref().map(RunBudget::json).into();
+        total["summaries"] = self.summaries.as_ref().map(Summaries::json).into();
         total["pulled"] = self.pulled.into();
         total["pull_error"] = self.pull_error.clone().into();
         total["sources"] = Value::Array(self.sources.iter().map(SourceCounts::json).collect());
@@ -560,7 +573,7 @@ type Usage = (u64, u64, f64);
 /// The outcome of one extraction with its retry.
 enum Extracted<T> {
     Answer(T),
-    /// Malformed twice, or too long for the model.
+    /// Malformed at every attempt, or too long for the model.
     Failed(&'static str),
     /// The budget does not allow the call.
     OverBudget,
@@ -598,6 +611,16 @@ enum Spender {
     Judge,
     /// Stage e: `merge_budget`.
     Merge,
+    /// Stage g: `summary_budget`.
+    Summary,
+}
+
+impl Spender {
+    /// Most times one prompt is asked: stage g sends no person twice in a run, the others ask once
+    /// more after a malformed answer.
+    fn attempts(self) -> u32 {
+        if self == Self::Summary { 1 } else { 2 }
+    }
 }
 
 /// One run's state.
@@ -611,11 +634,13 @@ struct Night<'a> {
     judge_budget: Budget,
     /// The merge judge's own spend limit (ADR-0178 section 6).
     merge_budget: Budget,
+    /// Stage g's part of the run's budget, 0 until the start decides it.
+    summary_budget: Budget,
     /// The budget the running stage's calls spend from.
     spender: Spender,
     /// The judge's counts not yet handed to the garden.
     judge_stats: JudgeCounts,
-    /// The vendor model that last answered a judge, from the gateway's route event.
+    /// The vendor model that last answered a judge or stage g, from the gateway's route event.
     judge_model: Option<String>,
     totals: Totals,
     report: Option<Report>,
@@ -682,6 +707,7 @@ impl<'a> Night<'a> {
             budget: Budget::new(0.0),
             judge_budget: Budget::new(settings.judge_max_usd),
             merge_budget: Budget::new(settings.judge_max_usd),
+            summary_budget: Budget::new(0.0),
             spender: Spender::Extraction,
             judge_stats: JudgeCounts::default(),
             judge_model: None,
@@ -727,11 +753,7 @@ impl Night<'_> {
                 Ok(report) => self.report = Some(report),
                 Err(e) => return Stop::Failed(format!("{}: {e}", dir.display())),
             }
-            if self.extracts() {
-                let budget = RunBudget::decide(self.settings, self.started.cast_unsigned());
-                self.budget = Budget::new(budget.usd);
-                self.totals.budget = Some(budget);
-            }
+            self.decide_budget();
         }
         if self.proposes_before_judge()
             && let Err(e) = self.read_hint_baseline()
@@ -739,8 +761,8 @@ impl Night<'_> {
             return Stop::Failed(e);
         }
         let mut failures = false;
-        // A limit of the backlog, stage a or stage c ends the extraction, not the judges, which
-        // spend from budgets of their own: a history import cannot starve them (ADR-0096
+        // A limit of the backlog, stage a or stage c ends the extraction, not the judges and stage
+        // g, which spend from money of their own: a history import cannot starve them (ADR-0096
         // section 3). So does a failure of stage a or c (a gateway out of quota, say): the facts
         // it proposed before still get judged, and the run then reports the failure.
         let mut limited = None;
@@ -760,8 +782,9 @@ impl Night<'_> {
             Stage::History,
             Stage::Judge,
             Stage::Merge,
+            Stage::PersonSummaries,
         ] {
-            let judge = matches!(stage, Stage::Judge | Stage::Merge);
+            let last = matches!(stage, Stage::Judge | Stage::Merge | Stage::PersonSummaries);
             let extracts = matches!(stage, Stage::Seedbed | Stage::History);
             if !self.options.stages.contains(&stage) || (limited.is_some() && extracts) {
                 continue;
@@ -777,6 +800,8 @@ impl Night<'_> {
                 (Stage::Judge, true) => self.dry_judge(),
                 (Stage::Merge, false) => self.merge(),
                 (Stage::Merge, true) => self.dry_merge(),
+                (Stage::PersonSummaries, false) => self.summaries(),
+                (Stage::PersonSummaries, true) => self.dry_summaries(),
                 (Stage::DaySummary, _) => continue,
             };
             match self.over_limit_ends(stage, result) {
@@ -787,7 +812,7 @@ impl Night<'_> {
                         limited = Some(stop);
                     }
                 }
-                Err(e) if !judge && failed.is_none() => {
+                Err(e) if !last && failed.is_none() => {
                     limited.get_or_insert(Stop::Failed(e.clone()));
                     failed = Some(e);
                 }
@@ -838,6 +863,24 @@ impl Night<'_> {
     fn extracts(&self) -> bool {
         let stages = &self.options.stages;
         stages.contains(&Stage::Seedbed) || stages.contains(&Stage::History)
+    }
+
+    /// Decides the run's budget when stage a, c or g is selected and splits it: beside stage a or c,
+    /// stage g gets [`SUMMARY_SHARE`] of it and they the rest; without them stage g gets it whole.
+    fn decide_budget(&mut self) {
+        let summarizes = self.options.stages.contains(&Stage::PersonSummaries);
+        if !summarizes && !self.extracts() {
+            return;
+        }
+        let budget = RunBudget::decide(self.settings, self.started.cast_unsigned());
+        let summaries = match (summarizes, self.extracts()) {
+            (false, _) => 0.0,
+            (true, false) => budget.usd,
+            (true, true) => budget.usd * SUMMARY_SHARE,
+        };
+        self.budget = Budget::new(budget.usd - summaries);
+        self.summary_budget = Budget::new(summaries);
+        self.totals.budget = Some(budget);
     }
 
     /// Whether this run may propose facts that stage d judges later in it.
@@ -1188,10 +1231,11 @@ impl Night<'_> {
         Ok(Stop::Done)
     }
 
-    /// One extraction of `prompt` under `system`, asked once more when the answer is malformed;
-    /// with the attempts and the tokens in, out and USD of all of them. With `split`, an answer
-    /// that hits `max_tokens` fails at once instead of being asked again. In stages a and c, an
-    /// answer that breaks the schema is asked again with a line naming the parse error.
+    /// One extraction of `prompt` under `system`, asked at most [`Spender::attempts`] times while
+    /// the answer is malformed; with the attempts and the tokens in, out and USD of all of them.
+    /// With `split`, an answer that hits `max_tokens` fails at once instead of being asked again.
+    /// In stages a and c, an answer that breaks the schema is asked again with a line naming the
+    /// parse error.
     fn extract<T>(
         &mut self,
         system: &str,
@@ -1202,7 +1246,8 @@ impl Night<'_> {
         let mut prompt = Cow::Borrowed(prompt);
         let mut usage = (0, 0, 0.0);
         let mut why = "";
-        for attempt in 1..=2 {
+        let attempts = self.spender.attempts();
+        for attempt in 1..=attempts {
             let estimate = estimate_tokens(system) + estimate_tokens(&prompt);
             let cost = self.settings.prices.input_cost(estimate);
             if !self.affords(cost) {
@@ -1219,7 +1264,7 @@ impl Night<'_> {
                 }
                 Err(CallError::Timeout(e)) => {
                     match self.spender {
-                        Spender::Extraction => {}
+                        Spender::Extraction | Spender::Summary => {}
                         Spender::Backlog | Spender::Judge => {
                             self.totals.judge_timeouts += 1;
                             self.judge_stats.timeouts += 1;
@@ -1255,7 +1300,7 @@ impl Night<'_> {
                 prompt = Cow::Owned(extract::retry_prompt(&prompt, why));
             }
         }
-        Ok((Extracted::Failed(why), 2, usage))
+        Ok((Extracted::Failed(why), attempts, usage))
     }
 
     /// One call of `system` and `prompt` on the night's model, sent again after a lost
@@ -1287,6 +1332,7 @@ impl Night<'_> {
             Spender::Backlog => usd < self.judge_budget.left() + self.budget.left(),
             Spender::Judge => self.judge_budget.allows(usd),
             Spender::Merge => self.merge_budget.allows(usd),
+            Spender::Summary => self.summary_budget.allows(usd),
         }
     }
 
@@ -1299,13 +1345,14 @@ impl Night<'_> {
         self.totals.judge_reserved += moved;
     }
 
-    /// The label a judge's verdicts carry: the model that answered it, else the route, and the
-    /// prompt's `version`.
+    /// The model that answered the running stage, else the route.
+    fn answered_by(&self) -> &str {
+        self.judge_model.as_deref().unwrap_or(&self.settings.route)
+    }
+
+    /// The label a judge's verdicts carry: who answered it and the prompt's `version`.
     fn judge_label(&self, version: &str) -> String {
-        format!(
-            "{} {version}",
-            self.judge_model.as_deref().unwrap_or(&self.settings.route)
-        )
+        format!("{} {version}", self.answered_by())
     }
 
     /// Counts the tokens and cost of `reply`, priced from its usage, else from the estimates.
@@ -1344,6 +1391,12 @@ impl Night<'_> {
             Spender::Merge => {
                 self.merge_budget.charge(usd);
                 self.totals.merge_usd += usd;
+            }
+            Spender::Summary => {
+                self.summary_budget.charge(usd);
+                let counts = self.totals.summaries.get_or_insert_default();
+                counts.calls += 1;
+                counts.usd += usd;
             }
         }
         self.totals.calls += 1;

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::night::extract::{Malformed, only};
 use crate::night::judge::{MAX_NOTE_CHARS, answer_object, cut, date, object_of, text};
-use crate::night::spend::{WEIGHT_PER_TOKEN, weight};
+use crate::night::spend::{pack, weight};
 use crate::sort;
 
 /// The system prompt of the merge judge.
@@ -103,23 +103,7 @@ pub fn render(batch: &[&Pair]) -> String {
 /// tokens per call. A pair alone over the budget still gets its own call.
 #[must_use]
 pub fn batches(pairs: &[Pair], per_call: usize, budget: u64) -> Vec<Vec<&Pair>> {
-    let per_call = per_call.max(1);
-    let mut calls: Vec<Vec<&Pair>> = Vec::new();
-    let mut used = 0;
-    for pair in pairs {
-        let size = weight(&render(&[pair]));
-        if let Some(last) = calls.last_mut()
-            && last.len() < per_call
-            && (used + size).div_ceil(WEIGHT_PER_TOKEN) <= budget
-        {
-            last.push(pair);
-            used += size;
-            continue;
-        }
-        calls.push(vec![pair]);
-        used = size;
-    }
-    calls
+    pack(pairs, per_call, budget, |pair| weight(&render(&[pair])))
 }
 
 /// The model's decision on one pair.
