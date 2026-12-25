@@ -141,11 +141,19 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   strong `ETag`,
   `Cache-Control: no-cache` and a `Content-Security-Policy` of `default-src 'self'` (no inline
   script, no inline style attribute set by markup, no frame ancestors).
-- The sections are on top: Today (`#/`) with the count of what waits, Agents, Plugins and Settings.
+- The sections are on top: Today (`#/`) with the count of what waits, Goals, Agents,
+  Plugins and Settings.
   The calendar is linked from Today, the page of each plugin that is on, developer ones included,
   from Plugins.
-- Hash routing: `#/` Today, `#/calendar` and `#/day/<day>` (ADR-0187), `#/agents`, `#/board` (section 8), `#/functions` (Plugins), `#/tab/<plugin>`, `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/settings/secretary`
+- Hash routing: `#/` Today, `#/goals`, `#/calendar` and `#/day/<day>` (ADR-0187), `#/agents`, `#/board` (section 8), `#/functions` (Plugins), `#/tab/<plugin>`, `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/settings/secretary`
   and `#/settings/secretary/<plugin>/<id>` (section 6; the former `#/advanced` paths redirect there), `#/login/<token>`.
+- Goals (`#/goals`, ADR-0189) shows the live goals in columns by the owner of the next step (`owner`, `agent`,
+  `third_party`, none), those in `looks_done` in a group that asks to confirm, and `done` and `rejected` behind a
+  switch. It asks one list per state, so closed goals never push live ones over the list's bound, and the closed
+  states only once the switch is on. A goal opens in place from `GET /api/goals/<id>`; its journal has no times, since
+  the answer gives only Unix ones (section 4). After each `state` or `edit` request, whatever its outcome, the page
+  reads the goal again and shows that answer; until then the goal's controls are locked. A list with `cut` says that
+  older goals are not shown, and a failed read is shown as such with a retry, never as an empty list.
 - A plugin tab is rendered only from its `views/web.json` spec through one renderer per C12
   component (`stat`, `ledger`, `matrix`, `series`, `list`, `waiting`, `form`, `catalogue`,
   `settings`); there is no page written for one plugin. `stat` shows a dash for `null`

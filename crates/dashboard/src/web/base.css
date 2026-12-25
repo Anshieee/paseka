@@ -536,6 +536,38 @@ button.card-face:hover .card-title { text-decoration: underline; text-underline-
 .due { font-size: 12px; padding: 1px 8px; border-radius: 99px; background: var(--panel2); color: var(--muted); white-space: nowrap; }
 .due-today { background: var(--warn-bg); color: var(--warn); }
 .due-tomorrow { color: var(--ink); }
+.due-overdue { background: var(--bad-bg); color: var(--bad); }
+
+/* ---------- Goals: a card opens in place ---------- */
+.aims-top:empty { display: none; }
+.aims-top > .notice { margin: 0; }
+.aims-failed .btn { margin-top: 6px; }
+.aims-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; align-items: start; }
+.aims-looks_done { border-color: var(--warn); }
+.aims-ask { margin-bottom: 8px; }
+.aims-closed .fn-switch { cursor: pointer; }
+.aims-closed .aims-top, .aims-closed .aim-list:not(:empty) { margin-top: 8px; }
+.aim-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: start; }
+.aim, .aim-gone { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-small); background: var(--panel2); overflow-wrap: anywhere; }
+.aim-gone { border-style: dashed; font-size: 13px; }
+.aim-title { font-size: 14px; line-height: 1.35; }
+.aim-open { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 0; border: 0; background: none; font-weight: 600; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.aim-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+.aim-open:disabled { cursor: wait; }
+.aim-open::after { content: '▸'; flex: none; color: var(--muted); }
+.aim-open[aria-expanded="true"]::after { content: '▾'; }
+.aim-marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; }
+.aim .due { border: 1px solid var(--line-hover); white-space: normal; }
+.aim-step, .aim-note { margin-top: 4px; }
+.aim-step { color: var(--muted); }
+.aim-note:empty { display: none; }
+/* Dimmed by colour: the opacity of a locked button would take its text under 4.5:1. */
+.aim .btn:disabled { opacity: 1; background: none; color: var(--muted); border-color: var(--line-hover); }
+.aim-form { margin-top: 8px; }
+.aim-form .field-label { margin-top: 8px; }
+.aim-h { margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.aim-entry { padding: 6px 0; border-top: 1px solid var(--line-hover); }
+.aim-entry:first-child { padding-top: 0; border-top: 0; }
 
 /* ---------- the calendar and the day page (ADR-0187) ---------- */
 /* A day's state: met green, missed amber, no data grey; an open day, today and later days plain. */
@@ -623,6 +655,10 @@ a.cal-md:hover { border-color: var(--line-hover); }
   .blk-week .cal-matrix .cal-corner { width: 120px; }
   .blk-week .cal-matrix .cal-agg-h { width: 80px; }
   .today-right { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+@media (min-width: 700px) {
+  :is(.aims-looks_done, .aims-closed) > .aim-list { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 }
 
 @media (min-width: 900px) {

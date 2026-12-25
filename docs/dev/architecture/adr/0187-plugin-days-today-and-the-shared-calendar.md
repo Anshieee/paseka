@@ -59,7 +59,7 @@ must compute nothing of a plugin's domain (`crates/api/AGENTS.md`).
 4. **The dashboard.** `GET /api/days?from=&to=` asks the host's `days` and passes its answer
    unchanged. The dashboard draws a day's bar from the value and the goal's bound and takes the
    colour from the state only: rounding may put a missed value on its bound.
-   The sections are on top: Today, Agents, Plugins and Settings; the calendar is linked
+   The sections are on top (ADR-0130 section 5); the calendar is linked
    from Today and a plugin's page from Plugins. Today (`#/`) is the date, the one-line summary, the four
    tiles of today's cells, the week matrix of the seven days ending today, "Waiting for you", today's
    meetings (an empty state until a calendar connector exists) and the goals of `GET /api/home`

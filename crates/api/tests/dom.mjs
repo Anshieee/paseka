@@ -1,4 +1,8 @@
 // A small stand-in DOM for the dashboard's own code under Node: what `i18n.js`, `views.js` and `app.js` touch.
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
 export class Node {
   constructor() { this.parentNode = null; this.childNodes = []; }
   get firstChild() { return this.childNodes[0] || null; }
@@ -72,5 +76,53 @@ export function makeDocument() {
     createElementNS: function (ns, tag) { return new Element(tag); },
     createTextNode: function (v) { return new Text(v); },
     getElementById: function (id) { return html.all().find(function (e) { return e.id === id; }) || null; },
+  };
+}
+
+// The client of `dir` opened at `hash` in English. `answer(method, target, body)` gives `{status, body}`, a promise of
+// it, or a rejected promise for a lost connection; `target` is the path with its query less `lang`. `requests` holds
+// each request as `[method, target, body]`.
+export async function openClient(dir, hash, answer) {
+  const document = makeDocument();
+  document.documentElement.setAttribute('lang', 'en');
+  for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
+    const el = new Element(tag);
+    el.setAttribute('id', id);
+    document.body.appendChild(el);
+  }
+  const requests = [];
+  const listeners = {};
+  const fetch = async function (url, opts) {
+    const target = url.replace(/[?&]lang=\w+$/, '');
+    const sent = opts.body === undefined ? undefined : JSON.parse(opts.body);
+    requests.push([opts.method, target, sent]);
+    const { status = 200, body } = await answer(opts.method, target, sent);
+    return { status, ok: status < 300, text: async function () { return JSON.stringify(body); } };
+  };
+  const window = {
+    document, Node, Intl, console, fetch,
+    location: { hash },
+    history: { replaceState: function (state, title, url) { window.location.hash = url; } },
+    addEventListener: function (type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    setTimeout: function () { return 0; },
+    clearTimeout: function () {},
+    confirm: function () { return true; },
+    performance: { now: function () { return 0; } },
+    localStorage: { getItem: function () { return null; }, setItem: function () {} },
+  };
+  window.window = window;
+  vm.createContext(window);
+  for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), window, { filename: name });
+  const settle = async function () { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); };
+  await settle();
+  return {
+    window, requests, settle,
+    main: document.getElementById('main'),
+    nav: document.getElementById('nav'),
+    go: async function (to) {
+      window.location.hash = to;
+      listeners.hashchange.forEach(function (fn) { fn({}); });
+      await settle();
+    },
   };
 }

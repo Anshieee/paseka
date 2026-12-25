@@ -323,7 +323,7 @@ function tones(row) {
   check(main.querySelector('section.blk-done') === null, 'the agents\' work is not on Today');
   const nav = document.getElementById('nav');
   const labels = nav.querySelectorAll('a.tab').map(function (a) { return a.textContent; });
-  check(labels.join(' ') === 'Today1 Agents Plugins Settings', 'the sections, Today with its waiting count, got ' + labels.join(' '));
+  check(labels.join(' ') === 'Today1 Goals Agents Plugins Settings', 'the sections, Today with its waiting count, got ' + labels.join(' '));
   const calendar = main.querySelector('a.today-calendar');
   check(calendar && calendar.getAttribute('href') === '#/calendar', 'Today links to the calendar');
 }

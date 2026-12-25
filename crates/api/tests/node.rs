@@ -153,8 +153,18 @@ fn sub_tabs_draw_their_own_blocks_and_cards_show_what_is_missing_at_a_glance() {
 /// and the important days hold before anything answers them; Today draws its tiles with their goals and bars, a running
 /// day never missed, and always the rolling seven days, and a refusal of a plugin, of the days, of the questions or of
 /// the goals leaves its other blocks; a past day lists its layers with links into the plugins on that day; Agents is the
-/// board; the sections are Today, Agents, Plugins and Settings, and a stored theme of an older client changes nothing.
+/// board; the sections are Today, Goals, Agents, Plugins and Settings, and a stored theme of an older client changes nothing.
 #[test]
 fn the_calendar_week_follows_the_setting_and_reads_only_the_plugins_days() {
     node("calendar_node.mjs");
+}
+
+/// Goals: each live goal in the column of its step's owner and one that looks done apart, with its due and draft marks;
+/// an opened goal's closing condition and journal, linked only at `https`; each change as one request with its exact
+/// body, its controls locked until the goal is read again; a refusal and a lost connection leave the server's state; a
+/// cut list, a failed read and an empty list each in their own words; closed goals read only behind the switch; markup
+/// in a gist is text.
+#[test]
+fn the_goals_page_shows_each_goal_and_only_what_the_server_says_of_a_change() {
+    node("goals_page_node.mjs");
 }

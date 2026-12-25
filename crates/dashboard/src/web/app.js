@@ -1,4 +1,4 @@
-// The paseka dashboard (ADR-0130 section 5): hash routing over the pages Today, the calendar, Agents,
+// The paseka dashboard (ADR-0130 section 5): hash routing over the pages Today, the calendar, Goals, Agents,
 // Plugins, a page per enabled plugin drawn from its view spec, and Settings. The logic lives behind
 // /api/; this file only shows it.
 'use strict';
@@ -294,6 +294,7 @@
     // The calendar opens from Today and a plugin's page from Plugins, so each marks that section.
     V.append(nav, [
       navLink('#/', [t('nav_home'), count], ['', 'calendar', 'day'].indexOf(at) >= 0),
+      navLink('#/goals', t('nav_goals'), at === 'goals'),
       navLink('#/agents', t('nav_agents'), at === 'agents' || at === 'board'),
       navLink('#/functions', t('nav_plugins'), at === 'functions' || at === 'tab'),
       navLink('#/settings', t('nav_settings'), at === 'settings'),
@@ -720,16 +721,15 @@
     // The goals of Today (ADR-0189): the core's goals whose next step is the owner's or that are due today or
     // tomorrow, each with its due mark, the draft mark, its next step and its last fact, linked when it has an address.
     const tomorrow = C.addDays(today, 1);
-    const stepKeys = { owner: 'today_goal_step', agent: 'today_goal_step_agent', third_party: 'today_goal_step_others' };
     const goalItem = function (g) {
       const due = g.due === today ? 'today' : g.due === tomorrow ? 'tomorrow' : null;
       const last = g.last;
-      const link = last && typeof g.link === 'string' && g.link.indexOf('https://') === 0 ? g.link : null;
+      const link = last && httpsUrl(g.link);
       return h('li.today-goal', null,
-        due ? [h('span.due.due-' + due, { text: t('today_due_' + due) }), ' '] : null,
-        g.draft ? [h('span.due', { text: t('today_goal_draft') }), ' '] : null,
+        due ? [dueMark(due), ' '] : null,
+        g.draft ? [draftMark(), ' '] : null,
         h('span.today-goal-title', { text: g.gist }),
-        g.next_step ? h('p.small.muted', { text: t(stepKeys[g.next_step.owner] || 'today_goal_step', { s: g.next_step.text }) }) : null,
+        g.next_step ? h('p.small.muted', { text: stepText(g.next_step) }) : null,
         last ? h('p.small.muted', null, t('today_goal_last') + ' ',
           link ? h('a', { href: link, target: '_blank', rel: 'noopener noreferrer', title: last.source, text: last.text }) : h('span', { title: last.source, text: last.text })) : null);
     };
@@ -816,6 +816,408 @@
       V.clear(goalsBox);
       goalsBox.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
     });
+  }
+
+  // ---------- the goals (ADR-0189) ----------
+
+  function dueMark(kind) { return h('span.due.due-' + kind, { text: t('today_due_' + kind) }); }
+
+  function draftMark() { return h('span.due', { text: t('today_goal_draft') }); }
+
+  const STEP_KEYS = { owner: 'today_goal_step', agent: 'today_goal_step_agent', third_party: 'today_goal_step_others' };
+
+  function stepText(step) { return t(STEP_KEYS[step.owner] || 'today_goal_step', { s: step.text }); }
+
+  // `url` when it may be a link's target, else null.
+  function httpsUrl(url) { return typeof url === 'string' && url.indexOf('https://') === 0 ? url : null; }
+
+  const LIVE_AIMS = ['open', 'draft', 'looks_done'];
+  const CLOSED_AIMS = ['done', 'rejected'];
+  const AIM_COLUMNS = ['owner', 'agent', 'third_party', 'none'];
+
+  function aimsPath(st) { return '/api/goals?state=' + st; }
+
+  function aimClosed(goal) { return CLOSED_AIMS.indexOf(goal.state) >= 0; }
+
+  function aimGroup(goal) {
+    if (aimClosed(goal)) return 'closed';
+    if (goal.state === 'looks_done') return 'looks_done';
+    return goal.next_step ? goal.next_step.owner : 'none';
+  }
+
+  // A group's order: the earliest due day first, then the newest; closed goals by age alone.
+  function aimOrder(a, b) {
+    const x = (!aimClosed(a) && a.due) || '~';
+    const y = (!aimClosed(b) && b.due) || '~';
+    if (x !== y) return x < y ? -1 : 1;
+    return b.id - a.id;
+  }
+
+  // The goals of `states`, one request a state: a list of every state would let closed goals crowd out live ones.
+  function readAims(states) {
+    return Promise.all(states.map(function (st) { return api('GET', aimsPath(st)); })).then(function (answers) {
+      if (!answers.every(function (a) { return a && Array.isArray(a.aims); })) throw new Error(t('aim_odd_answer'));
+      return {
+        aims: answers.reduce(function (all, a) { return all.concat(a.aims); }, []),
+        cut: answers.some(function (a) { return a.cut; }),
+      };
+    });
+  }
+
+  // A goal's marks: overdue, today or tomorrow by the owner's logical day, the due day, and the draft or closed state.
+  function aimMarks(goal, today) {
+    const marks = [];
+    if (goal.due) {
+      const kind = aimClosed(goal) ? null : goal.due < today ? 'overdue' : goal.due === today ? 'today' : goal.due === C.addDays(today, 1) ? 'tomorrow' : null;
+      const year = goal.due.slice(0, 4);
+      if (kind) marks.push(dueMark(kind));
+      marks.push(h('span.small.aim-due', { text: t('aim_due', { d: V.dayLabel(goal.due, true) + (year === today.slice(0, 4) ? '' : ' ' + year) }) }));
+    }
+    if (goal.state === 'draft') marks.push(draftMark());
+    if (aimClosed(goal)) marks.push(h('span.due', { text: t('aim_state_' + goal.state) }));
+    return marks.length ? h('p.aim-marks', null, marks) : null;
+  }
+
+  // A source of a goal: a link when it opens at an `https` address, else its name.
+  function aimSource(x) {
+    const url = httpsUrl(x.link);
+    return url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: url }) : h('span', { text: x.source });
+  }
+
+  function aimDetails(goal) {
+    const entries = goal.journal.slice().reverse().map(function (e) {
+      return h('li.aim-entry', null, h('p', { text: e.text }), h('p.small.muted', null, aimSource(e)));
+    });
+    const sources = goal.links.map(function (x) { return h('li.small', null, aimSource(x)); });
+    return h('div.aim-details', null,
+      h('h4.aim-h', { text: t('aim_done_when') }), h('p.aim-done-when', { text: goal.done_when }),
+      h('h4.aim-h', { text: t('aim_journal') }),
+      entries.length ? V.fold(h('ul.aim-journal'), entries, 5) : h('p.empty.small', { text: t('aim_journal_none') }),
+      sources.length ? [h('h4.aim-h', { text: t('aim_sources') }), V.fold(h('ul.aim-sources'), sources, 5)] : null);
+  }
+
+  // The value of an editable field as `POST /api/goals/<id>/edit` takes it, null for none.
+  function aimValue(goal, field) {
+    if (field === 'next_step') return goal.next_step ? { text: goal.next_step.text, owner: goal.next_step.owner } : null;
+    return goal[field] || null;
+  }
+
+  // The form of one field holding `value`; `save` gets the value to send. Its first control is `first`.
+  function aimForm(id, field, value, save, cancel) {
+    const name = 'aim-' + id + '-' + field;
+    const step = field === 'next_step';
+    const first = field === 'due'
+      ? h('input', { type: 'date', id: name, value: value || '' })
+      : h('textarea', { id: name, rows: '3', value: (step ? value && value.text : value) || '' });
+    const owner = step ? h('select', { id: name + '-owner' }, ['owner', 'agent', 'third_party'].map(function (who) {
+      return h('option', { value: who, text: t('aim_step_' + who) });
+    })) : null;
+    if (owner) owner.value = value ? value.owner : 'owner';
+    const el = h('form.aim-form', null,
+      h('label.field-label', { for: name, text: t('aim_field_' + field) }), first,
+      owner ? [h('label.field-label', { for: owner.id, text: t('aim_field_owner') }), owner] : null,
+      h('div.form-actions', null,
+        h('button.btn.btn-small.btn-primary', { type: 'submit', text: t('aim_save') }),
+        h('button.btn.btn-small', { type: 'button', text: t('aim_cancel'), onclick: cancel })));
+    el.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      const text = first.value.trim();
+      if (step) save(text ? { text: text, owner: owner.value } : null);
+      else save(field === 'due' ? text || null : text);
+    });
+    return { el: el, first: first };
+  }
+
+  // A failed read: why, and a button that reads again.
+  function aimsFailed(err, again) {
+    return h('div.notice.notice-warn.aims-failed', null, h('p', { text: t('today_goals_failed', { m: err.message }) }),
+      h('button.btn.btn-small', { type: 'button', text: t('aim_retry'), onclick: again }));
+  }
+
+  function focusLost() { return !document.activeElement || document.activeElement === document.body; }
+
+  // Goals (ADR-0189): the live goals by whose step it is, those that look done apart, the closed ones behind a switch.
+  // Each goal keeps one element for the life of the page, and only a goal whose place changed is moved, so an answer
+  // about one goal leaves the focus and the open form of another alone. Nothing is shown before the server says it:
+  // after every change, accepted or not, the goal is read again.
+  function renderGoals() {
+    const today = logicalToday();
+    const main = page(t('nav_goals'));
+    main.setAttribute('data-page', 'goals');
+    const groups = {};
+    const items = {};
+    const seen = { live: false, closed: false, cut: false };
+    let notes = [];
+
+    const group = function (key, extra) {
+      const g = { count: h('span.bcol-count'), list: h('ul.aim-list'), empty: AIM_COLUMNS.indexOf(key) >= 0 || key === 'closed' ? h('p.empty.small', { text: t('aim_empty_' + key) }) : null };
+      g.el = h('section.bcol.aims-' + key, { 'aria-label': t('aim_col_' + key) },
+        h('h2.bcol-head', null, h('span', { text: t('aim_col_' + key) }), g.count), extra, g.list, g.empty);
+      groups[key] = g;
+      return g.el;
+    };
+
+    const all = function () { return Object.keys(items).map(function (id) { return items[id]; }); };
+
+    const tally = function () {
+      const counts = {};
+      all().forEach(function (item) { counts[item.group] = (counts[item.group] || 0) + 1; });
+      Object.keys(groups).forEach(function (key) {
+        const n = counts[key] || 0;
+        const read = key === 'closed' ? seen.closed : seen.live;
+        groups[key].count.textContent = read ? String(n) : '';
+        if (groups[key].empty) groups[key].empty.hidden = !read || n > 0;
+      });
+      const bare = all().every(function (item) { return item.group === 'closed'; });
+      groups.looks_done.el.hidden = !groups.looks_done.list.firstChild;
+      columns.hidden = !seen.live || (bare && !notes.length);
+      none.hidden = !seen.live || !bare || seen.cut;
+    };
+
+    const drop = function (item) {
+      item.turn += 1;
+      item.el.remove();
+      delete items[item.goal.id];
+    };
+
+    const place = function (item) {
+      const key = aimGroup(item.goal);
+      let after = null;
+      all().forEach(function (other) {
+        if (other === item || other.group !== key || aimOrder(other.goal, item.goal) < 0) return;
+        if (!after || aimOrder(other.goal, after.goal) < 0) after = other;
+      });
+      const cards = Array.from(groups[key].list.children).filter(function (el) { return !el.classList.contains('aim-gone'); });
+      const at = cards.indexOf(item.el);
+      if (at < 0 || cards[at + 1] !== (after ? after.el : undefined)) groups[key].list.insertBefore(item.el, after ? after.el : null);
+      item.group = key;
+    };
+
+    const draw = function (item) {
+      const goal = item.goal;
+      const closed = aimClosed(goal);
+      item.keys = {};
+      const button = function (name, cls, text, onclick) {
+        item.keys[name] = h('button.btn.btn-small' + cls, { type: 'button', text: text, onclick: onclick });
+        return item.keys[name];
+      };
+      item.toggle.disabled = false;
+      item.toggle.textContent = goal.gist;
+      item.toggle.setAttribute('aria-expanded', item.open ? 'true' : 'false');
+      V.clear(item.face);
+      V.append(item.face, [aimMarks(goal, today), goal.next_step ? h('p.small.aim-step', { text: stepText(goal.next_step) }) : null]);
+      V.clear(item.more);
+      if (item.unread) {
+        item.more.appendChild(h('div.form-actions', null, button('retry', '', t('aim_retry'), function () {
+          begin(item);
+          item.note.textContent = t('loading');
+          item.keys.retry.disabled = true;
+          read(item, '', ['retry']);
+        })));
+        return;
+      }
+      if (!closed && (item.open || goal.state === 'looks_done')) {
+        const sure = goal.state === 'looks_done';
+        const close = function (st) {
+          return function () {
+            if (!(sure && st === 'done') && !window.confirm(t('aim_close_ask'))) return;
+            act(item, 'state', { state: st }, [st]);
+          };
+        };
+        item.more.appendChild(h('div.form-actions', null,
+          button('done', sure ? '.btn-primary' : '', t(sure ? 'aim_confirm_done' : 'aim_done'), close('done')),
+          button('rejected', '', t('aim_rejected'), close('rejected'))));
+      }
+      if (!item.open) return;
+      if (item.loading) { item.more.appendChild(h('p.muted.small', { text: t('loading') })); return; }
+      if (!closed) {
+        item.more.appendChild(h('div.form-actions', null, ['gist', 'due', 'next_step'].map(function (field) {
+          const b = button(field, '', t('aim_edit_' + field), function () { edit(item, item.edit && item.edit.field === field ? null : field, field); });
+          b.setAttribute('aria-expanded', item.edit && item.edit.field === field ? 'true' : 'false');
+          return b;
+        })));
+        if (item.edit) {
+          const field = item.edit.field;
+          const form = aimForm(goal.id, field, item.edit.value, function (value) {
+            item.edit.value = value;
+            const body = {};
+            body[field] = value;
+            act(item, 'edit', body, ['first', field]);
+          }, function () { edit(item, null, field); });
+          item.keys.first = form.first;
+          item.more.appendChild(form.el);
+        }
+      }
+      item.more.appendChild(aimDetails(goal));
+    };
+
+    // Opens the form of `field`, or closes the open one for null and gives the focus back to the button `from`.
+    const edit = function (item, field, from) {
+      item.edit = field ? { field: field, value: aimValue(item.goal, field) } : null;
+      item.note.textContent = '';
+      draw(item);
+      item.keys[field ? 'first' : from].focus();
+    };
+
+    const begin = function (item) {
+      notes.forEach(function (el) { el.remove(); });
+      notes = [];
+      item.note.textContent = '';
+      tally();
+    };
+
+    // Shows the goal as last read under `words`; the focus stays, or goes to the first of `back` that is still there.
+    const settle = function (item, words, back) {
+      const at = document.activeElement;
+      const inside = Boolean(at && item.el.contains(at));
+      const held = inside ? Object.keys(item.keys).filter(function (k) { return item.keys[k] === at; }) : [];
+      const refocus = inside || (back.length > 0 && focusLost());
+      item.busy = false;
+      item.loading = false;
+      if (aimClosed(item.goal) && item.group !== 'closed') {
+        const said = h('li.aim-gone', { tabindex: '-1', text: [words, t('aim_now_closed', { g: item.goal.gist, s: t('aim_state_' + item.goal.state) })].filter(Boolean).join(' ') });
+        groups[item.group].list.insertBefore(said, item.el);
+        notes.push(said);
+        item.open = false;
+        item.edit = null;
+        if (closedSwitch.checked) { draw(item); place(item); } else drop(item);
+        tally();
+        if (refocus) said.focus();
+        return;
+      }
+      item.note.textContent = words;
+      draw(item);
+      place(item);
+      tally();
+      if (!refocus) return;
+      const key = held.concat(back).find(function (k) { return item.keys[k]; });
+      const target = key ? item.keys[key] : item.toggle;
+      if (document.activeElement !== target) target.focus();
+    };
+
+    // Reads the goal whole and settles it under `words`, with `known` after them once its state is known.
+    const read = function (item, words, back, known) {
+      item.turn += 1;
+      const turn = item.turn;
+      item.loading = true;
+      item.unread = false;
+      api('GET', '/api/goals/' + item.goal.id).then(function (goal) {
+        if (!goal || !Array.isArray(goal.journal) || !Array.isArray(goal.links)) throw new Error(t('aim_odd_answer'));
+        if (turn !== item.turn) return;
+        item.goal = goal;
+        // A change whose answer was lost may have been made: its form has nothing left to save.
+        if (item.edit && JSON.stringify(item.edit.value) === JSON.stringify(aimValue(goal, item.edit.field))) item.edit = null;
+        settle(item, [words, known].filter(Boolean).join(' '), back);
+      }).then(null, function (err) {
+        if (err.status === 401 || turn !== item.turn) return;
+        item.unread = true;
+        settle(item, [words, t('aim_unread', { m: err.message })].filter(Boolean).join(' '), back);
+      });
+    };
+
+    // One change of a goal: its controls are locked until the goal is read again.
+    const act = function (item, what, body, back) {
+      begin(item);
+      item.turn += 1;
+      item.busy = true;
+      item.note.textContent = t('aim_saving');
+      ['button', 'input', 'textarea', 'select'].forEach(function (tag) {
+        item.el.querySelectorAll(tag).forEach(function (el) { el.disabled = true; });
+      });
+      api('POST', '/api/goals/' + item.goal.id + '/' + what, body).then(function () {
+        item.edit = null;
+        read(item, t('aim_saved'), back);
+      }, function (err) {
+        if (err.status === 401) return;
+        if (err.code === 'network') read(item, t('aim_lost'), back, t('aim_shown_true'));
+        else read(item, t('aim_refused', { m: err.message }), back);
+      });
+    };
+
+    const add = function (goal) {
+      const item = { goal: goal, group: null, open: false, busy: false, loading: false, unread: false, edit: null, turn: 0, keys: {} };
+      item.toggle = h('button.aim-open', { type: 'button', onclick: function () {
+        begin(item);
+        item.open = !item.open;
+        item.edit = null;
+        if (item.open) read(item, '', []);
+        draw(item);
+      } });
+      item.face = h('div.aim-face');
+      item.note = h('p.small.aim-note', { role: 'status' });
+      item.more = h('div.aim-more');
+      item.el = h('li.aim', { 'data-goal': goal.id }, h('h3.aim-title', null, item.toggle), item.face, item.note, item.more);
+      draw(item);
+      place(item);
+      items[goal.id] = item;
+    };
+
+    // A goal closed since its list was read stands in both answers: the newer one is right.
+    const fill = function (aims) {
+      aims.forEach(function (goal) {
+        const known = items[goal.id];
+        if (known && known.busy) return;
+        if (known) drop(known);
+        add(goal);
+      });
+    };
+
+    const top = h('div.aims-top');
+    const none = h('p.empty', { text: t('aim_empty_page'), hidden: true });
+    const columns = h('div.aims-columns', null, AIM_COLUMNS.map(function (key) { return group(key); }));
+    const load = function (again) {
+      V.clear(top);
+      top.appendChild(h('p.muted', { text: t('loading') }));
+      readAims(LIVE_AIMS).then(function (found) {
+        V.clear(top);
+        if (found.cut) top.appendChild(h('p.notice', { text: t('aim_cut') }));
+        seen.live = true;
+        seen.cut = found.cut;
+        fill(found.aims);
+        tally();
+        if (again && focusLost()) main.focus({ preventScroll: true });
+      }).then(null, function (err) {
+        if (err.status === 401) return;
+        V.clear(top);
+        const failed = aimsFailed(err, function () { load(true); });
+        top.appendChild(failed);
+        if (again && focusLost()) failed.querySelector('button').focus();
+      });
+    };
+
+    let closedTurn = 0;
+    const closedTop = h('div.aims-top');
+    const closedSwitch = h('input.switch', { type: 'checkbox', role: 'switch', id: 'aims-closed' });
+    const loadClosed = function () {
+      closedTurn += 1;
+      const turn = closedTurn;
+      seen.closed = false;
+      all().forEach(function (item) { if (item.group === 'closed') drop(item); });
+      V.clear(closedTop);
+      tally();
+      if (!closedSwitch.checked) return;
+      closedTop.appendChild(h('p.muted', { text: t('loading') }));
+      readAims(CLOSED_AIMS).then(function (found) {
+        if (turn !== closedTurn) return;
+        V.clear(closedTop);
+        if (found.cut) closedTop.appendChild(h('p.notice', { text: t('aim_cut') }));
+        seen.closed = true;
+        fill(found.aims);
+        tally();
+      }).then(null, function (err) {
+        if (err.status === 401 || turn !== closedTurn) return;
+        V.clear(closedTop);
+        closedTop.appendChild(aimsFailed(err, function () { loadClosed(); closedSwitch.focus(); }));
+      });
+    };
+    closedSwitch.addEventListener('change', loadClosed);
+
+    V.append(main, [top, none,
+      group('looks_done', h('p.small.muted.aims-ask', { text: t('aim_ask_looks_done') })),
+      columns,
+      group('closed', [h('label.fn-switch', { for: closedSwitch.id }, closedSwitch, t('aim_show_closed')), closedTop])]);
+    tally();
+    load(false);
   }
 
   // ---------- the calendar (ADR-0187) ----------
@@ -1176,7 +1578,8 @@
     if (p === '') {
       prefetch('/api/home');
       if (logicalToday()) prefetch(daysPath(C.week('rolling', logicalToday()).from, logicalToday()));
-    } else if (p === 'calendar' && logicalToday()) prefetch(daysPath(calendarRange(parts, logicalToday()).range.from, calendarRange(parts, logicalToday()).range.to));
+    } else if (p === 'goals') LIVE_AIMS.forEach(function (st) { prefetch(aimsPath(st)); });
+    else if (p === 'calendar' && logicalToday()) prefetch(daysPath(calendarRange(parts, logicalToday()).range.from, calendarRange(parts, logicalToday()).range.to));
     else if (p === 'board' && parts[1]) prefetch('/api/board/card/' + encodeURIComponent(parts[1]));
     else if (p === 'board' || p === 'agents') prefetch('/api/board');
     else if (p === 'tab' && parts[1] && !state.views[parts[1] + '/' + I.lang()]) prefetch(viewPath(parts[1]));
@@ -2367,6 +2770,7 @@
       case 'functions': renderPlugins(); break;
       case 'calendar': renderCalendar(parts); break;
       case 'day': renderDay(parts[1] || ''); break;
+      case 'goals': renderGoals(); break;
       case 'agents': renderBoard(); break;
       case 'board':
         if (parts[1] && state.session.board) renderBoardCard(parts[1]);
@@ -2441,8 +2845,8 @@
     if (parts[0] === 'login') { render(); return; }
     if (parts[0] !== 'tab') state.day = null;
     prefetchPage(parts);
-    // Today, the calendar and a day page read the logical today, which the shell's settings give.
-    if (!parts.length || parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || parts[0] === 'calendar' || parts[0] === 'day' || (parts[0] === 'settings' && (parts[1] === 'plugins' || parts[1] === 'connectors'))) {
+    // Today, the goals, the calendar and a day page read the logical today, which the shell's settings give.
+    if (!parts.length || parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || parts[0] === 'goals' || parts[0] === 'calendar' || parts[0] === 'day' || (parts[0] === 'settings' && (parts[1] === 'plugins' || parts[1] === 'connectors'))) {
       refreshShell().then(render, render);
     } else {
       render();

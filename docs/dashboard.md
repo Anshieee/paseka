@@ -69,7 +69,7 @@ in that computer's browser. The bot's reply says so when its link is a loopback 
 ## Today, the calendar, Agents and Plugins
 
 The dashboard has one dark look and its sections on top: Today with the count of what waits for
-you, Agents, Plugins and Settings. The calendar opens from Today, a plugin's page from Plugins.
+you, Goals, Agents, Plugins and Settings. The calendar opens from Today, a plugin's page from Plugins.
 
 Today is your day: the date, the link to the calendar and one line (what is due today and tomorrow,
 the questions waiting), then a row of tiles for today's food, steps, sleep and weight. A tile has the
@@ -92,6 +92,21 @@ oldest next step. Each shows its gist, "today" or "tomorrow" when it is due then
 automatically, please check" for a goal the assistant drafted, its next step and whose it is, and
 its last fact, a link when its source has a web address. The count of those due today or tomorrow
 is the one line's "due". When the goals cannot be read, Today says so instead of showing none.
+
+Goals shows every live goal by whose step it is: yours, the assistant's, waiting for others, without
+a next step. Goals that look done stand above in a group of their own and ask you to confirm. In each
+group the earliest due day comes first, then the newest goal. A goal shows its gist, its next step, its
+due day, marked when it is overdue, today or tomorrow, and "created automatically, please check" for a
+draft. Press its name to open it in place: when it closes, what happened, newest first with the older
+facts behind "Show more", and its sources, a link when a source has a web address. The facts have no
+dates.
+
+"Done" and "Not needed" close a goal, after a question unless you confirm one that looks done; the page
+cannot bring a closed goal back. An opened goal has a form for its gist, its due day and its next step
+with whose it is; an empty day or step means none. After every change the goal is read again, so the
+page shows what the server has; a refusal or a lost connection is said on the goal, with what you typed
+kept in the form. Closed goals are read only when you turn on "Show closed goals". The page says when
+older goals are not shown, and when the goals cannot be read, with a button to try again.
 
 The calendar shows those layers (food, sport and steps, sleep, weight, finances, goals and deadlines,
 important days) as a week matrix, green for met, amber for missed, grey for no data, with the total

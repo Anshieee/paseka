@@ -36,7 +36,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`averages_goals`); the client computes no total and judges no goal itself. A day of the table is
   a button that makes it the page's day. The look is one, dark: `base.css` alone, its
   colours only the tokens of its `:root`, each text colour at least 4.5:1 on the surfaces it is used on. The
-  sections are on top: Today, Agents, Plugins (`#/functions`), Settings; the calendar is linked from Today, a
+  sections are on top: Today, Goals, Agents, Plugins (`#/functions`), Settings; the calendar is linked from Today, a
   plugin's page from Plugins. Strings are in `i18n.js`, Russian and English.
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.
@@ -53,6 +53,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - **The goals** (ADR-0189 section 3): `/api/goals` passes the host's `aims_heads`, `aim_get`, `aim_state` and `aim_edit`
   through unchanged; the routes and bodies are in ADR-0130 section 4. A change's cause is always the actor `owner`, never
   taken from the body; the host checks values, unknown ids and changes that change nothing.
+  The page Goals (`#/goals`, `renderGoals`) reads one list per live state and the closed states only behind the switch;
+  after each change, accepted, refused or without an answer, it reads the goal again and shows that, never the value
+  it sent. A goal's texts go in as text, and only an `https` address is a link.
 - **The people** (ADR-0130 section 4): with `garden.socket` set, `src/people.rs` asks the garden's C7 `people`, `person`,
   `person_facts` and `person_important` for `GET /api/people`, `GET /api/people/<id>`, `GET /api/people/<id>/facts` and
   `POST /api/people/<id>/important`. An answer is checked against C7 and goes on unchanged, a refusal with C7's code; a
