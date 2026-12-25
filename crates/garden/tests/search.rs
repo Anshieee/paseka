@@ -611,6 +611,41 @@ fn the_dense_side_on_its_thread_gives_the_candidates_of_one_step_after_the_other
     assert!(lexical > 0 && dense > 0, "both sides ranked something");
 }
 
+#[test]
+fn a_past_search_over_thousands_of_vectors_keeps_the_best_with_equal_scores_by_id() {
+    let e = HashEmbedder::new(16);
+    let mut store = garden(&e);
+    // Nine texts, so hundreds of facts share each score; the ids run against the insertion order.
+    let facts: Vec<Fact> = (0..5_000)
+        .map(|n| {
+            let text = format!("Tends the bees in yard {}", n % 9);
+            fact(
+                &format!("f-{:04}", 4_999 - n),
+                &text,
+                (NOW - DAY, None),
+                NOW - DAY,
+            )
+        })
+        .collect();
+    store.insert_facts(&facts).unwrap();
+    index_missing(&mut store, &e, 64).unwrap();
+    let s = Searcher::new(&store, Some(&e), &NoReranker);
+    for candidates in [1, 100, 700, 9_000] {
+        let p = SearchParams {
+            candidates,
+            ..SearchParams::at(NOW)
+        };
+        let q = "who tends the bees in yard 4";
+        let got = s.candidates(q, &p).unwrap();
+        assert_eq!(
+            bits(&got),
+            bits(&sequential(&store, &e, q, &p)),
+            "{candidates}"
+        );
+        assert_eq!(got.dense.len(), candidates.min(5_001));
+    }
+}
+
 /// An embedder whose query embedding fails, or panics with `panics`.
 struct Broken {
     panics: bool,
