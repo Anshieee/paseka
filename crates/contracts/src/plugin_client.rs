@@ -47,8 +47,7 @@ pub enum ClientOp {
     ConnectorCustomAdd,
     /// Removes the `connector` that `connector_custom_add` registered and its state, its name.
     ConnectorCustomRemove,
-    /// Writes `args` as the `recipe.json` of the `connector` that `connector_custom_add`
-    /// registered and that has none, its name.
+    /// Writes `args` as the `recipe.json` of a custom `connector` that has none, its name.
     ConnectorCustomRecipe,
     /// What removing `plugin` would remove; with `confirm`, removes it. A `PluginRemoval`.
     PluginRemove,
@@ -58,8 +57,10 @@ pub enum ClientOp {
     AimsList,
     /// Goal `aim` whole, each source with the address it opens at (ADR-0189 section 3).
     AimGet,
-    /// The newest goals in `state`, or all, each with only its newest entry (ADR-0189 section 3).
+    /// The newest goals in `state` and of any of `people`, or all, each with its newest entry only.
     AimsHeads,
+    /// The newest goals whose people were never looked for, older than goal `aim` when given.
+    AimsPeoplePending,
     /// The revisions of goal `aim`, oldest first, an `AimRevision` list.
     AimHistory,
     /// Creates `goal` in `state` (`open`/`draft`) for `cause` with any first `entry`, an `AimGoal`.
@@ -68,6 +69,8 @@ pub enum ClientOp {
     AimEdit,
     /// Sets goal `aim` to `state` for `cause`, the written `AimGoal`.
     AimState,
+    /// Sets the people of goal `aim` to `people`, the goal as `aim_get` answers it.
+    AimPeople,
     /// Appends `entry` to the journal of goal `aim`, an `AimAppended`.
     AimAppend,
     /// Trims every journal to the store's limit, the removed `AimEntry` list, oldest first.
@@ -107,9 +110,8 @@ pub struct ClientRequest {
     /// `call`: the tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolName>,
-    /// `call`: the tool's arguments, `$day` and `$today` already replaced. `connector_custom_add`
-    /// of kind `api`: its `host`, `header`, `prefix` and `secret`, each a string.
-    /// `connector_custom_recipe`: the recipe's fields.
+    /// `call`: the tool's arguments, `$day` and `$today` replaced; `connector_custom_recipe`: its
+    /// fields; `connector_custom_add` of kind `api`: `host`, `header`, `prefix`, `secret`, strings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<serde_json::Map<String, serde_json::Value>>,
     /// `settings_set`, `core_settings_set`: the setting's key.
@@ -127,8 +129,7 @@ pub struct ClientRequest {
     /// `goals_nudged`: whether the final reply held the nudge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<bool>,
-    /// `connector_authorize`, `connector_grant`: the connector's registry name;
-    /// `connector_custom_add`, `connector_custom_remove`, `connector_custom_recipe`: its own.
+    /// `connector_authorize`, `connector_grant`: its registry name; `connector_custom_*`: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector: Option<String>,
     /// `connector_custom_add`: `mcp`, `cli` or `api`.
@@ -159,7 +160,7 @@ pub struct ClientRequest {
     /// `days`: the last day, at most 42 days in all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Day>,
-    /// `aim_get`, `aim_history`, `aim_edit`, `aim_state`, `aim_append`: the goal's id.
+    /// The goal's id; `aims_people_pending`: the last one of the page before, none for the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aim: Option<i64>,
     /// `aim_create`, `aim_edit`, `aim_state`: who caused the write and why; the host stamps when.
@@ -171,10 +172,12 @@ pub struct ClientRequest {
     /// `aim_edit`: the one field to change and its new value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<AimEdit>,
-    /// `aim_append`: the journal entry; `aim_create`: the goal's first entry, written in the
-    /// same transaction. The host stamps its time.
+    /// `aim_append`: the journal entry; `aim_create`: the goal's first. The host stamps its time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<AimNewEntry>,
+    /// `aim_people`, `aims_heads`: entity ids of the garden, at most 20 and 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<Vec<String>>,
 }
 
 /// The host's answer: `ok` with `result`, or `refusal`.
@@ -371,8 +374,7 @@ impl<'de> Deserialize<'de> for GoalOfferEntry {
 }
 
 /// The `kind` of an internally tagged object and the object without it, read through
-/// `serde_json::Value`: serde's buffered tagged form costs the engine more code than its budgets
-/// leave room for.
+/// `serde_json::Value`: serde's buffered tagged form is too much code for the engine's budgets.
 fn untag<'de, D: Deserializer<'de>>(d: D) -> Result<(String, serde_json::Value), D::Error> {
     let mut value = serde_json::Value::deserialize(d)?;
     let Some(serde_json::Value::String(kind)) =
@@ -565,8 +567,7 @@ pub struct GoalNudgedGap {
     pub outcome: GoalsNudgedOutcome,
 }
 
-/// How a core goal's reminder of a reported offer counts; a used one moves the goal to its next
-/// reminder.
+/// How a core goal's reminder of a reported offer counts; a used one moves the goal on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoalNudgedAim {
@@ -600,8 +601,7 @@ pub struct DaysEntry {
     /// Why its days are missing: its run failed, or its answer is not the asked range's `Days`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<Refusal>,
-    /// True for an entry the core answers itself, not a plugin, so it has no tab: `garden`
-    /// (ADR-0190) and `goals` (ADR-0189). Absent = false.
+    /// True for the core's own entries, `garden` and `goals`, which have no tab. Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub core: bool,
 }

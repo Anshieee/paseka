@@ -80,7 +80,7 @@ struct Due {
 fn live(store: &Aims) -> Result<Vec<Aim>, aims::Error> {
     let mut found = Vec::new();
     for state in LIVE {
-        found.extend(store.heads(Some(state), None)?);
+        found.extend(store.heads(Some(state), None, None)?);
     }
     Ok(found)
 }

@@ -155,6 +155,7 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
     let plugin = || need(request.plugin.as_deref(), "plugin");
     let aim = || need(request.aim.as_ref(), "aim").copied();
     let cause = || need(request.cause.as_ref(), "cause");
+    let people = request.people.as_deref();
     match request.op {
         ClientOp::Plugins => to_value(&host.entries(lang)),
         ClientOp::Toggle => {
@@ -223,14 +224,10 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         }
         ClientOp::AimsList => to_value(&host.aims_list(request.state.as_deref())?),
         ClientOp::AimGet => to_value(&host.aim_get(aim()?)?),
-        ClientOp::AimsHeads => to_value(&host.aims_heads(request.state.as_deref())?),
+        ClientOp::AimsHeads => to_value(&host.aims_heads(request.state.as_deref(), people)?),
+        ClientOp::AimsPeoplePending => to_value(&host.aims_people_pending(request.aim)?),
         ClientOp::AimHistory => to_value(&host.aim_history(aim()?)?),
-        ClientOp::AimCreate => {
-            let goal = need(request.goal.as_ref(), "goal")?;
-            let state = need(request.state.as_deref(), "state")?;
-            let entry = request.entry.as_ref();
-            to_value(&host.aim_create(goal, state, cause()?, entry, now())?)
-        }
+        ClientOp::AimCreate => aim_create(host, request),
         ClientOp::AimEdit => {
             let edit = need(request.edit.as_ref(), "edit")?;
             to_value(&host.aim_edit(aim()?, edit, cause()?, now())?)
@@ -239,6 +236,7 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             let state = need(request.state.as_deref(), "state")?;
             to_value(&host.aim_state(aim()?, state, cause()?, now())?)
         }
+        ClientOp::AimPeople => to_value(&host.aim_people(aim()?, need(people, "people")?)?),
         ClientOp::AimAppend => {
             let entry = need(request.entry.as_ref(), "entry")?;
             to_value(&host.aim_append(aim()?, entry, now())?)
@@ -246,6 +244,14 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         ClientOp::AimsCleanup => to_value(&host.aims_cleanup()?),
         ClientOp::AimsToday => to_value(&host.aims_today(now())?),
     }
+}
+
+/// The answer of `aim_create`.
+fn aim_create(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
+    let goal = need(request.goal.as_ref(), "goal")?;
+    let state = need(request.state.as_deref(), "state")?;
+    let cause = need(request.cause.as_ref(), "cause")?;
+    to_value(&host.aim_create(goal, state, cause, request.entry.as_ref(), now())?)
 }
 
 /// The answer of `connector_custom_add`, `connector_custom_remove` or `connector_custom_recipe`.

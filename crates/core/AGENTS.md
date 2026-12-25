@@ -249,10 +249,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `plugins/layer/rule.rs`. `Host::open` opens it; `tests/layer.rs` drives
   it with synthetic records and `tests/plugin_data.rs` through the host.
 - The core's goals' store `plugins::aims` (ADR-0189; `aim` is the code name, plugin goals own
-  `goals`) owns `<plugins.state>/aims.sqlite` (the registry's pragmas, `user_version` 1, a file of
-  another version refused): each goal, a `revision` row for its creation and each edit or change
-  of state, in the same transaction, naming a source or an actor, and a journal whose every entry
-  has a source `<writer>:<what>:<native id>`, trimmed to the limit on append and by `cleanup`.
+  `goals`) owns `<plugins.state>/aims.sqlite` (the registry's pragmas, `user_version` 2; a file of
+  version 1 is upgraded at open in one transaction, one of a later version refused, so an older
+  host does not start on an upgraded file): each goal, a `revision` row for its creation and each
+  edit or change of state, in the same transaction, naming a source or an actor, a journal whose
+  every entry has a source `<writer>:<what>:<native id>`, trimmed to the limit on append and by
+  `cleanup`, and the goal's people, up to 20 entity ids of the garden kept as given (a merge is the
+  reader's to resolve) with whether they were ever looked for, set without a revision or an entry.
   `Host::open` opens it, and `goals_context` reads its goals in-process: a due goal (a draft's
   still-needed ask and a closure the run made included) rides in the goal nudges' offers under
   their budget, and a used offer moves it to its next reminder, kept per goal in the registry's
@@ -265,8 +268,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `core:goals:<day>:morning` with every due goal line no used offer of the day carried, and
   `goals_context` leaves out the goals it carried for the rest of the day. A `done` goal the
   reminders will not report is marked reported, so `goals_context` does not read its history
-  again. Other processes reach it only through the client ops `aims_list`, `aims_heads`, `aim_*`
-  and `aims_cleanup` (`plugins/host/aim_ops.rs`, ADR-0189 section 3), one store call each. The dashboard's feed (`plugins/host/aim_feed.rs`,
+  again. Other processes reach it only through the client ops `aims_list`, `aims_heads`,
+  `aims_people_pending`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`, ADR-0189 section
+  3), one store call each. The dashboard's feed (`plugins/host/aim_feed.rs`,
   ADR-0189 section 12) reads it in-process: the core's entry `goals` of `days` and the op
   `aims_today`, on the reminders' due rules, reading no closed goal but the `done` ones due in the
   range. The secretary's turn (`plugins/host/aim_agent.rs`,
@@ -274,7 +278,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `aims`, the `<goals-live>` block of the live goals (never a done or rejected one, at most 20 lines
   and 6 KiB), and the MCP face lists `aim_close`, `aim_update` and `aim_step`, which write as the
   actor `owner` with journal sources `chat:owner_tool:<unix seconds>`; `tests/aim_agent.rs` covers
-  both. `tests/aims.rs` drives the store,
+  both. `tests/aims.rs` drives the store and the upgrade of `tests/fixtures/aims-v1.sql`,
   `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock,
   `tests/aim_ops.rs` the ops over the client socket, and `tests/aim_feed.rs` the feed.
 - The core's skills (`plugins/core_skills.rs`, ADR-0195 section 1): every file of the
