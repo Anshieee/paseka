@@ -190,3 +190,104 @@ fn close_vectors_without_a_common_name_are_a_dense_pair_only_with_a_model() {
 
     assert_eq!(pairs(&store, &opts()), Vec::<Pair>::new());
 }
+
+/// How many people of [`crowd`] have no pair.
+const CROWD: usize = 4_000;
+/// Given names of the crowd, about as frequent as in an address book of thousands.
+const GIVEN: [&str; 40] = [
+    "Александр",
+    "Алексей",
+    "Анатолий",
+    "Андрей",
+    "Антон",
+    "Аркадий",
+    "Борис",
+    "Вадим",
+    "Валентин",
+    "Валерий",
+    "Василий",
+    "Виктор",
+    "Виталий",
+    "Владимир",
+    "Геннадий",
+    "Георгий",
+    "Григорий",
+    "Денис",
+    "Дмитрий",
+    "Евгений",
+    "Mirela",
+    "Tobias",
+    "Henrik",
+    "Ingrid",
+    "Joaquin",
+    "Katrine",
+    "Lorenzo",
+    "Matilda",
+    "Nathaniel",
+    "Ottavio",
+    "Pernilla",
+    "Quentin",
+    "Rosalind",
+    "Sebastian",
+    "Theodora",
+    "Ulrika",
+    "Valdemar",
+    "Wilhelm",
+    "Yolanda",
+    "Zacharias",
+];
+
+/// A surname of its own for each `n`, more than one edit from every other: each of its four
+/// syllables also stands for the digit it repeats.
+fn surname(n: usize) -> String {
+    const SYLLABLES: [&str; 20] = [
+        "ba", "ke", "di", "fo", "gu", "ha", "je", "li", "mo", "nu", "pa", "re", "si", "to", "vu",
+        "za", "be", "ki", "do", "fu",
+    ];
+    let digits = [n % 20, n / 20 % 20, n / 400];
+    digits
+        .iter()
+        .chain(&digits)
+        .map(|d| SYLLABLES[*d])
+        .collect()
+}
+
+/// People of a garden of thousands, and among them pairs for each name rule.
+fn crowd() -> (Store, Vec<Pair>) {
+    let mut people: Vec<Entity> = (0..CROWD)
+        .map(|n| {
+            let name = format!("{} {}", GIVEN[n % GIVEN.len()], surname(n));
+            entity(&format!("p-{n:04}"), EntityKind::Person, &name, &[])
+        })
+        .collect();
+    let planted = [
+        ("Тихон Лесовой", "Лесовой Тихон", Signal::SameName),
+        ("Лавр Песков", "Lavr Peskov", Signal::Translit),
+        ("Марфа", "Марфой", Signal::Inflection),
+        ("Николай", "Коля", Signal::Diminutive),
+        (
+            "Fennimore Quillsworth",
+            "Fennimore Quilsworth",
+            Signal::SameName,
+        ),
+    ];
+    let mut expected = Vec::new();
+    for (n, (first, second, signal)) in planted.into_iter().enumerate() {
+        let (a, b) = (format!("p-{:04}", n * 700), format!("q-{n}"));
+        people[n * 700] = entity(&a, EntityKind::Person, first, &[]);
+        people.push(entity(&b, EntityKind::Person, second, &[]));
+        let mut signals = vec![signal];
+        if first.starts_with("Fennimore") {
+            signals.push(Signal::NearName);
+        }
+        expected.push(pair(&a, &b, &signals));
+    }
+    (store_of(&people), expected)
+}
+
+#[test]
+fn a_crowd_of_thousands_gives_its_planted_pairs_and_no_other() {
+    let (store, expected) = crowd();
+    let all = CandidateOptions::new(usize::MAX, NOW);
+    assert_eq!(pairs(&store, &all), expected);
+}
