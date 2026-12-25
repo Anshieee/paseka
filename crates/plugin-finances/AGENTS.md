@@ -21,7 +21,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `src/days.rs`): the layer `money`, a day's expenses only (no income, deposit, debt or transfer)
   converted as `finances_day` sums them, judged against the optional dated `daily_budget`; a day
   without a budget is `open`, never judged by a default. Its words come from
-  `plugins/finances/locale.json`.
+  `plugins/finances/locale.json`; every other Russian text comes from `src/locale.ru.txt`
+  (`src/russian.rs`). A `.rs` holds only the Russian the owner may type.
 - The store changes only by a new migration in `plugins/finances/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The store of a version above 0 and below
   `store::OLDEST`, v0.1.0-alpha.9's, is refused, never upgraded; `tests/schema.rs` pins a fresh

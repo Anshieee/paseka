@@ -11,7 +11,7 @@ use crate::data::{self, Pick};
 use crate::garmin::{Activity, Trouble};
 use crate::sync::{self, Fetched, Found, Source};
 use crate::time::{date, local_at, parse_date};
-use crate::{KEY_SECRET, garmin};
+use crate::{KEY_SECRET, garmin, russian};
 
 /// A refusal: its C12 code and one line for the reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,8 +77,14 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    fn say(&self, ru: &str, en: &str) -> String {
-        (if self.ru { ru } else { en }).to_owned()
+    /// The text of `key` from `locale.ru.txt` when Russian is asked, else `en`.
+    fn say(&self, key: &str, en: &str) -> String {
+        self.say_with(key, en, &[])
+    }
+
+    /// [`Ctx::say`] with each `{name}` of `values` filled in.
+    fn say_with(&self, key: &str, en: &str, values: &[(&str, &str)]) -> String {
+        russian::fill(if self.ru { russian::text(key) } else { en }, values)
     }
 
     /// The text of `key` from the package's `locale.json` in the asked language, else `en`.
@@ -179,29 +185,27 @@ fn client(ctx: &Ctx, connect: &mut Connect<'_>) -> Result<(Box<dyn Https>, Strin
 /// The owner's words for `trouble`.
 fn words(ctx: &Ctx, trouble: &Trouble) -> String {
     match trouble {
-        Trouble::NoKey => ctx.say(
-            &format!(
-                "Нет ключа Garmin. Создайте ключ Personal API в Garmin Connect (Настройки → Personal API, connect.garmin.com/app/settings/personalApiToken) и отправьте боту /secret: имя {KEY_SECRET}, значение — ключ."
-            ),
-            &format!(
-                "No Garmin key. Create a Personal API key in Garmin Connect (connect.garmin.com/app/settings/personalApiToken) and send the bot /secret: name {KEY_SECRET}, value the key."
-            ),
+        Trouble::NoKey => ctx.say_with(
+            "trouble.no_key",
+            "No Garmin key. Create a Personal API key in Garmin Connect (connect.garmin.com/app/settings/personalApiToken) and send the bot /secret: name {secret}, value the key.",
+            &[("secret", KEY_SECRET)],
         ),
         Trouble::NoNetwork => ctx.say(
-            "Сервер не дал плагину сеть (нет брокера); обновите Пасеку.",
+            "trouble.no_network",
             "The server gave the plugin no network (no broker); update Paseka.",
         ),
         Trouble::KeyRefused => ctx.say(
-            "Garmin не принял ключ: он истёк, удалён или введён с ошибкой. Создайте новый в Garmin Connect и сохраните его через /secret.",
+            "trouble.key_refused",
             "Garmin refused the key: it expired, was deleted or mistyped. Create a new one in Garmin Connect and save it with /secret.",
         ),
         Trouble::RateLimited => ctx.say(
-            "Garmin просит подождать (слишком много запросов); следующая попытка через час.",
+            "trouble.rate_limited",
             "Garmin asks to wait (too many requests); the next try is in an hour.",
         ),
-        Trouble::Failed(detail) => ctx.say(
-            &format!("Garmin недоступен: {detail}"),
-            &format!("Garmin is unreachable: {detail}"),
+        Trouble::Failed(detail) => ctx.say_with(
+            "trouble.failed",
+            "Garmin is unreachable: {detail}",
+            &[("detail", detail)],
         ),
     }
 }
@@ -357,21 +361,22 @@ fn weigh_ins(
 
 /// Russian names of Garmin's common types, for the preview's words.
 fn type_ru(kind: &str) -> &str {
-    match kind {
-        "running" => "бег",
-        "treadmill_running" => "бег на дорожке",
-        "trail_running" => "трейл",
-        "walking" => "ходьба",
-        "hiking" => "хайкинг",
-        "cycling" | "road_biking" => "велосипед",
-        "indoor_cycling" => "велотренажёр",
-        "strength_training" => "силовая",
-        "pilates" => "пилатес",
-        "yoga" => "йога",
-        "lap_swimming" | "open_water_swimming" | "swimming" => "плавание",
-        "other" => "другое",
-        k => k,
-    }
+    let key = match kind {
+        "running" => "type.running",
+        "treadmill_running" => "type.treadmill_running",
+        "trail_running" => "type.trail_running",
+        "walking" => "type.walking",
+        "hiking" => "type.hiking",
+        "cycling" | "road_biking" => "type.road_biking",
+        "indoor_cycling" => "type.indoor_cycling",
+        "strength_training" => "type.strength_training",
+        "pilates" => "type.pilates",
+        "yoga" => "type.yoga",
+        "lap_swimming" | "open_water_swimming" | "swimming" => "type.swimming",
+        "other" => "type.other",
+        k => return k,
+    };
+    russian::text(key)
 }
 
 /// The preview's part about weigh-ins in English; `{n}` and `{first}` are filled in.
@@ -422,9 +427,15 @@ fn preview_words(ctx: &Ctx, preview: &Value) -> (String, String) {
         _ => (String::new(), String::new()),
     };
     (
-        format!(
-            "Загрузить историю с часов Garmin в «Спорт и движение»? Тренировок: {count} ({}) с {since}; шаги за последние {steps} дн.{weigh_ru}. Повторов не будет: каждая запись с часов одна.",
-            list(true)
+        russian::fill(
+            russian::text("ask.history"),
+            &[
+                ("count", &count.to_string()),
+                ("types", &list(true)),
+                ("since", since),
+                ("days", &steps.to_string()),
+                ("weigh_ins", &weigh_ru),
+            ],
         ),
         format!(
             "Import the Garmin history into «Sport and movement»? Workouts: {count} ({}) since {since}; steps of the last {steps} days{weigh_en}. Nothing is doubled: each record from the watch is one entry.",
@@ -449,9 +460,9 @@ fn ask_history(
     let (ru, en) = match preview_of(conn, ctx, wanted, source) {
         Ok(preview) => preview_words(ctx, &preview),
         Err(_) => (
-            format!(
-                "Загрузить историю с часов Garmin в «Спорт и движение» (все тренировки и шаги за последние {} дн.)? Повторов не будет.",
-                ctx.history_days
+            russian::fill(
+                russian::text("ask.history_blind"),
+                &[("days", &ctx.history_days.to_string())],
             ),
             format!(
                 "Import the Garmin history into «Sport and movement» (every workout and the steps of the last {} days)? Nothing is doubled.",
@@ -683,11 +694,7 @@ fn replay(conn: &Connection, args: &Map<String, Value>) -> Result<Answer, Fail> 
 
 /// The options of a question in the request's language: yes first.
 fn options(ctx: &Ctx) -> Vec<String> {
-    if ctx.ru {
-        vec!["Загрузить".to_owned(), "Не надо".to_owned()]
-    } else {
-        vec!["Import".to_owned(), "No".to_owned()]
-    }
+    vec![ctx.say("import", "Import"), ctx.say("dont_import", "No")]
 }
 
 fn is_yes(text: &str) -> Option<bool> {
@@ -811,11 +818,11 @@ fn waiting(
 fn about(ctx: &Ctx) -> Value {
     json!({
         "text": ctx.say(
-            "Как это работает: официальный Personal API Garmin (с октября 2026), ваш собственный ключ.",
+            "about.text",
             "How it works: Garmin's official Personal API (since October 2026) with your own key.",
         ),
         "detail": ctx.say(
-            "Ключ действует от 30 дней до года; Garmin пишет на почту за неделю до срока — тогда создайте новый и сохраните его через /secret. API для частных лиц у Garmin новый и может меняться: если синхронизация сломается, здесь будет ошибка, а «Спорт и движение» продолжит работать с ручными записями.",
+            "about.detail",
             "A key lasts 30 days to a year; Garmin emails a week before it ends: then create a new one and save it with /secret. Garmin's API for individuals is new and may change: if the sync breaks, the error shows here and «Sport and movement» keeps working with manual entries.",
         ),
     })
@@ -854,9 +861,10 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
     });
     let mut items = Vec::new();
     items.push(if connected {
-        json!({"text": ctx.say(
-            &format!("Ключ сохранён через /secret ({KEY_SECRET})."),
-            &format!("The key is saved with /secret ({KEY_SECRET})."),
+        json!({"text": ctx.say_with(
+            "status.key_saved",
+            "The key is saved with /secret ({secret}).",
+            &[("secret", KEY_SECRET)],
         )})
     } else {
         json!({"text": words(ctx, &Trouble::NoKey)})
@@ -866,24 +874,31 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
         // Without a key the first line already says what to do.
         (Some(Trouble::NoKey), _, _) if !connected => {}
         (Some(t), Some(at), _) => items.push(json!({
-            "text": ctx.say(
-                &format!("Синхронизация {}: ошибка.", when(at)),
-                &format!("Sync {}: failed.", when(at)),
+            "text": ctx.say_with(
+                "status.sync_failed",
+                "Sync {at}: failed.",
+                &[("at", &when(at))],
             ),
             "detail": words(ctx, t),
         })),
-        (_, _, Some(at)) => items.push(json!({"text": ctx.say(
-            &format!("Последняя синхронизация: {} (каждый час).", when(at)),
-            &format!("Last sync: {} (every hour).", when(at)),
+        (_, _, Some(at)) => items.push(json!({"text": ctx.say_with(
+            "status.last_sync",
+            "Last sync: {at} (every hour).",
+            &[("at", &when(at))],
         )})),
         _ => items.push(json!({"text": ctx.say(
-            "Синхронизаций ещё не было; первая — в течение часа после включения.",
+            "status.no_sync",
             "No sync yet; the first runs within the hour after turning on.",
         )})),
     }
-    items.push(json!({"text": ctx.say(
-        &format!("Хранится: шаги за {days} дн., тренировок {workouts}, взвешиваний {weighs}."),
-        &format!("Stored: steps of {days} days, {workouts} workouts, {weighs} weigh-ins."),
+    items.push(json!({"text": ctx.say_with(
+        "status.stored",
+        "Stored: steps of {days} days, {workouts} workouts, {weigh_ins} weigh-ins.",
+        &[
+            ("days", &days.to_string()),
+            ("workouts", &workouts.to_string()),
+            ("weigh_ins", &weighs.to_string()),
+        ],
     )}));
     if !ctx.weight {
         items.push(json!({"text": ctx.word(

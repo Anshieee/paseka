@@ -18,6 +18,7 @@ use crate::collect;
 use crate::config::{Language, Settings, Share};
 use crate::guard::{self, Draft, Exact};
 use crate::journal;
+use crate::locale::russian;
 use crate::outward;
 use crate::store::{Store, sql};
 use crate::time;
@@ -35,6 +36,8 @@ pub const ISSUE_URL_CHARS: usize = 6000;
 const UNIT_NOTE_EN: &str = "A paseka service failed. This anonymous report can tell the developers; it holds only the paseka version, the service, its result and an error class, nothing of the service's journal, the host name or your data.";
 /// The Russian of [`UNIT_NOTE_EN`], a locale file.
 const UNIT_NOTE_RU: &str = include_str!("unit_report.ru.txt");
+/// The Russian of [`render`], a locale file.
+const RU: &str = include_str!("report.ru.txt");
 
 /// The bytes of `report` as they are hashed and sent: compact JSON.
 pub fn report_bytes(report: &c14::Report) -> Result<Vec<u8>, String> {
@@ -512,62 +515,39 @@ fn context_lines(report: &c14::Report) -> Vec<String> {
 /// host when `feedback.endpoint` is on (ADR-0137), else the report becomes a public issue.
 pub fn render(report: &c14::Report, sha256: &str, language: Language, to: Option<&str>) -> String {
     let s = &report.story;
-    let ru = language == Language::Ru;
+    let say = |key: &str, english: &'static str| match language {
+        Language::Ru => russian(RU, key, english),
+        Language::En => english,
+    };
     let mut out = String::new();
     let mut line = |l: String| {
         out.push_str(&l);
         out.push('\n');
     };
-    line(if ru {
-        "Отчёт об ошибке, как он уйдёт:".into()
-    } else {
-        "The bug report as it will leave:".into()
-    });
+    line(say("head", "The bug report as it will leave:").into());
     if report.context.unit.is_some() {
         line(match language {
             Language::Ru => UNIT_NOTE_RU.trim_end().to_owned(),
             Language::En => UNIT_NOTE_EN.to_owned(),
         });
     } else if s.warnings.contains(&c14::Warning::NotDrafted) {
-        line(if ru {
-            "(модель не составила описание; в отчёте ваши слова и технические данные)".into()
-        } else {
-            "(the model could not draft this; it holds your words and the technical context)".into()
-        });
+        line(
+            say(
+                "not_drafted",
+                "(the model could not draft this; it holds your words and the technical context)",
+            )
+            .into(),
+        );
     } else {
-        line(format!(
-            "{}: {}",
-            if ru { "Заголовок" } else { "Title" },
-            s.title
-        ));
-        line(format!(
-            "{}: {}",
-            if ru { "Что хотели" } else { "Wanted" },
-            s.expected
-        ));
-        line(format!(
-            "{}: {}",
-            if ru {
-                "Что случилось"
-            } else {
-                "Happened"
-            },
-            s.actual
-        ));
+        line(format!("{}: {}", say("title", "Title"), s.title));
+        line(format!("{}: {}", say("wanted", "Wanted"), s.expected));
+        line(format!("{}: {}", say("happened", "Happened"), s.actual));
         for (i, step) in s.steps.iter().enumerate() {
             line(format!("  {}. {step}", i + 1));
         }
     }
     if !s.owner_words.is_empty() {
-        line(format!(
-            "{}: {}",
-            if ru {
-                "Ваши слова"
-            } else {
-                "Your words"
-            },
-            s.owner_words
-        ));
+        line(format!("{}: {}", say("words", "Your words"), s.owner_words));
     }
     for m in &report.messages {
         line(format!("[{}] {}", m.from.as_str(), m.text));
@@ -578,50 +558,36 @@ pub fn render(report: &c14::Report, sha256: &str, language: Language, to: Option
             .iter()
             .map(|r| format!("{} {}", r.class.as_str(), r.count))
             .collect();
-        line(format!(
-            "{}: {}",
-            if ru { "Убрано" } else { "Removed" },
-            r.join(", ")
-        ));
+        line(format!("{}: {}", say("removed", "Removed"), r.join(", ")));
     }
     if s.warnings.contains(&c14::Warning::AddressesReader) {
-        line(if ru {
-            "ВНИМАНИЕ: текст отдаёт распоряжения читателю; возможно, его подсказала чужая страница или письмо.".into()
-        } else {
-            "WARNING: the text gives orders to its reader; a web page or mail may have put them there.".into()
-        });
+        line(say("warning", "WARNING: the text gives orders to its reader; a web page or mail may have put them there.").into());
     }
-    line(if ru {
-        "Технические данные:".into()
-    } else {
-        "Technical context:".into()
-    });
+    line(say("context", "Technical context:").into());
     for l in context_lines(report) {
         line(format!("  {l}"));
     }
-    line(match (to, ru) {
-        (Some(host), true) => format!(
-            "Отправка доставит этот отчёт на сервер разработчиков Пасеки ({host}); его читают только разработчики; ничего не публикуется."
-        ),
-        (Some(host), false) => format!(
-            "Sending delivers this report to the Paseka developers' server ({host}); only the developers read it; nothing is public."
-        ),
-        (None, true) => "Отправка откроет ПУБЛИЧНЫЙ issue на GitHub в pasekahq/paseka: его увидят все. Выбранные сообщения уйдут только в файле.".into(),
-        (None, false) => "Sending opens a PUBLIC GitHub issue in pasekahq/paseka that anyone can read. Picked messages travel only in the file.".into(),
+    line(match to {
+        Some(host) => say(
+            "to_host",
+            "Sending delivers this report to the Paseka developers' server ({host}); only the developers read it; nothing is public.",
+        )
+        .replace("{host}", host),
+        None => say(
+            "to_issue",
+            "Sending opens a PUBLIC GitHub issue in pasekahq/paseka that anyone can read. Picked messages travel only in the file.",
+        )
+        .into(),
     });
     line(format!("sha256 {sha256}"));
     line(format!(
         "{}: /feedback send {}",
-        if ru { "Отправить" } else { "Send" },
+        say("send", "Send"),
         &sha256[..8]
     ));
     line(format!(
         "{}: /feedback no {}",
-        if ru {
-            "Не отправлять"
-        } else {
-            "Don't send"
-        },
+        say("no", "Don't send"),
         &sha256[..8]
     ));
     out

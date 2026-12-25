@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::layer;
 use crate::meal::{Item, ItemArgs, meal_json};
 use crate::report::day_view;
+use crate::russian;
 use crate::tools::{Ctx, Done, Fail, internal, invalid, json_text, not_found};
 use crate::values::{self, Values};
 
@@ -35,12 +36,24 @@ pub(crate) struct WaitingArgs {
     answer: Option<Answer>,
 }
 
-/// The multiples of a defaulted amount a question offers, with their labels in Russian and
-/// English for a piece and for a portion.
+/// The multiples of a defaulted amount a question offers, with their labels for a piece and for a
+/// portion: the key in `locale.ru.txt` and the English text.
 const MULTIPLES: [(f64, &str, &str, &str, &str); 3] = [
-    (0.5, "½ шт.", "half a piece", "½ порции", "half a portion"),
-    (1.0, "1 шт.", "one piece", "1 порция", "one portion"),
-    (2.0, "2 шт.", "two pieces", "2 порции", "two portions"),
+    (
+        0.5,
+        "piece.half",
+        "half a piece",
+        "portion.half",
+        "half a portion",
+    ),
+    (1.0, "piece.one", "one piece", "portion.one", "one portion"),
+    (
+        2.0,
+        "piece.two",
+        "two pieces",
+        "portion.two",
+        "two portions",
+    ),
 ];
 
 /// Grams as the owner reads them: whole grams.
@@ -55,19 +68,22 @@ fn portion_question(ru: bool, piece: bool, item: &Item) -> Option<(String, Vec<S
     let name = &item.description;
     let g = grams_text(grams);
     let question = match (ru, piece) {
-        (true, true) => format!("Сколько было «{name}»? Я записал 1 шт. ({g} г)."),
-        (true, false) => format!("Сколько было «{name}»? Я записал обычную порцию, {g} г."),
+        (true, true) => russian::fill(russian::text("ask.piece"), &[("name", name), ("grams", &g)]),
+        (true, false) => russian::fill(
+            russian::text("ask.portion"),
+            &[("name", name), ("grams", &g)],
+        ),
         (false, true) => format!("How much {name} was it? I logged one piece ({g} g)."),
         (false, false) => format!("How much {name} was it? I logged the usual portion, {g} g."),
     };
-    let unit = if ru { "г" } else { "g" };
+    let unit = if ru { russian::text("unit.g") } else { "g" };
     let mut options = Vec::new();
     let mut amounts = Vec::new();
     for (factor, piece_ru, piece_en, portion_ru, portion_en) in MULTIPLES {
         let label = match (ru, piece) {
-            (true, true) => piece_ru,
+            (true, true) => russian::text(piece_ru),
             (false, true) => piece_en,
-            (true, false) => portion_ru,
+            (true, false) => russian::text(portion_ru),
             (false, false) => portion_en,
         };
         let amount = values::round(grams * factor);

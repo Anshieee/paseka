@@ -1,6 +1,8 @@
 //! The logical day of a record (ADR-0133 section 5, as nutrition): local wall time from the host's
 //! offset, the day boundary `day_start`, dates as `YYYY-MM-DD`, months as `YYYY-MM`.
 
+use crate::russian;
+
 /// When a record happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct When {
@@ -164,21 +166,7 @@ pub fn month_of(day: &str) -> Option<(i64, i64)> {
     parse_month(day.get(..7)?)
 }
 
-const MONTHS_RU: [&str; 12] = [
-    "январь",
-    "февраль",
-    "март",
-    "апрель",
-    "май",
-    "июнь",
-    "июль",
-    "август",
-    "сентябрь",
-    "октябрь",
-    "ноябрь",
-    "декабрь",
-];
-const MONTHS_EN: [&str; 12] = [
+const MONTHS: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -195,9 +183,13 @@ const MONTHS_EN: [&str; 12] = [
 
 /// A month as the owner reads it: `November 2026`, in the asked language.
 pub fn month_label(y: i64, m: i64, ru: bool) -> String {
-    let names = if ru { &MONTHS_RU } else { &MONTHS_EN };
     let i = usize::try_from(m - 1).unwrap_or(0).min(11);
-    format!("{} {y}", names[i])
+    if ru {
+        let key = format!("month.{}", i + 1);
+        format!("{} {y}", russian::text(&key))
+    } else {
+        format!("{} {y}", MONTHS[i])
+    }
 }
 
 #[cfg(test)]
@@ -239,6 +231,8 @@ mod tests {
         );
         assert_eq!(month_of("2026-12-01"), Some((2026, 12)));
         assert_eq!(parse_month("2026-13"), None);
-        assert_eq!(month_label(2026, 11, true), "ноябрь 2026");
+        let november = russian::text("month.11");
+        assert_ne!(november, "month.11");
+        assert_eq!(month_label(2026, 11, true), format!("{november} 2026"));
     }
 }

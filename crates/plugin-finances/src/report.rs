@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::money;
 use crate::record::group_of;
+use crate::russian;
 use crate::store::key_of;
 use crate::time;
 use crate::tools::{
@@ -169,8 +170,12 @@ fn category_items(by: &BTreeMap<String, Sum>, main: &str, ctx: &Ctx) -> Vec<Valu
                 percent(s.converted, total)
             );
             if !s.left.is_empty() {
-                detail.push_str(ctx.say(" · без курса: ", " · no rate: "));
-                detail.push_str(&s.left_text(ctx.ru));
+                let _ = write!(
+                    detail,
+                    " · {} {}",
+                    ctx.say("no_rate", "no rate:"),
+                    s.left_text(ctx.ru)
+                );
             }
             json!({
                 "name": name,
@@ -224,11 +229,11 @@ fn open_balances(conn: &Connection) -> Result<Vec<Open>, Fail> {
 
 fn group_label(group: &str, ru: bool) -> &'static str {
     match (group, ru) {
-        ("deposit", true) => "залог, вернут мне",
+        ("deposit", true) => russian::text("group.deposit"),
         ("deposit", false) => "deposit, owed back to me",
-        ("lent", true) => "дал в долг, мне должны",
+        ("lent", true) => russian::text("group.lent"),
         ("lent", false) => "lent, owed to me",
-        (_, true) => "долг, я должен",
+        (_, true) => russian::text("group.borrowed"),
         (_, false) => "borrowed, I owe",
     }
 }
@@ -262,7 +267,7 @@ fn balances_of(
                 "{} · {} · {} {}",
                 money::shown(o.amount, &o.currency, ctx.ru),
                 group_label(o.group, ctx.ru),
-                ctx.say("с", "since"),
+                ctx.say("since", "since"),
                 o.since
             ),
         }));
@@ -288,7 +293,7 @@ pub fn month(conn: &Connection, ctx: &Ctx, args: &MonthArgs) -> Result<Value, Fa
         .iter()
         .map(|x| txn_json(conn, &mut rates, ctx, x))
         .collect::<Result<Vec<_>, _>>()?;
-    let open_note = ctx.say("открытые", "open");
+    let open_note = ctx.say("open", "open");
     Ok(json!({
         "month": time::month_text(year, mon),
         "label": label,
@@ -340,7 +345,7 @@ pub fn balances(conn: &Connection, ctx: &Ctx, _args: &BalancesArgs) -> Result<Va
     let mut rates = Rates::new(conn);
     let (items, owed_to_me, i_owe) = balances_of(conn, &mut rates, ctx)?;
     let main = ctx.main();
-    let open_note = ctx.say("открытые", "open");
+    let open_note = ctx.say("open", "open");
     Ok(json!({
         "items": items,
         "owed_to_me": stat(&owed_to_me, &main, ctx, open_note),
@@ -359,7 +364,7 @@ fn day_or_today(ctx: &Ctx, day: Option<&str>) -> Result<String, Fail> {
 
 /// The title of the expenses in the asked language.
 fn expenses_word(ctx: &Ctx) -> &'static str {
-    ctx.say("Расходы", "Expenses")
+    ctx.say("expenses", "Expenses")
 }
 
 /// `finances_period`: the expenses of each day over a period (30 days to `to` by default).
@@ -451,7 +456,7 @@ pub fn months(conn: &Connection, ctx: &Ctx, args: &MonthsArgs) -> Result<Value, 
     }
     let mut columns: Vec<(&String, &Sum)> = per_cat.iter().collect();
     columns.sort_by(|a, b| b.1.converted.cmp(&a.1.converted).then_with(|| a.0.cmp(b.0)));
-    let total_key = ctx.say("Всего", "Total").to_owned();
+    let total_key = ctx.say("total", "Total").to_owned();
     let empty = Sum::default();
     let mut rows = Vec::new();
     for i in 0..count {

@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{amount, entry, kind, report, time};
+use crate::{amount, entry, kind, report, russian, time};
 
 /// A refusal: its C12 code and one line for the reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,9 +96,9 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// The text of `ru` or `en` in the asked language.
-    pub fn say<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
-        if self.ru { ru } else { en }
+    /// The text of `key` from `locale.ru.txt` when Russian is asked, else `en`.
+    pub fn say<'a>(&self, key: &'a str, en: &'a str) -> &'a str {
+        if self.ru { russian::text(key) } else { en }
     }
 
     /// The text of `key` from the package's `locale.json` in the asked language, else `en`.
@@ -284,17 +284,13 @@ pub fn unit_of(word: &str) -> String {
 /// A unit as the owner reads it.
 pub fn unit_label(unit: &str, ru: bool) -> String {
     let label = match (unit, ru) {
-        ("count", true) => "раз",
+        ("count", true) => russian::text("unit.count"),
         ("count", false) => "times",
-        ("steps", true) => "шагов",
-        ("steps", false) => "steps",
-        ("min", true) => "мин",
-        ("min", false) => "min",
-        ("km", true) => "км",
-        ("km", false) => "km",
-        ("m", true) => "м",
-        ("m", false) => "m",
-        _ => return unit.to_owned(),
+        ("steps", true) => russian::text("unit.steps"),
+        ("min", true) => russian::text("unit.min"),
+        ("km", true) => russian::text("unit.km"),
+        ("m", true) => russian::text("unit.m"),
+        _ => unit,
     };
     label.to_owned()
 }

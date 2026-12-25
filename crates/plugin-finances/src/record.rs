@@ -11,6 +11,7 @@ use paseka_contracts::generated::c12::RefusalCode;
 use crate::money;
 use crate::payday;
 use crate::report::month_stats;
+use crate::russian;
 use crate::store::key_of;
 use crate::time::{self, When};
 use crate::tools::{
@@ -681,7 +682,10 @@ fn ask_money(
                 .map(|c| format!("{} {c}", a.trim()))
                 .collect();
             let q = if ctx.ru {
-                format!("В какой валюте {}: «{words}»?", a.trim())
+                russian::fill(
+                    russian::text("ask.currency"),
+                    &[("amount", a.trim()), ("words", words)],
+                )
             } else {
                 format!("In which currency is {}: «{words}»?", a.trim())
             };
@@ -689,7 +693,10 @@ fn ask_money(
         }
         (None, Some(c)) => {
             let q = if ctx.ru {
-                format!("Сколько {c}: «{words}»?")
+                russian::fill(
+                    russian::text("ask.amount"),
+                    &[("currency", c), ("words", words)],
+                )
             } else {
                 format!("How much {c}: «{words}»?")
             };
@@ -697,7 +704,7 @@ fn ask_money(
         }
         _ => {
             let q = if ctx.ru {
-                format!("Сколько и в какой валюте: «{words}»?")
+                russian::fill(russian::text("ask.both"), &[("words", words)])
             } else {
                 format!("How much, and in which currency: «{words}»?")
             };
@@ -755,7 +762,7 @@ fn log_in(
                 "logged": null,
                 "asked": asked,
                 "note": ctx.say(
-                    "Ничего не записано: сумма или валюта не названа. Задайте вопрос владельцу одной строкой.",
+                    "note.asked",
                     "Nothing stored: the amount or the currency was not named. Ask the owner in one line."
                 ),
             })));
@@ -796,7 +803,7 @@ fn lines_check(r: &Ready, ctx: &Ctx) -> Option<Value> {
         "total": money::exact(r.amount, exp),
         "difference": money::exact(r.amount - sum, exp),
         "note": ctx.say(
-            "Строки не сходятся с итогом. Перечитайте фото: пропущенная строка, скидка (строка с минусом) или неверная цифра. Исправьте запись через finances_correct; если чек так и напечатан, оставьте как есть.",
+            "note.lines",
             "The lines do not add up to the total. Read the photo again: a missed line, a discount (a negative line) or a misread digit. Fix the record with finances_correct; if the receipt prints it so, leave it."
         ),
     }))
