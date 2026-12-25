@@ -231,7 +231,10 @@ pub(crate) fn goals_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Valu
         let max = stat["target"]["max"].as_f64();
         let mut item = Map::new();
         item.insert("id".into(), json!(key));
-        item.insert("label".into(), json!(if ctx.ru { ru } else { en }));
+        item.insert(
+            "label".into(),
+            json!(if ctx.ru { russian::text(ru) } else { en }),
+        );
         item.insert("period".into(), json!("day"));
         item.insert(
             "unit".into(),
