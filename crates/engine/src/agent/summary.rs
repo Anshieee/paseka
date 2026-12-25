@@ -4,7 +4,7 @@
 
 use paseka_contracts::generated::c4g::Role;
 
-use super::{Agent, Ended, Kind, Live, Sleeper, Step, text, text_message, think, without_thinking};
+use super::{Agent, Ended, Kind, Live, Sleeper, Step, text, text_message, think};
 use crate::tools::{Interrupt, py_strip};
 
 /// The user message asking for the summary.
@@ -31,23 +31,12 @@ impl Agent<'_> {
             text_message(Role::User, MAX_ITERATIONS_SUMMARY_REQUEST),
             Kind::Kept,
         );
-        let mut request = live.sent().into_owned();
-        request.tools = None;
+        live.request.tools = None;
         let mut answer = NO_SUMMARY.to_owned();
         for _ in 0..SUMMARY_TRIES {
-            request.request_id = request_id(steps.len());
-            let mut step = Step::new(request.request_id.clone());
-            if live.unsigned.get() {
-                request = without_thinking(&request);
-            }
-            let reply = self.answer(
-                &request,
-                live.tail.as_ref(),
-                &live.unsigned,
-                interrupt,
-                sleeper,
-                &mut step,
-            );
+            live.request.request_id = request_id(steps.len());
+            let mut step = Step::new(live.request.request_id.clone());
+            let reply = self.answer(live, interrupt, sleeper, &mut step);
             steps.push(step);
             match reply {
                 Ok(reply) => {

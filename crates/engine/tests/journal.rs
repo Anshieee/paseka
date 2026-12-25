@@ -120,7 +120,7 @@ fn run(
     };
     let mut agent = agent(client, &tools, &mut chain, cwd, &template);
     agent.run(
-        history,
+        history.to_vec(),
         &|n| ids.step(n),
         interrupt,
         max_steps,
