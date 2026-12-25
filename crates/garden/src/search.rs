@@ -796,29 +796,29 @@ pub fn nearest(
     skip: &dyn Fn(&FactId) -> bool,
 ) -> Result<(Vec<FactId>, Basis), SearchError> {
     let entities = siblings(store, &fact.entity)?;
-    if let Some(model) = model {
-        if let Some(own) = store.vector_of(&fact.id, model)? {
-            // Whether `fact` itself is among the facts that hold.
-            let mut holds = false;
-            let mut dense: Vec<(FactId, f32)> = Vec::new();
-            for e in &entities {
-                store.each_vector_of(e, model, (valid_at, known_at), &mut |id, v| {
-                    let id = FactId(id.to_owned());
-                    if id == fact.id {
-                        holds = true;
-                    } else if !skip(&id) {
-                        dense.push((id, dot(&own, v)));
-                    }
-                    Ok(())
-                })?;
-            }
-            if holds {
-                crate::sort::sort_by(&mut dense, |a, b| {
-                    b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
-                });
-                let ids = dense.into_iter().take(k).map(|(id, _)| id).collect();
-                return Ok((ids, Basis::Dense));
-            }
+    if let Some(model) = model
+        && let Some(own) = store.vector_of(&fact.id, model)?
+    {
+        // Whether `fact` itself is among the facts that hold.
+        let mut holds = false;
+        let mut dense: Vec<(FactId, f32)> = Vec::new();
+        for e in &entities {
+            store.each_vector_of(e, model, (valid_at, known_at), &mut |id, v| {
+                let id = FactId(id.to_owned());
+                if id == fact.id {
+                    holds = true;
+                } else if !skip(&id) {
+                    dense.push((id, dot(&own, v)));
+                }
+                Ok(())
+            })?;
+        }
+        if holds {
+            crate::sort::sort_by(&mut dense, |a, b| {
+                b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+            });
+            let ids = dense.into_iter().take(k).map(|(id, _)| id).collect();
+            return Ok((ids, Basis::Dense));
         }
     }
     let query = clean_query(&bounded_query(&fact.text));
