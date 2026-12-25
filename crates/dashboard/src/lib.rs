@@ -30,9 +30,5 @@ pub const ASSETS: &[Asset] = &[
     asset!("calendar.js", "text/javascript; charset=utf-8"),
     asset!("i18n.js", "text/javascript; charset=utf-8"),
     asset!("base.css", "text/css; charset=utf-8"),
-    asset!("theme-sheet.css", "text/css; charset=utf-8"),
-    asset!("theme-tetrad.css", "text/css; charset=utf-8"),
-    asset!("theme-schitok.css", "text/css; charset=utf-8"),
-    asset!("theme-spisok.css", "text/css; charset=utf-8"),
     asset!("icon.svg", "image/svg+xml"),
 ];

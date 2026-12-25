@@ -1,5 +1,5 @@
-// The paseka dashboard (ADR-0130 section 5): hash routing over the pages Home, Functions, a tab
-// per enabled plugin drawn from its view spec, Settings and Advanced. The logic lives behind
+// The paseka dashboard (ADR-0130 section 5): hash routing over the pages Today, the calendar, Agents,
+// Plugins, a page per enabled plugin drawn from its view spec, and Settings. The logic lives behind
 // /api/; this file only shows it.
 'use strict';
 
@@ -10,8 +10,6 @@
   const t = I.t;
   const h = V.h;
 
-  // `sheet` first, the default: mockup A "Sheet" the owner chose (ADR-0187).
-  const THEMES = ['sheet', 'tetrad', 'schitok', 'spisok'];
   // The assistant's settings, its prompts behind the warning: a part of Settings (owner 2026-12-01), once the top tab "Advanced".
   const SECRETARY = '#/settings/secretary';
   const store = {
@@ -26,22 +24,10 @@
     pluginsError: null,
     day: null,
     waitingCount: null,
-    justOn: null,
     views: {},
   };
 
-  // ---------- theme and language ----------
-
-  function applyTheme(name) {
-    const theme = THEMES.indexOf(name) >= 0 ? name : THEMES[0];
-    // The index links its own theme with the build's version (kept immutable by the browser);
-    // another theme is linked without it and revalidated by its ETag.
-    if (theme !== currentTheme()) document.getElementById('theme').setAttribute('href', '/theme-' + theme + '.css');
-    document.documentElement.setAttribute('data-theme', theme);
-    return theme;
-  }
-
-  function currentTheme() { return document.documentElement.getAttribute('data-theme') || THEMES[0]; }
+  // ---------- language ----------
 
   function applyLang(lang) {
     I.setLang(lang);
@@ -49,7 +35,6 @@
     document.title = t('brand');
   }
 
-  applyTheme(store.get('theme'));
   applyLang(store.get('lang') || document.documentElement.getAttribute('lang') || 'ru');
 
   // ---------- the API ----------
@@ -262,7 +247,7 @@
   // Whether the plugin has anything on its settings page: typed settings or its data's form.
   function hasSettings(p) { return p.settings_count > 0 || hasSettingsView(p); }
 
-  // A plugin of class `connector` is a connector, not a function (ADR-0160 section 6): it lives in Settings → Connectors.
+  // A plugin of class `connector` is not listed on the Plugins page (ADR-0160 section 6): it lives in Settings → Connectors.
   function isConnector(p) { return p.class === 'connector'; }
 
   // The Settings tab of a plugin's page: `connectors` or `plugins`.
@@ -294,8 +279,8 @@
     return query;
   }
 
-  function navLink(href, label, extra, current) {
-    return h('a.tab' + (extra || ''), { href: href, 'aria-current': current ? 'page' : null }, label);
+  function navLink(href, label, current) {
+    return h('a.tab', { href: href, 'aria-current': current ? 'page' : null }, label);
   }
 
   function renderNav() {
@@ -304,30 +289,15 @@
     if (!state.session) { nav.hidden = true; return; }
     nav.hidden = false;
     nav.setAttribute('aria-label', t('nav_label'));
-    const parts = route();
-    const at = parts[0] || '';
+    const at = route()[0] || '';
     const count = state.waitingCount ? h('span.tab-count', { text: String(state.waitingCount), 'aria-label': t('home_waiting_count', { n: state.waitingCount }) }) : null;
-    // Today, Calendar, then the agents' work and the functions (ADR-0187, mockup A).
-    const core = h('div.nav-group.nav-core', null,
-      navLink('#/', [h('span.tab-label', { text: t('nav_home') }), count], '.tab-fixed', at === ''),
-      navLink('#/calendar', h('span.tab-label', { text: t('nav_calendar') }), '.tab-fixed', at === 'calendar' || at === 'day'),
-      navLink('#/agents', h('span.tab-label', { text: t('nav_agents') }), '.tab-fixed.tab-sep', at === 'agents' || at === 'board'),
-      navLink('#/functions', h('span.tab-label', { text: t('nav_functions') }), '.tab-fixed', at === 'functions'));
-    const tabs = h('div.nav-group.nav-plugins', { 'aria-label': t('nav_tabs') });
-    (state.plugins || []).filter(function (p) { return p.class !== 'developer' && !isConnector(p) && hasTab(p); }).forEach(function (p) {
-      const link = navLink('#/tab/' + encodeURIComponent(p.name), h('span.tab-label', { text: p.title }), '.tab-plugin', at === 'tab' && parts[1] === p.name);
-      link.setAttribute('data-plugin', p.name);
-      if (state.justOn === p.name) link.classList.add('tab-new');
-      tabs.appendChild(link);
-    });
-    const dev = h('div.nav-group.nav-dev');
-    (state.plugins || []).filter(function (p) { return p.class === 'developer' && hasTab(p); }).forEach(function (p) {
-      dev.appendChild(navLink('#/tab/' + encodeURIComponent(p.name), h('span.tab-label', { text: p.title }), '.tab-plugin.tab-dev', at === 'tab' && parts[1] === p.name));
-    });
-    const more = h('div.nav-group.nav-more', null,
-      navLink('#/settings', h('span.tab-label', { text: t('nav_settings') }), '.tab-fixed', at === 'settings'));
-    V.append(nav, [h('div.nav-in', null, core, tabs, dev.childNodes.length ? dev : null, more)]);
-    state.justOn = null;
+    // The calendar opens from Today and a plugin's page from Plugins, so each marks that section.
+    V.append(nav, [
+      navLink('#/', [t('nav_home'), count], ['', 'calendar', 'day'].indexOf(at) >= 0),
+      navLink('#/agents', t('nav_agents'), at === 'agents' || at === 'board'),
+      navLink('#/functions', t('nav_plugins'), at === 'functions' || at === 'tab'),
+      navLink('#/settings', t('nav_settings'), at === 'settings'),
+    ]);
   }
 
   function renderFoot() {
@@ -697,14 +667,16 @@
   }
 
   let homeShown = null;
-  // Today (ADR-0187, mockup A): the date and a one-line summary, the tiles of today from the plugins' days, the
+  // Today (ADR-0187): the date, the link to the calendar and a one-line summary, the tiles of today from the plugins' days, the
   // goals' place, "Waiting for you" and today's meetings. The agents' work lives in Agents.
   function renderHome() {
     const today = logicalToday();
     const main = page(capitalize(homeDate()));
     main.setAttribute('data-page', 'today');
     const sub = h('p.lead.today-sub');
-    main.querySelector('.page-head').appendChild(sub);
+    const head = main.querySelector('.page-head');
+    head.classList.add('has-link');
+    V.append(head, [h('a.btn.btn-small.today-calendar', { href: '#/calendar', text: t('nav_calendar') }), sub]);
     const tilesBox = h('div.today-tiles');
     const goals = block(null, '.blk-today-goals');
     goals.appendChild(h('h2.h2', null, t('today_goals'), h('span.h2-note', { text: ' ' + t('today_goals_note') })));
@@ -1027,7 +999,7 @@
     return callTool(entry.plugin, entry.plugin + '_waiting', { answer: { id: entry.id, option: option } });
   }
 
-  // Turns plugin `p` on or off through the host and puts its fresh entry into the list and the nav; resolves with it.
+  // Turns plugin `p` on or off through the host and puts its fresh entry into the list; resolves with it.
   function setEnabled(p, want) {
     return api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: want }).then(function (entry) {
       state.views = {};
@@ -1035,8 +1007,6 @@
       const list = state.plugins || [];
       const at = list.findIndex(function (x) { return x.name === p.name; });
       if (at >= 0) list[at] = fresh;
-      if (fresh.enabled) state.justOn = p.name;
-      renderNav();
       return fresh;
     });
   }
@@ -1067,12 +1037,15 @@
       stateText.textContent = fresh.enabled ? t('fn_on') : t('fn_off');
       stateText.classList.toggle('is-on', fresh.enabled);
       card.classList.toggle('is-on', fresh.enabled);
+      open.hidden = !hasTab(fresh);
       note.textContent = fresh.enabled ? t('fn_on_note', { t: fresh.title }) : t('fn_off_note');
     });
+    const open = h('a.btn.btn-small.fn-open', { href: '#/tab/' + encodeURIComponent(p.name), 'aria-label': t('fn_open_of', { t: p.title }), text: t('fn_open') });
+    open.hidden = !hasTab(p);
     const card = h('li.fn' + (p.enabled ? '.is-on' : '') + (p.class === 'developer' ? '.fn-dev' : ''), { 'data-plugin': p.name },
       h('div.fn-head', null,
         h('label.fn-name', { for: sw.id, text: p.title }),
-        h('span.fn-switch', null, sw, stateText)),
+        h('span.fn-switch', null, open, sw, stateText)),
       h('p.fn-summary', { text: p.summary }),
       h('p.fn-meta.small.muted', null,
         t('fn_data_kept'), ' ',
@@ -1083,7 +1056,7 @@
     return card;
   }
 
-  function renderFunctions() {
+  function renderPlugins() {
     const main = page(t('fn_title'), t('fn_lead'));
     hostDown(main);
     if (!state.plugins) return;
@@ -1110,7 +1083,6 @@
         api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: true }).then(function (entry) {
           state.views = {};
           Object.assign(p, entry || { enabled: true });
-          state.justOn = p.name;
           render();
         }, function (err) { button.disabled = false; note.textContent = t('fn_failed', { m: err.message }); });
       },
@@ -1127,7 +1099,7 @@
     // The plugin's settings live only in Settings → Plugins → <plugin> (ADR-0130 section 10): the tab links there.
     if (hasSettings(p)) {
       const head = main.querySelector('.page-head');
-      head.classList.add('has-gear');
+      head.classList.add('has-link');
       head.appendChild(h('a.gear', { href: pluginSettingsHref(p), title: t('tab_settings_of', { t: p.title }) },
         h('span.gear-icon', { 'aria-hidden': 'true', text: '⚙' }), h('span.gear-text', { text: t('tab_settings') })));
     }
@@ -1173,7 +1145,7 @@
       draw();
     }, function (err) {
       if (err.status === 401) return;
-      if (err.code === 'off') { p.enabled = false; renderNav(); renderOff(p); return; }
+      if (err.code === 'off') { p.enabled = false; renderOff(p); return; }
       body.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
     });
   }
@@ -1216,14 +1188,8 @@
     const main = page(t('set_title'));
     main.setAttribute('data-page', 'settings');
     settingsTabs(main, 'general');
-    // Look: theme and language, this browser's preferences.
-    const look = block(t('set_look'), '.blk-look');
-    const themes = h('fieldset.choice', null, h('legend.field-label', { text: t('set_theme') }), THEMES.map(function (name) {
-      const input = h('input', { type: 'radio', name: 'theme', id: 'theme-' + name, value: name, checked: currentTheme() === name });
-      input.addEventListener('change', function () { store.set('theme', applyTheme(name)); });
-      return h('label.choice-item', { for: input.id }, input,
-        h('span.choice-text', null, h('b', { text: t('set_theme_' + name) }), h('span.small.muted', { text: ' ' + t('set_theme_' + name + '_d') })));
-    }));
+    // This browser's preferences: the language and the calendar's week.
+    const browser = block(t('set_browser'), '.blk-browser');
     const langSelect = h('select', { id: 'lang' }, I.LANGS.map(function (l) { return h('option', { value: l, text: l === 'ru' ? 'Русский' : 'English' }); }));
     langSelect.value = I.lang();
     langSelect.addEventListener('change', function () {
@@ -1236,11 +1202,11 @@
     const weekSelect = h('select', { id: 'week' }, C.WEEK_MODES.map(function (m) { return h('option', { value: m, text: t('set_week_' + m) }); }));
     weekSelect.value = weekSetting();
     weekSelect.addEventListener('change', function () { store.set('week', C.weekMode(weekSelect.value)); });
-    V.append(look, [themes, h('div.field', null, h('label.field-label', { for: 'lang', text: t('set_language') }), langSelect,
+    V.append(browser, [h('div.field', null, h('label.field-label', { for: 'lang', text: t('set_language') }), langSelect,
       h('p.small.muted', { text: t('set_language_note', { l: state.session ? state.session.language : '' }) })),
       h('div.field', null, h('label.field-label', { for: 'week', text: t('set_week') }), weekSelect,
         h('p.small.muted', { text: t('set_week_note') }))]);
-    main.appendChild(look);
+    main.appendChild(browser);
 
     // Time: the zone and the day's start from paseka.toml, read-only; the quiet window and the times of
     // the one evening summary and the goals' morning summary, core settings kept by the plugin host
@@ -1504,11 +1470,10 @@
   // Every general setting by its words: its section, its name, the words of its values and where it lives.
   function generalSettings() {
     const s = state.settings || {};
-    const look = t('set_look');
+    const browser = t('set_browser');
     const goals = t('set_goals');
     const list = [
-      { section: look, title: t('set_theme'), words: t('set_theme_words') + ' ' + THEMES.map(function (n) { return t('set_theme_' + n) + ' ' + t('set_theme_' + n + '_d'); }).join(' '), href: '#/settings' },
-      { section: look, title: t('set_language'), words: t('set_language_words') + ' Русский English ' + t('set_language_note', { l: '' }), href: '#/settings' },
+      { section: browser, title: t('set_language'), words: t('set_language_words') + ' Русский English ' + t('set_language_note', { l: '' }), href: '#/settings' },
       { section: t('set_core'), title: t('set_timezone'), words: s.timezone || t('set_unset_tz'), href: '#/settings' },
       { section: t('set_core'), title: t('set_day_start'), words: (s.day_start || '') + ' ' + t('set_day_start_note'), href: '#/settings' },
       { section: t('set_core'), title: t('set_summary_time'), words: t('set_summary_words') + ' ' + t('set_summary_note'), href: '#/settings' },
@@ -2383,7 +2348,7 @@
     renderChrome();
     switch (parts[0] || '') {
       case '': renderHome(); break;
-      case 'functions': renderFunctions(); break;
+      case 'functions': renderPlugins(); break;
       case 'calendar': renderCalendar(parts); break;
       case 'day': renderDay(parts[1] || ''); break;
       case 'agents': renderBoard(); break;
@@ -2446,6 +2411,13 @@
   document.getElementById('skip').addEventListener('click', function (ev) {
     ev.preventDefault();
     document.getElementById('main').focus();
+  });
+
+  // A browser leaves a half-visible link where it is when Tab reaches it.
+  document.getElementById('main').addEventListener('focusin', function (ev) {
+    if (ev.target.matches(':focus-visible') && ev.target.closest('.board, .cal-scroll, .table-wrap')) {
+      ev.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   });
 
   window.addEventListener('hashchange', function () {

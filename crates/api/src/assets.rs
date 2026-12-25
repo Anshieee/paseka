@@ -17,9 +17,6 @@ use crate::gzip;
 /// The request path of the index, which `/` serves too.
 const INDEX: &str = "/index.html";
 
-/// The theme names, the suffix of their `theme-<name>.css`.
-pub const THEMES: &[&str] = &["sheet", "tetrad", "schitok", "spisok"];
-
 /// The component types of a C12 view spec (ADR-0126 section 7, ADR-0130 section 13) the client renders.
 pub const COMPONENTS: &[&str] = &[
     "stat",
@@ -173,12 +170,6 @@ mod tests {
                 "no renderer of component {component} in views.js"
             );
         }
-        for theme in THEMES {
-            assert!(
-                find(&format!("/theme-{theme}.css")).is_some(),
-                "theme {theme}"
-            );
-        }
         assert!(find("/").is_some_and(|(_, a)| a.path == "/index.html"));
         assert_ne!(etag(0), etag(1));
     }
@@ -197,7 +188,6 @@ mod tests {
             "/i18n.js",
             "/calendar.js",
             "/base.css",
-            "/theme-sheet.css",
             "/icon.svg",
         ] {
             assert!(

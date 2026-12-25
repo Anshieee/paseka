@@ -52,10 +52,6 @@ function asked(key) { return requests.filter(function (r) { return r.key === key
 const document = makeDocument();
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'tetrad');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);

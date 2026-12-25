@@ -66,13 +66,13 @@ An owner comfortable with ssh who wants no public address leaves `api.url` unset
 from their computer first, `ssh -N -L 8760:127.0.0.1:8760 <server>`; the loopback link then works
 in that computer's browser. The bot's reply says so when its link is a loopback one.
 
-## Today, Calendar, Agents and the tabs
+## Today, the calendar, Agents and Plugins
 
-The sections are on the left (theme "Sheet", the default; ADR-0187): Today, Calendar, Agents,
-Functions, a tab per plugin that is on, and Settings.
+The dashboard has one dark look and its sections on top: Today with the count of what waits for
+you, Agents, Plugins and Settings. The calendar opens from Today, a plugin's page from Plugins.
 
-Today is your day: the date and one line (what is due today and tomorrow, the questions waiting),
-the tiles of today's food, steps, sleep and weight coloured against their goals, your goals,
+Today is your day: the date, the link to the calendar and one line (what is due today and tomorrow,
+the questions waiting), the tiles of today's food, steps, sleep and weight coloured against their goals, your goals,
 "Waiting for you" and a place for today's meetings (nothing fills it yet). The numbers come from
 the plugins: each plugin that keeps days answers, per day and per layer, met, missed or no data and
 two or three lines (the "plugin's days", ADR-0187).
@@ -84,7 +84,7 @@ automatically, please check" for a goal the assistant drafted, its next step and
 its last fact, a link when its source has a web address. The count of those due today or tomorrow
 is the one line's "due". When the goals cannot be read, Today says so instead of showing none.
 
-Calendar shows those layers (food, sport and steps, sleep, weight, finances, goals and deadlines,
+The calendar shows those layers (food, sport and steps, sleep, weight, finances, goals and deadlines,
 important days) as a week matrix, green for met, amber for missed, grey for no data, with the total
 and the average without today on the right, or as a month of coloured dots; a filter hides a layer,
 the arrows and "Today" move. The week is the last 7 days by default; Settings → General → "Calendar
@@ -97,8 +97,10 @@ green once all its goals are done and amber once it passed with one not done.
 Agents (ADR-0130 section 8) shows what the assistant is doing from the hive: the agents' board,
 which opens from a cache at once and refreshes behind; a card's title opens the card, read only:
 what it waits for, its rounds with each run, the gate and the judge's verdict, the steers and its
-report. Every plugin that is on adds a tab drawn from its view
-spec ([product plugins](plugins.md), for example nutrition with calories, protein, fat and carbs).
+report.
+Plugins lists what the bot can take care of, each plugin with its switch, developer ones apart.
+"Open" on a plugin that is on leads to its page, drawn from its view spec
+([product plugins](plugins.md), for example nutrition with calories, protein, fat and carbs).
 The core prompts are edited in Settings → "Assistant settings", behind the warning: they are kept
 in a store with the history of versions, the web edits them, and the assistant can only propose a
 change (ADR-0138); a proposal waits on Today with the questions.
@@ -108,10 +110,10 @@ or on the day's first opening and then kept (ADR-0188).
 
 ## Settings
 
-Every setting lives in Settings (ADR-0130 section 10): General (look, time, goal nudges, server,
-session), Plugins (each plugin's switch and, on its own page, its settings), Connectors, Models and
-subscriptions, and Assistant settings (the core prompts, behind the warning).
-A plugin's tab has a gear "Settings" that leads to its page; the search field at the top finds
+Every setting lives in Settings (ADR-0130 section 10): General (this browser's language
+and calendar week, time, goal nudges, server, session), Plugins (each plugin's switch and, on its
+own page, its settings), Connectors, Models and subscriptions, and Assistant settings (the core prompts, behind the warning).
+A plugin's page has a gear "Settings" that leads to its settings; the search field at the top finds
 any setting, general or of a plugin, and a plugin setting found there can be saved in place.
 
 Connectors (ADR-0159 section 6, ADR-0160 section 6) lists every connector of the registry in the
@@ -120,10 +122,10 @@ line, not connected with the `/secret <NAME>` to send the bot, or failing with w
 check's line. A connector whose entry has a guide (github, cloudflare) shows its numbered steps with the pages
 they open above the `/secret` line or what to do, while it is not connected or failing; google's guide opens
 when one of its services is pressed. The checks run on every visit and on "Check again" and may take up to half a minute.
-A plugin package of class `connector` (garmin) is not on Functions or in Settings → Plugins: its
+A plugin package of class `connector` (garmin) is on neither Plugins nor Settings → Plugins: its
 switch and its own settings are on its page, Settings → Connectors → its name.
 
-A plugin's tab has one order: the day bar, the day's summary (on Nutrition one line of calories and
+A plugin's page has one order: the day bar, the day's summary (on Nutrition one line of calories and
 protein, the other values small under it, red only when out of their target), the day's records,
 the week Monday to Sunday, then the rest folded. A table shows its main columns (on Nutrition the
 day, calories and protein) until "In detail"; every date names its month.

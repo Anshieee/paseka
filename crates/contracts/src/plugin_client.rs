@@ -191,7 +191,7 @@ pub struct ClientResponse {
     pub refusal: Option<Refusal>,
 }
 
-/// An installed plugin as the Functions page shows it.
+/// An installed plugin as the Plugins page shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginEntry {

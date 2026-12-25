@@ -84,7 +84,8 @@ const HOME = { today: TODAY, waiting: [{ plugin: 'nutrition', id: 1, question: '
   goals: GOALS,
   done: [{ at_local: TODAY + ' 09:10', text: 'Reconciled the statement' }], next: [{ text: 'Book a cardiologist' }] };
 let home = HOME;
-const store = { 'paseka.lang': 'en' };
+// `paseka.theme` is what a browser that chose a theme of an older client still holds.
+const store = { 'paseka.lang': 'en', 'paseka.theme': 'tetrad' };
 const routes = {
   'GET /api/bootstrap': function () { return { body: { session: { language: 'en', version: 'test', board: true, models: false, day_summaries: true }, settings: { today: TODAY }, plugins: [NUTRITION] } }; },
   'GET /api/settings': function () { return { body: { today: TODAY } }; },
@@ -126,10 +127,6 @@ document.addEventListener = function () {};
 document.removeEventListener = function () {};
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'sheet');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);
@@ -284,7 +281,7 @@ function tones(row) {
     const paras = summary.querySelectorAll('p.day-summary-text').map(function (p) { return p.textContent; });
     check(paras.length === 2 && paras[1] === 'The bank called about the papers.', 'the summary text in paragraphs, got ' + paras.join(' | '));
     const events = summary.querySelectorAll('li.day-event').map(function (li) { return li.textContent; });
-    check(events.length === 2 && events[0].indexOf('10:15') === 0 && events[0].indexOf('chat: Telegram') > 0 && events[1].indexOf('function: Nutrition') > 0,
+    check(events.length === 2 && events[0].indexOf('10:15') === 0 && events[0].indexOf('chat: Telegram') > 0 && events[1].indexOf('plugin: Nutrition') > 0,
       'the events with their time and source, got ' + events.join(' | '));
     const people = summary.querySelectorAll('li.day-person').map(function (li) { return li.textContent; });
     check(people.length === 1 && people[0] === 'Anna — from the bank', 'the people of the day, got ' + people.join(' | '));
@@ -323,7 +320,9 @@ function tones(row) {
   check(main.querySelector('section.blk-done') === null, 'the agents\' work is not on Today');
   const nav = document.getElementById('nav');
   const labels = nav.querySelectorAll('a.tab').map(function (a) { return a.textContent; });
-  check(labels.slice(0, 3).join(',').indexOf('Today') === 0 && labels.indexOf('Calendar') >= 0 && labels.indexOf('Agents') >= 0, 'the sections Today, Calendar and Agents, got ' + labels.join(','));
+  check(labels.join(' ') === 'Today1 Agents Plugins Settings', 'the sections, Today with its waiting count, got ' + labels.join(' '));
+  const calendar = main.querySelector('a.today-calendar');
+  check(calendar && calendar.getAttribute('href') === '#/calendar', 'Today links to the calendar');
 }
 
 // ---------- Agents ----------

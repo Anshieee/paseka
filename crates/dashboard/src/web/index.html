@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru" data-theme="sheet">
+<html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,7 +7,6 @@
 <title>Пасека</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/base.css">
-<link rel="stylesheet" id="theme" href="/theme-sheet.css">
 <script src="/i18n.js" defer></script>
 <script src="/views.js" defer></script>
 <script src="/calendar.js" defer></script>
@@ -16,8 +15,10 @@
 <body>
 <a class="skip" id="skip" href="#main">К содержимому</a>
 <div class="shell">
-  <header class="top" id="top"></header>
-  <nav class="nav" id="nav" hidden></nav>
+  <div class="bar">
+    <header id="top"></header>
+    <nav class="nav" id="nav" hidden></nav>
+  </div>
   <main class="main" id="main" tabindex="-1"></main>
   <footer class="foot" id="foot"></footer>
 </div>

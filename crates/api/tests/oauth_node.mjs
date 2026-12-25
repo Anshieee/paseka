@@ -63,10 +63,6 @@ const AUTHORIZE = 'POST /api/connectors/google/authorize';
 const document = makeDocument();
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'tetrad');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);
@@ -203,7 +199,7 @@ const REASONS = {
   client: 'There is no usable OAuth client in the stash. Send its JSON to the bot with /secret, as the guide says, then press a checkbox again.',
   exchange: 'Google did not exchange the consent for access: check that the client is of type Web application with the Authorized redirect URI the guide shows, then press a checkbox again.',
   session: 'Your dashboard session ended during the consent. Sign in again with a new link (paseka login), then press a checkbox again.',
-  unavailable: 'The functions service did not answer, so nothing was connected. Try again later: press a checkbox again.',
+  unavailable: 'The plugin service did not answer, so nothing was connected. Try again later: press a checkbox again.',
   'never-heard-of': 'The connection did not complete. Press a checkbox again.',
 };
 for (const reason of Object.keys(REASONS)) {

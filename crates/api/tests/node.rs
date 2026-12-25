@@ -43,9 +43,10 @@ fn an_answered_question_turns_green_and_leaves_and_already_answered_is_no_error(
 }
 
 /// Settings → Connectors shows each live check's state from the host and its failure as the page's error, and a
-/// plugin of class `connector` lives on its connector page instead of Functions and Settings → Plugins.
+/// plugin of class `connector` lives on its connector page instead of Plugins and Settings → Plugins; the Plugins page
+/// links to the page of each plugin that is on, developer ones included.
 #[test]
-fn the_connectors_page_shows_the_hosts_checks_and_a_connector_plugin_leaves_functions() {
+fn the_connectors_page_shows_the_hosts_checks_and_a_connector_plugin_leaves_plugins() {
     node("connectors_node.mjs");
 }
 
@@ -150,7 +151,8 @@ fn sub_tabs_draw_their_own_blocks_and_cards_show_what_is_missing_at_a_glance() {
 /// and the page asks the host for exactly those days; the month grid starts on the setting's weekday; a cell is green,
 /// amber or grey only by the plugin's state and today stays plain; the totals are the plugin's; the places of the goals
 /// and the important days hold before anything answers them; Today draws its tiles, the goals due and the summary line
-/// from the same answer; a past day lists its layers with links into the plugins on that day; Agents is the board.
+/// from the same answer; a past day lists its layers with links into the plugins on that day; Agents is the board; the
+/// sections are Today, Agents, Plugins and Settings, and a stored theme of an older client changes nothing.
 #[test]
 fn the_calendar_week_follows_the_setting_and_reads_only_the_plugins_days() {
     node("calendar_node.mjs");
