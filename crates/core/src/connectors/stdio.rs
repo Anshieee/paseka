@@ -10,7 +10,7 @@ use super::manifest::json_fault;
 /// C11 `x-stdio.max_line_bytes`: the bytes of a line the runner keeps.
 pub(super) const MAX_LINE: usize = 1_052_672;
 /// Most UTF-8 bytes of a C11 `ExternalId`.
-const MAX_EXTERNAL_ID: usize = 512;
+pub(super) const MAX_EXTERNAL_ID: usize = 512;
 /// Most UTF-8 bytes of a C11 `Cursor`.
 const MAX_CURSOR: usize = 4096;
 

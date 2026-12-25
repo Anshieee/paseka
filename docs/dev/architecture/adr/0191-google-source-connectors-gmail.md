@@ -354,12 +354,22 @@ the same grant as Gmail's with the `calendar` scope.
    the run goes on.
 4. Calendar answers HTTP 410 (`fullSyncRequired`) when a sync or page token expired. The run then
    makes a full listing of the last 30 days from its first page, once a run; a second 410 in the
-   same run ends it with `source_unavailable`. A resync puts again what the archive holds, which
-   C10 answers `duplicate`.
+   same run ends it with `source_unavailable`. A resync puts again what the archive holds, each
+   version under the id it was stored under, which C10 answers `duplicate`.
 5. `done` with the cursor when it moved: after a listing's last page that is its sync token, so a
    rerun with nothing new makes one call, puts nothing and ends with `done` and no cursor.
 
-A Calendar answer outside 2xx other than 410, and a broker refusal, end the run as Gmail's table
+A cancellation listed without `updated` or `start`, as a deleted event and a cancelled occurrence
+of a repeated event are, is looked up with `calendar.events.get`, one call each, and takes the
+fields it lacks from the answer. A lookup that fails, for any status, a refusal of the broker or an
+event no longer cancelled, is one stderr line, and the cancellation is put as it was listed.
+
+The time of a cancellation listed without `updated` is the lookup's `updated`, else the time of the
+run. The connector keeps it in `data_dir`, in the file `cancelled-at` by the event's listed JSON,
+before it writes the item, and gives the same cancellation the same time on every later run, so a
+replay stores no second version. A file it cannot read or replace ends the run `internal`.
+
+A listing outside 2xx other than 410, and a broker refusal of it, end the run as Gmail's table
 of section 6 says: a grant without the `calendar` scope or a refused refresh is `auth_failed`,
 HTTP 401 and 403 are `auth_failed`, 429 is `rate_limited`, a 5xx is `source_unavailable`. The
 message names the call, the HTTP status and Google's status word only; no error, stderr line or
@@ -377,16 +387,17 @@ An item is:
 | Field | Value |
 |---|---|
 | `external_id` | the event id: ASCII letters, digits, `_` and `-`, at most 512 B; any other id is `source_unavailable` |
-| `at` | the event's `updated` in seconds; none for a deleted event that has no `updated` |
+| `at` | the event's `updated` in seconds, or the time kept for a cancellation listed without it; none for any other event without `updated` |
 | `who` | the organizer as `displayName <email>`, or whichever of the two it has |
 | `kind` | `application/json` |
-| `text` | the title, after `Cancelled: ` for a cancelled event (`Cancelled` alone without a title); the start and the end, each its `dateTime` or `date`; the location; an empty line and the description |
+| `text` | the title, after `Cancelled: ` for a cancelled event (`Cancelled` alone without a title); the start, or the `originalStartTime` of an occurrence without one, and the end, each its `dateTime` or `date`; the location; an empty line and the description |
 | `bytes_b64` | the event's JSON from its page |
 
 The goals read it as the archive source `calendar`, each item `calendar:item:<escaped event id>`
-(ADR-0189 section 10). An event the archive already holds keeps its first bytes: C10 answers a
-later change of it, a cancellation included, `conflict`, which the runner counts and logs with the
-event id (ADR-0056 section 3).
+(ADR-0189 section 10). The first version of an event the archive holds keeps the bare event id.
+The runner stores each later one, a cancellation included, as an entry of its own under
+`<event id>#<at>` (ADR-0056 section 3), which the night groups by the day its start names, as the
+first.
 
 ## Consequences
 

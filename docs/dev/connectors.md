@@ -68,8 +68,10 @@ answer, a result without a C11 `Page` (or with `isError` an `Error`) as `structu
 protocol version or `more: true` with the cursor of the call ends the run `protocol`. After the last
 page or an error the runner closes the server's stdin and stops its unit if it still runs 3 s later;
 the run keeps its outcome. The run puts every item into the archive as C10 `put` with `source` = the
-connector's name, as it reads it, sends a `put` the archive does not answer again every second
-for up to 30 s (the archive restarting at an install) before it ends the run `archive`, stores the cursor in `<connectors.state>/<name>/runner.json` once
+connector's name, as it reads it, puts an item the archive refuses `conflict` once more as a version
+under `<external_id>#<at>` (ADR-0056 section 3), sends a `put` the archive does not answer again
+every second for up to 30 s (the archive restarting at an install) before it ends the run `archive`,
+stores the cursor in `<connectors.state>/<name>/runner.json` once
 every item before it was answered, appends one C11 `RunRecord` line naming the unit, the Landlock
 ABI and, under `direct`, the connect ports Landlock limited (`connect_ports`) to `connectors.log`
 (mode 0600) and prints one stderr line ending in `landlock abi <n>` or `landlock off`, and under

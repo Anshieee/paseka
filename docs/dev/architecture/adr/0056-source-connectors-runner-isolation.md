@@ -163,10 +163,16 @@ per connector `[connectors.<name>]` with `key_file` or `secrets` (section 5.4), 
   naming the unreadable field. An item of an MCP page counts against the same cap from its opening
   brace; past it each of its strings keeps at most 3,072 raw bytes, and it is `too_large` by an
   `external_id` read whole, else `protocol`.
-- Answers: `stored` and `duplicate` are counted; `409 conflict` counts `conflict` with its
-  `external_id` logged and the run continues (the archive keeps a record's first bytes, ADR-0051
-  section 2); any other failure, or C10 not answering, ends the run `archive` with the cursor
-  unchanged.
+- Answers: `stored` and `duplicate` are counted; any failure but `409 conflict`, or C10 not
+  answering, ends the run `archive` with the cursor unchanged.
+- Versions: the archive keeps a record's first bytes (ADR-0051 section 2), so an item refused `409
+  conflict` that has a time is put once more under `<external_id>#<at>`, `at` in seconds since 1970
+  as the shortest decimal. The first version keeps the bare id, whichever arrives first, and a
+  replay finds each version under the id it has. The item counts once, by the last answer. It
+  counts `conflict`, its own `external_id` logged, and the run continues when no version can be
+  stored: it has no `at`, the longer id would pass 512 bytes, or that id is stored with other bytes
+  too. A `#` starts no path segment and no file extension, so a reader takes a version for the same
+  kind of record as its first.
 - The archive's restart (amendment of 2026-12-24, issue #1034): a `put` the archive does not
   answer (the connect fails, the 10 s bound passes, or the connection ends before the whole
   answer) is sent again 1 s later while a new try starts within 30 s of the first; only then does

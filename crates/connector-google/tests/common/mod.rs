@@ -130,14 +130,14 @@ pub(crate) fn base64(bytes: &[u8], url: bool) -> String {
     out
 }
 
-/// The C11 `Request` of a run, which names no key file.
+/// The C11 `Request` of a run, which names no key file, with a `data_dir` of its own.
 pub(crate) fn request(cursor: Option<&str>, limit: u64) -> Value {
     json!({
         "contract": "0.4.0",
         "cursor": cursor,
         "limit": limit,
         "key_file": null,
-        "data_dir": "/nonexistent/data",
+        "data_dir": scratch(),
     })
 }
 
@@ -401,6 +401,18 @@ pub(crate) fn deleted(n: u32) -> Event {
     deleted
 }
 
+/// The occurrence on 15 December 2026 of the repeated event `n`, cancelled, as a listing answers
+/// it: its id, status and original start only.
+pub(crate) fn cancelled_occurrence(n: u32) -> Event {
+    let mut occurrence = deleted(n);
+    let series = std::mem::take(&mut occurrence.id);
+    occurrence.id = format!("{series}_20261215T090000Z");
+    occurrence.json["id"] = json!(occurrence.id);
+    occurrence.json["recurringEventId"] = json!(series);
+    occurrence.json["originalStartTime"] = json!({"dateTime": "2026-12-15T09:00:00Z"});
+    occurrence
+}
+
 /// The event `n` with a description of 800,000 bytes, whose item is over C11's line cap.
 pub(crate) fn big_event(n: u32) -> Event {
     let mut big = event(n);
@@ -417,6 +429,8 @@ pub(crate) struct Calendar {
     expired: Vec<String>,
     gone: bool,
     list: Option<(u16, String)>,
+    lookup: Option<(u16, String)>,
+    lookup_refusal: Option<(BrokerCallError, String)>,
     refusal: Option<(BrokerCallError, String)>,
 }
 
@@ -429,6 +443,8 @@ impl Calendar {
             expired: Vec::new(),
             gone: false,
             list: None,
+            lookup: None,
+            lookup_refusal: None,
             refusal: None,
         }
     }
@@ -460,6 +476,18 @@ impl Calendar {
     /// The broker refuses every call with `code` and `message`.
     pub(crate) fn refuse(mut self, code: BrokerCallError, message: &str) -> Self {
         self.refusal = Some((code, message.to_owned()));
+        self
+    }
+
+    /// The lookup of any one event answers `status` with `body`; HTTP 404 without this.
+    pub(crate) fn lookup_answer(mut self, status: u16, body: &Value) -> Self {
+        self.lookup = Some((status, body.to_string()));
+        self
+    }
+
+    /// The broker refuses the lookup of an event with `code` and `message`.
+    pub(crate) fn refuse_lookup(mut self, code: BrokerCallError, message: &str) -> Self {
+        self.lookup_refusal = Some((code, message.to_owned()));
         self
     }
 
@@ -528,9 +556,17 @@ impl Api for Calendar {
             .path
             .split_once('?')
             .unwrap_or((call.path.as_str(), ""));
+        let one = route
+            .strip_prefix(EVENTS)
+            .is_some_and(|rest| rest.starts_with('/'));
+        if let Some((code, message)) = self.lookup_refusal.as_ref().filter(|_| one) {
+            return (refusal(*code, message), Vec::new());
+        }
+        let missing = || (404, "{}".to_owned());
         let (status, body) = match (call.method.as_str(), route) {
             ("GET", EVENTS) => self.list.clone().unwrap_or_else(|| self.listing(query)),
-            _ => (404, "{}".to_owned()),
+            ("GET", _) if one => self.lookup.clone().unwrap_or_else(missing),
+            _ => missing(),
         };
         reply(status, body)
     }

@@ -6,6 +6,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C11 0.5.1
+- Descriptions of `Item`, `RunRecord.conflict` and `RunRecord.conflict_ids`: the runner puts an item
+  with `at` that C10 refuses `409 conflict` once more under `<external_id>#<at>`, so a later version
+  of a record is stored beside the first, and `conflict` counts only the items of which no version
+  could be stored (ADR-0056 section 3). Description only: no definition, field or validation keyword
+  changes.
+
 ## C12 1.4.0
 - A plugin's day names its goal (additive, ADR-0187). `DayCell` gains the optional `goal`, a
   `DayGoal`: the bounds `min` and `max`, at least one of them, in the layer's unit and rounded as

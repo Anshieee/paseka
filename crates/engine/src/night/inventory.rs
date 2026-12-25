@@ -1142,6 +1142,7 @@ mod tests {
             ("2026-12-01\n2026-12-24T09:00:00.000Z", day),
             ("2026-12-01 to 2026-12-02\n2026-12-24", day),
             ("Cancelled: Dinner\n2026-12-24", day),
+            ("Cancelled\n2026-12-24T19:00:00+01:00", day),
             ("Cancelled", dialogue),
             ("Dinner\nCafe Moss\n2026-12-24", dialogue),
             ("2026-12-24 was a good day", dialogue),
@@ -1155,6 +1156,9 @@ mod tests {
                 ("chat:plans", unit, Shape::Message),
                 "{text:?}"
             );
+            for version in ["ev1#1796115600", "ev1#1796119200.125"] {
+                assert_eq!(key("plans", version, "application/json", text), k);
+            }
         }
         let chat = key("dialogue", "s-1/2", "application/json", "2026-12-24");
         assert_eq!((chat.unit.as_str(), chat.needs_who), ("s-1", true));

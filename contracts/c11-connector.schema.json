@@ -203,7 +203,7 @@
     },
     "Item": {
       "type": "object",
-      "description": "One raw record: C10 `PutRequest` without `source`, which only the runner sets. An item whose `put` body would exceed C10's 1,048,576 bytes is not sent and counts as `too_large`.",
+      "description": "One raw record: C10 `PutRequest` without `source`, which only the runner sets. An item whose `put` body would exceed C10's 1,048,576 bytes is not sent and counts as `too_large`. An item with `at` that C10 refuses `409 conflict` is a later version of a stored record: the runner puts it once more under the id `<external_id>#<at>`, when that keeps to 512 bytes, and counts it once, by the last answer.",
       "properties": {
         "external_id": {
           "$ref": "#/$defs/ExternalId"
@@ -732,7 +732,7 @@
         },
         "conflict": {
           "type": "integer",
-          "description": "Items C10 refused `409 conflict`.",
+          "description": "Items C10 refused `409 conflict` that could not be stored as a version either: without `at`, with an id too long for it, or with that id stored with other bytes too.",
           "minimum": 0
         },
         "too_large": {
@@ -749,7 +749,7 @@
         },
         "conflict_ids": {
           "type": "array",
-          "description": "The `external_id` of the first 16 `conflict` items of the run.",
+          "description": "The `external_id` of the first 16 `conflict` items of the run, as the connector gave it.",
           "maxItems": 16,
           "items": {
             "$ref": "#/$defs/ExternalId"

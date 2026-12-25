@@ -8,6 +8,7 @@
 //! - [`broker`]: the run's calls through the runner's broker.
 //! - [`stdio`]: the C11 `Request` line and the `Line`s of a run.
 //! - [`mime`]: the header fields and the plain text of a message.
+//! - [`times`]: the times given to cancellations without one, kept between runs.
 
 #![forbid(unsafe_code)]
 
@@ -17,3 +18,4 @@ pub mod calendar;
 pub mod gmail;
 pub mod mime;
 pub mod stdio;
+pub mod times;
