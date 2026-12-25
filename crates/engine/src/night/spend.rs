@@ -73,6 +73,35 @@ pub fn estimate_output(input: u64, max_tokens: u64) -> u64 {
     input.div_ceil(4).min(max_tokens)
 }
 
+/// The calls of `items` in their order: at most `per_call` items and `budget` estimated prompt
+/// tokens per call, each item of `size` units of [`weight`]. An item alone over the budget still
+/// gets its own call.
+#[must_use]
+pub fn pack<T>(
+    items: &[T],
+    per_call: usize,
+    budget: u64,
+    size: impl Fn(&T) -> u64,
+) -> Vec<Vec<&T>> {
+    let per_call = per_call.max(1);
+    let mut calls: Vec<Vec<&T>> = Vec::new();
+    let mut used = 0;
+    for item in items {
+        let size = size(item);
+        if let Some(last) = calls.last_mut()
+            && last.len() < per_call
+            && (used + size).div_ceil(WEIGHT_PER_TOKEN) <= budget
+        {
+            last.push(item);
+            used += size;
+            continue;
+        }
+        calls.push(vec![item]);
+        used = size;
+    }
+    calls
+}
+
 /// The spend of a run against its limit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Budget {
@@ -80,26 +109,42 @@ pub struct Budget {
     pub limit: f64,
     /// USD spent so far.
     pub spent: f64,
+    /// USD set aside for the calls in flight.
+    pub reserved: f64,
 }
 
 impl Budget {
     /// A budget of `limit` USD with nothing spent.
     #[must_use]
     pub fn new(limit: f64) -> Self {
-        Self { limit, spent: 0.0 }
+        Self {
+            limit,
+            spent: 0.0,
+            reserved: 0.0,
+        }
     }
 
-    /// Whether a call whose estimated input costs `estimate` USD may start: the spend so far plus
-    /// the estimate stays under the limit.
+    /// Whether a call of `estimate` USD may start: the spend so far, what the calls in flight
+    /// reserved and the estimate stay under the limit.
     #[must_use]
     pub fn allows(&self, estimate: f64) -> bool {
-        self.spent + estimate < self.limit
+        self.spent + self.reserved + estimate < self.limit
     }
 
-    /// USD not spent yet.
+    /// USD not spent yet, what the calls in flight reserved included.
     #[must_use]
     pub fn left(&self) -> f64 {
         (self.limit - self.spent).max(0.0)
+    }
+
+    /// Sets `usd` aside for a call that starts.
+    pub fn reserve(&mut self, usd: f64) {
+        self.reserved += usd;
+    }
+
+    /// Gives back the `usd` a call reserved, once it answered.
+    pub fn release(&mut self, usd: f64) {
+        self.reserved = (self.reserved - usd).max(0.0);
     }
 
     /// Adds the cost of a finished call.

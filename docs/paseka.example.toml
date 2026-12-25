@@ -261,7 +261,7 @@ verify_interval = 86400
 [night]
 route = "small"
 state = "/srv/example/state/night"
-# Stages a and c spend up to this share of the weekly limit of the route's subscriptions a night,
+# Stages a, c and g spend up to this share of the weekly limit of the route's subscriptions a night,
 # which needs api.qbd_bearer_file, or 1 USD while no limit is known; max_usd, when set, is a fixed
 # budget instead.
 weekly_share = "0.05"
@@ -288,6 +288,9 @@ message_chars = 3000
 concurrency = 4
 # Facts about a person held before the person gets a card (ADR-0186 section 8).
 person_min_facts = 3
+# Facts about a person, neither the owner nor marked important, before stage g writes a summary of
+# them; 1 to 100.
+summary_min_facts = 5
 
 # paseka-memory serve: the archive and, in the same file, the forest of session summaries the night
 # writes (ADR-0079); it also reads `engine.c6_socket` to pull the dialogue. paseka-engine reads

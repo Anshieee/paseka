@@ -88,14 +88,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `deploy/systemd/paseka-night.service` and its timer. It reaches the gateway, qbd
   (C4, `GET /v1/state` only), the garden (C7) and the archive (C10) only over their sockets through
   `gateway.rs`, writes the garden only through `propose`, `seedbed_done`, `forget_done`,
-  `reconcile_done` and `merge_done`, writes the forest only through `forest_put` (ADR-0079; no tool
-  writes it), and keeps its queue and run reports in `night.state`. Stage c runs one queue
+  `reconcile_done`, `merge_done` and `summary_done`, writes the forest only through `forest_put`
+  (ADR-0079; no tool writes it), and keeps its queue and run reports in `night.state`. Stage c runs one queue
   (ADR-0186, `night/stages/queue.rs`) over the sources
   `night.sources` lists or, for `*`, over every source of the archive; it reads the `cursor.json` of
   an earlier release as a floor and never writes it. A record or unit is never marked done without
-  an answer of the model or the edge; a malformed answer is asked once more, then left for the next
-  night; a left unit of the history does not stop the run and stays in the queue, and the run then
-  stops `done_with_failures`. An answer of the garden or the archive over the client's body limit
+  an answer of the model or the edge; a malformed answer is asked once more (not in stage g), then
+  left for the next night; a left unit of the history does not stop the run and stays in the queue,
+  and the run then stops `done_with_failures`. An answer of the garden or the archive over the client's body limit
   (`night/client.rs`, 1 MiB) ends only the stage that asked for it, with an `over_limit` report
   line naming the method; the run goes on to its next stage and stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
   instead, down to one record, and a stage c pack whose answer hits it is split into its units,
@@ -105,7 +105,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   clause (ADR-0161). Every candidate carries `about`; one about the assistant's own operation or an
   outsider is dropped before `propose` and counted, and one about the owner is proposed on entity
   `owner` as a person (ADR-0078 section 3).
-  A call of stages a and c starts only under the run's budget (`night/budget.rs`, ADR-0078 section
+  A call of stages a, c and g starts only under the run's budget (`night/budget.rs`, ADR-0078 section
   6): `night.max_usd` when set, else `night.weekly_share` of the weekly limit of the route's
   subscriptions (`src/weekly_limit.rs`, its last estimates in `weekly-limits.json` of
   `night.state`), else 1 USD. The limit is asked once a run; a failure is a reason in the report and
@@ -127,7 +127,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   undecided) and hands every verdict to `merge_done`, which merges a `same` and records the others.
   It spends from a second budget of `night.judge_max_usd`, apart from stage d's, and also runs after
   stage a or c met their limit; a pair it leaves is offered again on the next night, never twice in
-  one run. Its report lines hold counts only. `--dry-run` calls no model and writes nothing.
+  one run. Its report lines hold counts only. Stage g, the summaries of people (ADR-0078 sections 2
+  and 6, `night/stages/summary.rs`, its cards and parser `night/person_summary.rs`, its prompt
+  `night/person_summary.txt`, `person_summary::SUMMARY_PROMPT_VERSION`: raise it with every change of
+  the prompt), runs last, also after stage a or c met their limit or failed: it walks `summary_take`,
+  asks once per person and run, and hands the statements to `summary_done`, whose refusals are the
+  only check of the citations. It spends `night::SUMMARY_SHARE` of the run's budget, set aside before
+  stages a and c, or the whole budget without them; beside it `Night::call_cost` makes those two
+  reserve the expected answer of each call too, so that they leave the share whole. It proposes nothing, no
+  stage reads a summary, and its report lines hold counts and refusal reasons only. `--dry-run` calls
+  no model and writes nothing.
   `paseka-engine merge-pass --out PATH [--apply]` runs stage e's walk alone over the garden its
   config names, by hand on a copy (runbook `night-gardener.md` 6c): it judges every pair, hands the
   verdicts to `merge_done` only with `--apply`, and writes names, reasons and outcomes per pair to

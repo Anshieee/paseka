@@ -59,7 +59,7 @@ use paseka_engine::{
 };
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d|e|f[,...]] [--limit-sessions N] | paseka-engine merge-pass [--config PATH] --out PATH [--apply] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
+const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d|e|f|g[,...]] [--limit-sessions N] | paseka-engine merge-pass [--config PATH] --out PATH [--apply] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
 
 /// The zone file of the host's local time.
 const LOCALTIME: &str = "/etc/localtime";
@@ -365,8 +365,8 @@ fn parse_turn(args: &[OsString]) -> Option<Command> {
     })
 }
 
-/// `night [--config PATH] [--dry-run] [--stage a|b|c|d|e|f[,...]] [--limit-sessions N]`, each flag at
-/// most once; `None` is a usage error.
+/// `night [--config PATH] [--dry-run] [--stage a|b|c|d|e|f|g[,...]] [--limit-sessions N]`, each flag
+/// at most once; `None` is a usage error.
 fn parse_night(args: &[OsString]) -> Option<Command> {
     let (mut config, mut dry_run, mut stages, mut limit) = (None, false, None, None);
     let mut args = args.iter();
@@ -397,6 +397,7 @@ fn parse_night(args: &[OsString]) -> Option<Command> {
             night::Stage::History,
             night::Stage::Judge,
             night::Stage::Merge,
+            night::Stage::PersonSummaries,
             night::Stage::DaySummary,
         ]
     });
@@ -564,7 +565,7 @@ fn summary_clock(config: &Config) -> Result<(Zone, i64), Box<dyn std::error::Err
     Ok((zone(timezone.as_deref())?, day_start))
 }
 
-/// The night's judge and extraction model on the gateway at `socket`.
+/// The night's model on the gateway at `socket`.
 fn night_model(settings: &night::Settings, socket: &Path) -> night::extract::Gateway {
     night::extract::Gateway::new(
         Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT),
@@ -2123,11 +2124,13 @@ mod tests {
                 night::Stage::History,
                 night::Stage::Judge,
                 night::Stage::Merge,
+                night::Stage::PersonSummaries,
                 night::Stage::DaySummary,
             ]
         );
         assert_eq!(stages(&["--stage", "e"]), [night::Stage::Merge]);
         assert_eq!(stages(&["--stage", "f"]), [night::Stage::DaySummary]);
+        assert_eq!(stages(&["--stage", "g"]), [night::Stage::PersonSummaries]);
         assert_eq!(
             stages(&["--dry-run", "--stage", "d,e"]),
             [night::Stage::Judge, night::Stage::Merge]
