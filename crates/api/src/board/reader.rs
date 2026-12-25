@@ -6,7 +6,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,13 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 /// After the reader ended without one answer (a hive without `reader`, a broken install), the
 /// CLI serves for this long before the reader is started again.
 pub const READER_BACKOFF: Duration = Duration::from_secs(60);
+
+/// The reader is stopped once nothing asked it for this long; the next request starts it again.
+/// It takes about 50 MB, and the board is looked at a few times a day.
+pub const QUIET: Duration = Duration::from_secs(10 * 60);
+
+/// How long a reader whose stdin was closed may take to end by itself before it is killed.
+const GRACE: Duration = Duration::from_secs(2);
 
 /// The most bytes of stdout read (of one CLI run, or of one answer line of the reader).
 pub const MAX_STDOUT: usize = 4 * 1024 * 1024;
@@ -73,15 +80,20 @@ impl Cli {
 
     /// The board of `cli` with its snapshot fresh for `fresh`.
     pub fn with_ages(cli: HiveCli, fresh: Duration) -> Self {
-        Self::with_timeouts(cli, fresh, TIMEOUT)
+        Self::with_timeouts(cli, fresh, TIMEOUT, QUIET)
     }
 
-    /// The board of `cli` with its snapshot fresh for `fresh` and the reader's answers awaited
-    /// for `timeout`.
-    pub fn with_timeouts(cli: HiveCli, fresh: Duration, timeout: Duration) -> Self {
+    /// The board of `cli` with its snapshot fresh for `fresh`, the reader's answers awaited for
+    /// `timeout` and the reader stopped once nothing asked it for `quiet`.
+    pub fn with_timeouts(
+        cli: HiveCli,
+        fresh: Duration,
+        timeout: Duration,
+        quiet: Duration,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
-                reader: Reader::new(cli.clone(), timeout),
+                reader: Reader::new(cli.clone(), timeout, quiet),
                 cli,
                 fresh,
                 cache: Mutex::new(None),
@@ -105,16 +117,20 @@ impl Inner {
             .map(|(at, value)| (at.elapsed(), value.clone()))
     }
 
-    /// One read of the board that stores its snapshot; a request that finds a read going waits
-    /// for it and takes its snapshot when it is fresh.
-    fn refresh(&self) -> Result<Value, String> {
+    /// One read of the board `through` the reader or the CLI that stores its snapshot; a request
+    /// that finds a read going waits for it and takes its snapshot when it is fresh.
+    fn refresh(&self, through: Through) -> Result<Value, String> {
         let _run = lock(&self.run);
         if let Some((age, value)) = self.cached()
             && age < self.fresh
         {
             return Ok(value);
         }
-        let value = match self.reader.ask(json!({"op": "board"})) {
+        let answer = match through {
+            Through::Reader => self.reader.ask(json!({"op": "board"})),
+            Through::Cli => None,
+        };
+        let value = match answer {
             Some(Ok(Answer::Ok(value))) => value,
             Some(Ok(Answer::None)) => return Err("the hive's reader gave no board".into()),
             Some(Err(e)) => return Err(e),
@@ -125,13 +141,22 @@ impl Inner {
     }
 }
 
+/// What a read of the board goes through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Through {
+    /// The reader, else the CLI.
+    Reader,
+    /// One run of the CLI: nobody asked for the board, so no reader is started for it.
+    Cli,
+}
+
 /// Starts one background read of `inner`, which clears `refreshing` when it ends; whether it
 /// started.
-fn background(inner: Arc<Inner>) -> bool {
+fn background(inner: Arc<Inner>, through: Through) -> bool {
     thread::Builder::new()
         .name("board-refresh".into())
         .spawn(move || {
-            if let Err(e) = inner.refresh() {
+            if let Err(e) = inner.refresh(through) {
                 eprintln!("paseka-api: board: background refresh: {e}");
             }
             *lock(&inner.refreshing) = false;
@@ -140,10 +165,10 @@ fn background(inner: Arc<Inner>) -> bool {
 }
 
 impl Cli {
-    fn refresh_behind(&self) {
+    fn refresh_behind(&self, through: Through) {
         let mut refreshing = lock(&self.inner.refreshing);
         if !*refreshing {
-            *refreshing = background(Arc::clone(&self.inner));
+            *refreshing = background(Arc::clone(&self.inner), through);
         }
     }
 
@@ -173,11 +198,11 @@ impl Board for Cli {
         match self.inner.cached() {
             Some((age, value)) => {
                 if age >= self.inner.fresh {
-                    self.refresh_behind();
+                    self.refresh_behind(Through::Reader);
                 }
                 Ok(value)
             }
-            None => self.inner.refresh(),
+            None => self.inner.refresh(Through::Reader),
         }
     }
 
@@ -191,7 +216,7 @@ impl Board for Cli {
 
     fn warm(&self) {
         if self.inner.cached().is_none() {
-            self.refresh_behind();
+            self.refresh_behind(Through::Cli);
         }
     }
 
@@ -239,19 +264,31 @@ enum Handed {
 
 /// The hive's long-lived reader `<argv> reader` (hive-py `hive/reader.py`): one JSON request per
 /// line on its stdin, one answer per line on its stdout, matched by `id`, several at once.
-/// Started on the first read and kept; started again after it ends; while it cannot start or
-/// ends without one answer, [`Reader::ask`] gives none and the CLI serves.
+/// Started on the first read, stopped once nothing asked it for `quiet` and started again by the
+/// next read, as after it ends by itself; while it cannot start or ends without one answer,
+/// [`Reader::ask`] gives none and the CLI serves.
 struct Reader {
     cli: HiveCli,
     timeout: Duration,
-    proc: Mutex<Option<Proc>>,
+    quiet: Duration,
+    slot: Arc<Slot>,
     next: AtomicU64,
     /// Until when the CLI serves instead (the reader ended without an answer).
     off_until: Arc<Mutex<Option<Instant>>>,
 }
 
+/// The running reader, if any.
+#[derive(Default)]
+struct Slot {
+    proc: Mutex<Option<Proc>>,
+    /// Told when a reader left the slot, for the thread that waits to stop it.
+    left: Condvar,
+}
+
 struct Proc {
     child: Child,
+    /// When the last request was sent to it.
+    asked: Instant,
     stdin: ChildStdin,
     /// The requests sent and not answered yet.
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Handed>>>>,
@@ -264,14 +301,55 @@ impl Proc {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+
+    /// Ends the reader by the end of its stdin, so that it closes the hive's store, and kills it
+    /// when it has not ended after [`GRACE`].
+    fn retire(self) {
+        let Self {
+            mut child, stdin, ..
+        } = self;
+        drop(stdin);
+        let _ = wait(&mut child, GRACE);
+    }
+}
+
+/// The thread that stops the reader `alive` belongs to once nothing asked it for `quiet` and
+/// none of its answers is awaited; ends with that reader. It sleeps until that time and does not
+/// wake for a request.
+fn retire_when_quiet(slot: &Slot, alive: &Arc<AtomicBool>, quiet: Duration) {
+    let mut held = lock(&slot.proc);
+    let retired = loop {
+        let Some(proc) = held.as_ref().filter(|p| Arc::ptr_eq(&p.alive, alive)) else {
+            return;
+        };
+        let left = quiet.saturating_sub(proc.asked.elapsed());
+        let wait = if !left.is_zero() {
+            left
+        } else if lock(&proc.pending).is_empty() {
+            break held.take();
+        } else {
+            quiet.min(TIMEOUT)
+        };
+        held = slot
+            .left
+            .wait_timeout(held, wait)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    };
+    // A request from here on starts another reader and does not wait for this one.
+    drop(held);
+    if let Some(proc) = retired {
+        proc.retire();
+    }
 }
 
 impl Reader {
-    fn new(cli: HiveCli, timeout: Duration) -> Self {
+    fn new(cli: HiveCli, timeout: Duration, quiet: Duration) -> Self {
         Self {
             cli,
             timeout,
-            proc: Mutex::new(None),
+            quiet,
+            slot: Arc::default(),
             next: AtomicU64::new(1),
             off_until: Arc::new(Mutex::new(None)),
         }
@@ -286,14 +364,16 @@ impl Reader {
         line.push('\n');
         let (tx, rx) = mpsc::channel();
         let (pending, alive) = {
-            let mut slot = lock(&self.proc);
+            let mut slot = lock(&self.slot.proc);
             if let Some(p) = slot.take_if(|p| !p.alive.load(Ordering::Acquire)) {
+                self.slot.left.notify_all();
                 p.stop();
             }
             if slot.is_none() {
                 *slot = Some(self.start()?);
             }
             let proc = slot.as_mut()?;
+            proc.asked = Instant::now();
             lock(&proc.pending).insert(id, tx);
             if proc
                 .stdin
@@ -302,6 +382,7 @@ impl Reader {
                 .is_err()
             {
                 if let Some(p) = slot.take() {
+                    self.slot.left.notify_all();
                     p.stop();
                 }
                 return None;
@@ -315,8 +396,9 @@ impl Reader {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 lock(&pending).remove(&id);
                 // A reader that does not answer in time is stopped; the next read starts another.
-                let mut slot = lock(&self.proc);
+                let mut slot = lock(&self.slot.proc);
                 if let Some(p) = slot.take_if(|p| Arc::ptr_eq(&p.alive, &alive)) {
+                    self.slot.left.notify_all();
                     p.stop();
                 }
                 Some(Err(format!(
@@ -327,7 +409,8 @@ impl Reader {
         }
     }
 
-    /// Starts the reader with its stdout and stderr threads; none while it is off.
+    /// Starts the reader with its stdout and stderr threads and the one that stops it when it is
+    /// quiet; none while it is off.
     fn start(&self) -> Option<Proc> {
         if lock(&self.off_until).is_some_and(|until| Instant::now() < until) {
             return None;
@@ -371,8 +454,16 @@ impl Reader {
                     eprintln!("paseka-api: board: hive reader: {line}");
                 }
             });
+        // It waits for the slot, which the caller holds until the reader is in it.
+        let (slot, watched, quiet) = (Arc::clone(&self.slot), Arc::clone(&alive), self.quiet);
+        let started = started
+            && thread::Builder::new()
+                .name("hive-reader-quiet".into())
+                .spawn(move || retire_when_quiet(&slot, &watched, quiet))
+                .is_ok();
         let proc = Proc {
             child,
+            asked: Instant::now(),
             stdin,
             pending,
             alive,
@@ -695,6 +786,7 @@ while IFS= read -r line; do
   esac
 done
 wait
+echo eof > "$(dirname "$HIVE_CONFIG")/ended"
 "#,
         )
         .unwrap();
@@ -753,11 +845,85 @@ wait
     #[test]
     fn a_reader_that_does_not_answer_in_time_is_stopped_and_started_again() {
         let (dir, cli) = reader_hive("slow");
-        let board = Cli::with_timeouts(cli, FRESH, Duration::from_millis(300));
+        let board = Cli::with_timeouts(cli, FRESH, Duration::from_millis(300), QUIET);
         let e = board.card("h_0000abcd").unwrap_err();
         assert!(e.contains("did not answer"), "{e}");
         assert_eq!(board.card("h_00000bad").unwrap(), None);
         assert_eq!(starts(&dir), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Waits until `done`, at most 10 s.
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The pid of the running reader of `board`.
+    fn pid(board: &Cli) -> Option<u32> {
+        lock(&board.inner.reader.slot.proc)
+            .as_ref()
+            .map(|p| p.child.id())
+    }
+
+    #[test]
+    fn a_quiet_reader_is_stopped_and_the_next_read_starts_it_again() {
+        let (dir, cli) = reader_hive("quiet");
+        let quiet = Duration::from_millis(600);
+        let board = Cli::with_timeouts(cli, Duration::ZERO, TIMEOUT, quiet);
+        assert_eq!(board.snapshot().unwrap()["n"], 1);
+        // Requests keep it past the time it would have been stopped after the first one.
+        let started = Instant::now();
+        while started.elapsed() < quiet * 2 {
+            assert_eq!(board.card("h_00000bad").unwrap(), None);
+            thread::sleep(quiet / 6);
+        }
+        assert_eq!(starts(&dir), 1);
+        let first = pid(&board).unwrap();
+        until("the reader was not stopped", || pid(&board).is_none());
+        // It ended by itself at the end of its stdin, and was waited for.
+        until("the reader is still there", || {
+            !std::path::Path::new(&format!("/proc/{first}")).exists()
+        });
+        assert_eq!(std::fs::read_to_string(dir.join("ended")).unwrap(), "eof\n");
+        // The kept snapshot is served without a start, and the read behind it starts a reader at
+        // once: a quiet stop is no failure that leaves the CLI to serve.
+        assert!(lock(&board.inner.reader.off_until).is_none());
+        assert_eq!(board.snapshot().unwrap()["n"], 1);
+        settle(&board);
+        assert_eq!(starts(&dir), 2);
+        assert_ne!(board.snapshot().unwrap()["n"], 1);
+        settle(&board);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reader_that_still_owes_an_answer_is_not_quiet() {
+        let (dir, cli) = reader_hive("owes");
+        let board = Cli::with_timeouts(cli, FRESH, TIMEOUT, Duration::from_millis(200));
+        // This card takes the reader 1 s.
+        let read = board.card("h_0000abcd").unwrap().unwrap();
+        assert_eq!(read.inspect["card"]["title"], "t");
+        assert_eq!(starts(&dir), 1);
+        until("the reader was not stopped", || pid(&board).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warm_reads_the_first_board_without_a_reader() {
+        let (dir, cli) = reader_hive("warm");
+        let script = dir.join("hive.sh");
+        let text = std::fs::read_to_string(&script).unwrap();
+        let board = r#"[ "$1" = board ] && { printf '{"n":0}'; exit 0; }"#;
+        std::fs::write(&script, format!("{board}\n{text}")).unwrap();
+        let board = Cli::new(cli);
+        board.warm();
+        settle(&board);
+        assert_eq!(board.snapshot().unwrap()["n"], 0);
+        assert_eq!((starts(&dir), pid(&board)), (0, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

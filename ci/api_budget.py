@@ -1,10 +1,12 @@
 """Driver of the `paseka-api` budgets (ADR-0130 section 7) on the static musl release binary.
 
 ``python3 ci/api_budget.py PASEKA_API WORKDIR`` is the `paseka-api` section of ``ci/budgets.sh``.
-It writes a synthetic ``paseka.toml`` whose ``[api]`` listens on a free loopback port and a stdlib
-fake of the plugin host on ``$XDG_RUNTIME_DIR/paseka/plugins.sock`` under WORKDIR, then measures the
+It writes a synthetic ``paseka.toml`` whose ``[api]`` listens on a free loopback port and whose
+``[hive_mcp]`` names a stdlib fake of the hive's CLI, and a fake of the plugin host on
+``$XDG_RUNTIME_DIR/paseka/plugins.sock`` under WORKDIR, then measures the
 median from spawn to the ready line over ``READY_RESTARTS`` starts, the voluntary context switches
-of all threads of ``serve`` in ``IDLE_SECONDS`` idle, and its VmHWM after ``REQUESTS`` requests of a
+of all threads of ``serve`` in ``IDLE_SECONDS`` idle, before which it must have read the hive's
+board once by the CLI and have left no child process, the board's reader among them, and its VmHWM after ``REQUESTS`` requests of a
 signed-in session: the client's files, the plugin list, the nutrition view and tool calls whose
 answers carry ``ANSWER_BYTES``. It prints one ``<name> <value>`` line per measurement.
 """
@@ -41,6 +43,14 @@ TARGETS = (
     ("GET", "/api/plugins/nutrition/view/web", None),
     ("POST", "/api/plugins/nutrition/call/nutrition_period", {"days": 30, "to": "2026-11-30"}),
 )
+# The fake hive: it notes each of its runs in `runs` beside its config and answers `board --json`.
+FAKE_HIVE = '''import json, os, sys
+with open(os.path.join(os.path.dirname(os.environ["HIVE_CONFIG"]), "runs"), "a") as runs:
+    print(*sys.argv[1:], file=runs)
+if sys.argv[1:] != ["board", "--json"]:
+    sys.exit("unexpected arguments")
+print(json.dumps({"columns": {}}))
+'''
 
 
 def host_answer(request: dict) -> dict:
@@ -95,7 +105,15 @@ def bed(work: Path) -> tuple[Path, dict[str, str]]:
     """The config and the environment of a server on a free loopback port."""
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
     config = work / "paseka.toml"
-    config.write_text('[api]\nlisten = "127.0.0.1:0"\n', encoding="utf-8")
+    hive = work / "hive"
+    hive.mkdir()
+    (hive / "fake_hive.py").write_text(FAKE_HIVE, encoding="utf-8")
+    config.write_text(
+        '[api]\nlisten = "127.0.0.1:0"\n\n[hive_mcp]\n'
+        f'hive_command = "{sys.executable} {hive / "fake_hive.py"}"\n'
+        f'hive_config = "{hive / "hive.toml"}"\n',
+        encoding="utf-8",
+    )
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "XDG_RUNTIME_DIR": str(work / "run"),
@@ -177,6 +195,12 @@ def requests(port: int, cookie: str) -> int:
     return REQUESTS
 
 
+def children(pid: int) -> list[str]:
+    """The pids of the child processes of ``pid``."""
+    return [child for task in Path(f"/proc/{pid}/task").iterdir()
+            for child in (task / "children").read_text(encoding="ascii").split()]
+
+
 def run(server: Path, work: Path) -> dict[str, int]:
     config, env = bed(work)
     host = fake_host(Path(env["XDG_RUNTIME_DIR"]) / "paseka/plugins.sock")
@@ -186,6 +210,8 @@ def run(server: Path, work: Path) -> dict[str, int]:
             daemon, ready, _ = spawn(server, config, env)
             stop(daemon)
             samples.append(ready)
+        runs = work / "hive/runs"
+        runs.unlink(missing_ok=True)
         daemon, _, port = spawn(server, config, env)
         try:
             drain(daemon)
@@ -194,6 +220,10 @@ def run(server: Path, work: Path) -> dict[str, int]:
             time.sleep(IDLE_SECONDS)
             after = thread_switches(daemon.pid)
             alive(daemon, "while idle")
+            left = children(daemon.pid)
+            asked = runs.read_text(encoding="utf-8").splitlines() if runs.exists() else []
+            if left or asked != ["board --json"]:
+                raise Failure(f"idle with the child processes {left} after the hive's {asked}")
             cookie = sign_in(server, config, env, port)
             sent = requests(port, cookie)
             alive(daemon, "after the requests")
