@@ -37,7 +37,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use paseka_contracts::generated::c12::{
     Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op,
     PluginClass, Refusal, RefusalCode, Request, RequestFace, RequestType, Response, SettingType,
-    View, ViewKind,
+    Tool, View, ViewKind,
 };
 use paseka_contracts::plugin_client::{PluginEntry, SettingEntry, TypeHint};
 use serde_json::{Map, Value, json};
@@ -405,8 +405,8 @@ impl Host {
         entries
     }
 
-    /// The `agent` tools of the enabled plugins with their packages.
-    pub fn agent_tools(&self) -> Vec<(Package, paseka_contracts::generated::c12::Tool)> {
+    /// What `each` makes of each `agent` tool of the enabled plugins and its package, in order.
+    pub fn agent_tools<T>(&self, mut each: impl FnMut(&Package, &Tool) -> T) -> Vec<T> {
         let mut out = Vec::new();
         for package in self.packages() {
             if !self.enabled(package.name()) {
@@ -414,7 +414,7 @@ impl Host {
             }
             for tool in package.tools() {
                 if tool.faces.contains(&Face::Agent) {
-                    out.push((package.clone(), tool.clone()));
+                    out.push(each(&package, tool));
                 }
             }
         }
