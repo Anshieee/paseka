@@ -136,10 +136,12 @@ window.PasekaCalendar = (function () {
     return 'cal-none';
   }
 
-  // Today's tone of a tile: green or amber once the plugin judged today, plain while it is open.
+  // Today's tone of a tile: green once the plugin says the goal is met, grey without data, else plain. A running day is
+  // never shown as missed.
   function todayTone(cell) {
     const s = cell && cell.state;
-    return s === 'met' ? 'cal-met' : s === 'missed' ? 'cal-missed' : 'cal-open';
+    if (s === 'met') return 'cal-met';
+    return !s || s === 'no_data' ? 'cal-none' : 'cal-open';
   }
 
   // ---------- labels ----------
@@ -287,33 +289,34 @@ window.PasekaCalendar = (function () {
     }));
   }
 
-  // The tiles of today: food, steps, sleep and weight as the plugins answer today, toned by today's judgement.
+  // How full a tile's bar is, in percent: the value against the goal's lower bound, else the upper one. At or over the
+  // bound it is full, which holds for a bound of 0 too.
+  function barFill(value, goal) {
+    const bound = goal.min !== undefined ? goal.min : goal.max;
+    if (value >= bound) return 100;
+    return bound > 0 ? Math.max(0, value / bound * 100) : 0;
+  }
+
+  // The tiles of today: food, steps, sleep and weight, each with its value and, under a goal, the goal's text and the
+  // bar. A day without a value has no bar: unknown is not 0.
   function tiles(rows, today) {
     const shown = TILES.map(function (id) { return rows.find(function (r) { return r.id === id && !r.place; }); }).filter(Boolean);
     if (!shown.length) return null;
     return h('div.cal-tiles', null, shown.map(function (row) {
       const cell = row.cells[today];
       const text = cellText(cell);
-      const lines = cell && Array.isArray(cell.lines) ? cell.lines : [];
+      const goal = cell && cell.goal;
+      let bar = null;
+      if (goal && cell.value !== undefined) {
+        const fill = h('span.stat-bar-fill');
+        fill.style.width = barFill(cell.value, goal).toFixed(1) + '%';
+        bar = h('span.stat-bar', { 'aria-hidden': 'true' }, fill);
+      }
       return h('a.cal-tile.' + todayTone(cell), { href: pluginHref(row.plugin, ''), title: row.title || null },
-        h('span.cal-tile-label', { text: row.label }),
-        h('span.cal-tile-value', null, text || '—', text && row.unit ? h('small', { text: ' ' + row.unit }) : null),
-        h('span.cal-tile-sub', { text: lines[0] || (text ? '' : t('cal_none')) }));
+        h('span.cal-tile-label', { text: row.label }), ' ',
+        h('span.cal-tile-value', null, text || '—', text && row.unit ? h('small', { text: ' ' + row.unit }) : null), ' ',
+        goal ? h('span.cal-tile-goal', { text: t('today_tile_goal', { g: goal.text }) }) : null, bar);
     }));
-  }
-
-  // The goals of today and tomorrow on the `goals` layer (#668): each line of their cells; none until a source
-  // answers the layer.
-  function goalsDue(rows, today) {
-    const row = rows.find(function (r) { return r.id === 'goals' && !r.place; });
-    if (!row) return [];
-    const out = [];
-    [today, addDays(today, 1)].forEach(function (day) {
-      const cell = row.cells[day];
-      const lines = cell && Array.isArray(cell.lines) ? cell.lines : [];
-      lines.forEach(function (line) { out.push({ day: day, text: line }); });
-    });
-    return out;
   }
 
   return {
@@ -335,7 +338,6 @@ window.PasekaCalendar = (function () {
     layerFilter: layerFilter,
     dayRecords: dayRecords,
     tiles: tiles,
-    goalsDue: goalsDue,
     pluginHref: pluginHref,
   };
 })();

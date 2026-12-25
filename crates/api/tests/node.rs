@@ -150,9 +150,10 @@ fn sub_tabs_draw_their_own_blocks_and_cards_show_what_is_missing_at_a_glance() {
 /// The shared calendar (ADR-0187): the week is the last 7 days by default and from Monday or from Sunday by the setting,
 /// and the page asks the host for exactly those days; the month grid starts on the setting's weekday; a cell is green,
 /// amber or grey only by the plugin's state and today stays plain; the totals are the plugin's; the places of the goals
-/// and the important days hold before anything answers them; Today draws its tiles, the goals due and the summary line
-/// from the same answer; a past day lists its layers with links into the plugins on that day; Agents is the board; the
-/// sections are Today, Agents, Plugins and Settings, and a stored theme of an older client changes nothing.
+/// and the important days hold before anything answers them; Today draws its tiles with their goals and bars, a running
+/// day never missed, and always the rolling seven days, and a refusal of a plugin, of the days, of the questions or of
+/// the goals leaves its other blocks; a past day lists its layers with links into the plugins on that day; Agents is the
+/// board; the sections are Today, Agents, Plugins and Settings, and a stored theme of an older client changes nothing.
 #[test]
 fn the_calendar_week_follows_the_setting_and_reads_only_the_plugins_days() {
     node("calendar_node.mjs");

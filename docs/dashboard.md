@@ -72,10 +72,19 @@ The dashboard has one dark look and its sections on top: Today with the count of
 you, Agents, Plugins and Settings. The calendar opens from Today, a plugin's page from Plugins.
 
 Today is your day: the date, the link to the calendar and one line (what is due today and tomorrow,
-the questions waiting), the tiles of today's food, steps, sleep and weight coloured against their goals, your goals,
-"Waiting for you" and a place for today's meetings (nothing fills it yet). The numbers come from
-the plugins: each plugin that keeps days answers, per day and per layer, met, missed or no data and
-two or three lines (the "plugin's days", ADR-0187).
+the questions waiting), then a row of tiles for today's food, steps, sleep and weight. A tile has the
+value, the goal and a bar that is full at the goal's lower bound, or at the upper one when there is no
+lower; it is green once the goal is met and never amber, because the day still runs. Without a goal
+there is no bar, without a value yet a dash; a tile opens its plugin's page.
+
+Below on the left is the calendar's table of the last 7 days, whatever week and layers the calendar
+is set to show, and under it "Waiting for you"; on the right are today's meetings (nothing fills them
+yet) and your goals. A narrower window has "Waiting for you" above the table and the meetings and goals
+below it, on a phone all in one column. What cannot be read says so in its own block, and the rest of
+the page stays.
+
+The numbers come from the plugins: each plugin that keeps days answers, per day and per layer, met,
+missed or no data, the goal of that day and two or three lines (the "plugin's days", ADR-0187).
 
 The goals on Today are the assistant's record of your goals (ADR-0189 section 12): each live goal
 whose next step is yours or that is due today or tomorrow, at most 20, those due first, then the
