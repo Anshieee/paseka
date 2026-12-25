@@ -12,7 +12,7 @@ use crate::tools::{
     Ctx, Done, Entry, Fail, Kind, entries_between, entry_by_id, entry_json, find_kind, internal,
     invalid, judged_on, kind_by_id, kind_names, not_found, unit_label, value_of,
 };
-use crate::{amount, kind, report, time};
+use crate::{amount, kind, report, russian, time};
 
 fn chat_origin() -> String {
     "chat".to_owned()
@@ -111,8 +111,8 @@ fn ask(
 /// The options of a new kind's question.
 fn new_kind_options(ctx: &Ctx) -> Vec<String> {
     vec![
-        ctx.say("Создать и записать", "Create and log").to_owned(),
-        ctx.say("Не создавать", "Don't create").to_owned(),
+        ctx.say("create", "Create and log").to_owned(),
+        ctx.say("dont_create", "Don't create").to_owned(),
     ]
 }
 
@@ -128,13 +128,22 @@ fn ask_new_kind(conn: &Connection, ctx: &Ctx, draft: &LogArgs) -> Result<Value, 
         .and_then(|v| amount::parse_value(v).ok())
         .map(|m| amount::shown(m, ctx.ru));
     let question = match (&amount, ctx.ru) {
-        (Some(a), true) => {
-            format!("Новый вид активности: «{name}» ({unit})? Записать {a} — «{words}».")
-        }
+        (Some(a), true) => russian::fill(
+            russian::text("ask.new_kind_log"),
+            &[
+                ("name", &name),
+                ("unit", &unit),
+                ("amount", a),
+                ("words", words),
+            ],
+        ),
         (Some(a), false) => {
             format!("A new kind of activity: «{name}» ({unit})? Log {a} — «{words}».")
         }
-        (None, true) => format!("Новый вид активности: «{name}» ({unit})? «{words}»"),
+        (None, true) => russian::fill(
+            russian::text("ask.new_kind"),
+            &[("name", &name), ("unit", &unit), ("words", words)],
+        ),
         (None, false) => format!("A new kind of activity: «{name}» ({unit})? «{words}»"),
     };
     ask(
@@ -152,7 +161,10 @@ fn ask_amount(conn: &Connection, ctx: &Ctx, k: &Kind, draft: &LogArgs) -> Result
     let unit = unit_label(&k.unit, ctx.ru);
     let words = draft.words.trim();
     let question = if ctx.ru {
-        format!("Сколько ({unit}): «{words}»?")
+        russian::fill(
+            russian::text("ask.amount"),
+            &[("unit", &unit), ("words", words)],
+        )
     } else {
         format!("How much ({unit}): «{words}»?")
     };
@@ -213,7 +225,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
         let asked = ask_new_kind(conn, ctx, &draft)?;
         return Ok(nothing(
             asked,
-            "Ничего не записано: такого вида у владельца нет. Спросите одной строкой, создать ли его; вид создаётся только после «да».",
+            "note.no_kind",
             "Nothing stored: the owner has no such kind. Ask in one line whether to create it; a kind is created only after a yes.",
         ));
     };
@@ -233,7 +245,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
             let asked = ask_amount(conn, ctx, &k, &draft)?;
             return Ok(nothing(
                 asked,
-                "Ничего не записано: количество не названо. Спросите владельца одной строкой.",
+                "note.no_amount",
                 "Nothing stored: the amount was not named. Ask the owner in one line.",
             ));
         }
@@ -275,7 +287,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
     if let Some(asked) = conflict {
         result["asked"] = json!({"id": asked});
         result["note"] = json!(ctx.say(
-            "Записано. С часов за этот день уже есть запись того же вида: она пока не считается, пока владелец не ответит в «Ждёт вас», что оставить.",
+            "note.conflict",
             "Logged. The watch has an entry of the same kind that day: it does not count until the owner answers in «Waiting for you» which to keep.",
         ));
     }

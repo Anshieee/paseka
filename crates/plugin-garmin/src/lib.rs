@@ -7,6 +7,7 @@
 pub mod data;
 pub mod garmin;
 pub mod net;
+mod russian;
 pub mod store;
 pub mod sync;
 pub mod time;

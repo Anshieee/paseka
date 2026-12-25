@@ -9,6 +9,7 @@ pub mod money;
 pub mod payday;
 pub mod record;
 pub mod report;
+mod russian;
 pub mod store;
 pub mod time;
 pub mod tools;

@@ -100,9 +100,8 @@ pub const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(90);
 /// The hand-off of a detached turn in English, written without a model call.
 pub const HAND_OFF_EN: &str = "This will take a bit, I'm on it. \
     Feel free to keep writing, I'll send the answer here when it's ready.";
-/// The hand-off of a detached turn in Russian, written without a model call.
-pub const HAND_OFF_RU: &str = "Это займёт какое-то время, я работаю над этим. \
-    Можешь писать дальше, ответ пришлю сюда, как будет готово.";
+/// The hand-off of a detached turn in Russian, a locale file.
+const HAND_OFF_RU: &str = include_str!("hand_off.ru.txt");
 
 /// The answer of a detached turn the engine stopped with it, in English (ADR-0140 section 3).
 pub const LOST_EN: &str = "The engine restarted while this task ran in the background, so it \
@@ -175,7 +174,7 @@ pub struct Drained {
 /// The hand-off line of a detached turn in `language`.
 pub fn hand_off(language: Language) -> &'static str {
     match language {
-        Language::Ru => HAND_OFF_RU,
+        Language::Ru => HAND_OFF_RU.trim_end(),
         Language::En => HAND_OFF_EN,
     }
 }

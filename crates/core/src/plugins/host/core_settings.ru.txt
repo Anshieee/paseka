@@ -1,0 +1,10 @@
+summary_time = Вечерняя сводка в (пусто — не присылать)
+quiet_start = Тихие часы: с
+quiet_end = Тихие часы: до
+goal_nudges = Подмешивать в ответы, чего не хватает до целей
+goal_nudges_intensity = Подсказки по целям: как часто
+goal_nudges_intensity.options = Редко | Обычно | Часто
+goal_nudges_exclude = Подсказки по целям: не напоминать про
+goal_nudges_lone_message = Писать отдельно, если я молчал весь день
+goal_nudges_max_per_day = Подсказки по целям: не больше стольких в день (пусто — по частоте)
+goal_nudges_min_gap_hours = Подсказки по целям: не чаще раза в столько часов (пусто — по частоте)

@@ -36,7 +36,7 @@ use paseka_contracts::generated::c12::{Event, StepsDay, StepsDayPayload, Workout
 use crate::tools::{
     Ctx, Done, Fail, Kind, all_kinds, capital, find_kind, internal, invalid, kind_by_id, not_found,
 };
-use crate::{amount, kind, time};
+use crate::{amount, kind, russian, time};
 
 /// The consumer of `data.steps_day` and `data.workout`.
 pub const DATA_TOOL: &str = "activity_data";
@@ -50,9 +50,10 @@ pub const RUNNING: &str = "running";
 pub struct Builtin {
     /// Its key in `kind.builtin`.
     pub key: &'static str,
-    /// Its name in Russian and in English, given when it is created.
-    ru: &'static str,
+    /// Its English name, given when it is created.
     en: &'static str,
+    /// The key of its Russian name in `locale.ru.txt`.
+    ru: &'static str,
     /// The unit it is created with.
     pub unit: &'static str,
     /// The owner's words for it (keys): a kind he names so is this one.
@@ -68,8 +69,8 @@ pub struct Builtin {
 pub const BUILTINS: [Builtin; 2] = [
     Builtin {
         key: STEPS,
-        ru: "Шаги",
         en: "Steps",
+        ru: "builtin.steps",
         unit: "steps",
         names: &["шаги", "steps", "шаг", "step"],
         device_types: &[STEPS],
@@ -77,8 +78,8 @@ pub const BUILTINS: [Builtin; 2] = [
     },
     Builtin {
         key: RUNNING,
-        ru: "Бег",
         en: "Running",
+        ru: "builtin.running",
         unit: "km",
         names: &["бег", "running", "пробежка", "пробежки", "run", "runs"],
         device_types: &[
@@ -99,7 +100,7 @@ pub const BUILTINS: [Builtin; 2] = [
 impl Builtin {
     /// Its name in the asked language.
     pub fn name(&self, ru: bool) -> &'static str {
-        if ru { self.ru } else { self.en }
+        if ru { russian::text(self.ru) } else { self.en }
     }
 
     /// Whether a kind of `unit` can hold it: steps only in steps (or times), a run in any unit.
@@ -125,7 +126,7 @@ pub fn builtin_of_name(name: &str) -> Option<&'static Builtin> {
     let key = crate::store::key_of(name);
     BUILTINS
         .iter()
-        .find(|b| b.names.contains(&key.as_str()) || crate::store::key_of(b.ru) == key)
+        .find(|b| b.names.contains(&key.as_str()) || crate::store::key_of(b.name(true)) == key)
 }
 
 /// The kind that is the built-in `key`, if it is on.
@@ -145,7 +146,7 @@ fn ensure_builtin(conn: &Connection, ctx: &Ctx, b: &Builtin) -> Result<Option<Ki
     if let Some(k) = kind_of_builtin(conn, b.key)? {
         return Ok(Some(k));
     }
-    for name in [b.ru, b.en].iter().chain(b.names) {
+    for name in [b.name(true), b.en].iter().chain(b.names) {
         if let Some(k) = find_kind(conn, name)? {
             if k.builtin.is_some() || !b.fits(&k.unit) {
                 return Ok(None);
@@ -205,17 +206,29 @@ pub fn run_detail(run: &Value, ru: bool) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(min) = run.get("duration_min").and_then(Value::as_f64) {
         let min = min.round().to_string();
-        parts.push(format!("{min} {}", if ru { "мин" } else { "min" }));
+        parts.push(if ru {
+            russian::fill(russian::text("run.min"), &[("n", &min)])
+        } else {
+            format!("{min} min")
+        });
     }
     if let Some(pace) = run.get("pace_per_km").and_then(Value::as_str) {
-        parts.push(format!("{pace} /{}", if ru { "км" } else { "km" }));
+        parts.push(if ru {
+            russian::fill(russian::text("run.pace"), &[("pace", pace)])
+        } else {
+            format!("{pace} /km")
+        });
     }
     if let Some(hr) = run.get("avg_hr").and_then(Value::as_i64) {
-        parts.push(format!("{} {hr}", if ru { "пульс" } else { "HR" }));
+        parts.push(if ru {
+            russian::fill(russian::text("run.hr"), &[("n", &hr.to_string())])
+        } else {
+            format!("HR {hr}")
+        });
     }
     if let Some(m) = run.get("elevation_gain_m").and_then(Value::as_i64) {
         parts.push(if ru {
-            format!("набор высоты {m} м")
+            russian::fill(russian::text("run.climb"), &[("n", &m.to_string())])
         } else {
             format!("elevation gain {m} m")
         });
@@ -259,46 +272,44 @@ pub struct Record {
 
 /// A device type as the owner reads it, and the unit a new kind of it gets.
 pub fn type_label(device_type: &str, ru: bool) -> (String, &'static str) {
-    let (r, e, unit) = match device_type {
-        STEPS => ("шаги", "steps", "steps"),
-        "running" | "street_running" | "run" => ("бег", "running", "km"),
-        "trail_running" | "trailrun" => ("трейл", "trail running", "km"),
-        "treadmill_running" | "indoor_running" => ("бег на дорожке", "treadmill running", "km"),
-        "walking" | "casual_walking" | "speed_walking" | "walk" => ("ходьба", "walking", "km"),
-        "hiking" | "hike" => ("хайкинг (поход)", "hiking", "km"),
-        "cycling" | "road_biking" | "gravel_cycling" => ("велосипед", "cycling", "km"),
-        "mountain_biking" => ("горный велосипед", "mountain biking", "km"),
-        "indoor_cycling" => ("велотренажёр", "indoor cycling", "min"),
-        "lap_swimming" | "open_water_swimming" | "swimming" => ("плавание", "swimming", "m"),
-        "strength_training" | "weighttraining" => {
-            ("силовая тренировка", "strength training", "min")
-        }
-        "yoga" => ("йога", "yoga", "min"),
-        "pilates" => ("пилатес", "pilates", "min"),
-        "cardio" | "indoor_cardio" => ("кардио", "cardio", "min"),
-        "breathwork" => ("дыхательная практика", "breathwork", "min"),
-        "bouldering" => ("боулдеринг", "bouldering", "min"),
-        "mountaineering" => ("альпинизм", "mountaineering", "min"),
-        "rock_climbing" | "rockclimbing" => ("скалолазание", "rock climbing", "min"),
-        "indoor_climbing" => ("скалодром", "indoor climbing", "min"),
-        "meditation" => ("медитация", "meditation", "min"),
-        "stretching" => ("растяжка", "stretching", "min"),
-        "floor_climbing" | "stair_climbing" => ("подъём по лестнице", "stair climbing", "min"),
-        "resort_skiing" | "resort_skiing_snowboarding" | "alpineski" => {
-            ("горные лыжи", "skiing", "min")
-        }
-        "cross_country_skiing" | "nordicski" => ("беговые лыжи", "cross-country skiing", "km"),
-        "tennis" => ("теннис", "tennis", "min"),
-        "multi_sport" => ("мультиспорт", "multisport", "min"),
-        "hiit" => ("HIIT", "HIIT", "min"),
-        "elliptical" => ("эллипс", "elliptical", "min"),
-        "indoor_rowing" | "rowing" => ("гребля", "rowing", "m"),
+    let (en, unit) = match device_type {
+        STEPS => ("steps", "steps"),
+        "running" | "street_running" | "run" => ("running", "km"),
+        "trail_running" | "trailrun" => ("trail running", "km"),
+        "treadmill_running" | "indoor_running" => ("treadmill running", "km"),
+        "walking" | "casual_walking" | "speed_walking" | "walk" => ("walking", "km"),
+        "hiking" | "hike" => ("hiking", "km"),
+        "cycling" | "road_biking" | "gravel_cycling" => ("cycling", "km"),
+        "mountain_biking" => ("mountain biking", "km"),
+        "indoor_cycling" => ("indoor cycling", "min"),
+        "lap_swimming" | "open_water_swimming" | "swimming" => ("swimming", "m"),
+        "strength_training" | "weighttraining" => ("strength training", "min"),
+        "yoga" => ("yoga", "min"),
+        "pilates" => ("pilates", "min"),
+        "cardio" | "indoor_cardio" => ("cardio", "min"),
+        "breathwork" => ("breathwork", "min"),
+        "bouldering" => ("bouldering", "min"),
+        "mountaineering" => ("mountaineering", "min"),
+        "rock_climbing" | "rockclimbing" => ("rock climbing", "min"),
+        "indoor_climbing" => ("indoor climbing", "min"),
+        "meditation" => ("meditation", "min"),
+        "stretching" => ("stretching", "min"),
+        "floor_climbing" | "stair_climbing" => ("stair climbing", "min"),
+        "resort_skiing" | "resort_skiing_snowboarding" | "alpineski" => ("skiing", "min"),
+        "cross_country_skiing" | "nordicski" => ("cross-country skiing", "km"),
+        "tennis" => ("tennis", "min"),
+        "multi_sport" => ("multisport", "min"),
+        "hiit" => ("HIIT", "min"),
+        "elliptical" => ("elliptical", "min"),
+        "indoor_rowing" | "rowing" => ("rowing", "m"),
         other => {
             let words = other.replace('_', " ");
             return (words, "min");
         }
     };
-    ((if ru { r } else { e }).to_owned(), unit)
+    let key = format!("type.{}", en.to_lowercase().replace([' ', '-'], "_"));
+    let label = if ru { russian::text(&key) } else { en };
+    (label.to_owned(), unit)
 }
 
 /// One line on what each device type is, by the types that share it: the key of its text in the
@@ -541,7 +552,7 @@ fn words_of(r: &Record, ctx: &Ctx) -> String {
     let (label, _) = type_label(&r.device_type, ctx.ru);
     let source = source_label(&r.source);
     if r.device_type == STEPS {
-        format!("{source}: {}", ctx.say("шаги за день", "the day's steps"))
+        format!("{source}: {}", ctx.say("steps_of_day", "the day's steps"))
     } else {
         format!("{source}: {label}")
     }
@@ -643,7 +654,7 @@ fn insert_question(
 /// The text of a question's option that files the type into `name` for good.
 fn always(ctx: &Ctx, name: &str) -> String {
     if ctx.ru {
-        format!("Записывать в „{name}“ — сейчас и всегда")
+        russian::fill(russian::text("always"), &[("name", name)])
     } else {
         format!("Record in “{name}” — now and always")
     }
@@ -651,7 +662,7 @@ fn always(ctx: &Ctx, name: &str) -> String {
 
 /// The option of never recording the type.
 fn never(ctx: &Ctx) -> String {
-    ctx.say("Не записывать никогда", "Never record").to_owned()
+    ctx.say("never", "Never record").to_owned()
 }
 
 /// A day `YYYY-MM-DD` as the owner reads it: `12.03.2023` in Russian.
@@ -720,6 +731,57 @@ fn may_take(k: &Kind, device_type: &str) -> bool {
     }
 }
 
+/// The Russian text of [`type_question`]: `n` records of `device_type` from the connectors `name`
+/// wait since the day `first`.
+fn type_question_ru(ctx: &Ctx, device_type: &str, name: &str, n: i64, first: &str) -> String {
+    let (label, _) = type_label(device_type, true);
+    let title = capital(&label);
+    let count = n.to_string();
+    let what = if device_type == STEPS {
+        let days = russian::text(plural_ru(n, "days.one", "days.few", "days.many"));
+        russian::fill(
+            russian::text("ask.type_steps"),
+            &[("n", &count), ("days", days)],
+        )
+    } else {
+        let workouts = russian::text(plural_ru(
+            n,
+            "workouts.one",
+            "workouts.few",
+            "workouts.many",
+        ));
+        russian::fill(
+            russian::text("ask.type_workouts"),
+            &[("label", &label), ("n", &count), ("workouts", workouts)],
+        )
+    };
+    let since = match n {
+        0 => String::new(),
+        1 => {
+            let on = russian::fill(russian::text("ask.type_on"), &[("first", first)]);
+            format!(" {on}")
+        }
+        _ => {
+            let from = russian::fill(russian::text("ask.type_first"), &[("first", first)]);
+            format!(", {from}")
+        }
+    };
+    let note = type_note(device_type, ctx).map_or_else(String::new, |line| {
+        format!(" {}", ctx.word("type_note.line", "{title}: {line}."))
+            .replace("{title}", &title)
+            .replace("{line}", &line)
+    });
+    russian::fill(
+        russian::text("ask.type"),
+        &[
+            ("name", name),
+            ("what", &what),
+            ("since", &since),
+            ("note", &note),
+        ],
+    )
+}
+
 /// The question about `device_type` as it reads now: the type in the owner's words, the
 /// connectors that sent it, how many of its records wait and since when, and options that say the choice is kept for good
 /// ("Record in 'Pilates', now and always", "Never record").
@@ -775,29 +837,7 @@ fn type_question(
     let (n, first) = waiting_of(conn, device_type)?;
     let first = first.map_or_else(String::new, |d| day_shown(&d, ctx.ru));
     let question = if ctx.ru {
-        let what = if device_type == STEPS {
-            format!("шаги — {n} {}", plural_ru(n, "день", "дня", "дней"))
-        } else {
-            format!(
-                "«{label}» — {n} {}",
-                plural_ru(n, "тренировка", "тренировки", "тренировок")
-            )
-        };
-        let since = match n {
-            0 => String::new(),
-            1 => format!(" от {first}"),
-            _ => format!(", первая {first}"),
-        };
-        let note = type_note(device_type, ctx).map_or_else(String::new, |line| {
-            format!(" {}", ctx.word("type_note.line", "{title}: {line}."))
-                .replace("{title}", &title)
-                .replace("{line}", &line)
-        });
-        format!(
-            "С часов {name}: {what}{since}.{note} Куда их записать? Выбор запомнится: следующие записи \
-             этого типа пойдут туда сами, без вопроса. Изменить можно в Настройки → Плагины → \
-             «Спорт и движение»."
-        )
+        type_question_ru(ctx, device_type, &name, n, &first)
     } else {
         let what = if device_type == STEPS {
             format!("the day's steps, {n} day(s)")
@@ -922,9 +962,9 @@ pub enum Keep {
 
 fn conflict_options(ctx: &Ctx) -> Vec<String> {
     vec![
-        ctx.say("Оставить обе", "Keep both").to_owned(),
-        ctx.say("Оставить с часов", "Keep the watch's").to_owned(),
-        ctx.say("Оставить мою", "Keep mine").to_owned(),
+        ctx.say("keep.both", "Keep both").to_owned(),
+        ctx.say("keep.watch", "Keep the watch's").to_owned(),
+        ctx.say("keep.mine", "Keep mine").to_owned(),
     ]
 }
 
@@ -1001,11 +1041,15 @@ fn ask_conflict(conn: &Connection, ctx: &Ctx, k: &Kind, day: &str) -> Result<Str
     )?;
     let unit = crate::tools::unit_label(&k.unit, ctx.ru);
     let question = if ctx.ru {
-        format!(
-            "{day}, «{}»: ваша запись ({} {unit}) и запись с часов ({} {unit}) — может быть, это одно и то же. Что оставить?",
-            k.name,
-            amount::shown(mine, true),
-            amount::shown(device, true),
+        russian::fill(
+            russian::text("ask.conflict"),
+            &[
+                ("day", day),
+                ("name", &k.name),
+                ("mine", &amount::shown(mine, true)),
+                ("watch", &amount::shown(device, true)),
+                ("unit", &unit),
+            ],
         )
     } else {
         format!(
@@ -1830,14 +1874,14 @@ fn type_item(conn: &Connection, ctx: &Ctx, device_type: &str) -> Result<Value, F
     }
     if n > 0 {
         let what = match mapping {
-            Mapping::Unanswered => ctx.say("ждут ответа", "waiting for your answer"),
-            _ => ctx.say("не записаны", "not recorded"),
+            Mapping::Unanswered => ctx.say("sources.unanswered", "waiting for your answer"),
+            _ => ctx.say("sources.ignored", "not recorded"),
         };
         let _ = write!(shown, " · {what}: {n}");
     }
     let to = |name: &str| {
         if ctx.ru {
-            format!("в „{name}“")
+            russian::fill(russian::text("sources.to"), &[("name", name)])
         } else {
             format!("in “{name}”")
         }
@@ -1853,20 +1897,19 @@ fn type_item(conn: &Connection, ctx: &Ctx, device_type: &str) -> Result<Value, F
     }
     if !named {
         let label = if ctx.ru {
-            format!("в новый вид „{title}“")
+            russian::fill(russian::text("sources.new"), &[("name", &title)])
         } else {
             format!("in a new kind “{title}”")
         };
         choices.push(json!({"value": "new", "label": label}));
     }
-    choices.push(json!({"value": "ignore", "label": ctx.say("не записывать", "don't record")}));
+    choices.push(json!({"value": "ignore", "label": ctx.say("sources.ignore", "don't record")}));
     let value = match mapping {
         Mapping::Kind(id) => format!("kind:{id}"),
         Mapping::Ignored => "ignore".to_owned(),
         Mapping::Unanswered => {
-            choices.push(
-                json!({"value": "ask", "label": ctx.say("ещё не решено", "not decided yet")}),
-            );
+            choices
+                .push(json!({"value": "ask", "label": ctx.say("sources.ask", "not decided yet")}));
             "ask".to_owned()
         }
     };
@@ -1874,7 +1917,7 @@ fn type_item(conn: &Connection, ctx: &Ctx, device_type: &str) -> Result<Value, F
         "id": device_type,
         "title": shown,
         "kind": value,
-        "labels": {"kind": ctx.say("Куда записывать", "Record in")},
+        "labels": {"kind": ctx.say("sources.kind", "Record in")},
         "choices": {"kind": choices},
         "order": ["kind"],
     }))
@@ -1898,13 +1941,10 @@ pub fn types(conn: &Connection, ctx: &Ctx, args: &TypesArgs) -> Result<Value, Fa
         }
     }
     let hint = if items.is_empty() {
-        ctx.say(
-            "Часы ещё не прислали ни одной тренировки.",
-            "No watch has sent a workout yet.",
-        )
+        ctx.say("sources.none", "No watch has sent a workout yet.")
     } else {
         ctx.say(
-            "Куда записывать тренировки каждого типа с часов. Изменение действует для всех будущих и переносит уже записанные.",
+            "sources.hint",
             "Where the workouts of each type from your watch go. A change holds for all later ones and moves those already recorded.",
         )
     };

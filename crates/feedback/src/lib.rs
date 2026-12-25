@@ -29,6 +29,7 @@ pub mod engine;
 pub mod guard;
 pub mod insights;
 pub mod journal;
+mod locale;
 pub mod outward;
 pub mod report;
 pub mod spool;

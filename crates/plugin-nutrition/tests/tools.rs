@@ -1518,6 +1518,22 @@ fn a_finished_day_of_unknown_energy_is_open_and_left_out_of_the_total() {
 }
 
 #[test]
+fn the_goals_speak_the_asked_language() {
+    let mut store = Store::new("goals-ru");
+    store.lang = ContextLang::Ru;
+    store
+        .settings
+        .insert("energy_kcal_range".to_owned(), json!("1500-2000"));
+    store.ok("nutrition_log", kcal_meal("2026-01-14 12:00", 1000.0));
+    let goals = store.ok("nutrition_goals", json!({"day": "2026-01-14"}));
+    let item = &goals["items"][0];
+    assert_eq!(
+        (&item["label"], &item["unit"]),
+        (&json!("энергия"), &json!("ккал"))
+    );
+}
+
+#[test]
 fn the_days_speak_the_asked_language() {
     let mut store = Store::new("days-ru");
     store.lang = ContextLang::Ru;

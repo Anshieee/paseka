@@ -174,6 +174,16 @@ pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The Russian of [`gap_line`], one `key = text` line per key, a locale file.
+const RU: &str = include_str!("goals.ru.txt");
+
+/// The Russian text of `key`, else the key itself.
+fn russian(key: &'static str) -> &'static str {
+    RU.lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(" = "))
+        .unwrap_or(key)
+}
+
 /// The line of a plugin's gap with the host's numbers as given.
 fn gap_line(item: &GoalOfferItem, lang: Lang) -> String {
     let week = item.period == GoalPeriod::Week;
@@ -184,17 +194,21 @@ fn gap_line(item: &GoalOfferItem, lang: Lang) -> String {
     };
     let (remaining, value) = (number(item.remaining), number(item.value));
     match (lang, item.min) {
-        (Lang::Ru, Some(min)) => format!(
-            "- {}: ещё {remaining}{unit} ({value} из {}{})",
-            item.label,
-            number(min),
-            if week { " за неделю" } else { "" }
-        ),
-        (Lang::Ru, None) => format!(
-            "- {}: ещё {remaining}{unit}{}",
-            item.label,
-            if week { " за неделю" } else { "" }
-        ),
+        (Lang::Ru, min) => {
+            let week = if week {
+                format!(" {}", russian("week"))
+            } else {
+                String::new()
+            };
+            // The plugin's own texts last, so a brace in them is never filled.
+            russian(if min.is_some() { "of" } else { "open" })
+                .replace("{remaining}", &remaining)
+                .replace("{value}", &value)
+                .replace("{min}", &min.map(number).unwrap_or_default())
+                .replace("{week}", &week)
+                .replace("{unit}", &unit)
+                .replace("{label}", &item.label)
+        }
         (Lang::En, Some(min)) => format!(
             "- {}: {remaining}{unit} to go ({value} of {}{})",
             item.label,

@@ -40,8 +40,7 @@ use paseka_engine::config::Config;
 use paseka_engine::hive::TURN_ENDED_TIMEOUT;
 use paseka_engine::journal::Journal;
 use paseka_engine::serve::{
-    Detaching, HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, NO_ANSWER_TWICE, RERUN_PROMPT, detaching,
-    lost,
+    Detaching, HAND_OFF_EN, KEPT_REPORTS, NO_ANSWER_TWICE, RERUN_PROMPT, detaching, hand_off, lost,
 };
 use serde_json::{Value, json};
 
@@ -296,12 +295,13 @@ fn the_hand_off_is_the_install_language_s_in_the_event_and_in_the_owner_history(
     fake.release();
     ended(s, SESSION, &turn);
 
-    assert_eq!(detached[1]["text"], HAND_OFF_RU);
+    let line = hand_off(Language::Ru);
+    assert_eq!(detached[1]["text"], line);
     assert_eq!(
         texts(&journal(&dir), 1),
         [
             said(1, "user", "Посчитай звёзды."),
-            said(1, "assistant", HAND_OFF_RU),
+            said(1, "assistant", line),
         ]
     );
 }

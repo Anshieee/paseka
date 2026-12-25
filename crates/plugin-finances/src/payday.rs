@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::money;
 use crate::record::{LogArgs, categories};
+use crate::russian;
 use crate::time;
 use crate::tools::{Ctx, Done, Fail, Rates, internal, invalid, txn_by_id, txn_json};
 
@@ -131,11 +132,11 @@ fn question(ctx: &Ctx, plan: &Plan) -> String {
         .as_ref()
         .map(|u| (u.as_str(), plan.currency.as_str()));
     match (ctx.ru, usual) {
-        (true, Some((u, c))) => format!(
-            "Пришла зарплата? Сколько пришло на руки и какого числа? (обычно около {u} {c}; \
-             записываю только сумму, которую вы назовёте)"
+        (true, Some((u, c))) => russian::fill(
+            russian::text("ask.salary_usual"),
+            &[("usual", u), ("currency", c)],
         ),
-        (true, None) => "Пришла зарплата? Сколько пришло на руки и какого числа?".to_owned(),
+        (true, None) => russian::text("ask.salary").to_owned(),
         (false, Some((u, c))) => format!(
             "Has your salary come in? How much arrived, and on which day? (usually about {u} \
              {c}; only the amount you name is stored)"
@@ -155,7 +156,7 @@ pub fn due(conn: &mut Connection, ctx: &Ctx, args: &PaydayArgs) -> Result<Done, 
             "ask": false,
             "why": "no_plan",
             "note": ctx.say(
-                "Плана зарплаты нет: день не задан (Настройки → Плагины → «Финансы»). Ничего не спрашивайте.",
+                "note.no_plan",
                 "No salary plan: its day is not set (Settings → Plugins → Finances). Ask nothing."
             ),
         })));
@@ -207,7 +208,7 @@ pub fn due(conn: &mut Connection, ctx: &Ctx, args: &PaydayArgs) -> Result<Done, 
         stop(
             &mut out,
             "logged",
-            "Зарплата этого месяца уже записана. Не спрашивайте.",
+            "note.logged",
             "This month's salary is logged already. Do not ask.",
         );
     } else if args.status {
@@ -218,15 +219,15 @@ pub fn due(conn: &mut Connection, ctx: &Ctx, args: &PaydayArgs) -> Result<Done, 
         stop(
             &mut out,
             "not_due",
-            "Сегодня не день зарплаты. Не спрашивайте.",
+            "note.not_due",
             "Today is not a salary day. Do not ask.",
         );
     } else if asks >= MAX_ASKS {
         stop(
             &mut out,
             "asked_enough",
-            "Уже спрошено три раза в этом месяце. Больше не спрашивайте; вопрос остаётся в «Ждёт вас».",
-            "Asked three times this month already. Do not ask again; the question stays in «Ждёт вас».",
+            "note.asked_enough",
+            "Asked three times this month already. Do not ask again; the question stays in «Waiting for you».",
         );
         out["question_id"] = json!(open.map(|q| q.to_string()));
     } else {
@@ -256,7 +257,7 @@ fn ask(
             amount: None,
             currency: Some(plan.currency.clone()),
             category: Some(payday_category(tx)?),
-            what: Some(ctx.say("зарплата", "salary").to_owned()),
+            what: Some(ctx.say("salary", "salary").to_owned()),
             counterparty: None,
             direction: None,
             at: None,
@@ -284,7 +285,7 @@ fn ask(
     out["question"] = json!(text);
     out["question_id"] = json!(id.to_string());
     out["note"] = json!(ctx.say(
-        "Задайте владельцу этот вопрос одной строкой. Его ответ — finances_waiting answer с id вопроса и словами владельца (text) или amount и at. Сумму не подставляйте сами и не берите из прошлого месяца.",
+        "note.ask",
         "Put this question to the owner in one line. His answer is finances_waiting answer with the question's id and his words (text), or amount and at. Never fill in the amount yourself or take last month's."
     ));
     Ok(())
