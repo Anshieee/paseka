@@ -21,7 +21,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   a hand record of its kind overlaps it; whether it joins a watch's night is the layer's rule, never
   this crate's. `activity_sleep_correct` is `data_correct`, `activity_sleep` pages `data_query`.
   The hand ids of every type come from one counter, `weight_hand` (`src/layer.rs`).
-  The owner's words in Russian come from `plugins/activity/locale.json`, never from a `.rs`.
+  The owner's words in Russian come from `plugins/activity/locale.json` or from
+  `src/locale.ru.txt` (`src/russian.rs`), never from a `.rs`; a `.rs` holds only the Russian the
+  owner may type.
 - Kinds are the owner's data: the package ships none, and a kind the owner has not got becomes a
   question, never a kind, until the owner says yes (or saves it in Settings → Plugins). The two
   exceptions are the built-in "Steps" and "Running" (ADR-0152, `source::BUILTINS`): a connector's

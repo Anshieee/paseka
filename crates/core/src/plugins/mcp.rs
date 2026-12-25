@@ -27,6 +27,11 @@ use super::host::now;
 use super::manifest::text_in;
 use super::skill_manage::{self, SKILL_MANAGE};
 
+/// The Russian description of [`GOAL_NUDGES_TOOL`], a locale file.
+const GOAL_NUDGES_RU: &str = include_str!("mcp_goal_nudges.ru.txt");
+/// The Russian description of [`SETTINGS_TOOL`], a locale file.
+const SETTINGS_RU: &str = include_str!("mcp_settings.ru.txt");
+
 /// The endpoint's path.
 pub const PATH: &str = "/mcp";
 /// Protocol revisions served, oldest first; the last is offered by default.
@@ -648,12 +653,7 @@ impl Server {
 /// The host's [`GOAL_NUDGES_TOOL`] as `tools/list` shows it, its description in `lang`.
 fn goal_nudges_tool(lang: &str) -> Value {
     let description = if lang == "ru" {
-        "Подсказки по целям: настройки (тихие часы, вкл/выкл, как часто, не напоминать про какие \
-         плагины) и пауза. С `set` меняет только то, что владелец назвал в этом разговоре («реже» \
-         — goal_nudges_intensity: rarely). Тона у подсказки нет: она звучит вашим обычным \
-         голосом, а пожелание владельца о нём («подкалывай пожёстче») запомните в памяти. `pause_until` (`YYYY-MM-DD` или `today`) останавливает подсказки до конца того \
-         дня: «не сегодня», «отстань до понедельника»; вызывайте с `today` и после разговора о \
-         здоровье, самочувствии или переживаниях о еде и теле. Пустая строка снимает паузу."
+        GOAL_NUDGES_RU.trim_end()
     } else {
         "Goal nudges: their settings (quiet hours, on or off, how often, which plugins never) and \
          the pause. With `set`, change only what the owner named in this conversation (\"less \
@@ -684,10 +684,7 @@ fn goal_nudges_tool(lang: &str) -> Value {
 /// The host's [`SETTINGS_TOOL`] as `tools/list` shows it, its description in `lang`.
 fn settings_tool(lang: &str) -> Value {
     let description = if lang == "ru" {
-        "Настройки включённого плагина (цели, время напоминаний) со значениями на сегодня. С `set` \
-         меняет их так, как владелец попросил в этом разговоре: только названные им значения, \
-         ничего не придумывая; датированные действуют с `valid_from` (по умолчанию с сегодня). \
-         Диапазон пишется `мин-макс`, например `2000-2200`; пустая строка снимает значение."
+        SETTINGS_RU.trim_end()
     } else {
         "An enabled plugin's settings (targets, reminder times) with their values in force today. \
          With `set`, change them as the owner asked in this conversation: only values the owner \

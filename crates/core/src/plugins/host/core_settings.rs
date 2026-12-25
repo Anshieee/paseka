@@ -9,18 +9,34 @@ use paseka_contracts::plugin_client::SettingEntry;
 use super::{Host, lock, parse_hhmm, refusal};
 use crate::plugins::manifest::text_in;
 
-/// One core setting: its key, type, default, labels and the labels of its values.
+/// The Russian labels, one `key = text` line per setting and `key.options = a | b` for the labels
+/// of its values. A setting without a line has its Russian only in the web's locale (`i18n.js`);
+/// the host then answers the English.
+const RU: &str = include_str!("core_settings.ru.txt");
+
+/// The Russian label of the setting `key`, when [`RU`] has one.
+fn russian(key: &str) -> Option<&'static str> {
+    RU.lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(" = "))
+}
+
+/// The labels of the values of `s`, in Russian when `ru` and [`RU`] has one for each.
+fn option_labels(s: &Spec, ru: bool) -> Vec<String> {
+    russian(&format!("{}.options", s.key))
+        .filter(|_| ru)
+        .map(|line| line.split(" | ").map(str::to_owned).collect::<Vec<_>>())
+        .filter(|labels| labels.len() == s.options.len())
+        .unwrap_or_else(|| s.options_en.iter().map(|o| (*o).to_owned()).collect())
+}
+
+/// One core setting: its key, type, default, English label and the labels of its values.
 struct Spec {
     key: &'static str,
     ty: SettingType,
     default: &'static str,
     en: &'static str,
-    /// Empty where only the web's locale (`i18n.js`) holds the Russian; the host then answers
-    /// `en`.
-    ru: &'static str,
     options: &'static [&'static str],
     options_en: &'static [&'static str],
-    options_ru: &'static [&'static str],
     /// The bounds of an `int`, or of each day of a day list.
     bounds: Option<(i64, i64)>,
 }
@@ -67,10 +83,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Time,
         default: super::evening::DEFAULT_SUMMARY_TIME,
         en: "Evening summary at (off when empty)",
-        ru: "Вечерняя сводка в (пусто — не присылать)",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: None,
     },
     Spec {
@@ -78,10 +92,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Time,
         default: "09:00",
         en: "Morning summary of my goals at (off when empty)",
-        ru: "",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: None,
     },
     Spec {
@@ -89,10 +101,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Time,
         default: "01:00",
         en: "Quiet hours from",
-        ru: "Тихие часы: с",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: None,
     },
     Spec {
@@ -100,10 +110,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Time,
         default: "08:00",
         en: "Quiet hours until",
-        ru: "Тихие часы: до",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: None,
     },
     Spec {
@@ -111,10 +119,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Bool,
         default: "true",
         en: "Blend into replies what is still missing for my goals",
-        ru: "Подмешивать в ответы, чего не хватает до целей",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: None,
     },
     Spec {
@@ -122,10 +128,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Enum,
         default: "normally",
         en: "Goal nudges: how often",
-        ru: "Подсказки по целям: как часто",
         options: &["rarely", "normally", "often"],
         options_en: &["Rarely", "Normally", "Often"],
-        options_ru: &["Редко", "Обычно", "Часто"],
         bounds: None,
     },
     Spec {
@@ -133,10 +137,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Set,
         default: "",
         en: "Goal nudges: never about",
-        ru: "Подсказки по целям: не напоминать про",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: None,
     },
     Spec {
@@ -144,10 +146,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Bool,
         default: "false",
         en: "Write separately if I was silent all day",
-        ru: "Писать отдельно, если я молчал весь день",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: None,
     },
     Spec {
@@ -155,10 +155,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Int,
         default: "",
         en: "Goal nudges: at most so many a day (empty: by how often)",
-        ru: "Подсказки по целям: не больше стольких в день (пусто — по частоте)",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: Some((1, 6)),
     },
     Spec {
@@ -166,10 +164,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Int,
         default: "",
         en: "Goal nudges: at most once in so many hours (empty: by how often)",
-        ru: "Подсказки по целям: не чаще раза в столько часов (пусто — по частоте)",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: Some((1, 12)),
     },
     Spec {
@@ -177,10 +173,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Bool,
         default: "true",
         en: "Remind me of my goals' next steps and due days",
-        ru: "",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: None,
     },
     Spec {
@@ -188,10 +182,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Text,
         default: "1,2,4",
         en: "Goal reminders: days after my step was set or moved",
-        ru: "",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: Some((1, 365)),
     },
     Spec {
@@ -199,10 +191,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Int,
         default: "7",
         en: "Goal reminders: then every so many days",
-        ru: "",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: Some((1, 365)),
     },
     Spec {
@@ -210,10 +200,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Text,
         default: "0,1",
         en: "Goal reminders: days before a due day (0: on the day)",
-        ru: "",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: Some((0, 30)),
     },
     Spec {
@@ -221,10 +209,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Int,
         default: "14",
         en: "Goal reminders: a step of someone else after so many silent days",
-        ru: "",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: Some((1, 365)),
     },
     Spec {
@@ -232,10 +218,8 @@ const SPECS: &[Spec] = &[
         ty: SettingType::Text,
         default: "3,7,14,30",
         en: "Goal reminders: ask if a draft is still needed after so many days (the last repeats)",
-        ru: "",
         options: &[],
         options_en: &[],
-        options_ru: &[],
         bounds: Some((1, 365)),
     },
 ];
@@ -342,10 +326,9 @@ impl Host {
             } else if s.options.is_empty() {
                 (None, None)
             } else {
-                let labels = if ru { s.options_ru } else { s.options_en };
                 (
                     Some(s.options.iter().map(|o| (*o).to_owned()).collect()),
-                    Some(labels.iter().map(|o| (*o).to_owned()).collect()),
+                    Some(option_labels(s, ru)),
                 )
             };
             out.push(SettingEntry {
@@ -353,7 +336,7 @@ impl Host {
                 r#type: s.ty,
                 value: self.core_value(s.key),
                 default: s.default.to_owned(),
-                label: (if ru && !s.ru.is_empty() { s.ru } else { s.en }).to_owned(),
+                label: russian(s.key).filter(|_| ru).unwrap_or(s.en).to_owned(),
                 dated: false,
                 valid_from: None,
                 options,
@@ -465,5 +448,25 @@ impl Host {
             .into_iter()
             .find(|s| s.key == key)
             .ok_or_else(|| refusal(RefusalCode::Internal, "the setting vanished"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_russian_line_labels_a_setting_or_each_of_its_values() {
+        for line in RU.lines() {
+            let (key, text) = line.split_once(" = ").unwrap_or((line, ""));
+            assert!(!text.is_empty(), "{line}");
+            let setting = key.strip_suffix(".options").unwrap_or(key);
+            let found = SPECS.iter().find(|s| s.key == setting);
+            assert!(found.is_some(), "{line}");
+            if let Some(s) = found.filter(|_| setting != key) {
+                assert_eq!(text.split(" | ").count(), s.options.len(), "{line}");
+                assert_ne!(option_labels(s, true), option_labels(s, false), "{line}");
+            }
+        }
     }
 }

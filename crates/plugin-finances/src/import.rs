@@ -476,8 +476,7 @@ pub fn import(conn: &mut Connection, ctx: &Ctx, args: &ImportArgs) -> Result<Don
     if !args.confirm {
         drop(tx);
         result["note"] = json!(ctx.say(
-            "Предпросмотр: ничего не записано. Покажите владельцу записи, виды, валюты и непрочитанные строки; \
-             запись — только после его «да», тем же текстом и правками, с confirm = true и этим digest.",
+            "note.preview",
             "Preview: nothing stored. Show the owner the records, kinds, currencies and unread lines; write only \
              after his yes, with the same text and fixes, confirm = true and this digest."
         ));

@@ -11,6 +11,7 @@ pub mod layer;
 mod meal;
 mod replay;
 mod report;
+mod russian;
 pub mod store;
 pub mod time;
 pub mod tools;

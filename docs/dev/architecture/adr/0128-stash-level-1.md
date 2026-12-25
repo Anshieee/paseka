@@ -35,7 +35,7 @@ agent has no such store.
 
 `sendData` works only from a `web_app` button of a reply keyboard, so `/secret` answers with one,
 and the payload is limited to 4096 bytes, which bounds a value to 2048 bytes. The page is
-`docs/stash/index.html` with `docs/stash/seal.mjs`, published by GitHub Pages from `main` `/docs`
+`docs/stash/index.html` with `docs/stash/seal.mjs` and its Russian texts `docs/stash/ru.mjs`, published by GitHub Pages from `main` `/docs`
 (`docs/.nojekyll`); the repository admin enables Pages separately. Its default URL is
 `https://pasekahq.github.io/paseka/stash/`; `stash.form_url` names another `https://` copy.
 

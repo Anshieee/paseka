@@ -25,7 +25,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `nutrition_days` is the C12 `Days` of the dashboard's calendar (`[days]`, ADR-0187,
   `src/days.rs`): the layer `food`, each day's energy judged with `report::stats` against the
   targets in force that day, so the calendar and `nutrition_period`'s states never disagree.
-  Its Russian words come from `plugins/nutrition/locale.json`, never from a `.rs`.
+  Its Russian words come from `plugins/nutrition/locale.json`, the other Russian texts from
+  `src/locale.ru.txt` (`src/russian.rs`), never from a `.rs`.
 - The store changes only by a new migration in `plugins/nutrition/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The store of a version above 0 and below
   `store::OLDEST`, v0.1.0-alpha.9's, is refused, never upgraded; `tests/schema.rs` pins a fresh

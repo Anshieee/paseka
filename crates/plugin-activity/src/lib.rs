@@ -10,6 +10,7 @@ pub mod entry;
 pub mod kind;
 pub mod layer;
 pub mod report;
+mod russian;
 pub mod sleep;
 pub mod source;
 pub mod store;
