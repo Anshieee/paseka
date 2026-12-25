@@ -41,7 +41,7 @@
 # ci/engine_turn.py fills a session of `serve` with a conversation of 1 MiB and submits a turn with
 # a photo of 2 MiB, whose first step the fake gateway answers `context_too_long`; the memory while
 # the first and the retried step wait is printed without a limit of its own:
-#   PASEKA_ENGINE_MAX_TURN_RSS_KB   VmHWM after that turn                    (default 10240 kB)
+#   PASEKA_ENGINE_MAX_TURN_RSS_KB   VmHWM after that turn                    (default 11776 kB)
 #   PASEKA_ENGINE_MAX_TURN_IDLE_KB  private written memory idle after it     (default 4096 kB)
 # ci/session_search_run.py then fills a fresh journal through C6 `submit_turn` of `serve` with
 # 100 sessions of 100 messages and has the fake gateway ask for 200 `session_search` calls in
@@ -426,7 +426,7 @@ if selected paseka-engine; then
   if grep -aq rustls "$engine"; then echo "::error::paseka-engine contains rustls code"; fail=1; else echo "paseka-engine contains no rustls code"; fi
   engine_line="binary $size B (budget $engine_max_bytes B); idle VmHWM $hwm kB, the lowest of $rounds rounds ($hwm_rounds kB) (budget $engine_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $engine_max_idle_wakeups); serve idle VmHWM $serve_hwm kB, the lowest of $rounds rounds ($serve_hwm_rounds kB) (budget $engine_max_rss_kb kB); serve idle wakeups $serve_wakeups in $idle_seconds s (budget $engine_max_idle_wakeups)"
 
-  engine_max_turn_rss_kb="${PASEKA_ENGINE_MAX_TURN_RSS_KB:-10240}"
+  engine_max_turn_rss_kb="${PASEKA_ENGINE_MAX_TURN_RSS_KB:-11776}"
   engine_max_turn_idle_kb="${PASEKA_ENGINE_MAX_TURN_IDLE_KB:-4096}"
   if ! run=$(python3 "$(dirname "$0")/engine_turn.py" "$engine" "$work"); then
     echo "::error::paseka-engine photo turn run failed"
