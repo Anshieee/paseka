@@ -590,6 +590,79 @@ fn nutritions_reply_and_photo_texts_are_long_text_settings_with_their_defaults()
 }
 
 #[test]
+fn a_future_valid_from_is_ignored_for_an_undated_setting() {
+    let (scratch, settings) = install("undated-future");
+    let host = Host::open(settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    let today = host.day_of(now());
+    let future = date_of_days(date_days(&today) + 400);
+    let set = host
+        .set_setting("nutrition", "ask_time", "20:00", None, "en")
+        .unwrap();
+    assert_eq!(set.value, "20:00");
+    assert_eq!(set.valid_from, None);
+
+    // One call: a dated target from the future, and an undated ask time for today.
+    let answer = host
+        .agent_settings(
+            &args(json!({
+                "plugin": "nutrition",
+                "set": {"protein_g_min": 150, "ask_time": "21:00"},
+                "valid_from": future
+            })),
+            "en",
+        )
+        .unwrap();
+    let entry = |key: &str| {
+        answer["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key"] == json!(key))
+            .unwrap()
+            .clone()
+    };
+    let ask = entry("ask_time");
+    assert_eq!(ask["value"], json!("21:00"), "{ask}");
+    assert_eq!(ask["dated"], json!(false));
+    assert_eq!(ask["valid_from"], Value::Null, "{ask}");
+    let protein = entry("protein_g_min");
+    assert_eq!(protein["value"], json!(""), "{protein}");
+    assert_eq!(protein["valid_from"], Value::Null, "{protein}");
+
+    // The undated row is dated today (one row), the dated one holds the future day.
+    let conn = rusqlite::Connection::open(scratch.0.join("state/host.sqlite")).unwrap();
+    let rows = |key: &str| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT valid_from, value FROM setting
+                 WHERE plugin = 'nutrition' AND key = ?1 ORDER BY valid_from",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([key], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    assert_eq!(rows("ask_time"), vec![(today.clone(), "21:00".to_owned())]);
+    assert_eq!(rows("protein_g_min"), vec![(future, "150".to_owned())]);
+    // What is in force today: the undated setting is already 21:00, the dated one still its default.
+    let now_entries = host.settings_of("nutrition", "en").unwrap();
+    let value = |key: &str| {
+        now_entries
+            .iter()
+            .find(|s| s.key == key)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(value("ask_time"), "21:00");
+    assert_eq!(value("protein_g_min"), "");
+}
+
+#[test]
 fn enum_values_carry_labels_in_the_asked_language() {
     let (_scratch, settings) = install("labels");
     let host = Host::open(settings).unwrap();

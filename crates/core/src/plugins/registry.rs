@@ -406,22 +406,21 @@ impl Registry {
         value: &str,
         dated: bool,
     ) -> Result<(), String> {
+        let tx = self.conn.unchecked_transaction().map_err(|e| sql(&e))?;
         if !dated {
-            self.conn
-                .execute(
-                    "DELETE FROM setting WHERE plugin = ?1 AND key = ?2",
-                    params![plugin, key],
-                )
-                .map_err(|e| sql(&e))?;
-        }
-        self.conn
-            .execute(
-                "INSERT INTO setting (plugin, key, valid_from, value) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(plugin, key, valid_from) DO UPDATE SET value = ?4",
-                params![plugin, key, valid_from, value],
+            tx.execute(
+                "DELETE FROM setting WHERE plugin = ?1 AND key = ?2",
+                params![plugin, key],
             )
-            .map(|_| ())
-            .map_err(|e| sql(&e))
+            .map_err(|e| sql(&e))?;
+        }
+        tx.execute(
+            "INSERT INTO setting (plugin, key, valid_from, value) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(plugin, key, valid_from) DO UPDATE SET value = ?4",
+            params![plugin, key, valid_from, value],
+        )
+        .map_err(|e| sql(&e))?;
+        tx.commit().map_err(|e| sql(&e))
     }
 
     /// Writes `events` to the outbox, each with its deliveries, in one transaction: one commit

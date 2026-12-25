@@ -1328,6 +1328,8 @@ impl Host {
                 "valid_from must be YYYY-MM-DD",
             ));
         }
+        // An undated setting holds one value, in force now: a date ahead cannot defer it.
+        let from = if setting.dated { from } else { today.as_str() };
         lock(&self.registry)
             .set_setting(plugin, key, from, value, setting.dated)
             .map_err(internal)?;
