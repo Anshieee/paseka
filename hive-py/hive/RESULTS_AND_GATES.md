@@ -222,7 +222,7 @@ the last 500 characters of its stderr. The script is not launched again before
 a card has `script_defer_max` (default 6) deferrals, its next exit 75 blocks it with
 the count in the reason. Every other exit, a timeout or a crash blocks the card.
 
-Direct tasks whose `created_by` is the config's `owner_actor` and `source=msg:…` default
+One-off cards of class `owner_task`, whoever created them, default
 to priority 100 (explicit priority is retained). Series instances are never owner tasks,
 even if the owner created their container.
 
@@ -325,8 +325,10 @@ An urgent head or script counts against no other ceiling (`max_local_runs`,
 PSI gate and its cooldown and needs only three hard floors: the host sample was read, free
 disk is at least `[resources] min_free_mb`, and MemAvailable minus starting runs ×
 `per_run_mb` is at least `[admission] urgent_floor_mb` (this floor replaces the
-`reserve_mb` arithmetic for urgent work). Detached gates never pass a closed gate. No
-ordinary run is stopped, paused or frozen to make room. The `claimed` event of a head or
+`reserve_mb` arithmetic for urgent work). The detached gate of an `owner_task` or owner-visible
+card passes a closed gate and a full pool too, held only by the free-disk and MemAvailable
+floors; any other detached gate never does. No ordinary run is stopped, paused or frozen
+to make room. The `claimed` event of a head or
 script carries `bypass`: `"pressure"` when the host gate admitted no ordinary run, else
 `"cap"` when a ceiling it skipped was full, otherwise `null`. Hive meta `resource_gate`
 keeps the last urgent admission under `last_urgent`: card, run, bypass, the gate reasons it

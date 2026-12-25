@@ -49,7 +49,8 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 ## Config
 
 Every hive process reads one TOML config: the path its `--config` names, else `HIVE_CONFIG`; there
-is no other default. A deployment value (paths, the owner's time zone and actor name, the
+is no other default. The released command `bin/paseka-hive` sets an unset `HIVE_CONFIG` to
+`${XDG_CONFIG_HOME:-$HOME/.config}/paseka/hive.toml` when that file exists. A deployment value (paths, the owner's time zone and actor name, the
 environments of heads, gates and scripts, the delivery adapter and its keys, the texts) has no
 default, and a config without it is refused with the key's name. `delivery` names the adapter of
 `hive/delivery.py`, and any other value is refused at load. `drop` publishes through the inbox
@@ -59,7 +60,7 @@ Only the selected adapter's keys are required. `[reminders]` is required: `tg_bi
 its timings do, and a key it does not name is refused (Reminders, below). `[watchdog]` is optional and checked at
 load: every key has a default but its three
 outside sources, without which their condition is off (Watchdog, below). `[head_wait_nudge]` (`interval_s`, `text`) has defaults (1200 s, an English text) and is checked at load:
-a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}` and `{command}` (`hive/LIVE_STEER.md`, Wait nudge).
+a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}`, `{command}` and `{silence}` (`hive/LIVE_STEER.md`, Wait nudge).
 `[head_liveness] quiet_s` (default 1200) is optional and checked at load: a non-negative number, 0 for off; a head
 of the systemd launcher quiet that long gets one `head_quiet` event, and one still quiet that long after it is stopped
 as crashed (`hive/RESULTS_AND_GATES.md`). `[timeouts]` stops no head: it is the expected length of a head run of each
@@ -111,7 +112,9 @@ run in `paseka-hive-mcp`, outside every head. The owner's side is `docs/install.
 inspect CARD`, `health`, `list` with a filter and `file CARD PATH`, and the MCP tools `hive_inspect`, `hive_health`,
 `hive_list` and `hive_file`. They write nothing, signal nothing and stream nothing: one store read per call, the
 unit cgroups of the user manager and `/proc` through `inspect.Probe` (tests hand a fake root), at most three `gh ...
---json` reads of the pull requests and workflow runs the heads' command lines name (`--no-github` skips them), and
+--json` reads of the pull requests and workflow runs the heads' command lines name, `git` and one `gh pr list` in at
+most `inspect.MAX_REPOS` repositories of the workspace (`--no-github` skips every `gh` read), the engine client's
+`status JOB --json` for a turn card, and
 the owner inbox through the delivery adapter's `status(event_id)`. Every text is capped (`inspect.REPORT_CHARS`,
 `OUTPUT_CHARS`, `STEER_CHARS`, `FILE_CHARS`); `health` shows the config's limits, never an environment, a path, a
 command or a text. `read_file` stays in the card's workspace or in the results files the card's own text names: no
@@ -251,8 +254,8 @@ feedback, and the next head is a new session: the hive passes no resume flag. Th
 card's previous worker run was a poisoned session too: then it waits for `[retry_backoff]`. It opens no cooldown,
 fails over to no vendor and waits on no outage. Every other class opens the vendor's cooldown
 (Cooldowns, below), then requeues an assignee card that waits on its executor (`assignee_provider_wait`), else fails
-over once to the other vendor in the same round (`provider_failover`), else waits while every vendor of the step
-cools down (`provider_outage_wait`), else fails the round with the break context, without backoff. The processes
+over once to the other vendor in the same round (`provider_failover`), else, when the step has more
+than one enabled vendor, waits while every one of them cools down (`provider_outage_wait`), else fails the round with the break context, without backoff. The processes
 such a head left running: `hive/RESULTS_AND_GATES.md`.
 
 ## Cooldowns

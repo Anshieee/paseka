@@ -409,16 +409,8 @@ route must not fall below before it judges silently.
 
 The workflow `judge-eval.yml` runs the same eval through the Claude Code CLI (`--claude --gate`,
 default model `sonnet`) against a real model. It is informational and never a required check. It
-runs:
-
-- on pull requests into main from branches of this repository that change the judge's prompt
-  (`crates/engine/src/night/judge.txt`), its parser and stage (`night/judge.rs`, `extract.rs`,
-  `stages.rs`, the prompt's golden file), the garden's hint selection (`crates/garden/src/judge.rs`,
-  `edge.rs`), `ci/judge_eval.py`, `ci/reconcile_eval/`, the pinned CLI in `ci/claude-cli/` or
-  the workflow itself; a fork's pull request skips it, since the run would hold the credential;
-- weekly, Wednesdays 03:41 UTC, to catch drift of the model behind the alias;
-- by hand: `gh workflow run judge-eval.yml -R pasekahq/paseka -f model=sonnet`, with
-  `-f limit=25` for a smoke run of the first 25 cases.
+runs only by hand (ADR-0153, amendment of 2026-12-08): `gh workflow run judge-eval.yml
+-R pasekahq/paseka -f model=sonnet`, with `-f limit=25` for a smoke run of the first 25 cases.
 
 It needs one of two repository secrets, used only by this workflow: `CLAUDE_CODE_OAUTH_TOKEN`, a
 subscription token (`claude setup-token` on a machine logged in to the subscription, then

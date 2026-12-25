@@ -40,8 +40,8 @@ this is an at-least-once delivery contract, not exactly-once execution.
 
 The card tool policy applies to both transports. Codex thread startup preserves
 sandbox and network policy and disables search for browser/network restrictions;
-Claude retains denied tools and strict MCP config. Timeouts and cancellation still
-terminate the complete head process group. Raw protocol output stays in `head.log`;
+Claude retains denied tools and strict MCP config. A stop or a cancellation still
+terminates the complete head process group. Raw protocol output stays in `head.log`;
 usage and fallback reports retain the existing runner format.
 
 Protocol references:
