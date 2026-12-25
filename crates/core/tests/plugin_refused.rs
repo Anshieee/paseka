@@ -63,10 +63,7 @@ fn console(args: &[&str]) -> Output {
 
 /// The names of the agent tools the host serves.
 fn agent_tools(host: &Host) -> Vec<String> {
-    host.agent_tools()
-        .into_iter()
-        .map(|(_, tool)| tool.name)
-        .collect()
+    host.agent_tools(|_, tool| tool.name.clone())
 }
 
 #[test]
