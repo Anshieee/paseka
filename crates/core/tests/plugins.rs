@@ -242,11 +242,7 @@ fn enable_migrates_seeds_and_copies_skills_and_off_keeps_the_data() {
     assert!(skill.is_file());
     let store = host.store_dir("nutrition");
     assert!(count(&store, "SELECT COUNT(*) FROM product") > 20);
-    let tools: Vec<String> = host
-        .agent_tools()
-        .into_iter()
-        .map(|(_, t)| t.name)
-        .collect();
+    let tools: Vec<String> = host.agent_tools(|_, t| t.name.clone());
     assert!(tools.contains(&"nutrition_log".to_owned()), "{tools:?}");
     assert!(!tools.contains(&"nutrition_replay".to_owned()));
 
@@ -273,7 +269,7 @@ fn enable_migrates_seeds_and_copies_skills_and_off_keeps_the_data() {
     let entry = host.disable("nutrition", "en").unwrap();
     assert!(!entry.enabled);
     assert!(!scratch.0.join("skills/plugin-nutrition").exists());
-    assert_eq!(host.agent_tools().len(), 0);
+    assert_eq!(host.agent_tools(|_, _| ()).len(), 0);
     let off = host
         .call("nutrition", "nutrition_day", Map::new(), Face::Agent, "en")
         .unwrap_err();
